@@ -30,56 +30,30 @@ pub struct StorageWritePressureSnapshot {
 }
 
 impl StorageWritePressureSnapshot {
-    pub fn new(
-        window_start: DateTime<Utc>,
-        window_end: DateTime<Utc>,
-        payload_json: Value,
-    ) -> Self {
-        Self {
-            id: Uuid::new_v4().to_string(),
-            window_start,
-            window_end,
-            payload_json,
-            created_at: Utc::now(),
-        }
+    pub fn new(window_start: DateTime<Utc>, window_end: DateTime<Utc>, payload_json: Value,) -> Self {
+        Self { id: Uuid::new_v4().to_string(), window_start, window_end, payload_json, created_at: Utc::now(), }
     }
 }
 
-pub async fn insert_write_pressure_snapshot(
-    pool: &PgPool,
-    snapshot: &StorageWritePressureSnapshot,
-) -> Result<()> {
+pub async fn insert_write_pressure_snapshot(pool: &PgPool, snapshot: &StorageWritePressureSnapshot,) -> Result<()> {
     let payload_value = snapshot.payload_json.clone();
-    let payload = serde_json::to_string(&payload_value)
-        .context("serialize storage write pressure payload")?;
-    if payload.len() > 65_536 {
-        anyhow::bail!("storage write pressure payload exceeds 65536 bytes");
-    }
+    let payload = serde_json::to_string(&payload_value).context("serialize storage write pressure payload")?;
+    if payload.len() > 65_536 { anyhow::bail!("storage write pressure payload exceeds 65536 bytes"); }
     let mut op = repository_transaction_operation("storage_health.insert_write_pressure_snapshot");
-    op.idempotency_key = format!(
-        "storage_health:write_pressure:{}:{}",
-        snapshot.window_start.timestamp_millis(),
-        snapshot.window_end.timestamp_millis()
-    );
+    op.idempotency_key = format!("storage_health:write_pressure:{}:{}", snapshot.window_start.timestamp_millis(), snapshot.window_end.timestamp_millis());
     if let Some(store) = crate::session_store::get(pool) {
         let sample = snapshot.clone();
         let context = "storage_health.insert_write_pressure_snapshot";
         return crate::writer::execute_repository_unit_operation(
             pool, op, context,
-            crate::writer::make_work(move |_| async move {
-                pressure::insert(&store, &sample).await
-            }),
-        )
-        .await
-        .context("insert PostgreSQL write pressure snapshot");
+            crate::writer::make_work(move |_| async move { pressure::insert(&store, &sample).await }),
+        ).await.context("insert PostgreSQL write pressure snapshot");
     }
     let id = snapshot.id.clone();
     let window_start = snapshot.window_start.to_rfc3339();
     let window_end = snapshot.window_end.to_rfc3339();
     let created_at = snapshot.created_at.to_rfc3339();
-    let retention_cutoff = (snapshot.created_at
-        - chrono::Duration::hours(TELEMETRY_SNAPSHOT_TTL_HOURS as i64))
-    .to_rfc3339();
+    let retention_cutoff = (snapshot.created_at - chrono::Duration::hours(TELEMETRY_SNAPSHOT_TTL_HOURS as i64)).to_rfc3339();
     execute_repository_transaction_operation(
         pool,
         op,
@@ -92,11 +66,7 @@ pub async fn insert_write_pressure_snapshot(
                        WHERE window_start = $1 AND window_end = $2
                        ORDER BY created_at ASC, id ASC
                        LIMIT 1"#,
-                )
-                .bind(&window_start)
-                .bind(&window_end)
-                .fetch_optional(&mut **tx)
-                .await?;
+                ).bind(&window_start).bind(&window_end).fetch_optional(&mut **tx).await?;
                 let rows = if let Some(existing) = existing {
                     let existing_id: String = existing.get("id");
                     let existing_payload: String = existing.get("payload_json");
@@ -104,45 +74,24 @@ pub async fn insert_write_pressure_snapshot(
                         .context("parse existing storage pressure payload for telemetry merge")?;
                     let merged_payload =
                         merge_write_pressure_payload(existing_payload, payload_value.clone());
-                    let merged_payload = serde_json::to_string(&merged_payload)
-                        .context("serialize merged storage pressure payload")?;
-                    if merged_payload.len() > 65_536 {
-                        anyhow::bail!("merged storage write pressure payload exceeds 65536 bytes");
-                    }
+                    let merged_payload = serde_json::to_string(&merged_payload).context("serialize merged storage pressure payload")?;
+                    if merged_payload.len() > 65_536 { anyhow::bail!("merged storage write pressure payload exceeds 65536 bytes"); }
                     sqlx::query(
                         r#"UPDATE storage_write_pressure_snapshots
                            SET payload_json = $1, created_at = $2
                            WHERE id = $3"#,
-                    )
-                    .bind(merged_payload)
-                    .bind(&created_at)
-                    .bind(existing_id)
-                    .execute(&mut **tx)
-                    .await?
-                    .rows_affected() as u32
+                    ).bind(merged_payload).bind(&created_at).bind(existing_id).execute(&mut **tx).await?.rows_affected() as u32
                 } else {
                     sqlx::query(
                         r#"INSERT INTO storage_write_pressure_snapshots
                            (id, window_start, window_end, payload_json, created_at)
                            VALUES ($1, $2, $3, $4, $5)"#,
-                    )
-                    .bind(id)
-                    .bind(&window_start)
-                    .bind(&window_end)
-                    .bind(payload)
-                    .bind(&created_at)
-                    .execute(&mut **tx)
-                    .await?
-                    .rows_affected() as u32
+                    ).bind(id).bind(&window_start).bind(&window_end).bind(payload).bind(&created_at).execute(&mut **tx).await?.rows_affected() as u32
                 };
                 let ttl_deleted = sqlx::query(
                     r#"DELETE FROM storage_write_pressure_snapshots
                        WHERE created_at < $1"#,
-                )
-                .bind(retention_cutoff)
-                .execute(&mut **tx)
-                .await?
-                .rows_affected() as u32;
+                ).bind(retention_cutoff).execute(&mut **tx).await?.rows_affected() as u32;
                 let cap_deleted = sqlx::query(
                     r#"DELETE FROM storage_write_pressure_snapshots
                        WHERE id NOT IN (
@@ -151,24 +100,15 @@ pub async fn insert_write_pressure_snapshot(
                          ORDER BY created_at DESC
                          LIMIT $1
                        )"#,
-                )
-                .bind(TELEMETRY_SNAPSHOT_RETAIN_LATEST)
-                .execute(&mut **tx)
-                .await?
-                .rows_affected() as u32;
+                ).bind(TELEMETRY_SNAPSHOT_RETAIN_LATEST).execute(&mut **tx).await?.rows_affected() as u32;
                 Ok(((), rows + ttl_deleted + cap_deleted))
             })
         }),
-    )
-    .await
-    .context("insert storage write pressure snapshot")?;
+    ).await.context("insert storage write pressure snapshot")?;
     Ok(())
 }
 
-pub async fn record_live_write_pressure_rollup(
-    pool: &PgPool,
-    writer_heartbeat: &DbWriterHeartbeat,
-) -> Result<StorageWritePressureSnapshot> {
+pub async fn record_live_write_pressure_rollup(pool: &PgPool, writer_heartbeat: &DbWriterHeartbeat,) -> Result<StorageWritePressureSnapshot> {
     let now = Utc::now();
     let writer = writer_heartbeat.snapshot();
     let payload = live_rollup_payload(&writer)?;
@@ -178,18 +118,12 @@ pub async fn record_live_write_pressure_rollup(
     Ok(snapshot)
 }
 
-fn merge_object_fields(
-    existing: Value,
-    incoming: Value,
-    mut merge_entry: impl FnMut(&mut serde_json::Map<String, Value>, String, Value),
-) -> Value {
+fn merge_object_fields(existing: Value, incoming: Value, mut merge_entry: impl FnMut(&mut serde_json::Map<String, Value>, String, Value),) -> Value {
     let (mut existing, incoming) = match (existing, incoming) {
         (Value::Object(existing), Value::Object(incoming)) => (existing, incoming),
         (_, incoming) => return incoming,
     };
-    for (key, incoming_value) in incoming {
-        merge_entry(&mut existing, key, incoming_value);
-    }
+    for (key, incoming_value) in incoming { merge_entry(&mut existing, key, incoming_value); }
     Value::Object(existing)
 }
 
@@ -198,26 +132,18 @@ fn merge_write_pressure_payload(existing: Value, incoming: Value) -> Value {
         if key == "rollup" {
             let existing_rollup = existing.remove("rollup").unwrap_or(Value::Null);
             existing.insert(key, merge_rollup_payload(existing_rollup, incoming_value));
-        } else {
-            existing.insert(key, incoming_value);
-        }
+        } else { existing.insert(key, incoming_value); }
     })
 }
 
-fn merge_counter_or_gauge(
-    existing: &mut serde_json::Map<String, Value>,
-    key: String,
-    incoming_value: Value,
-) {
+fn merge_counter_or_gauge(existing: &mut serde_json::Map<String, Value>, key: String, incoming_value: Value,) {
     if is_additive_counter(&key) {
         let sum = number_as_u64(existing.get(&key)) + number_as_u64(Some(&incoming_value));
         existing.insert(key, json!(sum));
     } else if is_max_gauge(&key) {
         let max = number_as_u64(existing.get(&key)).max(number_as_u64(Some(&incoming_value)));
         existing.insert(key, json!(max));
-    } else {
-        existing.insert(key, incoming_value);
-    }
+    } else { existing.insert(key, incoming_value); }
 }
 
 fn merge_rollup_payload(existing: Value, incoming: Value) -> Value {
@@ -225,9 +151,7 @@ fn merge_rollup_payload(existing: Value, incoming: Value) -> Value {
         if key == "lanes" {
             let existing_lanes = existing.remove("lanes").unwrap_or(Value::Null);
             existing.insert(key, merge_lane_payloads(existing_lanes, incoming_value));
-        } else {
-            merge_counter_or_gauge(existing, key, incoming_value);
-        }
+        } else { merge_counter_or_gauge(existing, key, incoming_value); }
     })
 }
 
@@ -238,32 +162,20 @@ fn merge_lane_payloads(existing: Value, incoming: Value) -> Value {
     };
     let mut by_lane = serde_json::Map::new();
     for lane in existing {
-        let Some(lane_name) = lane.get("lane").and_then(Value::as_str).map(str::to_string) else {
-            continue;
-        };
+        let Some(lane_name) = lane.get("lane").and_then(Value::as_str).map(str::to_string) else { continue; };
         by_lane.insert(lane_name, lane);
     }
     for lane in incoming {
-        let Some(lane_name) = lane.get("lane").and_then(Value::as_str).map(str::to_string) else {
-            continue;
-        };
-        let merged = if let Some(existing_lane) = by_lane.remove(&lane_name) {
-            merge_lane_payload(existing_lane, lane)
-        } else {
-            lane
-        };
+        let Some(lane_name) = lane.get("lane").and_then(Value::as_str).map(str::to_string) else { continue; };
+        let merged = if let Some(existing_lane) = by_lane.remove(&lane_name) { merge_lane_payload(existing_lane, lane) } else { lane };
         by_lane.insert(lane_name, merged);
     }
     Value::Array(by_lane.into_values().collect())
 }
 
-fn merge_lane_payload(existing: Value, incoming: Value) -> Value {
-    merge_object_fields(existing, incoming, merge_counter_or_gauge)
-}
+fn merge_lane_payload(existing: Value, incoming: Value) -> Value { merge_object_fields(existing, incoming, merge_counter_or_gauge) }
 
-fn is_additive_counter(key: &str) -> bool {
-    key.ends_with("Total")
-}
+fn is_additive_counter(key: &str) -> bool { key.ends_with("Total") }
 
 fn is_max_gauge(key: &str) -> bool {
     matches!(
@@ -279,55 +191,31 @@ fn is_max_gauge(key: &str) -> bool {
     )
 }
 
-fn number_as_u64(value: Option<&Value>) -> u64 {
-    value.and_then(Value::as_u64).unwrap_or(0)
-}
+fn number_as_u64(value: Option<&Value>) -> u64 { value.and_then(Value::as_u64).unwrap_or(0) }
 
-pub async fn latest_write_pressure_snapshot(
-    pool: &PgPool,
-) -> Result<Option<StorageWritePressureSnapshot>> {
-    if let Some(store) = super::command_journal::postgres::owner(pool).await? {
-        return pressure::latest(&store).await;
-    }
+pub async fn latest_write_pressure_snapshot(pool: &PgPool,) -> Result<Option<StorageWritePressureSnapshot>> {
+    if let Some(store) = super::command_journal::postgres::owner(pool).await? { return pressure::latest(&store).await; }
     let row = sqlx::query(
         r#"SELECT id, window_start, window_end, payload_json, created_at
            FROM storage_write_pressure_snapshots
            ORDER BY created_at DESC
            LIMIT 1"#,
-    )
-    .fetch_optional(pool)
-    .await
-    .context("latest storage write pressure snapshot")?;
+    ).fetch_optional(pool).await.context("latest storage write pressure snapshot")?;
     row.map(parse_snapshot_row).transpose()
 }
 
-pub async fn storage_health(pool: &PgPool) -> Result<Value> {
-    storage_health_with_writer(pool, None).await
-}
+pub async fn storage_health(pool: &PgPool) -> Result<Value> { storage_health_with_writer(pool, None).await }
 
-pub fn reset_read_path_metrics_for_tests() {
-    crate::metrics::reset_read_path_metrics_for_tests();
-}
+pub fn reset_read_path_metrics_for_tests() { crate::metrics::reset_read_path_metrics_for_tests(); }
 
-async fn run_subquery<T>(
-    section: &'static str,
-    failures: &mut Vec<Value>,
-    fallback: T,
-    fut: impl std::future::Future<Output = Result<T>>,
-) -> T {
+async fn run_subquery<T>(section: &'static str, failures: &mut Vec<Value>, fallback: T, fut: impl std::future::Future<Output = Result<T>>,) -> T {
     match fut.await {
         Ok(value) => value,
-        Err(err) => {
-            failures.push(storage_health_subquery_failure(section, &err));
-            fallback
-        }
+        Err(err) => { failures.push(storage_health_subquery_failure(section, &err)); fallback }
     }
 }
 
-pub async fn storage_health_with_writer(
-    pool: &PgPool,
-    writer_heartbeat: Option<&DbWriterHeartbeat>,
-) -> Result<Value> {
+pub async fn storage_health_with_writer(pool: &PgPool, writer_heartbeat: Option<&DbWriterHeartbeat>,) -> Result<Value> {
     let evidence = evidence_spool_summary(pool).await?;
     let wal_json = wal_health(pool).await;
     let latest_pressure = latest_write_pressure_snapshot(pool).await?;
@@ -340,36 +228,16 @@ pub async fn storage_health_with_writer(
         &mut subquery_failures,
         (0, None),
         projection_invalidation_stats(pool),
-    )
-    .await;
-    let projection_freshness = run_subquery(
-        "projectionFreshness",
-        &mut subquery_failures,
-        Vec::new(),
-        projection_freshness_summary(pool),
-    )
-    .await;
-    let hot_read_guards = run_subquery(
-        "hotReadGuards",
-        &mut subquery_failures,
-        Vec::new(),
-        hot_read_circuit_summary(pool),
-    )
-    .await;
-    let maintenance_operations = run_subquery(
-        "maintenanceOperations",
-        &mut subquery_failures,
-        Vec::new(),
-        maintenance_operations_summary(pool),
-    )
-    .await;
+    ).await;
+    let projection_freshness = run_subquery("projectionFreshness", &mut subquery_failures, Vec::new(), projection_freshness_summary(pool),).await;
+    let hot_read_guards = run_subquery("hotReadGuards", &mut subquery_failures, Vec::new(), hot_read_circuit_summary(pool),).await;
+    let maintenance_operations = run_subquery("maintenanceOperations", &mut subquery_failures, Vec::new(), maintenance_operations_summary(pool),).await;
     let artifact_noise_projection = run_subquery(
         "artifactNoiseProjection",
         &mut subquery_failures,
         unavailable_projection("artifact_noise_projection.v1"),
         artifact_noise_projection(pool),
-    )
-    .await;
+    ).await;
     let rollout = run_subquery(
         "rollout",
         &mut subquery_failures,
@@ -380,68 +248,31 @@ pub async fn storage_health_with_writer(
             "p087_hold_conditions": [STORAGE_HEALTH_SUBQUERY_UNAVAILABLE],
         }),
         rollout_readback(pool),
-    )
-    .await;
+    ).await;
 
-    let is_pressure_stale = latest_pressure
-        .as_ref()
-        .map(|snapshot| {
-            (updated_at - snapshot.created_at).num_milliseconds() > PRESSURE_STALE_AFTER_MS
-        })
+    let is_pressure_stale = latest_pressure.as_ref().map(|snapshot| { (updated_at - snapshot.created_at).num_milliseconds() > PRESSURE_STALE_AFTER_MS })
         .unwrap_or(false);
-    let pressure_json = latest_pressure
-        .as_ref()
-        .map(write_pressure_snapshot_json)
-        .or_else(|| {
-            writer_snapshot
-                .as_ref()
-                .map(|snapshot| live_write_pressure_json(updated_at, snapshot))
-        })
-        .unwrap_or_else(missing_write_pressure_json);
+    let pressure_json = latest_pressure.as_ref().map(write_pressure_snapshot_json)
+        .or_else(|| { writer_snapshot.as_ref().map(|snapshot| live_write_pressure_json(updated_at, snapshot)) }).unwrap_or_else(missing_write_pressure_json);
 
     // Fail-closed when no live DbWriter heartbeat is supplied. Daemon-owned
     // GraphQL/MCP paths inject the shared writer heartbeat; tests and static
     // helpers that omit it must not claim storage is healthy from placeholders.
-    let writer_alive = writer_snapshot
-        .as_ref()
-        .map(|snapshot| snapshot.alive)
-        .unwrap_or(false);
+    let writer_alive = writer_snapshot.as_ref().map(|snapshot| snapshot.alive).unwrap_or(false);
     let is_stale = !writer_alive || is_pressure_stale;
     let (circuit_status, _, _, _, _, _) =
-        crate::repos::hot_read_circuit::get_circuit_state(pool, "storage.health")
-            .await
-            .unwrap_or((
-                crate::repos::hot_read_circuit::CircuitStatus::Closed,
-                0,
-                0,
-                None,
-                None,
-                false,
-            ));
-    let db_state = if evidence["metadataRowsTotal"].as_i64().unwrap_or(0) == 0 {
-        "MIGRATION_EMPTY"
-    } else if !writer_alive {
+        crate::repos::hot_read_circuit::get_circuit_state(pool, "storage.health").await
+            .unwrap_or((crate::repos::hot_read_circuit::CircuitStatus::Closed, 0, 0, None, None, false,));
+    let db_state = if evidence["metadataRowsTotal"].as_i64().unwrap_or(0) == 0 { "MIGRATION_EMPTY" } else if !writer_alive {
         // Cannot certify health without a real writer heartbeat.
         "DEGRADED"
-    } else if is_pressure_stale {
-        "STALE"
-    } else {
-        "HEALTHY"
-    };
+    } else if is_pressure_stale { "STALE" } else { "HEALTHY" };
 
     let readback_partial = !subquery_failures.is_empty();
     let degraded = if !writer_alive {
-        Some(json!({
-            "severity": "critical",
-            "reason": "writer_offline",
-            "message": "DbWriter heartbeat is missing or stale"
-        }))
+        Some(json!({ "severity": "critical", "reason": "writer_offline", "message": "DbWriter heartbeat is missing or stale" }))
     } else if is_pressure_stale {
-        Some(json!({
-            "severity": "warn",
-            "reason": "telemetry_stale",
-            "message": "Storage write pressure telemetry is stale"
-        }))
+        Some(json!({ "severity": "warn", "reason": "telemetry_stale", "message": "Storage write pressure telemetry is stale" }))
     } else if readback_partial {
         Some(json!({
             "severity": "warn",
@@ -449,27 +280,16 @@ pub async fn storage_health_with_writer(
             "message": "One or more storage health diagnostic sections could not be read",
             "details": subquery_failures,
         }))
-    } else {
-        None
-    };
+    } else { None };
 
     let runs_list_p95 = crate::metrics::get_runs_list_read_latency_p95().unwrap_or(0);
     let mcp_liveness_p95 = crate::metrics::get_mcp_liveness_gate_duration_p95().unwrap_or(0);
 
     let reaper_status = {
         let last_reaper_ms = sqlx::query("SELECT MAX(updated_at_ms) as last FROM maintenance_operations WHERE operation_kind = 'restart_reaper'")
-            .fetch_one(pool)
-            .await?
-            .get::<Option<i64>, _>("last")
-            .unwrap_or(0);
+            .fetch_one(pool).await?.get::<Option<i64>, _>("last").unwrap_or(0);
         let age_ms = Utc::now().timestamp_millis() - last_reaper_ms;
-        if age_ms > 60 * 60 * 1000 {
-            "breach"
-        } else if age_ms > 15 * 60 * 1000 {
-            "warn"
-        } else {
-            "healthy"
-        }
+        if age_ms > 60 * 60 * 1000 { "breach" } else if age_ms > 15 * 60 * 1000 { "warn" } else { "healthy" }
     };
 
     Ok(json!({
@@ -528,13 +348,8 @@ pub async fn storage_health_with_writer(
         },
         "artifactNoiseProjection": artifact_noise_projection,
         "maintenanceOperations": maintenance_operations,
-        "readbackDiagnostics": {
-            "partial": readback_partial,
-            "subqueryFailures": subquery_failures,
-        },
-        "maintenanceReaper": {
-            "status": reaper_status,
-        },
+        "readbackDiagnostics": { "partial": readback_partial, "subqueryFailures": subquery_failures, },
+        "maintenanceReaper": { "status": reaper_status, },
         "degraded": degraded,
         "hotRead": json!({
             "status": if is_stale { "unavailable" } else { "healthy" },
@@ -550,27 +365,15 @@ pub async fn storage_health_with_writer(
             "flushCadenceMs": TELEMETRY_FLUSH_CADENCE_MS,
             "snapshotTtlHours": TELEMETRY_SNAPSHOT_TTL_HOURS,
             "latestWindowLimit": TELEMETRY_SNAPSHOT_RETAIN_LATEST,
-            "units": {
-                "memoryCapBytes": "bytes",
-                "flushCadenceMs": "milliseconds",
-                "snapshotTtlHours": "hours",
-                "latestWindowLimit": "count"
-            }
+            "units": { "memoryCapBytes": "bytes", "flushCadenceMs": "milliseconds", "snapshotTtlHours": "hours", "latestWindowLimit": "count" }
         },
-        "killSwitches": {
-            "dbWriterBypassClasses": [],
-            "coalescingDisabledKeys": [],
-            "evidenceSpoolDisabledKinds": []
-        },
+        "killSwitches": { "dbWriterBypassClasses": [], "coalescingDisabledKeys": [], "evidenceSpoolDisabledKinds": [] },
         "thresholds": storage_thresholds(),
         "p087EvaluatedMetrics": evaluate_p087_metrics(pool, writer_snapshot.as_ref()).await
     }))
 }
 
-async fn evaluate_p087_metrics(
-    _pool: &PgPool,
-    writer: Option<&DbWriterHealthSnapshot>,
-) -> Value {
+async fn evaluate_p087_metrics(_pool: &PgPool, writer: Option<&DbWriterHealthSnapshot>,) -> Value {
     let thresholds = storage_thresholds();
     let mut evaluated = Vec::new();
 
@@ -585,41 +388,18 @@ async fn evaluate_p087_metrics(
                 | "storage_maintenance_reaper_sla_breach_total"
                 | "projection_invalidation_coalesce_near_capacity_total"
                 | "hot_read_circuit_open_total"
-                | "projection_invalidation_backlog_exceeded_total" => {
-                    crate::metrics::get_counter(metric) as f64
-                }
-                "write_lock_wait_p95_ms" => crate::pool::write_lock_metrics_snapshot()
-                    .wait_p95_ms
-                    .unwrap_or(0) as f64,
-                "class_a_transaction_duration_p95_ms" => writer
-                    .and_then(|w| w.transaction_duration_p95_ms)
-                    .unwrap_or(0) as f64,
-                "busy_retry_rate_per_minute" => {
-                    crate::pool::write_lock_metrics_snapshot().busy_retry_rate_per_minute
-                }
-                "runs_list_read_latency_ms" => {
-                    crate::metrics::get_runs_list_read_latency_p95().unwrap_or(0) as f64
-                }
-                "projection_lag_ms" => {
-                    crate::metrics::get_projection_lag_p95("global").unwrap_or(0) as f64
-                }
+                | "projection_invalidation_backlog_exceeded_total" => { crate::metrics::get_counter(metric) as f64 }
+                "write_lock_wait_p95_ms" => crate::pool::write_lock_metrics_snapshot().wait_p95_ms.unwrap_or(0) as f64,
+                "class_a_transaction_duration_p95_ms" => writer.and_then(|w| w.transaction_duration_p95_ms).unwrap_or(0) as f64,
+                "busy_retry_rate_per_minute" => { crate::pool::write_lock_metrics_snapshot().busy_retry_rate_per_minute }
+                "runs_list_read_latency_ms" => { crate::metrics::get_runs_list_read_latency_p95().unwrap_or(0) as f64 }
+                "projection_lag_ms" => { crate::metrics::get_projection_lag_p95("global").unwrap_or(0) as f64 }
                 _ => 0.0,
             };
 
-            let band = if value >= critical {
-                "breach"
-            } else if value >= warn {
-                "warn"
-            } else {
-                "healthy"
-            };
+            let band = if value >= critical { "breach" } else if value >= warn { "warn" } else { "healthy" };
 
-            evaluated.push(json!({
-                "metric": metric,
-                "value": value,
-                "band": band,
-                "thresholds": t
-            }));
+            evaluated.push(json!({ "metric": metric, "value": value, "band": band, "thresholds": t }));
         }
     }
 
@@ -632,19 +412,14 @@ async fn projection_freshness_summary(pool: &PgPool) -> Result<Vec<Value>> {
          FROM projection_cursors
          ORDER BY updated_at_ms DESC, projection_name ASC, source_name ASC
          LIMIT $1"
-    )
-    .bind(DIAGNOSTIC_ROW_LIMIT)
-    .fetch_all(pool)
-    .await?;
+    ).bind(DIAGNOSTIC_ROW_LIMIT).fetch_all(pool).await?;
 
     let backlog_stats = sqlx::query(
         "SELECT projection_name, source_name, COUNT(*) as count, SUM(size_bytes)::bigint as total_bytes
          FROM projection_invalidation_log
          WHERE is_consumed = 0
          GROUP BY projection_name, source_name",
-    )
-    .fetch_all(pool)
-    .await?;
+    ).fetch_all(pool).await?;
 
     let mut stats_map = std::collections::HashMap::new();
     for row in backlog_stats {
@@ -674,10 +449,7 @@ async fn projection_freshness_summary(pool: &PgPool) -> Result<Vec<Value>> {
             rp == p_name && rs == s_name
         });
 
-        let (backlog_rows, backlog_bytes) = stats_map
-            .get(&(p_name.clone(), s_name.clone()))
-            .cloned()
-            .unwrap_or((0, 0));
+        let (backlog_rows, backlog_bytes) = stats_map.get(&(p_name.clone(), s_name.clone())).cloned().unwrap_or((0, 0));
 
         if let Some(row) = cursor_row {
             list.push(json!({
@@ -685,10 +457,7 @@ async fn projection_freshness_summary(pool: &PgPool) -> Result<Vec<Value>> {
                 "sourceName": s_name,
                 "watermarkMs": row.get::<i64, _>("watermark_ms"),
                 "isPoisoned": row.try_get::<i64, _>("is_poisoned")? != 0,
-                "lastError": public_error_code(
-                    row.get::<Option<String>, _>("last_error").as_deref(),
-                    "projection_error"
-                ),
+                "lastError": public_error_code(row.get::<Option<String>, _>("last_error").as_deref(), "projection_error"),
                 "updatedAtMs": row.get::<i64, _>("updated_at_ms"),
                 "throttledUntilMs": row.get::<Option<i64>, _>("throttled_until_ms"),
                 "backlogRows": backlog_rows,
@@ -718,10 +487,7 @@ async fn hot_read_circuit_summary(pool: &PgPool) -> Result<Vec<Value>> {
          FROM hot_read_circuit_states
          ORDER BY updated_at_ms DESC, governed_surface ASC
          LIMIT $1"
-    )
-    .bind(DIAGNOSTIC_ROW_LIMIT)
-    .fetch_all(pool)
-    .await?;
+    ).bind(DIAGNOSTIC_ROW_LIMIT).fetch_all(pool).await?;
 
     let mut list = Vec::new();
     for row in rows {
@@ -731,10 +497,7 @@ async fn hot_read_circuit_summary(pool: &PgPool) -> Result<Vec<Value>> {
             "circuitStatus": row.get::<String, _>("circuit_status"),
             "consecutiveSuccesses": row.try_get::<i64, _>("consecutive_successes")?,
             "consecutiveFailures": row.try_get::<i64, _>("consecutive_failures")?,
-            "lastViolationKind": row
-                .get::<Option<String>, _>("last_violation_kind")
-                .as_deref()
-                .map(crate::repos::hot_read_circuit::public_violation_kind),
+            "lastViolationKind": row.get::<Option<String>, _>("last_violation_kind").as_deref().map(crate::repos::hot_read_circuit::public_violation_kind),
             "wouldOpen": row.try_get::<i64, _>("would_open")? != 0,
             "lastOpenedAtMs": row.get::<Option<i64>, _>("last_opened_at_ms"),
             "retryAfterMs": row.get::<Option<i64>, _>("retry_after_ms"),
@@ -752,9 +515,7 @@ async fn maintenance_operations_summary(pool: &PgPool) -> Result<Vec<Value>> {
          WHERE operation_kind != 'restart_reaper'
          ORDER BY created_at_ms DESC
          LIMIT 10"
-    )
-    .fetch_all(pool)
-    .await?;
+    ).fetch_all(pool).await?;
 
     let mut list = Vec::new();
     for row in rows {
@@ -786,19 +547,14 @@ async fn artifact_noise_projection(pool: &PgPool) -> Result<Value> {
                   COALESCE(SUM(duplicate_candidate_count)::bigint, 0) as duplicate_candidate_count,
                   COALESCE(SUM(archive_eligible_count)::bigint, 0) as archive_eligible_count
            FROM artifact_noise_summary"#,
-    )
-    .fetch_one(pool)
-    .await?;
+    ).fetch_one(pool).await?;
 
     let rows = sqlx::query(
         r#"SELECT run_id, artifact_count, superseded_count, duplicate_candidate_count, archive_eligible_count
            FROM artifact_noise_summary
            ORDER BY run_id
            LIMIT $1"#,
-    )
-    .bind(DIAGNOSTIC_ROW_LIMIT)
-    .fetch_all(pool)
-    .await?;
+    ).bind(DIAGNOSTIC_ROW_LIMIT).fetch_all(pool).await?;
 
     let total_run_count = totals.get::<i64, _>("total_run_count");
     let total_artifact_count = totals.get::<i64, _>("artifact_count");
@@ -837,13 +593,9 @@ async fn artifact_noise_projection(pool: &PgPool) -> Result<Value> {
     }))
 }
 
-fn public_reference(prefix: &str, raw: &str) -> String {
-    format!("{prefix}:{}", short_sha256(raw))
-}
+fn public_reference(prefix: &str, raw: &str) -> String { format!("{prefix}:{}", short_sha256(raw)) }
 
-fn public_hash(raw: &str) -> String {
-    format!("sha256:{}", short_sha256(raw))
-}
+fn public_hash(raw: &str) -> String { format!("sha256:{}", short_sha256(raw)) }
 
 fn short_sha256(raw: &str) -> String {
     let mut hasher = Sha256::new();
@@ -853,14 +605,7 @@ fn short_sha256(raw: &str) -> String {
 }
 
 fn public_error_code(raw: Option<&str>, fallback: &str) -> Option<String> {
-    raw.map(|value| {
-        let value = value.trim();
-        if is_known_public_error_code(value) {
-            value.to_string()
-        } else {
-            fallback.to_string()
-        }
-    })
+    raw.map(|value| { let value = value.trim(); if is_known_public_error_code(value) { value.to_string() } else { fallback.to_string() } })
 }
 
 fn is_known_public_error_code(value: &str) -> bool {
@@ -888,17 +633,8 @@ fn is_known_public_error_code(value: &str) -> bool {
 }
 
 fn storage_health_subquery_failure(section: &str, error: &anyhow::Error) -> Value {
-    tracing::warn!(
-        section,
-        error = %error,
-        "storage health diagnostic subquery failed"
-    );
-    json!({
-        "section": section,
-        "status": "unavailable",
-        "errorCode": STORAGE_HEALTH_SUBQUERY_UNAVAILABLE,
-        "detailsRedacted": true,
-    })
+    tracing::warn!(section, error = %error, "storage health diagnostic subquery failed");
+    json!({ "section": section, "status": "unavailable", "errorCode": STORAGE_HEALTH_SUBQUERY_UNAVAILABLE, "detailsRedacted": true, })
 }
 
 fn unavailable_projection(schema_version: &str) -> Value {
@@ -918,9 +654,7 @@ pub async fn runtime_health_projection(pool: &PgPool) -> Result<Value> {
                   continuation_active_count, runtime_families_json
            FROM runtime_health_summary
            WHERE id = 1"#,
-    )
-    .fetch_one(pool)
-    .await?;
+    ).fetch_one(pool).await?;
 
     let runtime_families_json: String = row.get("runtime_families_json");
     let runtime_families: Value = serde_json::from_str(&runtime_families_json)?;
@@ -929,12 +663,8 @@ pub async fn runtime_health_projection(pool: &PgPool) -> Result<Value> {
         "schemaVersion": "runtime_health_projection.v1",
         "runtimeFamilies": runtime_families,
         "activeSessions": row.get::<i64, _>("active_sessions"),
-        "degradedFlags": {
-            "hotReadCircuitOpen": row.get::<i64, _>("open_hot_read_circuits") > 0
-        },
-        "writePressureFlags": {
-            "writerHeartbeatRequiredForStorageHealth": true
-        },
+        "degradedFlags": { "hotReadCircuitOpen": row.get::<i64, _>("open_hot_read_circuits") > 0 },
+        "writePressureFlags": { "writerHeartbeatRequiredForStorageHealth": true },
         "sideEffectUnresolvedCount": row.get::<i64, _>("side_effect_unresolved_count"),
         "continuationActiveCount": row.get::<i64, _>("continuation_active_count")
     }))
@@ -943,21 +673,15 @@ pub async fn runtime_health_projection(pool: &PgPool) -> Result<Value> {
 async fn rollout_readback(pool: &PgPool) -> Result<Value> {
     let mode = crate::hot_read_guard::LivenessMode::current();
     let mode_raw = std::env::var("CHAINWORKS_STORAGE_TIERING_READ_PATH_LIVENESS_MODE").ok();
-    let mode_is_valid = matches!(
-        mode_raw.as_deref(),
-        Some("observe" | "enforce" | "disabled")
-    );
+    let mode_is_valid = matches!(mode_raw.as_deref(), Some("observe" | "enforce" | "disabled"));
     let mode_configured_value = match mode_raw.as_deref() {
         Some(_) if mode_is_valid => mode_raw.clone(),
         Some(_) => Some("invalid".to_string()),
         None => None,
     };
-    let production_mode = std::env::var("CHAINWORKS_STORAGE_TIERING_PRODUCTION_MODE")
-        .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+    let production_mode = std::env::var("CHAINWORKS_STORAGE_TIERING_PRODUCTION_MODE").map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
         .unwrap_or(false)
-        || std::env::var("CHAINWORKS_ENV")
-            .map(|value| value.eq_ignore_ascii_case("production"))
-            .unwrap_or(false);
+        || std::env::var("CHAINWORKS_ENV").map(|value| value.eq_ignore_ascii_case("production")).unwrap_or(false);
     let invalid_mode = mode_raw.is_some() && !mode_is_valid;
     let mode_str = match mode {
         crate::hot_read_guard::LivenessMode::Enforce => "enforce",
@@ -966,9 +690,7 @@ async fn rollout_readback(pool: &PgPool) -> Result<Value> {
     };
 
     let (m_count, m_age) = maintenance_active_stats(pool).await.unwrap_or((0, None));
-    let last_reaper = crate::repos::maintenance::last_reaper_run(pool)
-        .await
-        .unwrap_or(None);
+    let last_reaper = crate::repos::maintenance::last_reaper_run(pool).await.unwrap_or(None);
     let promotion_budget = compute_promotion_budget(pool).await.unwrap_or_else(|e| {
         tracing::warn!(error = %e, "p087 compute_promotion_budget db error; falling back to pending");
         PromotionBudget::default()
@@ -977,13 +699,9 @@ async fn rollout_readback(pool: &PgPool) -> Result<Value> {
     let now_ms = Utc::now().timestamp_millis();
     let reaper_sla_breach = if mode == crate::hot_read_guard::LivenessMode::Enforce {
         let breach = last_reaper.map_or(true, |ts| now_ms - ts > 60_000);
-        if breach {
-            crate::metrics::increment_counter("storage_maintenance_reaper_sla_breach_total");
-        }
+        if breach { crate::metrics::increment_counter("storage_maintenance_reaper_sla_breach_total"); }
         breach
-    } else {
-        false
-    };
+    } else { false };
 
     // A repair_slot_poisoned diagnostic clears the hold once a later successful
     // repair_slot row references the same target_operation_id. Rows with no
@@ -1004,25 +722,13 @@ async fn rollout_readback(pool: &PgPool) -> Result<Value> {
                      = forge.field(poisoned.metadata_json,'$.target_operation_id')
              )
            )",
-    )
-    .bind(now_ms - 5 * 60 * 1000)
-    .fetch_one(pool)
-    .await
-    .unwrap_or(0)
+    ).bind(now_ms - 5 * 60 * 1000).fetch_one(pool).await.unwrap_or(0)
         > 0;
 
-    let status = if reaper_sla_breach || poisoned_hold {
-        "degraded"
-    } else {
-        "active"
-    };
+    let status = if reaper_sla_breach || poisoned_hold { "degraded" } else { "active" };
 
     // Check for poisoned projection cursors: projection freshness is not healthy.
-    let projection_freshness_degraded = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM projection_cursors WHERE is_poisoned = 1",
-    )
-    .fetch_one(pool)
-    .await
+    let projection_freshness_degraded = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projection_cursors WHERE is_poisoned = 1",).fetch_one(pool).await
     .unwrap_or(0)
         > 0;
 
@@ -1033,32 +739,18 @@ async fn rollout_readback(pool: &PgPool) -> Result<Value> {
     // it is at least 48 hours in the past (no flap during that window).
     let required_freshness_ms: i64 = 48 * 60 * 60 * 1000;
     let freshness_cursor_count =
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projection_cursors")
-            .fetch_one(pool)
-            .await
-            .unwrap_or(0);
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projection_cursors").fetch_one(pool).await.unwrap_or(0);
     let freshness_failing = sqlx::query_scalar::<_, i64>(
         "SELECT COUNT(*) FROM projection_cursors
          WHERE first_healthy_at_ms IS NULL
             OR $1 - first_healthy_at_ms < $2",
-    )
-    .bind(now_ms)
-    .bind(required_freshness_ms)
-    .fetch_one(pool)
-    .await
-    .unwrap_or(1);
+    ).bind(now_ms).bind(required_freshness_ms).fetch_one(pool).await.unwrap_or(1);
     let projection_freshness_window_met = freshness_cursor_count > 0 && freshness_failing == 0;
 
     // Derive the per-projection freshness readback field from actual data.
-    let p087_per_projection_freshness = if projection_freshness_degraded {
-        "degraded"
-    } else if freshness_cursor_count == 0 {
+    let p087_per_projection_freshness = if projection_freshness_degraded { "degraded" } else if freshness_cursor_count == 0 {
         "unproven"
-    } else if !projection_freshness_window_met {
-        "window_pending"
-    } else {
-        "active"
-    };
+    } else if !projection_freshness_window_met { "window_pending" } else { "active" };
 
     // Check for sustained projection invalidation backlog exceeded events.
     let backlog_exceeded =
@@ -1072,59 +764,27 @@ async fn rollout_readback(pool: &PgPool) -> Result<Value> {
         failure_reasons.push(cond);
     };
 
-    if status != "active" {
-        push_hold(status);
-    }
-    if invalid_mode {
-        push_hold("invalid_liveness_mode_config");
-    }
-    if !promotion_budget.promotion_budget_met {
-        push_hold("p087_hot_read_promotion_budget_pending");
-    }
-    if projection_freshness_degraded {
-        push_hold("p087_projection_freshness_degraded");
-    }
-    if !projection_freshness_window_met {
-        push_hold("p087_projection_freshness_window_not_met");
-    }
-    if backlog_exceeded {
-        push_hold("p087_projection_invalidation_backlog_exceeded");
-    }
-    if production_mode && mode != crate::hot_read_guard::LivenessMode::Enforce {
-        push_hold("p087_liveness_mode_not_enforced_in_production");
-    }
+    if status != "active" { push_hold(status); }
+    if invalid_mode { push_hold("invalid_liveness_mode_config"); }
+    if !promotion_budget.promotion_budget_met { push_hold("p087_hot_read_promotion_budget_pending"); }
+    if projection_freshness_degraded { push_hold("p087_projection_freshness_degraded"); }
+    if !projection_freshness_window_met { push_hold("p087_projection_freshness_window_not_met"); }
+    if backlog_exceeded { push_hold("p087_projection_invalidation_backlog_exceeded"); }
+    if production_mode && mode != crate::hot_read_guard::LivenessMode::Enforce { push_hold("p087_liveness_mode_not_enforced_in_production"); }
 
     let is_ready = hold_conditions.is_empty();
     let liveness_mode_enforcement_status =
-        if production_mode && mode != crate::hot_read_guard::LivenessMode::Enforce {
-            "hold"
-        } else {
-            "active"
-        };
+        if production_mode && mode != crate::hot_read_guard::LivenessMode::Enforce { "hold" } else { "active" };
     let rollout_contract_failure_reasons = json!(failure_reasons);
     let rollout_contract_hold_conditions = json!(hold_conditions);
-    let rollout_contract_enforcement_mode_reason = if invalid_mode {
-        "invalid_liveness_mode_observe_fallback"
-    } else if promotion_budget.promotion_budget_met {
+    let rollout_contract_enforcement_mode_reason = if invalid_mode { "invalid_liveness_mode_observe_fallback" } else if promotion_budget.promotion_budget_met {
         "p087_hot_read_promotion_budget_met"
-    } else {
-        "p087_hot_read_promotion_budget_pending"
-    };
-    let rollout_contract_disabled_reason_code = if mode_str == "disabled" {
-        json!("operator_disabled")
-    } else {
-        Value::Null
-    };
-    let rollout_contract_operator_message = if is_ready {
-        "P087 storage tiering read path is ready for enforce mode."
-    } else {
+    } else { "p087_hot_read_promotion_budget_pending" };
+    let rollout_contract_disabled_reason_code = if mode_str == "disabled" { json!("operator_disabled") } else { Value::Null };
+    let rollout_contract_operator_message = if is_ready { "P087 storage tiering read path is ready for enforce mode." } else {
         "P087 storage tiering read path has rollout holds."
     };
-    let rollout_contract_next_steps = if is_ready {
-        json!([])
-    } else {
-        json!(["inspect_p087_rollout_holds"])
-    };
+    let rollout_contract_next_steps = if is_ready { json!([]) } else { json!(["inspect_p087_rollout_holds"]) };
 
     Ok(json!({
         "p087_storage_tiering_status": status,
@@ -1158,10 +818,7 @@ async fn rollout_readback(pool: &PgPool) -> Result<Value> {
         "rollout_contract_enforcement_mode": mode_str,
         "rollout_contract_enforcement_mode_reason": rollout_contract_enforcement_mode_reason,
         "rollout_contract_hold_conditions": rollout_contract_hold_conditions,
-        "rollout_contract_rollback_disposition": {
-            "status": "not_required",
-            "data_loss_risk": "none"
-        },
+        "rollout_contract_rollback_disposition": { "status": "not_required", "data_loss_risk": "none" },
         "rollout_contract_source_lane": "storage_health",
         "rollout_contract_enabled_state": if mode_str == "disabled" { "disabled" } else { "enabled" },
         "rollout_contract_disabled_reason_code": rollout_contract_disabled_reason_code,
@@ -1190,14 +847,7 @@ struct PromotionBudget {
 /// The canonical set of hot-read governed surfaces that must all meet the
 /// observe-to-enforce promotion criteria. Adding or removing surfaces here
 /// changes the promotion requirements and must be coordinated with a proposal.
-const CANONICAL_HOT_READ_SURFACES: &[&str] = &[
-    "initialize",
-    "runs.list",
-    "tools.list",
-    "runtime.health",
-    "storage.health",
-    "artifacts.metadata.get",
-];
+const CANONICAL_HOT_READ_SURFACES: &[&str] = &["initialize", "runs.list", "tools.list", "runtime.health", "storage.health", "artifacts.metadata.get",];
 
 /// Query all governed surfaces and evaluate the observe-to-enforce promotion criteria:
 /// - wouldOpen rate below 0.1% per surface
@@ -1211,9 +861,7 @@ async fn compute_promotion_budget(pool: &PgPool) -> Result<PromotionBudget> {
     let rows = sqlx::query(
         "SELECT governed_surface, circuit_status, total_requests, total_would_open, last_state_change_at_ms, first_observed_at_ms
          FROM hot_read_circuit_states",
-    )
-    .fetch_all(pool)
-    .await?;
+    ).fetch_all(pool).await?;
 
     // Build a lookup from DB rows; surfaces absent from the DB are treated as
     // (closed, 0 requests, 0 would_open, no state change, never observed) — i.e. not yet ready.
@@ -1244,21 +892,12 @@ async fn compute_promotion_budget(pool: &PgPool) -> Result<PromotionBudget> {
 
     for &surface in CANONICAL_HOT_READ_SURFACES {
         let (circuit_status, total_requests, total_would_open, last_state_change, first_observed) =
-            row_map
-                .get(surface)
-                .cloned()
-                .unwrap_or_else(|| ("closed".to_string(), 0, 0, None, None));
+            row_map.get(surface).cloned().unwrap_or_else(|| ("closed".to_string(), 0, 0, None, None));
 
         let circuit_closed = circuit_status == "closed";
-        if !circuit_closed {
-            any_circuit_not_closed = true;
-        }
+        if !circuit_closed { any_circuit_not_closed = true; }
 
-        let rate = if total_requests > 0 {
-            (total_would_open as f64 / total_requests as f64) * 100.0
-        } else {
-            0.0
-        };
+        let rate = if total_requests > 0 { (total_would_open as f64 / total_requests as f64) * 100.0 } else { 0.0 };
 
         // The observation window starts at first_observed_at_ms (when this surface was first
         // ever seen), unless the circuit later changed state (open/close recovery), in which
@@ -1295,36 +934,20 @@ async fn compute_promotion_budget(pool: &PgPool) -> Result<PromotionBudget> {
             "promotion_ready": surface_met,
         }));
 
-        if rate > worst_rate {
-            worst_rate = rate;
-        }
-        if total_requests < min_requests {
-            min_requests = total_requests;
-        }
-        if flap_free_ms < min_flap_free_ms || per_surface.len() == 1 {
-            min_flap_free_ms = flap_free_ms;
-        }
+        if rate > worst_rate { worst_rate = rate; }
+        if total_requests < min_requests { min_requests = total_requests; }
+        if flap_free_ms < min_flap_free_ms || per_surface.len() == 1 { min_flap_free_ms = flap_free_ms; }
     }
 
-    let all_met = per_surface
-        .iter()
-        .all(|s| s["promotion_ready"].as_bool().unwrap_or(false));
+    let all_met = per_surface.iter().all(|s| s["promotion_ready"].as_bool().unwrap_or(false));
     let final_flap_free = (min_flap_free_ms as f64 / 3_600_000.0 * 10.0).round() / 10.0;
-    let aggregate_circuit_state = if any_circuit_not_closed {
-        "open".to_string()
-    } else if row_map.is_empty() {
+    let aggregate_circuit_state = if any_circuit_not_closed { "open".to_string() } else if row_map.is_empty() {
         "unproven".to_string()
-    } else {
-        "active".to_string()
-    };
+    } else { "active".to_string() };
 
     Ok(PromotionBudget {
         worst_would_open_rate: (worst_rate * 1000.0).round() / 1000.0,
-        min_total_requests: if min_requests == i64::MAX {
-            0
-        } else {
-            min_requests
-        },
+        min_total_requests: if min_requests == i64::MAX { 0 } else { min_requests },
         min_flap_free_hours: final_flap_free,
         promotion_budget_met: all_met,
         per_surface: serde_json::json!(per_surface),
@@ -1335,10 +958,7 @@ async fn compute_promotion_budget(pool: &PgPool) -> Result<PromotionBudget> {
 /// Returns the live P087 rollout readback fields for merging into production
 /// readback lanes (run_report, release_receipt).
 pub async fn p087_rollout_readback_fields(pool: &PgPool) -> Value {
-    rollout_readback(pool).await.unwrap_or_else(|e| {
-        tracing::warn!(error = %e, "p087 rollout_readback db error; returning empty readback");
-        json!({})
-    })
+    rollout_readback(pool).await.unwrap_or_else(|e| { tracing::warn!(error = %e, "p087 rollout_readback db error; returning empty readback"); json!({}) })
 }
 
 async fn maintenance_active_stats(pool: &PgPool) -> Result<(i64, Option<i64>)> {
@@ -1346,9 +966,7 @@ async fn maintenance_active_stats(pool: &PgPool) -> Result<(i64, Option<i64>)> {
         "SELECT COUNT(*) as count, MIN(updated_at_ms) as oldest
          FROM maintenance_operations
          WHERE status = 'running'",
-    )
-    .fetch_one(pool)
-    .await?;
+    ).fetch_one(pool).await?;
 
     let count: i64 = row.get("count");
     let oldest: Option<i64> = row.get("oldest");
@@ -1362,9 +980,7 @@ async fn projection_invalidation_stats(pool: &PgPool) -> Result<(i64, Option<i64
         "SELECT COUNT(*) as count, MIN(created_at_ms) as oldest
          FROM projection_invalidation_log
          WHERE is_consumed = 0",
-    )
-    .fetch_one(pool)
-    .await?;
+    ).fetch_one(pool).await?;
 
     let count: i64 = row.get("count");
     let oldest: Option<i64> = row.get("oldest");
@@ -1375,25 +991,16 @@ async fn projection_invalidation_stats(pool: &PgPool) -> Result<(i64, Option<i64
     Ok((count, lag))
 }
 
-pub async fn evidence_spool_summary(pool: &PgPool) -> Result<Value> {
-    evidence_spool_summary_for_run(pool, None).await
-}
+pub async fn evidence_spool_summary(pool: &PgPool) -> Result<Value> { evidence_spool_summary_for_run(pool, None).await }
 
-pub async fn evidence_spool_summary_for_run(
-    pool: &PgPool,
-    run_id: Option<&str>,
-) -> Result<Value> {
+pub async fn evidence_spool_summary_for_run(pool: &PgPool, run_id: Option<&str>,) -> Result<Value> {
     let mut query = r#"SELECT status, COUNT(*) AS count, COALESCE(SUM(size_bytes)::bigint, 0) AS bytes
            FROM evidence_spool_refs"#
         .to_string();
-    if run_id.is_some() {
-        query.push_str(" WHERE run_id = $1");
-    }
+    if run_id.is_some() { query.push_str(" WHERE run_id = $1"); }
     query.push_str(" GROUP BY status");
     let mut q = sqlx::query(sqlx::AssertSqlSafe(query.as_str()));
-    if let Some(run_id) = run_id {
-        q = q.bind(run_id);
-    }
+    if let Some(run_id) = run_id { q = q.bind(run_id); }
     let rows = q.fetch_all(pool).await.context("evidence spool summary")?;
     let mut total_count = 0i64;
     let mut total_bytes = 0i64;
@@ -1419,13 +1026,7 @@ pub async fn evidence_spool_summary_for_run(
             "pending_delete" => pending_delete_files += count,
             _ => {}
         }
-        by_status.insert(
-            status,
-            json!({
-                "count": count,
-                "sizeBytes": bytes
-            }),
-        );
+        by_status.insert(status, json!({ "count": count, "sizeBytes": bytes }),);
     }
     Ok(json!({
         "enabled": true,
@@ -1453,21 +1054,12 @@ pub async fn evidence_spool_summary_for_run(
 }
 
 fn write_pressure_units() -> Value {
-    json!({
-        "queueDepth": "count",
-        "oldestQueuedMs": "milliseconds",
-        "dbWriterWaitP95Ms": "milliseconds",
-        "walSizeBytes": "bytes"
-    })
+    json!({ "queueDepth": "count", "oldestQueuedMs": "milliseconds", "dbWriterWaitP95Ms": "milliseconds", "walSizeBytes": "bytes" })
 }
 
 fn write_pressure_snapshot_json(snapshot: &StorageWritePressureSnapshot) -> Value {
     let age_ms = (Utc::now() - snapshot.created_at).num_milliseconds().max(0);
-    let freshness = if age_ms <= PRESSURE_STALE_AFTER_MS {
-        "fresh"
-    } else {
-        "stale"
-    };
+    let freshness = if age_ms <= PRESSURE_STALE_AFTER_MS { "fresh" } else { "stale" };
     json!({
         "state": "available",
         "latestSnapshot": {
@@ -1477,12 +1069,7 @@ fn write_pressure_snapshot_json(snapshot: &StorageWritePressureSnapshot) -> Valu
             "createdAt": snapshot.created_at.to_rfc3339(),
             "payload": snapshot.payload_json
         },
-        "freshness": {
-            "state": freshness,
-            "observedAt": snapshot.created_at.to_rfc3339(),
-            "ageMs": age_ms,
-            "staleAfterMs": PRESSURE_STALE_AFTER_MS
-        },
+        "freshness": { "state": freshness, "observedAt": snapshot.created_at.to_rfc3339(), "ageMs": age_ms, "staleAfterMs": PRESSURE_STALE_AFTER_MS },
         "units": write_pressure_units()
     })
 }
@@ -1502,37 +1089,23 @@ async fn wal_health(pool: &PgPool) -> Value {
 
     // pg_ls_waldir requires a monitoring grant. Do not elevate the runtime
     // role or substitute cumulative WAL bytes for the directory footprint.
-    match sqlx::query_scalar::<_, i64>(
-        "SELECT coalesce(sum(size),0)::bigint FROM pg_catalog.pg_ls_waldir()",
-    )
-    .fetch_one(pool)
-    .await
-    {
-        Ok(value) => wal_payload(true, None, Some(value)),
-        Err(_) => wal_payload(false, Some("wal_size_probe_failed"), None),
-    }
+    match sqlx::query_scalar::<_, i64>("SELECT coalesce(sum(size),0)::bigint FROM pg_catalog.pg_ls_waldir()",)
+    .fetch_one(pool).await
+    { Ok(value) => wal_payload(true, None, Some(value)), Err(_) => wal_payload(false, Some("wal_size_probe_failed"), None), }
 }
 
 fn live_write_pressure_json(updated_at: DateTime<Utc>, snapshot: &DbWriterHealthSnapshot) -> Value {
-    let lanes = snapshot
-        .lanes
-        .iter()
-        .map(|lane| {
+    let lanes = snapshot.lanes.iter().map(|lane| {
             (
                 lane.lane.as_str().to_string(),
                 json!({
                     "queueDepth": lane.queued_depth,
                     "capacity": lane.capacity,
-                    "queuedDepthRatio": if lane.capacity == 0 {
-                        0.0
-                    } else {
-                        lane.queued_depth as f64 / lane.capacity as f64
-                    },
+                    "queuedDepthRatio": if lane.capacity == 0 { 0.0 } else { lane.queued_depth as f64 / lane.capacity as f64 },
                     "oldestQueuedMs": lane.oldest_queued_age_ms,
                 }),
             )
-        })
-        .collect::<serde_json::Map<String, Value>>();
+        }).collect::<serde_json::Map<String, Value>>();
     json!({
         "state": "available",
         "latestSnapshot": {
@@ -1564,32 +1137,16 @@ fn live_write_pressure_json(updated_at: DateTime<Utc>, snapshot: &DbWriterHealth
 }
 
 fn live_rollup_payload(snapshot: &DbWriterHealthSnapshot) -> Result<Value> {
-    let lanes = snapshot
-        .lanes
-        .iter()
-        .map(|lane| {
-            json!({
-                "lane": lane.lane.as_str(),
-                "queuedDepth": lane.queued_depth,
-                "capacity": lane.capacity,
-                "oldestQueuedAgeMs": lane.oldest_queued_age_ms,
-            })
-        })
-        .collect::<Vec<_>>();
+    let lanes = snapshot.lanes.iter().map(|lane| {
+            json!({ "lane": lane.lane.as_str(), "queuedDepth": lane.queued_depth, "capacity": lane.capacity, "oldestQueuedAgeMs": lane.oldest_queued_age_ms, })
+        }).collect::<Vec<_>>();
     let sample_count =
         (lanes.len() + snapshot.transaction_duration_sample_count).min(TELEMETRY_MAX_SAMPLES);
     let mut payload = json!({
         "source": "dbwriter_telemetry_rollup",
         "writerAlive": snapshot.alive,
-        "limits": {
-            "memoryCapBytes": TELEMETRY_MEMORY_CAP_BYTES,
-            "maxSamples": TELEMETRY_MAX_SAMPLES,
-            "payloadCapBytes": 65_536,
-        },
-        "retention": {
-            "ttlHours": TELEMETRY_SNAPSHOT_TTL_HOURS,
-            "latestWindowLimit": TELEMETRY_SNAPSHOT_RETAIN_LATEST,
-        },
+        "limits": { "memoryCapBytes": TELEMETRY_MEMORY_CAP_BYTES, "maxSamples": TELEMETRY_MAX_SAMPLES, "payloadCapBytes": 65_536, },
+        "retention": { "ttlHours": TELEMETRY_SNAPSHOT_TTL_HOURS, "latestWindowLimit": TELEMETRY_SNAPSHOT_RETAIN_LATEST, },
         "rollup": {
             "sampleCount": sample_count,
             "sampleCapEnforced": sample_count <= TELEMETRY_MAX_SAMPLES,
@@ -1613,9 +1170,7 @@ fn live_rollup_payload(snapshot: &DbWriterHealthSnapshot) -> Result<Value> {
             "totalQueued": snapshot.total_queued,
             "telemetryDroppedTotal": snapshot.telemetry_dropped_total,
         });
-    } else {
-        payload["rollup"]["estimatedMemoryBytes"] = json!(bytes);
-    }
+    } else { payload["rollup"]["estimatedMemoryBytes"] = json!(bytes); }
     Ok(payload)
 }
 
@@ -1623,12 +1178,7 @@ fn missing_write_pressure_json() -> Value {
     json!({
         "state": "missing",
         "latestSnapshot": null,
-        "freshness": {
-            "state": "missing",
-            "observedAt": null,
-            "ageMs": null,
-            "staleAfterMs": PRESSURE_STALE_AFTER_MS
-        },
+        "freshness": { "state": "missing", "observedAt": null, "ageMs": null, "staleAfterMs": PRESSURE_STALE_AFTER_MS },
         "units": write_pressure_units()
     })
 }
@@ -1636,34 +1186,18 @@ fn missing_write_pressure_json() -> Value {
 fn lane_health(writer_snapshot: Option<&DbWriterHealthSnapshot>) -> Value {
     if let Some(snapshot) = writer_snapshot {
         return Value::Array(
-            snapshot
-                .lanes
-                .iter()
-                .map(|lane| {
-                    let ratio = if lane.capacity == 0 {
-                        0.0
-                    } else {
-                        lane.queued_depth as f64 / lane.capacity as f64
-                    };
+            snapshot.lanes.iter().map(|lane| {
+                    let ratio = if lane.capacity == 0 { 0.0 } else { lane.queued_depth as f64 / lane.capacity as f64 };
                     json!({
                         "lane": lane.lane.as_str(),
                         "capacity": lane.capacity as i64,
                         "queuedDepth": lane.queued_depth,
                         "queuedDepthRatio": ratio,
                         "oldestQueuedAgeMs": lane.oldest_queued_age_ms,
-                        "rejectedTotal": if lane.lane.as_str() == "coalesced_projection" {
-                            snapshot.coalesced_rejected_total
-                        } else {
-                            0
-                        },
-                        "droppedTotal": if lane.lane.as_str() == "telemetry_rollup" {
-                            snapshot.telemetry_dropped_total
-                        } else {
-                            0
-                        }
+                        "rejectedTotal": if lane.lane.as_str() == "coalesced_projection" { snapshot.coalesced_rejected_total } else { 0 },
+                        "droppedTotal": if lane.lane.as_str() == "telemetry_rollup" { snapshot.telemetry_dropped_total } else { 0 }
                     })
-                })
-                .collect(),
+                }).collect(),
         );
     }
     json!([
@@ -1677,15 +1211,7 @@ fn lane_health(writer_snapshot: Option<&DbWriterHealthSnapshot>) -> Value {
 }
 
 fn lane_health_entry(lane: &str, capacity: i64) -> Value {
-    json!({
-        "lane": lane,
-        "capacity": capacity,
-        "queuedDepth": 0,
-        "queuedDepthRatio": 0.0,
-        "oldestQueuedAgeMs": null,
-        "rejectedTotal": 0,
-        "droppedTotal": 0
-    })
+    json!({ "lane": lane, "capacity": capacity, "queuedDepth": 0, "queuedDepthRatio": 0.0, "oldestQueuedAgeMs": null, "rejectedTotal": 0, "droppedTotal": 0 })
 }
 
 fn storage_thresholds() -> Value {
@@ -1719,9 +1245,7 @@ fn parse_snapshot_row(row: sqlx::postgres::PgRow) -> Result<StorageWritePressure
 }
 
 fn parse_time(value: String) -> Result<DateTime<Utc>> {
-    Ok(DateTime::parse_from_rfc3339(&value)
-        .context("parse storage write pressure timestamp")?
-        .with_timezone(&Utc))
+    Ok(DateTime::parse_from_rfc3339(&value).context("parse storage write pressure timestamp")?.with_timezone(&Utc))
 }
 
 #[cfg(test)]
@@ -1743,20 +1267,11 @@ mod tests {
 )
 SELECT * FROM changed UNION ALL SELECT * FROM added";
 
-    async fn open_pool() -> PgPool {
-        crate::pg_fixture::open("").await.unwrap()
-    }
+    async fn open_pool() -> PgPool { crate::pg_fixture::open("").await.unwrap() }
 
-    fn lock_p087_env() -> std::sync::MutexGuard<'static, ()> {
-        P087_STORAGE_HEALTH_ENV_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
+    fn lock_p087_env() -> std::sync::MutexGuard<'static, ()> { P087_STORAGE_HEALTH_ENV_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) }
 
-    fn critical_op(
-        operation_name: &'static str,
-        idempotency_key: impl Into<String>,
-    ) -> crate::write_class::WriteOperation {
+    fn critical_op(operation_name: &'static str, idempotency_key: impl Into<String>,) -> crate::write_class::WriteOperation {
         crate::write_class::WriteOperation {
             class: crate::write_class::WriteClass::A,
             lane: crate::write_class::WriteLane::CriticalBarrier,
@@ -1773,22 +1288,12 @@ SELECT * FROM changed UNION ALL SELECT * FROM added";
     }
 
     fn find_json_row<'a>(items: &'a Value, field: &str, expected: &str) -> &'a Value {
-        items
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|row| row[field] == expected)
-            .unwrap_or_else(|| panic!("missing row with {field}={expected}"))
+        items.as_array().unwrap().iter().find(|row| row[field] == expected).unwrap_or_else(|| panic!("missing row with {field}={expected}"))
     }
 
     fn assert_hold_condition(fields: &Value, expected: &str) {
-        let hold_conditions = fields["rollout_contract_hold_conditions"]
-            .as_array()
-            .expect("rollout_contract_hold_conditions must be an array");
-        assert!(
-            hold_conditions.iter().any(|c| c.as_str() == Some(expected)),
-            "hold_conditions must include {expected}, got: {hold_conditions:?}"
-        );
+        let hold_conditions = fields["rollout_contract_hold_conditions"].as_array().expect("rollout_contract_hold_conditions must be an array");
+        assert!(hold_conditions.iter().any(|c| c.as_str() == Some(expected)), "hold_conditions must include {expected}, got: {hold_conditions:?}");
     }
 
     fn assert_writer_latency_metrics(health: &serde_json::Value) {
@@ -1797,41 +1302,16 @@ SELECT * FROM changed UNION ALL SELECT * FROM added";
         for key in ["lastHeartbeatAt", "lastDrainAt"] {
             assert!(w[key].as_str().is_some(), "missing writer.{key}");
         }
-        for key in [
-            "writeLockWaitP50Ms",
-            "writeLockWaitP95Ms",
-            "transactionDurationP50Ms",
-            "transactionDurationP95Ms",
-        ] {
+        for key in ["writeLockWaitP50Ms", "writeLockWaitP95Ms", "transactionDurationP50Ms", "transactionDurationP95Ms",] {
             assert!(w[key].as_u64().is_some(), "missing writer.{key}");
         }
     }
 
-    async fn insert_maint_op(
-        pool: &PgPool,
-        id: &str,
-        kind: &str,
-        status: &str,
-        key: &str,
-        error: Option<&str>,
-        meta: Option<serde_json::Value>,
-        ts: i64,
-    ) {
+    async fn insert_maint_op(pool: &PgPool, id: &str, kind: &str, status: &str, key: &str, error: Option<&str>, meta: Option<serde_json::Value>, ts: i64,) {
         let meta_json = meta.map(|m| serde_json::to_string(&m).unwrap());
         sqlx::query(
             "INSERT INTO maintenance_operations (id, operation_kind, status, idempotency_key, error, metadata_json, created_at_ms, updated_at_ms) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
-        )
-        .bind(id)
-        .bind(kind)
-        .bind(status)
-        .bind(key)
-        .bind(error)
-        .bind(meta_json)
-        .bind(ts)
-        .bind(ts)
-        .execute(pool)
-        .await
-        .unwrap();
+        ).bind(id).bind(kind).bind(status).bind(key).bind(error).bind(meta_json).bind(ts).bind(ts).execute(pool).await.unwrap();
     }
 
     async fn insert_cursor(
@@ -1850,82 +1330,41 @@ SELECT * FROM changed UNION ALL SELECT * FROM added";
         } else {
             "INSERT INTO projection_cursors (projection_name, source_name, watermark_ms, is_poisoned, last_error, updated_at_ms, throttled_until_ms, first_healthy_at_ms) VALUES ($1, $2, $3, 0, $4, $5, $6, $7)"
         };
-        sqlx::query(sql)
-            .bind(projection)
-            .bind(source)
-            .bind(watermark)
-            .bind(last_error)
-            .bind(updated)
-            .bind(throttled)
-            .bind(first_healthy)
-            .execute(pool)
-            .await
+        sqlx::query(sql).bind(projection).bind(source).bind(watermark).bind(last_error).bind(updated).bind(throttled).bind(first_healthy).execute(pool).await
             .unwrap();
     }
 
-    async fn upsert_circuit(
-        pool: &PgPool,
-        surface: &str,
-        status: &str,
-        failures: i64,
-        updated: i64,
-        total_requests: i64,
-        first_observed: i64,
-    ) {
-        sqlx::query(UPSERT_HOT_READ_CIRCUIT_SQL)
-            .bind(surface)
-            .bind(status)
-            .bind(failures)
-            .bind(updated)
-            .bind(total_requests)
-            .bind(first_observed)
-            .execute(pool)
-            .await
-            .unwrap();
+    async fn upsert_circuit(pool: &PgPool, surface: &str, status: &str, failures: i64, updated: i64, total_requests: i64, first_observed: i64,) {
+        sqlx::query(UPSERT_HOT_READ_CIRCUIT_SQL).bind(surface).bind(status).bind(failures).bind(updated).bind(total_requests).bind(first_observed).execute(pool)
+            .await.unwrap();
     }
 
     #[tokio::test]
     async fn storage_health_uses_live_dbwriter_heartbeat_when_supplied() {
         let pool = open_pool().await;
         let writer = crate::writer::DbWriter::new(pool.clone());
-        let result = writer
-            .submit(
+        let result = writer.submit(
                 critical_op("storage_health_live_writer_test", "storage-health-live-writer-test"),
                 |pool| async move {
-                    let mut tx = crate::pool::begin_immediate_with_retry(
-                        &pool,
-                        "storage_health_live_writer_test",
-                    )
-                    .await?;
-                    sqlx::query("CREATE TABLE IF NOT EXISTS p075_storage_health_probe (id TEXT)")
-                        .execute(&mut *tx)
-                        .await?;
-                    sqlx::query("INSERT INTO p075_storage_health_probe (id) VALUES ('probe')")
-                        .execute(&mut *tx)
-                        .await?;
+                    let mut tx = crate::pool::begin_immediate_with_retry(&pool, "storage_health_live_writer_test",).await?;
+                    sqlx::query("CREATE TABLE IF NOT EXISTS p075_storage_health_probe (id TEXT)").execute(&mut *tx).await?;
+                    sqlx::query("INSERT INTO p075_storage_health_probe (id) VALUES ('probe')").execute(&mut *tx).await?;
                     tx.commit().await?;
                     Ok(1)
                 },
-            )
-            .await;
+            ).await;
         assert_eq!(result, crate::write_class::WriteResult::Committed);
 
         for _ in 0..30 {
-            if writer.is_alive() {
-                break;
-            }
+            if writer.is_alive() { break; }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
         assert!(writer.is_alive(), "DbWriter heartbeat should become live");
 
-        let health = storage_health_with_writer(&pool, Some(&writer.heartbeat))
-            .await
-            .unwrap();
+        let health = storage_health_with_writer(&pool, Some(&writer.heartbeat)).await.unwrap();
         assert_writer_latency_metrics(&health);
         assert_eq!(health["writer"]["totalQueued"], 0);
-        assert!(health["writer"]["lanes"]
-            .as_array()
-            .is_some_and(|lanes| lanes.len() == 6));
+        assert!(health["writer"]["lanes"].as_array().is_some_and(|lanes| lanes.len() == 6));
         assert_eq!(health["isStale"], false);
         assert_eq!(health["writePressure"]["state"], "available");
         let payload = &health["writePressure"]["latestSnapshot"]["payload"];
@@ -1937,47 +1376,26 @@ SELECT * FROM changed UNION ALL SELECT * FROM added";
     async fn storage_health_file_backed_canary_reports_lock_wal_and_writer_metrics() {
         let dir = tempfile::TempDir::new().unwrap();
         let db_path = dir.path().join("p075-storage-health-canary.sqlite");
-        let pool = crate::pg_fixture::open(&format!("{}", db_path.to_string_lossy()))
-            .await
-            .unwrap();
+        let pool = crate::pg_fixture::open(&format!("{}", db_path.to_string_lossy())).await.unwrap();
         let writer = crate::writer::DbWriter::new(pool.clone());
 
         for idx in 0..8 {
-            let result = writer
-                .submit(
-                    critical_op(
-                        "storage_health_file_backed_canary",
-                        format!("storage-health-file-backed-canary-{idx}"),
-                    ),
+            let result = writer.submit(
+                    critical_op("storage_health_file_backed_canary", format!("storage-health-file-backed-canary-{idx}"),),
                     move |pool| async move {
-                        let mut tx = crate::pool::begin_immediate_with_retry(
-                            &pool,
-                            "storage_health_file_backed_canary",
-                        )
+                        let mut tx = crate::pool::begin_immediate_with_retry(&pool, "storage_health_file_backed_canary",).await?;
+                        sqlx::query("CREATE TEMP TABLE p075_storage_health_canary (id INTEGER PRIMARY KEY, value TEXT) ON COMMIT DROP",).execute(&mut *tx)
                         .await?;
-                        sqlx::query(
-                            "CREATE TEMP TABLE p075_storage_health_canary (id INTEGER PRIMARY KEY, value TEXT) ON COMMIT DROP",
-                        )
-                        .execute(&mut *tx)
-                        .await?;
-                        sqlx::query(
-                            "INSERT INTO p075_storage_health_canary (id, value) VALUES ($1, $2) ON CONFLICT(id) DO NOTHING",
-                        )
-                        .bind(idx as i64)
-                        .bind(format!("value-{idx}"))
-                        .execute(&mut *tx)
-                        .await?;
+                        sqlx::query("INSERT INTO p075_storage_health_canary (id, value) VALUES ($1, $2) ON CONFLICT(id) DO NOTHING",).bind(idx as i64)
+                        .bind(format!("value-{idx}")).execute(&mut *tx).await?;
                         tx.commit().await?;
                         Ok(1)
                     },
-                )
-                .await;
+                ).await;
             assert_eq!(result, crate::write_class::WriteResult::Committed);
         }
 
-        let health = storage_health_with_writer(&pool, Some(&writer.heartbeat))
-            .await
-            .unwrap();
+        let health = storage_health_with_writer(&pool, Some(&writer.heartbeat)).await.unwrap();
         assert_writer_latency_metrics(&health);
         assert_eq!(health["wal"]["available"], true);
         assert!(health["wal"]["sizeBytes"].as_u64().is_some());
@@ -1996,18 +1414,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added";
     async fn proposal_087_storage_health_reports_poisoned_projection_throttle() {
         let pool = open_pool().await;
         let now = Utc::now().timestamp_millis();
-        insert_cursor(
-            &pool,
-            "runs_home",
-            "runs",
-            now - 10_000,
-            true,
-            Some("projection_invalidation_backlog_exceeded"),
-            now,
-            Some(now + 60_000),
-            None,
-        )
-        .await;
+        insert_cursor(&pool, "runs_home", "runs", now - 10_000, true, Some("projection_invalidation_backlog_exceeded"), now, Some(now + 60_000), None,).await;
 
         let health = storage_health(&pool).await.unwrap();
         let row = find_json_row(&health["projectionFreshness"], "projectionName", "runs_home");
@@ -2039,8 +1446,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added";
             Some("/Users/user/private/db.sqlite: boom"),
             None,
             now,
-        )
-        .await;
+        ).await;
 
         let health = storage_health(&pool).await.unwrap();
         let operation = find_json_row(&health["maintenanceOperations"], "operationKind", "repair_slot");
@@ -2058,18 +1464,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added";
     async fn proposal_087_storage_health_redacts_projection_cursor_errors() {
         let pool = open_pool().await;
         let now = Utc::now().timestamp_millis();
-        insert_cursor(
-            &pool,
-            "runs_home",
-            "runs",
-            now - 10_000,
-            true,
-            Some("/Users/user/private/projection.log: stack"),
-            now,
-            None,
-            None,
-        )
-        .await;
+        insert_cursor(&pool, "runs_home", "runs", now - 10_000, true, Some("/Users/user/private/projection.log: stack"), now, None, None,).await;
 
         let health = storage_health(&pool).await.unwrap();
         let row = find_json_row(&health["projectionFreshness"], "projectionName", "runs_home");
@@ -2081,18 +1476,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added";
     async fn proposal_087_storage_health_redacts_token_like_public_error_values() {
         let pool = open_pool().await;
         let now = Utc::now().timestamp_millis();
-        insert_cursor(
-            &pool,
-            "runs_home",
-            "runs",
-            now - 10_000,
-            true,
-            Some("github_pat_secretvalue"),
-            now,
-            None,
-            None,
-        )
-        .await;
+        insert_cursor(&pool, "runs_home", "runs", now - 10_000, true, Some("github_pat_secretvalue"), now, None, None,).await;
         insert_maint_op(
             &pool,
             "raw-maintenance-operation-id",
@@ -2102,8 +1486,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added";
             Some("internal-hostname-prod-db"),
             None,
             now,
-        )
-        .await;
+        ).await;
 
         let health = storage_health(&pool).await.unwrap();
         let row = find_json_row(&health["projectionFreshness"], "projectionName", "runs_home");
@@ -2123,27 +1506,15 @@ SELECT * FROM changed UNION ALL SELECT * FROM added";
         sqlx::query(
             "INSERT INTO ideas (id, title, body, status, created_at) \
              VALUES ('idea-artifact-noise', 'Artifact noise', 'body', 'draft', '2026-05-18T00:00:00Z')",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        ).execute(&pool).await.unwrap();
         for idx in 0..125 {
             let run_id = format!("run-{idx:03}");
             sqlx::query(
                 "INSERT INTO runs (id, idea_id, status, workflow_id, workflow_title, workspace_root, artifact_root, started_at) VALUES ($1, 'idea-artifact-noise', 'running', 'wf', 'Workflow', '/tmp', '/tmp/artifacts', '2026-05-18T00:00:00Z')",
-            )
-            .bind(&run_id)
-            .execute(&pool)
-            .await
-            .unwrap();
+            ).bind(&run_id).execute(&pool).await.unwrap();
             sqlx::query(
                 "INSERT INTO artifact_noise_summary (run_id, artifact_count, superseded_count, duplicate_candidate_count, archive_eligible_count, updated_at_ms) VALUES ($1, 1, 0, 0, 0, $2)",
-            )
-            .bind(run_id)
-            .bind(now)
-            .execute(&pool)
-            .await
-            .unwrap();
+            ).bind(run_id).bind(now).execute(&pool).await.unwrap();
         }
 
         let health = storage_health(&pool).await.unwrap();
@@ -2161,16 +1532,9 @@ SELECT * FROM changed UNION ALL SELECT * FROM added";
 
         let health = storage_health(&pool).await.unwrap();
         assert_eq!(health["readbackDiagnostics"]["partial"], true);
-        assert!(health["readbackDiagnostics"]["subqueryFailures"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|failure| failure["section"] == "artifactNoiseProjection"
-                && failure["errorCode"] == STORAGE_HEALTH_SUBQUERY_UNAVAILABLE));
-        assert_eq!(
-            health["artifactNoiseProjection"]["errorCode"],
-            STORAGE_HEALTH_SUBQUERY_UNAVAILABLE
-        );
+        assert!(health["readbackDiagnostics"]["subqueryFailures"].as_array().unwrap().iter()
+            .any(|failure| failure["section"] == "artifactNoiseProjection" && failure["errorCode"] == STORAGE_HEALTH_SUBQUERY_UNAVAILABLE));
+        assert_eq!(health["artifactNoiseProjection"]["errorCode"], STORAGE_HEALTH_SUBQUERY_UNAVAILABLE);
     }
 
     #[tokio::test]
@@ -2179,11 +1543,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added";
         let now = Utc::now().timestamp_millis();
         sqlx::query(
             "INSERT INTO hot_read_circuit_states (governed_surface, circuit_status, consecutive_successes, consecutive_failures, last_violation_kind, would_open, updated_at_ms) VALUES ('storage.health', 'open', 0, 3, 'timeout opening /Users/user/private/control-plane.db with token sk-secret', 1, $1)",
-        )
-        .bind(now)
-        .execute(&pool)
-        .await
-        .unwrap();
+        ).bind(now).execute(&pool).await.unwrap();
 
         let health = storage_health(&pool).await.unwrap();
         let guard = find_json_row(&health["hotReadGuards"], "governedSurface", "storage.health");
@@ -2212,10 +1572,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added";
     async fn proposal_087_storage_health_redacts_invalid_liveness_mode_value() {
         let _guard = lock_p087_env();
         let pool = open_pool().await;
-        std::env::set_var(
-            "CHAINWORKS_STORAGE_TIERING_READ_PATH_LIVENESS_MODE",
-            "sk-secret-invalid-mode",
-        );
+        std::env::set_var("CHAINWORKS_STORAGE_TIERING_READ_PATH_LIVENESS_MODE", "sk-secret-invalid-mode",);
 
         let health = storage_health(&pool).await.unwrap();
         assert_eq!(health["rollout"]["p087_liveness_mode_configured_value"], "invalid");
@@ -2260,31 +1617,18 @@ SELECT * FROM changed UNION ALL SELECT * FROM added";
 
         insert_maint_op(&pool, "r1", "restart_reaper", "completed", "ik-r1", None, None, now - 10_000).await;
         let target_op_id = "op-target-abc";
-        let repair_meta = serde_json::json!({
-            "target_operation_id": target_op_id,
-            "target_slot_generation": 1
-        });
-        let poisoned_meta = serde_json::json!({
-            "target_operation_id": target_op_id,
-            "target_slot_generation": 1,
-            "failure_kind": "cas_retry_exhausted"
-        });
+        let repair_meta = serde_json::json!({ "target_operation_id": target_op_id, "target_slot_generation": 1 });
+        let poisoned_meta = serde_json::json!({ "target_operation_id": target_op_id, "target_slot_generation": 1, "failure_kind": "cas_retry_exhausted" });
         // Stale repair predating the poison diagnostic must not clear it.
         insert_maint_op(&pool, "rp0", "repair_slot", "completed", "ik-rp0", None, Some(repair_meta.clone()), now - 7 * 60 * 1000).await;
         insert_maint_op(&pool, "p1", "repair_slot_poisoned", "failed", "ik-p1", None, Some(poisoned_meta), now - 6 * 60 * 1000).await;
 
         let health = storage_health(&pool).await.unwrap();
-        assert_eq!(
-            health["rollout"]["p087_storage_tiering_status"], "degraded",
-            "expected degraded while poisoned slot is unrepaired by a later operation"
-        );
+        assert_eq!(health["rollout"]["p087_storage_tiering_status"], "degraded", "expected degraded while poisoned slot is unrepaired by a later operation");
 
         insert_maint_op(&pool, "rp1", "repair_slot", "completed", "ik-rp1", None, Some(repair_meta), now - 60_000).await;
         let health = storage_health(&pool).await.unwrap();
-        assert_eq!(
-            health["rollout"]["p087_storage_tiering_status"], "active",
-            "expected active after successful operator repair of the poisoned slot"
-        );
+        assert_eq!(health["rollout"]["p087_storage_tiering_status"], "active", "expected active after successful operator repair of the poisoned slot");
 
         std::env::remove_var("CHAINWORKS_STORAGE_TIERING_READ_PATH_LIVENESS_MODE");
     }
@@ -2299,10 +1643,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added";
         }
 
         let budget = compute_promotion_budget(&pool).await.unwrap();
-        assert!(
-            !budget.promotion_budget_met,
-            "promotion_budget_met must be false when 4 canonical surfaces have no traffic"
-        );
+        assert!(!budget.promotion_budget_met, "promotion_budget_met must be false when 4 canonical surfaces have no traffic");
         let per_surface = budget.per_surface.as_array().unwrap();
         assert_eq!(
             per_surface.len(),
@@ -2310,10 +1651,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added";
             "per_surface must enumerate all {} canonical surfaces",
             CANONICAL_HOT_READ_SURFACES.len()
         );
-        let not_ready = per_surface
-            .iter()
-            .filter(|s| !s["promotion_ready"].as_bool().unwrap_or(true))
-            .count();
+        let not_ready = per_surface.iter().filter(|s| !s["promotion_ready"].as_bool().unwrap_or(true)).count();
         assert!(not_ready >= 4, "at least 4 surfaces (missing from DB) must not be promotion_ready");
     }
 
@@ -2332,9 +1670,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added";
             "p087_flap_free_hours_min",
             "rollout_contract_status",
             "rollout_contract_decision",
-        ] {
-            assert!(fields.get(key).is_some(), "p087_rollout_readback_fields missing key: {key}");
-        }
+        ] { assert!(fields.get(key).is_some(), "p087_rollout_readback_fields missing key: {key}"); }
     }
 
     #[tokio::test]
@@ -2347,10 +1683,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added";
         }
 
         let budget = compute_promotion_budget(&pool).await.unwrap();
-        assert!(
-            !budget.promotion_budget_met,
-            "promotion_budget_met must be false when first_observed_at_ms is too recent (< 48h)"
-        );
+        assert!(!budget.promotion_budget_met, "promotion_budget_met must be false when first_observed_at_ms is too recent (< 48h)");
         for surface_entry in budget.per_surface.as_array().unwrap() {
             assert!(
                 !surface_entry["promotion_ready"].as_bool().unwrap_or(true),
@@ -2358,11 +1691,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added";
                 surface_entry["governed_surface"]
             );
             let hours = surface_entry["flap_free_hours"].as_f64().unwrap_or(999.0);
-            assert!(
-                hours < 1.0,
-                "flap_free_hours for '{}' should be near 0 for immediate traffic, got {hours}",
-                surface_entry["governed_surface"]
-            );
+            assert!(hours < 1.0, "flap_free_hours for '{}' should be near 0 for immediate traffic, got {hours}", surface_entry["governed_surface"]);
         }
     }
 
@@ -2389,11 +1718,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added";
         let budget = compute_promotion_budget(&pool).await.unwrap();
         assert!(!budget.promotion_budget_met, "promotion_budget_met must be false when a canonical circuit is open");
         assert_eq!(budget.aggregate_circuit_state, "open");
-        let open_surface = find_json_row(
-            &budget.per_surface,
-            "governed_surface",
-            CANONICAL_HOT_READ_SURFACES[0],
-        );
+        let open_surface = find_json_row(&budget.per_surface, "governed_surface", CANONICAL_HOT_READ_SURFACES[0],);
         assert!(!open_surface["promotion_ready"].as_bool().unwrap_or(true), "open surface must not be promotion_ready");
         assert_eq!(open_surface["circuit_status"], "open");
     }
@@ -2416,18 +1741,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added";
     async fn proposal_087_rollout_holds_when_projection_freshness_window_not_met() {
         let pool = open_pool().await;
         let now_ms = Utc::now().timestamp_millis();
-        insert_cursor(
-            &pool,
-            "run_summaries",
-            "runs",
-            now_ms,
-            false,
-            None,
-            now_ms,
-            None,
-            Some(now_ms - 60 * 60 * 1000),
-        )
-        .await;
+        insert_cursor(&pool, "run_summaries", "runs", now_ms, false, None, now_ms, None, Some(now_ms - 60 * 60 * 1000),).await;
 
         let fields = p087_rollout_readback_fields(&pool).await;
         assert_eq!(fields["p087_per_projection_freshness"], "window_pending");

@@ -355,7 +355,7 @@ async fn active_output(
         };
     };
     let mut declared_schema = None;
-    if row.try_get::<i64, _>("valid_required_outputs")? != 1 {
+    if row.try_get::<i64, _>("valid_required_outputs")? == 0 {
         let stage: String = row.try_get("stage_id")?;
         let agent: String = row.try_get("agent_id")?;
         let provider: String = row.try_get("provider")?;
@@ -454,6 +454,7 @@ pub(crate) async fn verify_effective_provider(
     provider: &str,
 ) -> Result<()> {
     use crate::provider_health_fallback::{
+        canonical_provider,
         is_health_fallback_eligible_task, is_health_fallback_source_provider,
         provider_health_fallback_failure, run_local_health_fallback_profile_candidates,
         same_provider_family_for_health_fallback,
@@ -528,7 +529,8 @@ pub(crate) async fn verify_effective_provider(
     let catalog: Value = serde_json::from_str(&plan.catalog_snapshot_json)?;
     let profile = &catalog["backend_profiles"][target];
     ensure!(
-        profile["provider"] == provider
+        // The catalog may spell the provider by its alias; the dispatch names the family.
+        profile["provider"].as_str().map(canonical_provider) == Some(canonical_provider(provider))
             && payload["model"] == profile["model"]
             && payload["effort"] == profile["effort"]
             && payload["max_turns"] == profile["max_turns"]

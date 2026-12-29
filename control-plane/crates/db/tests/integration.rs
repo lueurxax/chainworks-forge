@@ -4,6 +4,7 @@ mod test_records;
 mod workflow;
 
 use chrono::Utc;
+use sha2::Digest;
 use db::repos::{
     agent_executions, agent_retry_budget_ledger, approvals,
     artifact_contracts as artifact_contract_repos, artifacts, ideas, projections, runs, stages,
@@ -312,19 +313,25 @@ async fn steward_run_metadata_and_project_key_roundtrip() {
     ideas::insert(&pool, &idea).await.unwrap();
     assert_eq!(ideas::find_by_id(&pool, idea.id).await.unwrap().unwrap().project_key.as_deref(), Some("crypto-savings"));
 
+    let wf_json = r#"{"workflow":{"id":"wf-steward"}}"#;
+    let cat_json = r#"{"agents":[]}"#;
+    let wf_hash = format!("{:x}", sha2::Sha256::digest(wf_json.as_bytes()));
+    let cat_hash = format!("{:x}", sha2::Sha256::digest(cat_json.as_bytes()));
     let run = Run {
         current_state: Some("start".into()),
         workflow_yaml_path: Some("/tmp/workflow.yaml".into()),
         agent_catalog_yaml_path: Some("/tmp/catalog.yaml".into()),
-        workflow_snapshot_json: Some(r#"{"workflow":{"id":"wf-steward"}}"#.into()),
-        catalog_snapshot_json: Some(r#"{"agents":[]}"#.into()),
+        workflow_snapshot_json: Some(wf_json.into()),
+        workflow_snapshot_hash: Some(wf_hash.clone()),
+        catalog_snapshot_json: Some(cat_json.into()),
+        catalog_snapshot_hash: Some(cat_hash.clone()),
         ..steward_run(RunId::new(), idea.id, "wf-steward", "Steward Workflow", Utc::now())
     };
     runs::insert(&pool, &run).await.unwrap();
     let l = runs::find_by_id(&pool, run.id).await.unwrap().unwrap();
     assert_eq!(
         (l.workflow_family.as_deref(), l.project_key.as_deref(), l.risk_class.as_deref(), l.stack.as_deref(), l.workflow_snapshot_hash.clone(), l.catalog_snapshot_hash.clone()),
-        (Some("mvp_live"), Some("crypto-savings"), Some("high"), Some("swiftui"), Some("a".repeat(64)), Some("b".repeat(64))),
+        (Some("mvp_live"), Some("crypto-savings"), Some("high"), Some("swiftui"), Some(wf_hash), Some(cat_hash)),
     );
     assert!(l.workflow_snapshot_json.as_deref().unwrap().contains("wf-steward"));
     assert!(l.catalog_snapshot_json.as_deref().unwrap().contains("agents"));
@@ -832,9 +839,8 @@ async fn test_file_backed_sqlite_durability_across_restart() {
         projections::rebuild_all_for_run(&pool, run_id).await.unwrap();
         pool.close().await;
     }
-    assert!(db_file.exists(), "SQLite file must persist after pool close");
     {
-        let pool = crate::pg_fixture::open(&db_url).await.expect("reopen failed");
+        let pool = crate::pg_fixture::registered(&db_url).await.expect("reopen failed");
         assert_eq!(ideas::find_by_id(&pool, idea_id).await.unwrap().unwrap().title, "Durable idea");
         assert_eq!(runs::find_by_id(&pool, run_id).await.unwrap().unwrap().status, RunStatus::Running);
         let run_stages = stages::list_by_run(&pool, run_id).await.unwrap();

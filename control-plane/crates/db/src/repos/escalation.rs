@@ -2,9 +2,7 @@ use anyhow::{anyhow, bail, Result};
 use chrono::{DateTime, Utc};
 use sqlx::{Row, Postgres, PgPool, Transaction};
 
-use domain::escalation::{
-    EscalationDeadlineWindow, EscalationEvent, EscalationExecutionMetadata, EscalationLedger,
-};
+use domain::escalation::{ EscalationDeadlineWindow, EscalationEvent, EscalationExecutionMetadata, EscalationLedger, };
 use domain::ids::RunId;
 
 macro_rules! select_ledger {
@@ -76,14 +74,10 @@ fn parse_ledger_row(row: sqlx::postgres::PgRow) -> Result<EscalationLedger> {
     })
 }
 
-fn parse_execution_metadata_row(
-    row: sqlx::postgres::PgRow,
-) -> Result<EscalationExecutionMetadata> {
+fn parse_execution_metadata_row(row: sqlx::postgres::PgRow,) -> Result<EscalationExecutionMetadata> {
     let agent_execution_id: String = row.try_get("agent_execution_id")?;
     Ok(EscalationExecutionMetadata {
-        agent_execution_id: agent_execution_id
-            .parse::<domain::ids::AgentExecutionId>()
-            .map_err(|e| anyhow!("bad agent_execution_id: {e}"))?,
+        agent_execution_id: agent_execution_id.parse::<domain::ids::AgentExecutionId>().map_err(|e| anyhow!("bad agent_execution_id: {e}"))?,
         escalation_ledger_id: row.try_get("escalation_ledger_id")?,
         tier_id: row.try_get("tier_id")?,
         tier_kind_raw: row.try_get("tier_kind_raw")?,
@@ -110,61 +104,35 @@ fn reject_duplicate_json_keys(json_str: &str) -> Result<()> {
     struct DupKeyChecker;
 
     impl<'de> Deserialize<'de> for DupKeyChecker {
-        fn deserialize<D: Deserializer<'de>>(de: D) -> std::result::Result<Self, D::Error> {
-            de.deserialize_any(DupKeyVisitor)
-        }
+        fn deserialize<D: Deserializer<'de>>(de: D) -> std::result::Result<Self, D::Error> { de.deserialize_any(DupKeyVisitor) }
     }
 
     struct DupKeyVisitor;
 
     impl<'de> Visitor<'de> for DupKeyVisitor {
         type Value = DupKeyChecker;
-        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-            write!(f, "any JSON value")
-        }
-        fn visit_map<A: MapAccess<'de>>(
-            self,
-            mut map: A,
-        ) -> std::result::Result<Self::Value, A::Error> {
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result { write!(f, "any JSON value") }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A,) -> std::result::Result<Self::Value, A::Error> {
             let mut seen: HashSet<String> = HashSet::new();
             while let Some(key) = map.next_key::<String>()? {
                 if !seen.insert(key.clone()) {
-                    return Err(serde::de::Error::custom(format!(
-                        "duplicate JSON object key: {key}"
-                    )));
+                    return Err(serde::de::Error::custom(format!("duplicate JSON object key: {key}")));
                 }
                 map.next_value::<DupKeyChecker>()?;
             }
             Ok(DupKeyChecker)
         }
-        fn visit_seq<A: SeqAccess<'de>>(
-            self,
-            mut seq: A,
-        ) -> std::result::Result<Self::Value, A::Error> {
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A,) -> std::result::Result<Self::Value, A::Error> {
             while seq.next_element::<DupKeyChecker>()?.is_some() {}
             Ok(DupKeyChecker)
         }
-        fn visit_bool<E: serde::de::Error>(self, _: bool) -> std::result::Result<Self::Value, E> {
-            Ok(DupKeyChecker)
-        }
-        fn visit_i64<E: serde::de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
-            Ok(DupKeyChecker)
-        }
-        fn visit_u64<E: serde::de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
-            Ok(DupKeyChecker)
-        }
-        fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
-            Ok(DupKeyChecker)
-        }
-        fn visit_str<E: serde::de::Error>(self, _: &str) -> std::result::Result<Self::Value, E> {
-            Ok(DupKeyChecker)
-        }
-        fn visit_none<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
-            Ok(DupKeyChecker)
-        }
-        fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
-            Ok(DupKeyChecker)
-        }
+        fn visit_bool<E: serde::de::Error>(self, _: bool) -> std::result::Result<Self::Value, E> { Ok(DupKeyChecker) }
+        fn visit_i64<E: serde::de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> { Ok(DupKeyChecker) }
+        fn visit_u64<E: serde::de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> { Ok(DupKeyChecker) }
+        fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> { Ok(DupKeyChecker) }
+        fn visit_str<E: serde::de::Error>(self, _: &str) -> std::result::Result<Self::Value, E> { Ok(DupKeyChecker) }
+        fn visit_none<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> { Ok(DupKeyChecker) }
+        fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> { Ok(DupKeyChecker) }
     }
 
     let mut de = serde_json::Deserializer::from_str(json_str);
@@ -176,27 +144,10 @@ fn reject_duplicate_json_keys(json_str: &str) -> Result<()> {
 /// `redacted_message_fragment_hash` payload fields (P058-SEC-02).
 /// Rejects URL schemes (`https://`), absolute paths (`/...`), and bare credentials (`sk-...`)
 /// by requiring a known hash algorithm or `ref/` artifact reference prefix.
-const APPROVED_REF_PREFIXES: &[&str] = &[
-    "sha256:",
-    "sha3-256:",
-    "sha3-384:",
-    "sha3-512:",
-    "hmac-sha256:",
-    "blake2:",
-    "blake3:",
-    "ref/",
-];
+const APPROVED_REF_PREFIXES: &[&str] = &["sha256:", "sha3-256:", "sha3-384:", "sha3-512:", "hmac-sha256:", "blake2:", "blake3:", "ref/",];
 
 /// Approved prefixes for hash-only fields like `redacted_message_fragment_hash` (no `ref/`).
-const APPROVED_HASH_PREFIXES: &[&str] = &[
-    "sha256:",
-    "sha3-256:",
-    "sha3-384:",
-    "sha3-512:",
-    "hmac-sha256:",
-    "blake2:",
-    "blake3:",
-];
+const APPROVED_HASH_PREFIXES: &[&str] = &["sha256:", "sha3-256:", "sha3-384:", "sha3-512:", "hmac-sha256:", "blake2:", "blake3:",];
 
 /// Minimum hex-digest lengths by algorithm prefix. SEC-MED-001: prevents short hex-encoded
 /// sensitive material from passing as a real digest reference. Each value is the exact number
@@ -225,59 +176,33 @@ const HASH_MIN_HEX_LENGTHS: &[(&str, usize)] = &[
 ///   like `ref//Users/...`), must not contain `://`, and must only contain alphanumeric
 ///   plus `-`, `_`, `.`, `/`.
 fn is_safe_ref_value(s: &str, prefixes: &[&str]) -> bool {
-    if s.is_empty() || s.contains("..") || s.contains('\\') {
-        return false;
-    }
-    let Some(&matched_prefix) = prefixes.iter().find(|&&p| s.starts_with(p)) else {
-        return false;
-    };
+    if s.is_empty() || s.contains("..") || s.contains('\\') { return false; }
+    let Some(&matched_prefix) = prefixes.iter().find(|&&p| s.starts_with(p)) else { return false; };
     let suffix = &s[matched_prefix.len()..];
-    if suffix.is_empty() {
-        return false;
-    }
+    if suffix.is_empty() { return false; }
     if matched_prefix.ends_with(':') {
         // Hash prefix — suffix must be pure hex and meet the algorithm minimum length.
-        if !suffix.chars().all(|c| c.is_ascii_hexdigit()) {
-            return false;
-        }
-        let min_len = HASH_MIN_HEX_LENGTHS
-            .iter()
-            .find(|(p, _)| *p == matched_prefix)
-            .map(|(_, len)| *len)
-            .unwrap_or(32);
+        if !suffix.chars().all(|c| c.is_ascii_hexdigit()) { return false; }
+        let min_len = HASH_MIN_HEX_LENGTHS.iter().find(|(p, _)| *p == matched_prefix).map(|(_, len)| *len).unwrap_or(32);
         suffix.len() >= min_len
     } else {
         // ref/ prefix — suffix is a relative artifact path; no leading '/', no '://'.
-        if suffix.starts_with('/') || suffix.contains("://") || suffix.contains(':') {
-            return false;
-        }
-        suffix
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
+        if suffix.starts_with('/') || suffix.contains("://") || suffix.contains(':') { return false; }
+        suffix.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
     }
 }
 
 /// Returns true when `s` is a safe identifier with no whitespace or control characters.
 /// Used to validate enum/identifier payload fields that should not carry raw prose or credentials.
 /// P058-SEC-02.
-fn is_safe_identifier_value(s: &str) -> bool {
-    !s.is_empty() && !s.chars().any(|c| c.is_whitespace() || c.is_control())
-}
+fn is_safe_identifier_value(s: &str) -> bool { !s.is_empty() && !s.chars().any(|c| c.is_whitespace() || c.is_control()) }
 
 fn check_string_cap(label: &str, value: &str, max: usize, tag: &str) -> Result<()> {
-    if value.len() > max {
-        bail!("{label} exceeds maximum {max} bytes ({tag})");
-    }
+    if value.len() > max { bail!("{label} exceeds maximum {max} bytes ({tag})"); }
     Ok(())
 }
 
-fn check_bounded_identifier(
-    label: &str,
-    value: &str,
-    max: usize,
-    check_credentials: bool,
-    tag: &str,
-) -> Result<()> {
+fn check_bounded_identifier(label: &str, value: &str, max: usize, check_credentials: bool, tag: &str,) -> Result<()> {
     check_string_cap(label, value, max, tag)?;
     if !is_safe_identifier_value(value) {
         bail!(
@@ -294,14 +219,7 @@ fn check_bounded_identifier(
     Ok(())
 }
 
-fn check_ref_value_field(
-    label: &str,
-    value: &str,
-    max: usize,
-    prefixes: &[&str],
-    kind_desc: &str,
-    tag: &str,
-) -> Result<()> {
+fn check_ref_value_field(label: &str, value: &str, max: usize, prefixes: &[&str], kind_desc: &str, tag: &str,) -> Result<()> {
     check_string_cap(label, value, max, tag)?;
     if !is_safe_ref_value(value, prefixes) {
         bail!(
@@ -314,8 +232,7 @@ fn check_ref_value_field(
 }
 
 fn require_json_string<'a>(label: &str, val: &'a serde_json::Value, tag: &str) -> Result<&'a str> {
-    val.as_str()
-        .ok_or_else(|| anyhow!("{label} must be a string, got {} ({tag})", json_type_name(val)))
+    val.as_str().ok_or_else(|| anyhow!("{label} must be a string, got {} ({tag})", json_type_name(val)))
 }
 
 /// Per-value byte caps for string fields inside payload_json (P058-SEC-01).
@@ -368,25 +285,16 @@ fn canonicalize_and_validate_payload_json(json_str: &str) -> Result<String> {
         "metric_denominator",
     ];
     /// Permitted keys inside the digest_inputs object (proposal blocker_digest section).
-    const DIGEST_INPUT_KEYS: &[&str] = &[
-        "failure_kind",
-        "output_settlement_state",
-        "validation_evidence_kind",
-        "redacted_message_fragment_hash",
-    ];
+    const DIGEST_INPUT_KEYS: &[&str] = &["failure_kind", "output_settlement_state", "validation_evidence_kind", "redacted_message_fragment_hash",];
 
     // SEC-004: Reject duplicate JSON object keys before parsing.
     reject_duplicate_json_keys(json_str)?;
 
-    let v: serde_json::Value = serde_json::from_str(json_str)
-        .map_err(|e| anyhow!("payload_json is not valid JSON: {e}"))?;
+    let v: serde_json::Value = serde_json::from_str(json_str).map_err(|e| anyhow!("payload_json is not valid JSON: {e}"))?;
 
     let obj = match &v {
         serde_json::Value::Object(o) => o,
-        other => bail!(
-            "payload_json top level must be a JSON object, got {} (P058-SEC-L1)",
-            json_type_name(other)
-        ),
+        other => bail!("payload_json top level must be a JSON object, got {} (P058-SEC-L1)", json_type_name(other)),
     };
 
     for key in obj.keys() {
@@ -415,25 +323,14 @@ fn canonicalize_and_validate_payload_json(json_str: &str) -> Result<String> {
                     );
                 }
                 if let Some(s) = val.as_str() {
-                    check_bounded_identifier(
-                        "payload_json key 'pause_reason_raw'",
-                        s,
-                        PAYLOAD_STRING_VALUE_MAX,
-                        false,
-                        "P058-SEC-02",
-                    )?;
+                    check_bounded_identifier("payload_json key 'pause_reason_raw'", s, PAYLOAD_STRING_VALUE_MAX, false, "P058-SEC-02",)?;
                 }
             }
             "chain_attempt_index"
             | "metric_sample_ms"
             | "metric_numerator"
             | "metric_denominator" => {
-                if !val.is_number() {
-                    bail!(
-                        "payload_json key '{key}' must be a number, got {} (P058-SEC-L1)",
-                        json_type_name(val)
-                    );
-                }
+                if !val.is_number() { bail!("payload_json key '{key}' must be a number, got {} (P058-SEC-L1)", json_type_name(val)); }
             }
             "redacted_evidence_ref" => {
                 // Must be a string with an approved hash/ref prefix (e.g. sha256:abc, ref/path).
@@ -458,10 +355,7 @@ fn canonicalize_and_validate_payload_json(json_str: &str) -> Result<String> {
 
     // Validate digest_inputs sub-object when present.
     if let Some(di) = obj.get("digest_inputs") {
-        let di_obj = match di {
-            serde_json::Value::Object(o) => o,
-            _ => bail!("payload_json 'digest_inputs' must be a JSON object (P058-SEC-L1)"),
-        };
+        let di_obj = match di { serde_json::Value::Object(o) => o, _ => bail!("payload_json 'digest_inputs' must be a JSON object (P058-SEC-L1)"), };
         for (key, val) in di_obj.iter() {
             if !DIGEST_INPUT_KEYS.contains(&key.as_str()) {
                 bail!(
@@ -484,13 +378,7 @@ fn canonicalize_and_validate_payload_json(json_str: &str) -> Result<String> {
                 )?;
             } else {
                 // MEDIUM-001: reject credential/path/URL tokens in digest_inputs identifiers.
-                check_bounded_identifier(
-                    &label,
-                    s,
-                    PAYLOAD_STRING_VALUE_MAX,
-                    true,
-                    "P058-SEC-M1/MEDIUM-001",
-                )?;
+                check_bounded_identifier(&label, s, PAYLOAD_STRING_VALUE_MAX, true, "P058-SEC-M1/MEDIUM-001",)?;
             }
         }
     }
@@ -500,8 +388,7 @@ fn canonicalize_and_validate_payload_json(json_str: &str) -> Result<String> {
     // input — which may contain {"redacted_evidence_ref":"sk-secret","redacted_evidence_ref":"sha256:..."}
     // — cannot bypass the redaction boundary (HIGH-001). The canonical string is what
     // callers must store and surface through GraphQL/MCP readback.
-    let canonical = serde_json::to_string(&v)
-        .map_err(|e| anyhow!("failed to re-serialize payload_json to canonical form: {e}"))?;
+    let canonical = serde_json::to_string(&v).map_err(|e| anyhow!("failed to re-serialize payload_json to canonical form: {e}"))?;
     Ok(canonical)
 }
 
@@ -517,33 +404,20 @@ pub struct EscalationLedgerRuntimeReadback {
     pub feature_flag_state: Option<String>,
 }
 
-pub fn runtime_readback_from_events(
-    ledger: &EscalationLedger,
-    events: &[EscalationEvent],
-    events_truncated: bool,
-) -> EscalationLedgerRuntimeReadback {
+pub fn runtime_readback_from_events(ledger: &EscalationLedger, events: &[EscalationEvent], events_truncated: bool,) -> EscalationLedgerRuntimeReadback {
     let mut waiting_retry_after_until = None;
     let mut external_acknowledgement_ref = None;
     let mut trace_events = Vec::with_capacity(events.len());
 
     for event in events {
-        let payload = event
-            .payload_json
-            .as_deref()
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok());
+        let payload = event.payload_json.as_deref().and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok());
         if let Some(obj) = payload.as_ref().and_then(|v| v.as_object()) {
             if let Some(value) = obj
-                .get("waiting_retry_after_until")
-                .and_then(|v| v.as_str())
-            {
-                waiting_retry_after_until = Some(value.to_string());
-            }
+                .get("waiting_retry_after_until").and_then(|v| v.as_str())
+            { waiting_retry_after_until = Some(value.to_string()); }
             if let Some(value) = obj
-                .get("external_acknowledgement_ref")
-                .and_then(|v| v.as_str())
-            {
-                external_acknowledgement_ref = Some(value.to_string());
-            }
+                .get("external_acknowledgement_ref").and_then(|v| v.as_str())
+            { external_acknowledgement_ref = Some(value.to_string()); }
         }
 
         trace_events.push(serde_json::json!({
@@ -558,26 +432,19 @@ pub fn runtime_readback_from_events(
         }));
     }
 
-    let escalation_trace_json_redacted = if trace_events.is_empty() {
-        None
-    } else {
+    let escalation_trace_json_redacted = if trace_events.is_empty() { None } else {
         Some(
             serde_json::json!({
                 "schema_version": "p058_escalation_trace_redacted_v1",
                 "redaction_version": "redaction_v1",
                 "events": trace_events,
                 "events_truncated": events_truncated,
-            })
-            .to_string(),
+            }).to_string(),
         )
     };
 
     let policy_drift_state =
-        if ledger.pause_reason_raw.as_deref() == Some("escalation_policy_drift") {
-            Some("pending_ack".to_string())
-        } else {
-            None
-        };
+        if ledger.pause_reason_raw.as_deref() == Some("escalation_policy_drift") { Some("pending_ack".to_string()) } else { None };
 
     let feature_flag_state = match ledger.pause_reason_raw.as_deref() {
         Some("escalation_kill_switch_engaged") => Some("kill_switch_engaged".to_string()),
@@ -597,19 +464,11 @@ pub fn runtime_readback_from_events(
     }
 }
 
-pub fn digest_inputs_for_meta_from_events(
-    events: &[EscalationEvent],
-    tier_id: &str,
-    trigger_raw: Option<&str>,
-) -> Option<String> {
+pub fn digest_inputs_for_meta_from_events(events: &[EscalationEvent], tier_id: &str, trigger_raw: Option<&str>,) -> Option<String> {
     events.iter().rev().find_map(|event| {
-        if event.tier_id.as_deref() != Some(tier_id) {
-            return None;
-        }
+        if event.tier_id.as_deref() != Some(tier_id) { return None; }
         if let Some(trigger) = trigger_raw {
-            if event.trigger_raw.as_deref() != Some(trigger) {
-                return None;
-            }
+            if event.trigger_raw.as_deref() != Some(trigger) { return None; }
         }
         let payload = event.payload_json.as_deref()?;
         let value = serde_json::from_str::<serde_json::Value>(payload).ok()?;
@@ -620,9 +479,7 @@ pub fn digest_inputs_for_meta_from_events(
 
 /// Thin wrapper for callers that only need pass/fail validation (unit tests, etc.).
 #[cfg(test)]
-fn validate_payload_json_shape(json_str: &str) -> Result<()> {
-    canonicalize_and_validate_payload_json(json_str).map(|_| ())
-}
+fn validate_payload_json_shape(json_str: &str) -> Result<()> { canonicalize_and_validate_payload_json(json_str).map(|_| ()) }
 
 /// P058-SEC-L2: Per-field byte caps for escalation_ledger and execution_metadata.
 /// Internal writers are trusted but these bounds prevent oversized strings from
@@ -632,19 +489,12 @@ const FIELD_HINT_ANCHOR_MAX: usize = 1024; // 1 KiB for human-readable strings
 const FIELD_ENUM_RAW_MAX: usize = 256; // tier_kind_raw, trigger_raw, pause_reason_raw, etc.
 
 fn check_field_len(field: &str, value: &str, max: usize) -> Result<()> {
-    if value.len() > max {
-        bail!(
-            "field '{field}' exceeds maximum {max} bytes (got {})",
-            value.len()
-        );
-    }
+    if value.len() > max { bail!("field '{field}' exceeds maximum {max} bytes (got {})", value.len()); }
     Ok(())
 }
 
 fn check_opt_field_len(field: &str, value: &Option<String>, max: usize) -> Result<()> {
-    if let Some(v) = value {
-        check_field_len(field, v, max)?;
-    }
+    if let Some(v) = value { check_field_len(field, v, max)?; }
     Ok(())
 }
 
@@ -652,26 +502,16 @@ fn check_opt_field_len(field: &str, value: &Option<String>, max: usize) -> Resul
 /// and does not contain credential-shaped, path, or URL patterns. Applied to ID/enum columns
 /// exposed through GraphQL/MCP readback (policy_id, tier_id, trigger_raw, event_kind_raw, etc.).
 fn check_identifier_field(field: &str, value: &str) -> Result<()> {
-    check_bounded_identifier(
-        &format!("field '{field}'"),
-        value,
-        FIELD_ENUM_RAW_MAX,
-        true,
-        "P058-SEC-MEDIUM-002",
-    )
+    check_bounded_identifier(&format!("field '{field}'"), value, FIELD_ENUM_RAW_MAX, true, "P058-SEC-MEDIUM-002",)
 }
 
 fn check_identifier_fields(fields: &[(&str, &str)]) -> Result<()> {
-    for &(field, value) in fields {
-        check_identifier_field(field, value)?;
-    }
+    for &(field, value) in fields { check_identifier_field(field, value)?; }
     Ok(())
 }
 
 fn check_opt_identifier_field(field: &str, value: &Option<String>) -> Result<()> {
-    if let Some(v) = value {
-        check_identifier_field(field, v)?;
-    }
+    if let Some(v) = value { check_identifier_field(field, v)?; }
     Ok(())
 }
 
@@ -685,38 +525,21 @@ fn check_ledger_mutable_field_lengths(ledger: &EscalationLedger) -> Result<()> {
     check_opt_identifier_field("pause_reason_raw", &ledger.pause_reason_raw)?;
     // operator_action_hint: human-readable prose; allow spaces but reject control chars and credentials.
     // P058-SEC-M2: reject control characters to prevent log injection and UI rendering exploits.
-    check_opt_field_len(
-        "operator_action_hint",
-        &ledger.operator_action_hint,
-        FIELD_HINT_ANCHOR_MAX,
-    )?;
+    check_opt_field_len("operator_action_hint", &ledger.operator_action_hint, FIELD_HINT_ANCHOR_MAX,)?;
     if let Some(ref s) = ledger.operator_action_hint {
-        if has_credential_pattern(s) {
-            bail!("field 'operator_action_hint' contains a credential-shaped value (P058-SEC-MEDIUM-002)");
-        }
+        if has_credential_pattern(s) { bail!("field 'operator_action_hint' contains a credential-shaped value (P058-SEC-MEDIUM-002)"); }
         if s.chars().any(|c| c.is_control() && c != '\t') {
             bail!("field 'operator_action_hint' contains control characters; only printable Unicode and tab are permitted (P058-SEC-M2)");
         }
     }
     // runbook_anchor: slug-style path; validate as alphanumeric plus _./-  (no spaces, no control chars).
     // P058-SEC-M2: constrain to safe slug characters to prevent injection into URLs and log lines.
-    check_opt_field_len(
-        "runbook_anchor",
-        &ledger.runbook_anchor,
-        FIELD_HINT_ANCHOR_MAX,
-    )?;
+    check_opt_field_len("runbook_anchor", &ledger.runbook_anchor, FIELD_HINT_ANCHOR_MAX,)?;
     if let Some(ref s) = ledger.runbook_anchor {
-        if has_credential_pattern(s) {
-            bail!(
-                "field 'runbook_anchor' contains a credential-shaped value (P058-SEC-MEDIUM-002)"
-            );
-        }
+        if has_credential_pattern(s) { bail!("field 'runbook_anchor' contains a credential-shaped value (P058-SEC-MEDIUM-002)"); }
         if !s
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | '-'))
-        {
-            bail!("field 'runbook_anchor' must contain only ASCII alphanumeric, _, ., /, - characters; got non-slug character (P058-SEC-M2)");
-        }
+            .chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | '-'))
+        { bail!("field 'runbook_anchor' must contain only ASCII alphanumeric, _, ., /, - characters; got non-slug character (P058-SEC-M2)"); }
     }
     Ok(())
 }
@@ -743,9 +566,7 @@ fn validate_new_ledger(ledger: &EscalationLedger) -> Result<()> {
     check_identifier_field("agent_id", &ledger.agent_id)?;
     check_identifier_field("policy_id", &ledger.policy_id)?;
     check_field_len("policy_hash", &ledger.policy_hash, FIELD_ID_MAX)?;
-    if has_credential_pattern(&ledger.policy_hash) {
-        bail!("field 'policy_hash' contains a credential-shaped value (P058-SEC-MEDIUM-002)");
-    }
+    if has_credential_pattern(&ledger.policy_hash) { bail!("field 'policy_hash' contains a credential-shaped value (P058-SEC-MEDIUM-002)"); }
     check_ledger_mutable_field_lengths(ledger)
 }
 
@@ -754,33 +575,16 @@ fn bind_ledger_columns<'q>(
     query: sqlx::query::Query<'q, Postgres, sqlx::postgres::PgArguments>,
     ledger: &'q EscalationLedger,
 ) -> sqlx::query::Query<'q, Postgres, sqlx::postgres::PgArguments> {
-    query
-        .bind(&ledger.id)
-        .bind(ledger.run_id.to_string())
-        .bind(&ledger.stage_id)
-        .bind(&ledger.stage_execution_id)
-        .bind(&ledger.agent_id)
-        .bind(&ledger.policy_id)
-        .bind(&ledger.policy_hash)
-        .bind(&ledger.status_raw)
-        .bind(&ledger.current_tier_id)
-        .bind(&ledger.current_tier_kind_raw)
-        .bind(ledger.chain_attempt_index)
-        .bind(&ledger.trigger_raw)
-        .bind(&ledger.pause_reason_raw)
-        .bind(&ledger.operator_action_hint)
-        .bind(&ledger.runbook_anchor)
-        .bind(ledger.created_at.to_rfc3339())
-        .bind(ledger.updated_at.to_rfc3339())
+    query.bind(&ledger.id).bind(ledger.run_id.to_string()).bind(&ledger.stage_id).bind(&ledger.stage_execution_id).bind(&ledger.agent_id)
+        .bind(&ledger.policy_id).bind(&ledger.policy_hash).bind(&ledger.status_raw).bind(&ledger.current_tier_id).bind(&ledger.current_tier_kind_raw)
+        .bind(ledger.chain_attempt_index).bind(&ledger.trigger_raw).bind(&ledger.pause_reason_raw).bind(&ledger.operator_action_hint)
+        .bind(&ledger.runbook_anchor).bind(ledger.created_at.to_rfc3339()).bind(ledger.updated_at.to_rfc3339())
 }
 
 /// Inserts the ledger unless its id or chain key already exists, then reads back the
 /// canonical `(id, policy_hash)` for the chain key on the same connection so the insert
 /// and the readback are atomic within the caller's transaction.
-async fn insert_ledger_if_absent(
-    conn: &mut sqlx::PgConnection,
-    ledger: &EscalationLedger,
-) -> Result<(String, String)> {
+async fn insert_ledger_if_absent(conn: &mut sqlx::PgConnection, ledger: &EscalationLedger,) -> Result<(String, String)> {
     let insert_result = bind_ledger_columns(
         sqlx::query(
             r#"WITH proposed AS MATERIALIZED (
@@ -791,14 +595,9 @@ INSERT INTO escalation_ledger (id,run_id,stage_id,stage_execution_id,agent_id,po
     WHERE NOT EXISTS (SELECT 1 FROM escalation_ledger WHERE (escalation_ledger.id=excluded.id) OR (escalation_ledger.run_id=excluded.run_id AND escalation_ledger.stage_id=excluded.stage_id AND escalation_ledger.stage_execution_id=excluded.stage_execution_id AND escalation_ledger.agent_id=excluded.agent_id AND escalation_ledger.policy_id=excluded.policy_id))"#,
         ),
         ledger,
-    )
-    .execute(&mut *conn)
-    .await?;
+    ).execute(&mut *conn).await?;
     if insert_result.rows_affected() > 0 {
-        crate::metrics::record_escalation_chain_started(
-            &ledger.policy_id,
-            ledger.current_tier_kind_raw.as_deref(),
-        );
+        crate::metrics::record_escalation_chain_started(&ledger.policy_id, ledger.current_tier_kind_raw.as_deref(),);
     }
 
     // Compare policy_hash to detect silent reuse of a stale chain (MEDIUM-002): if the
@@ -807,13 +606,7 @@ INSERT INTO escalation_ledger (id,run_id,stage_id,stage_execution_id,agent_id,po
         r#"SELECT id, policy_hash FROM escalation_ledger
            WHERE run_id = $1 AND stage_id = $2 AND stage_execution_id = $3 AND agent_id = $4 AND policy_id = $5
            LIMIT 1"#,
-    )
-    .bind(ledger.run_id.to_string())
-    .bind(&ledger.stage_id)
-    .bind(&ledger.stage_execution_id)
-    .bind(&ledger.agent_id)
-    .bind(&ledger.policy_id)
-    .fetch_one(conn)
+    ).bind(ledger.run_id.to_string()).bind(&ledger.stage_id).bind(&ledger.stage_execution_id).bind(&ledger.agent_id).bind(&ledger.policy_id).fetch_one(conn)
     .await?)
 }
 
@@ -824,10 +617,7 @@ pub async fn insert_ledger(pool: &PgPool, ledger: &EscalationLedger) -> Result<(
     Ok(())
 }
 
-pub async fn insert_ledger_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    ledger: &EscalationLedger,
-) -> Result<()> {
+pub async fn insert_ledger_tx(tx: &mut Transaction<'_, Postgres>, ledger: &EscalationLedger,) -> Result<()> {
     validate_new_ledger(ledger)?;
     bind_ledger_columns(
         sqlx::query(
@@ -839,20 +629,12 @@ pub async fn insert_ledger_tx(
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)"#,
         ),
         ledger,
-    )
-    .execute(&mut **tx)
-    .await?;
-    crate::metrics::record_escalation_chain_started(
-        &ledger.policy_id,
-        ledger.current_tier_kind_raw.as_deref(),
-    );
+    ).execute(&mut **tx).await?;
+    crate::metrics::record_escalation_chain_started(&ledger.policy_id, ledger.current_tier_kind_raw.as_deref(),);
     Ok(())
 }
 
-pub async fn update_ledger_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    ledger: &EscalationLedger,
-) -> Result<()> {
+pub async fn update_ledger_tx(tx: &mut Transaction<'_, Postgres>, ledger: &EscalationLedger,) -> Result<()> {
     check_ledger_mutable_field_lengths(ledger)?;
     sqlx::query(
         r#"UPDATE escalation_ledger SET
@@ -866,92 +648,37 @@ pub async fn update_ledger_tx(
            runbook_anchor = $8,
            updated_at = $9
            WHERE id = $10"#,
-    )
-    .bind(&ledger.status_raw)
-    .bind(&ledger.current_tier_id)
-    .bind(&ledger.current_tier_kind_raw)
-    .bind(ledger.chain_attempt_index)
-    .bind(&ledger.trigger_raw)
-    .bind(&ledger.pause_reason_raw)
-    .bind(&ledger.operator_action_hint)
-    .bind(&ledger.runbook_anchor)
-    .bind(ledger.updated_at.to_rfc3339())
-    .bind(&ledger.id)
-    .execute(&mut **tx)
-    .await?;
+    ).bind(&ledger.status_raw).bind(&ledger.current_tier_id).bind(&ledger.current_tier_kind_raw).bind(ledger.chain_attempt_index).bind(&ledger.trigger_raw)
+    .bind(&ledger.pause_reason_raw).bind(&ledger.operator_action_hint).bind(&ledger.runbook_anchor).bind(ledger.updated_at.to_rfc3339()).bind(&ledger.id)
+    .execute(&mut **tx).await?;
     Ok(())
 }
 
-pub async fn insert_deadline_window_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    window: &EscalationDeadlineWindow,
-) -> Result<()> {
-    check_identifier_fields(&[
-        ("deadline_window.id", &window.id),
-        ("deadline_window.escalation_ledger_id", &window.escalation_ledger_id),
-    ])?;
-    check_opt_identifier_field(
-        "deadline_window.previous_window_id",
-        &window.previous_window_id,
-    )?;
+pub async fn insert_deadline_window_tx(tx: &mut Transaction<'_, Postgres>, window: &EscalationDeadlineWindow,) -> Result<()> {
+    check_identifier_fields(&[("deadline_window.id", &window.id), ("deadline_window.escalation_ledger_id", &window.escalation_ledger_id),])?;
+    check_opt_identifier_field("deadline_window.previous_window_id", &window.previous_window_id,)?;
     check_identifier_fields(&[
         ("deadline_window.tier_id", &window.tier_id),
         ("deadline_window.tier_kind_raw", &window.tier_kind_raw),
-        (
-            "deadline_window.source_pause_reason_raw",
-            &window.source_pause_reason_raw,
-        ),
-        (
-            "deadline_window.opened_by_principal_id",
-            &window.opened_by_principal_id,
-        ),
+        ("deadline_window.source_pause_reason_raw", &window.source_pause_reason_raw,),
+        ("deadline_window.opened_by_principal_id", &window.opened_by_principal_id,),
         ("deadline_window.command_journal_id", &window.command_journal_id),
-        (
-            "deadline_window.resume_idempotency_key",
-            &window.resume_idempotency_key,
-        ),
+        ("deadline_window.resume_idempotency_key", &window.resume_idempotency_key,),
     ])?;
-    check_field_len(
-        "deadline_window.resume_request_hash",
-        &window.resume_request_hash,
-        FIELD_ID_MAX,
-    )?;
+    check_field_len("deadline_window.resume_request_hash", &window.resume_request_hash, FIELD_ID_MAX,)?;
     check_identifier_fields(&[
-        (
-            "deadline_window.source_stage_execution_id",
-            &window.source_stage_execution_id,
-        ),
-        (
-            "deadline_window.source_agent_execution_id",
-            &window.source_agent_execution_id,
-        ),
-        (
-            "deadline_window.retry_stage_execution_id",
-            &window.retry_stage_execution_id,
-        ),
+        ("deadline_window.source_stage_execution_id", &window.source_stage_execution_id,),
+        ("deadline_window.source_agent_execution_id", &window.source_agent_execution_id,),
+        ("deadline_window.retry_stage_execution_id", &window.retry_stage_execution_id,),
         ("deadline_window.work_item_id", &window.work_item_id),
-        (
-            "deadline_window.target_backend_profile_id",
-            &window.target_backend_profile_id,
-        ),
+        ("deadline_window.target_backend_profile_id", &window.target_backend_profile_id,),
         ("deadline_window.target_provider", &window.target_provider),
     ])?;
-    check_field_len(
-        "deadline_window.policy_hash",
-        &window.policy_hash,
-        FIELD_ID_MAX,
-    )?;
-    if !matches!(
-        window.source_pause_reason_raw.as_str(),
-        "escalation_deadline_elapsed" | "escalation_chain_exhausted"
-    ) {
-        bail!(
-            "P058_RESUME_REASON_NOT_ALLOWED: recovery windows may only resume escalation_deadline_elapsed or escalation_chain_exhausted"
-        );
+    check_field_len("deadline_window.policy_hash", &window.policy_hash, FIELD_ID_MAX,)?;
+    if !matches!(window.source_pause_reason_raw.as_str(), "escalation_deadline_elapsed" | "escalation_chain_exhausted") {
+        bail!("P058_RESUME_REASON_NOT_ALLOWED: recovery windows may only resume escalation_deadline_elapsed or escalation_chain_exhausted");
     }
-    if window.expires_at <= window.starts_at {
-        bail!("P058_INVALID_DEADLINE_WINDOW: expires_at must be later than starts_at");
-    }
+    if window.expires_at <= window.starts_at { bail!("P058_INVALID_DEADLINE_WINDOW: expires_at must be later than starts_at"); }
 
     sqlx::query(
         r#"INSERT INTO escalation_deadline_windows
@@ -963,30 +690,12 @@ pub async fn insert_deadline_window_tx(
             retry_stage_execution_id, work_item_id, target_backend_profile_id,
             target_provider, starts_at, expires_at, created_at)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)"#,
-    )
-    .bind(&window.id)
-    .bind(&window.escalation_ledger_id)
-    .bind(&window.previous_window_id)
-    .bind(&window.tier_id)
-    .bind(&window.tier_kind_raw)
-    .bind(&window.policy_hash)
-    .bind(&window.source_pause_reason_raw)
-    .bind(window.source_deadline_at.to_rfc3339())
-    .bind(&window.opened_by_principal_id)
-    .bind(&window.command_journal_id)
-    .bind(&window.resume_idempotency_key)
-    .bind(&window.resume_request_hash)
-    .bind(&window.source_stage_execution_id)
-    .bind(&window.source_agent_execution_id)
-    .bind(&window.retry_stage_execution_id)
-    .bind(&window.work_item_id)
-    .bind(&window.target_backend_profile_id)
-    .bind(&window.target_provider)
-    .bind(window.starts_at.to_rfc3339())
-    .bind(window.expires_at.to_rfc3339())
-    .bind(window.created_at.to_rfc3339())
-    .execute(&mut **tx)
-    .await?;
+    ).bind(&window.id).bind(&window.escalation_ledger_id).bind(&window.previous_window_id).bind(&window.tier_id).bind(&window.tier_kind_raw)
+    .bind(&window.policy_hash).bind(&window.source_pause_reason_raw).bind(window.source_deadline_at.to_rfc3339()).bind(&window.opened_by_principal_id)
+    .bind(&window.command_journal_id).bind(&window.resume_idempotency_key).bind(&window.resume_request_hash).bind(&window.source_stage_execution_id)
+    .bind(&window.source_agent_execution_id).bind(&window.retry_stage_execution_id).bind(&window.work_item_id).bind(&window.target_backend_profile_id)
+    .bind(&window.target_provider).bind(window.starts_at.to_rfc3339()).bind(window.expires_at.to_rfc3339()).bind(window.created_at.to_rfc3339())
+    .execute(&mut **tx).await?;
     Ok(())
 }
 
@@ -994,10 +703,7 @@ pub async fn find_deadline_window_by_idempotency_key_tx(
     tx: &mut Transaction<'_, Postgres>,
     idempotency_key: &str,
 ) -> Result<Option<EscalationDeadlineWindow>> {
-    let row = sqlx::query(select_deadline_window!("WHERE resume_idempotency_key = $1"))
-    .bind(idempotency_key)
-    .fetch_optional(&mut **tx)
-    .await?;
+    let row = sqlx::query(select_deadline_window!("WHERE resume_idempotency_key = $1")).bind(idempotency_key).fetch_optional(&mut **tx).await?;
     row.map(parse_deadline_window_row).transpose()
 }
 
@@ -1009,39 +715,26 @@ async fn find_latest_deadline_window_by_ledger_exec<'e>(
         "WHERE escalation_ledger_id = $1 \
          ORDER BY created_at DESC, id DESC \
          LIMIT 1"
-    ))
-    .bind(escalation_ledger_id)
-    .fetch_optional(executor)
-    .await?;
+    )).bind(escalation_ledger_id).fetch_optional(executor).await?;
     row.map(parse_deadline_window_row).transpose()
 }
 
 pub async fn find_latest_deadline_window_by_ledger(
     pool: &PgPool,
     escalation_ledger_id: &str,
-) -> Result<Option<EscalationDeadlineWindow>> {
-    find_latest_deadline_window_by_ledger_exec(pool, escalation_ledger_id).await
-}
+) -> Result<Option<EscalationDeadlineWindow>> { find_latest_deadline_window_by_ledger_exec(pool, escalation_ledger_id).await }
 
 pub async fn find_latest_deadline_window_by_ledger_tx(
     tx: &mut Transaction<'_, Postgres>,
     escalation_ledger_id: &str,
-) -> Result<Option<EscalationDeadlineWindow>> {
-    find_latest_deadline_window_by_ledger_exec(&mut **tx, escalation_ledger_id).await
-}
+) -> Result<Option<EscalationDeadlineWindow>> { find_latest_deadline_window_by_ledger_exec(&mut **tx, escalation_ledger_id).await }
 
-pub async fn find_deadline_windows_by_ledger(
-    pool: &PgPool,
-    escalation_ledger_id: &str,
-) -> Result<Vec<EscalationDeadlineWindow>> {
+pub async fn find_deadline_windows_by_ledger(pool: &PgPool, escalation_ledger_id: &str,) -> Result<Vec<EscalationDeadlineWindow>> {
     let rows = sqlx::query(select_deadline_window!(
         "WHERE escalation_ledger_id = $1 \
          ORDER BY created_at ASC, id ASC \
          LIMIT 101"
-    ))
-    .bind(escalation_ledger_id)
-    .fetch_all(pool)
-    .await?;
+    )).bind(escalation_ledger_id).fetch_all(pool).await?;
     rows.into_iter().map(parse_deadline_window_row).collect()
 }
 
@@ -1071,16 +764,10 @@ fn parse_deadline_window_row(row: sqlx::postgres::PgRow) -> Result<EscalationDea
     })
 }
 
-pub async fn find_ledgers_by_run(
-    pool: &PgPool,
-    run_id: RunId,
-) -> Result<Vec<EscalationLedger>> {
+pub async fn find_ledgers_by_run(pool: &PgPool, run_id: RunId,) -> Result<Vec<EscalationLedger>> {
     // P058-SEC-02: SQL-level row cap (cap+1) prevents unbounded fetch_all.
     // Application-layer cap is 50; fetching 51 lets callers detect truncation (len > 50).
-    let rows = sqlx::query(select_ledger!("WHERE run_id = $1 ORDER BY created_at ASC, id ASC LIMIT 51"))
-    .bind(run_id.to_string())
-    .fetch_all(pool)
-    .await?;
+    let rows = sqlx::query(select_ledger!("WHERE run_id = $1 ORDER BY created_at ASC, id ASC LIMIT 51")).bind(run_id.to_string()).fetch_all(pool).await?;
 
     rows.into_iter().map(parse_ledger_row).collect()
 }
@@ -1093,12 +780,7 @@ async fn count_where(pool: &PgPool, sql: &'static str, key: &str) -> Result<i64>
 /// Return the exact count of escalation_ledger rows for a run.
 /// Used by readback to report chains_total accurately when the fetch is capped.
 pub async fn count_ledgers_by_run(pool: &PgPool, run_id: RunId) -> Result<i64> {
-    count_where(
-        pool,
-        "SELECT COUNT(*) as c FROM escalation_ledger WHERE run_id = $1",
-        &run_id.to_string(),
-    )
-    .await
+    count_where(pool, "SELECT COUNT(*) as c FROM escalation_ledger WHERE run_id = $1", &run_id.to_string(),).await
 }
 
 /// Return the count of triggered or non-idle escalation chains for a run.
@@ -1113,8 +795,7 @@ pub async fn count_triggered_ledgers_by_run(pool: &PgPool, run_id: RunId) -> Res
         pool,
         "SELECT COUNT(*) as c FROM escalation_ledger WHERE run_id = $1 AND (trigger_raw IS NOT NULL OR status_raw != 'active')",
         &run_id.to_string(),
-    )
-    .await
+    ).await
 }
 
 /// Return the count of paused or exhausted chains for a run (unbounded aggregate).
@@ -1124,8 +805,7 @@ pub async fn count_paused_ledgers_by_run(pool: &PgPool, run_id: RunId) -> Result
         pool,
         "SELECT COUNT(*) as c FROM escalation_ledger WHERE run_id = $1 AND (status_raw = 'paused' OR status_raw = 'exhausted')",
         &run_id.to_string(),
-    )
-    .await
+    ).await
 }
 
 /// Return the pause_reason_raw of the highest-severity paused/exhausted chain for a run.
@@ -1134,20 +814,12 @@ pub async fn count_paused_ledgers_by_run(pool: &PgPool, run_id: RunId) -> Result
 ///   capacity_probe_failed > shadow_mode > (any other value, by created_at ASC)
 /// This ensures the operator surface surfaces the most actionable pause first when multiple
 /// paused chains coexist, rather than returning an older but lower-severity pause (P058-SEC-LOW-03).
-pub async fn dominant_pause_reason_for_run(
-    pool: &PgPool,
-    run_id: RunId,
-) -> Result<Option<String>> {
+pub async fn dominant_pause_reason_for_run(pool: &PgPool, run_id: RunId,) -> Result<Option<String>> {
     let rows = sqlx::query(
         "SELECT pause_reason_raw FROM escalation_ledger WHERE run_id = $1 AND (status_raw = 'paused' OR status_raw = 'exhausted') ORDER BY created_at ASC LIMIT 1000",
-    )
-    .bind(run_id.to_string())
-    .fetch_all(pool)
-    .await?;
+    ).bind(run_id.to_string()).fetch_all(pool).await?;
 
-    if rows.is_empty() {
-        return Ok(None);
-    }
+    if rows.is_empty() { return Ok(None); }
 
     // Banner-precedence ordering (highest severity first). Any unknown pause_reason_raw
     // values are ranked after all known codes.
@@ -1160,21 +832,12 @@ pub async fn dominant_pause_reason_for_run(
         "shadow_mode",
     ];
 
-    let reasons: Vec<Option<String>> = rows
-        .into_iter()
-        .map(|r| {
-            r.try_get::<Option<String>, _>("pause_reason_raw")
-                .ok()
-                .flatten()
-        })
-        .collect();
+    let reasons: Vec<Option<String>> = rows.into_iter().map(|r| { r.try_get::<Option<String>, _>("pause_reason_raw").ok().flatten() }).collect();
 
     // Return the first reason that matches the highest-precedence position, falling back
     // to the earliest row's reason when no known code is present.
     for &code in PRECEDENCE {
-        if reasons.iter().any(|r| r.as_deref() == Some(code)) {
-            return Ok(Some(code.to_string()));
-        }
+        if reasons.iter().any(|r| r.as_deref() == Some(code)) { return Ok(Some(code.to_string())); }
     }
 
     // No known high-severity code found — return the earliest chain's pause reason.
@@ -1184,23 +847,13 @@ pub async fn dominant_pause_reason_for_run(
 /// Return the exact count of events for a ledger.
 /// Used by readback to report events_total accurately when the fetch is capped.
 pub async fn count_events_by_ledger(pool: &PgPool, escalation_ledger_id: &str) -> Result<i64> {
-    count_where(
-        pool,
-        "SELECT COUNT(*) as c FROM escalation_events WHERE escalation_ledger_id = $1",
-        escalation_ledger_id,
-    )
-    .await
+    count_where(pool, "SELECT COUNT(*) as c FROM escalation_events WHERE escalation_ledger_id = $1", escalation_ledger_id,).await
 }
 
 /// Return the exact count of execution_metadata rows for a ledger.
 /// Used by readback to report execution_metas_total accurately when the fetch is capped.
 pub async fn count_metas_by_ledger(pool: &PgPool, escalation_ledger_id: &str) -> Result<i64> {
-    count_where(
-        pool,
-        "SELECT COUNT(*) as c FROM escalation_execution_metadata WHERE escalation_ledger_id = $1",
-        escalation_ledger_id,
-    )
-    .await
+    count_where(pool, "SELECT COUNT(*) as c FROM escalation_execution_metadata WHERE escalation_ledger_id = $1", escalation_ledger_id,).await
 }
 
 /// Count execution metadata rows for a ledger in a recent time window.
@@ -1208,47 +861,26 @@ pub async fn count_metas_by_ledger(pool: &PgPool, escalation_ledger_id: &str) ->
 /// P058 uses this as the durable launch-recycle storm detector: a retry chain
 /// that repeatedly reaches provider launch in a short window is paused instead
 /// of spawning another retry that is likely to fail the same way.
-pub async fn count_recent_metas_by_ledger(
-    pool: &PgPool,
-    escalation_ledger_id: &str,
-    since: DateTime<Utc>,
-) -> Result<i64> {
+pub async fn count_recent_metas_by_ledger(pool: &PgPool, escalation_ledger_id: &str, since: DateTime<Utc>,) -> Result<i64> {
     let row = sqlx::query(
         "SELECT COUNT(*) as c FROM escalation_execution_metadata
          WHERE escalation_ledger_id = $1 AND created_at >= $2",
-    )
-    .bind(escalation_ledger_id)
-    .bind(since.to_rfc3339())
-    .fetch_one(pool)
-    .await?;
+    ).bind(escalation_ledger_id).bind(since.to_rfc3339()).fetch_one(pool).await?;
     Ok(row.try_get::<i64, _>("c")?)
 }
 
-async fn find_ledger_by_id_exec<'e>(
-    executor: impl sqlx::Executor<'e, Database = Postgres>,
-    ledger_id: &str,
-) -> Result<Option<EscalationLedger>> {
-    let row = sqlx::query(select_ledger!("WHERE id = $1"))
-        .bind(ledger_id)
-        .fetch_optional(executor)
-        .await?;
+async fn find_ledger_by_id_exec<'e>(executor: impl sqlx::Executor<'e, Database = Postgres>, ledger_id: &str,) -> Result<Option<EscalationLedger>> {
+    let row = sqlx::query(select_ledger!("WHERE id = $1")).bind(ledger_id).fetch_optional(executor).await?;
 
     row.map(parse_ledger_row).transpose()
 }
 
-pub async fn find_ledger_by_id(
-    pool: &PgPool,
-    ledger_id: &str,
-) -> Result<Option<EscalationLedger>> {
-    find_ledger_by_id_exec(pool, ledger_id).await
-}
+pub async fn find_ledger_by_id(pool: &PgPool, ledger_id: &str,) -> Result<Option<EscalationLedger>> { find_ledger_by_id_exec(pool, ledger_id).await }
 
 pub async fn find_ledger_by_id_tx(
     tx: &mut Transaction<'_, Postgres>,
     ledger_id: &str,
-) -> Result<Option<EscalationLedger>> {
-    find_ledger_by_id_exec(&mut **tx, ledger_id).await
-}
+) -> Result<Option<EscalationLedger>> { find_ledger_by_id_exec(&mut **tx, ledger_id).await }
 
 /// Look up an escalation ledger by its chain key:
 /// (run_id, stage_id, stage_execution_id, agent_id, policy_id).
@@ -1265,14 +897,7 @@ pub async fn find_ledger_by_chain_key(
         "WHERE run_id = $1 AND stage_id = $2 AND stage_execution_id = $3 AND agent_id = $4 AND policy_id = $5 \
          ORDER BY created_at ASC, id ASC \
          LIMIT 1"
-    ))
-    .bind(run_id.to_string())
-    .bind(stage_id)
-    .bind(stage_execution_id)
-    .bind(agent_id)
-    .bind(policy_id)
-    .fetch_optional(pool)
-    .await?;
+    )).bind(run_id.to_string()).bind(stage_id).bind(stage_execution_id).bind(agent_id).bind(policy_id).fetch_optional(pool).await?;
 
     row.map(parse_ledger_row).transpose()
 }
@@ -1282,10 +907,7 @@ pub async fn find_ledger_by_chain_key(
 /// mutator can change policy_hash between the insert and the readback (P058-SEC-LOW-01).
 ///
 /// Returns the ledger id (whether newly inserted or pre-existing).
-pub async fn insert_or_ignore_ledger(
-    pool: &PgPool,
-    ledger: &EscalationLedger,
-) -> Result<String> {
+pub async fn insert_or_ignore_ledger(pool: &PgPool, ledger: &EscalationLedger,) -> Result<String> {
     validate_new_ledger(ledger)?;
 
     let mut tx = crate::writer::begin_repository_transaction(pool, "escalation.insert_or_ignore_ledger").await?;
@@ -1298,10 +920,7 @@ pub async fn insert_or_ignore_ledger(
         // caller's in-flight tx was rolled back (P058 MEDIUM-002).
         let _ = tx.rollback().await;
         open_drift_pause(pool, &existing_id).await?;
-        return Err(anyhow::Error::from(EscalationPolicyDrift {
-            ledger_id: existing_id.clone(),
-        })
-        .context(format!(
+        return Err(anyhow::Error::from(EscalationPolicyDrift { ledger_id: existing_id.clone(), }).context(format!(
             "escalation_policy_drift: durable pause opened on ledger_id={existing_id} for \
              run_id={} stage_id={} agent_id={}; frozen policy_hash={existing_policy_hash} \
              differs from candidate policy_hash={}; operator must acknowledge drift via \
@@ -1320,10 +939,7 @@ pub async fn insert_or_ignore_ledger(
 /// Performs INSERT OR IGNORE and the policy_hash drift check within the caller's transaction.
 /// Used by the atomic scheduler init path that combines ledger + agent_execution + metadata
 /// in a single SQLite transaction (proposal §architecture.scheduler_transaction).
-pub async fn insert_or_ignore_ledger_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    ledger: &EscalationLedger,
-) -> Result<String> {
+pub async fn insert_or_ignore_ledger_tx(tx: &mut Transaction<'_, Postgres>, ledger: &EscalationLedger,) -> Result<String> {
     validate_new_ledger(ledger)?;
 
     let (existing_id, existing_policy_hash) = insert_ledger_if_absent(&mut *tx, ledger).await?;
@@ -1333,10 +949,7 @@ pub async fn insert_or_ignore_ledger_tx(
         // The caller's transaction will be rolled back on drop. The caller MUST then call
         // `open_drift_pause(pool, ledger_id)` to commit the durable pause state separately
         // (proposal P058 MEDIUM-002: drift must open a durable escalation_policy_drift pause).
-        return Err(anyhow::Error::from(EscalationPolicyDrift {
-            ledger_id: existing_id.clone(),
-        })
-        .context(format!(
+        return Err(anyhow::Error::from(EscalationPolicyDrift { ledger_id: existing_id.clone(), }).context(format!(
             "escalation_policy_drift: ledger_id={existing_id} for run_id={} stage_id={} \
              agent_id={}; frozen policy_hash={existing_policy_hash} differs from \
              candidate policy_hash={}; caller must call open_drift_pause before proceeding \
@@ -1348,10 +961,7 @@ pub async fn insert_or_ignore_ledger_tx(
     Ok(existing_id)
 }
 
-pub async fn insert_execution_metadata_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    meta: &EscalationExecutionMetadata,
-) -> Result<()> {
+pub async fn insert_execution_metadata_tx(tx: &mut Transaction<'_, Postgres>, meta: &EscalationExecutionMetadata,) -> Result<()> {
     // MEDIUM-002: identifier + credential-pattern check for metadata columns in readback.
     check_identifier_field("escalation_ledger_id", &meta.escalation_ledger_id)?;
     check_identifier_field("tier_id", &meta.tier_id)?;
@@ -1364,27 +974,14 @@ pub async fn insert_execution_metadata_tx(
             tier_attempt_index, trigger_raw, digest_version, capacity_probe_counter,
             created_at, updated_at)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)"#,
-    )
-    .bind(meta.agent_execution_id.to_string())
-    .bind(&meta.escalation_ledger_id)
-    .bind(&meta.tier_id)
-    .bind(&meta.tier_kind_raw)
-    .bind(meta.tier_attempt_index)
-    .bind(&meta.trigger_raw)
-    .bind(&meta.digest_version)
-    .bind(meta.capacity_probe_counter)
-    .bind(meta.created_at.to_rfc3339())
-    .bind(meta.updated_at.to_rfc3339())
-    .execute(&mut **tx)
-    .await?;
+    ).bind(meta.agent_execution_id.to_string()).bind(&meta.escalation_ledger_id).bind(&meta.tier_id).bind(&meta.tier_kind_raw).bind(meta.tier_attempt_index)
+    .bind(&meta.trigger_raw).bind(&meta.digest_version).bind(meta.capacity_probe_counter).bind(meta.created_at.to_rfc3339()).bind(meta.updated_at.to_rfc3339())
+    .execute(&mut **tx).await?;
     Ok(())
 }
 
 /// Pool-based wrapper for runtime callers that do not already hold a transaction.
-pub async fn insert_execution_metadata(
-    pool: &PgPool,
-    meta: &EscalationExecutionMetadata,
-) -> Result<()> {
+pub async fn insert_execution_metadata(pool: &PgPool, meta: &EscalationExecutionMetadata,) -> Result<()> {
     let mut tx = crate::writer::begin_repository_transaction(pool, "escalation.insert_execution_metadata").await?;
     insert_execution_metadata_tx(&mut tx, meta).await?;
     tx.commit().await?;
@@ -1397,20 +994,12 @@ pub async fn insert_execution_metadata(
 /// and returns max + 1, or 0 if no prior rows exist. Must be called inside the scheduler
 /// transaction before inserting a new execution-metadata row to satisfy the idempotency unique
 /// index on (escalation_ledger_id, tier_id, tier_attempt_index).
-pub async fn next_tier_attempt_index_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    escalation_ledger_id: &str,
-    tier_id: &str,
-) -> Result<i64> {
+pub async fn next_tier_attempt_index_tx(tx: &mut Transaction<'_, Postgres>, escalation_ledger_id: &str, tier_id: &str,) -> Result<i64> {
     let row = sqlx::query(
         "SELECT COALESCE(MAX(tier_attempt_index), -1) AS max_idx
          FROM escalation_execution_metadata
          WHERE escalation_ledger_id = $1 AND tier_id = $2",
-    )
-    .bind(escalation_ledger_id)
-    .bind(tier_id)
-    .fetch_one(&mut **tx)
-    .await?;
+    ).bind(escalation_ledger_id).bind(tier_id).fetch_one(&mut **tx).await?;
     let max_idx: i64 = row.try_get("max_idx")?;
     Ok(max_idx + 1)
 }
@@ -1419,12 +1008,7 @@ async fn find_execution_metadata_for_agent_exec<'e>(
     executor: impl sqlx::Executor<'e, Database = Postgres>,
     agent_execution_id_str: &str,
 ) -> Result<Option<EscalationExecutionMetadata>> {
-    let row = sqlx::query(select_execution_metadata!(
-        "WHERE em.agent_execution_id = $1 LIMIT 1"
-    ))
-    .bind(agent_execution_id_str)
-    .fetch_optional(executor)
-    .await?;
+    let row = sqlx::query(select_execution_metadata!("WHERE em.agent_execution_id = $1 LIMIT 1")).bind(agent_execution_id_str).fetch_optional(executor).await?;
 
     row.map(parse_execution_metadata_row).transpose()
 }
@@ -1435,21 +1019,14 @@ async fn find_execution_metadata_for_agent_exec<'e>(
 pub async fn find_execution_metadata_for_agent(
     pool: &PgPool,
     agent_execution_id_str: &str,
-) -> Result<Option<EscalationExecutionMetadata>> {
-    find_execution_metadata_for_agent_exec(pool, agent_execution_id_str).await
-}
+) -> Result<Option<EscalationExecutionMetadata>> { find_execution_metadata_for_agent_exec(pool, agent_execution_id_str).await }
 
 pub async fn find_execution_metadata_for_agent_tx(
     tx: &mut Transaction<'_, Postgres>,
     agent_execution_id_str: &str,
-) -> Result<Option<EscalationExecutionMetadata>> {
-    find_execution_metadata_for_agent_exec(&mut **tx, agent_execution_id_str).await
-}
+) -> Result<Option<EscalationExecutionMetadata>> { find_execution_metadata_for_agent_exec(&mut **tx, agent_execution_id_str).await }
 
-pub async fn find_execution_metadata_by_ledger(
-    pool: &PgPool,
-    escalation_ledger_id: &str,
-) -> Result<Vec<EscalationExecutionMetadata>> {
+pub async fn find_execution_metadata_by_ledger(pool: &PgPool, escalation_ledger_id: &str,) -> Result<Vec<EscalationExecutionMetadata>> {
     // P058-SEC-02: SQL-level row cap (cap+1) prevents unbounded fetch_all.
     // Application-layer cap is 100; fetching 101 lets callers detect truncation (len > 100).
     // Phase 1b: LEFT JOIN agent_execution_runtime_facts to include shadow selection columns.
@@ -1457,10 +1034,7 @@ pub async fn find_execution_metadata_by_ledger(
         "WHERE em.escalation_ledger_id = $1 \
          ORDER BY em.created_at ASC, em.agent_execution_id ASC \
          LIMIT 101"
-    ))
-    .bind(escalation_ledger_id)
-    .fetch_all(pool)
-    .await?;
+    )).bind(escalation_ledger_id).fetch_all(pool).await?;
 
     rows.into_iter().map(parse_execution_metadata_row).collect()
 }
@@ -1476,10 +1050,7 @@ pub async fn insert_event(pool: &PgPool, event: &EscalationEvent) -> Result<()> 
     Ok(())
 }
 
-pub async fn insert_event_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    event: &EscalationEvent,
-) -> Result<()> {
+pub async fn insert_event_tx(tx: &mut Transaction<'_, Postgres>, event: &EscalationEvent,) -> Result<()> {
     // P058-SEC-03 + MEDIUM-002: identifier + credential-pattern validation for event columns
     // exposed through GraphQL/MCP readback.
     check_identifier_field("id", &event.id)?;
@@ -1516,9 +1087,7 @@ pub async fn insert_event_tx(
     // Allowlist prevents arbitrary strings from satisfying the not-null contract.
     const KNOWN_REDACTION_VERSIONS: &[&str] = &["redaction_v1"];
     match event.redaction_version.as_deref() {
-        None => bail!(
-            "escalation_events.redaction_version is required; caller must supply a redaction stamp"
-        ),
+        None => bail!("escalation_events.redaction_version is required; caller must supply a redaction stamp"),
         Some(v) if !KNOWN_REDACTION_VERSIONS.contains(&v) => bail!(
             "escalation_events.redaction_version '{}' is not in the known allowlist {:?}",
             v,
@@ -1532,19 +1101,10 @@ pub async fn insert_event_tx(
            (id, escalation_ledger_id, event_kind_raw, tier_id, tier_kind_raw,
             trigger_raw, pause_reason_raw, payload_json, redaction_version, created_at)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)"#,
-    )
-    .bind(&event.id)
-    .bind(&event.escalation_ledger_id)
-    .bind(&event.event_kind_raw)
-    .bind(&event.tier_id)
-    .bind(&event.tier_kind_raw)
-    .bind(&event.trigger_raw)
+    ).bind(&event.id).bind(&event.escalation_ledger_id).bind(&event.event_kind_raw).bind(&event.tier_id).bind(&event.tier_kind_raw).bind(&event.trigger_raw)
     .bind(&event.pause_reason_raw)
     .bind(&canonical_payload_json) // HIGH-001: bind canonical, not raw original
-    .bind(&event.redaction_version)
-    .bind(event.created_at.to_rfc3339())
-    .execute(&mut **tx)
-    .await?;
+    .bind(&event.redaction_version).bind(event.created_at.to_rfc3339()).execute(&mut **tx).await?;
     crate::metrics::record_escalation_event(
         &event.event_kind_raw,
         event.pause_reason_raw.as_deref(),
@@ -1554,10 +1114,7 @@ pub async fn insert_event_tx(
     Ok(())
 }
 
-pub async fn find_events_by_ledger(
-    pool: &PgPool,
-    escalation_ledger_id: &str,
-) -> Result<Vec<EscalationEvent>> {
+pub async fn find_events_by_ledger(pool: &PgPool, escalation_ledger_id: &str,) -> Result<Vec<EscalationEvent>> {
     // P058-SEC-02: SQL-level row cap (cap+1) prevents unbounded fetch_all.
     // Application-layer cap is 200; fetching 201 lets callers detect truncation (len > 200).
     let rows = sqlx::query(
@@ -1567,13 +1124,9 @@ pub async fn find_events_by_ledger(
            WHERE escalation_ledger_id = $1
            ORDER BY created_at ASC, id ASC
            LIMIT 201"#,
-    )
-    .bind(escalation_ledger_id)
-    .fetch_all(pool)
-    .await?;
+    ).bind(escalation_ledger_id).fetch_all(pool).await?;
 
-    rows.into_iter()
-        .map(|row| {
+    rows.into_iter().map(|row| {
             Ok(EscalationEvent {
                 id: row.try_get("id")?,
                 escalation_ledger_id: row.try_get("escalation_ledger_id")?,
@@ -1586,8 +1139,7 @@ pub async fn find_events_by_ledger(
                 redaction_version: row.try_get("redaction_version")?,
                 created_at: parse_dt_col(&row, "created_at")?,
             })
-        })
-        .collect()
+        }).collect()
 }
 
 /// Validate and persist the shadow escalation columns on agent_execution_runtime_facts.
@@ -1623,8 +1175,7 @@ const SHADOW_KNOWN_REDACTION_VERSIONS: &[&str] = &["redaction_v1"];
 fn is_safe_timestamp_value(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64
-        && s.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | ':' | '.' | 'Z' | 'T'))
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | ':' | '.' | 'Z' | 'T'))
 }
 
 /// Returns true when `s` contains a known credential-shaped or path prefix that must be
@@ -1687,12 +1238,8 @@ fn has_credential_pattern(s: &str) -> bool {
     // Reject any identifier that begins with an absolute path separator.
     // This catches /tmp/token, /private/tmp/key, /opt/secret, and similar
     // absolute Unix paths that are not covered by the prefix list above.
-    if lower.starts_with('/') {
-        return true;
-    }
-    CREDENTIAL_PREFIXES_LOWER
-        .iter()
-        .any(|p| lower.starts_with(p))
+    if lower.starts_with('/') { return true; }
+    CREDENTIAL_PREFIXES_LOWER.iter().any(|p| lower.starts_with(p))
         || PATH_PATTERNS.iter().any(|p| lower.contains(p))
 }
 
@@ -1736,13 +1283,7 @@ fn validate_shadow_json_string_value(key: &str, s: &str) -> Result<()> {
         }
         // tier_id, trigger_raw, tier_kind_raw, digest_version, decision_reason, policy_id:
         // safe identifier + credential-pattern rejection.
-        _ => check_bounded_identifier(
-            &format!("would_select_decision_json '{key}'"),
-            s,
-            PAYLOAD_STRING_VALUE_MAX,
-            true,
-            "P058-SEC-M1",
-        )?,
+        _ => check_bounded_identifier(&format!("would_select_decision_json '{key}'"), s, PAYLOAD_STRING_VALUE_MAX, true, "P058-SEC-M1",)?,
     }
     Ok(())
 }
@@ -1753,23 +1294,14 @@ fn validate_shadow_json_string_value(key: &str, s: &str) -> Result<()> {
 /// keeps the last value), matching the reject_duplicate_json_keys guard on payload_json.
 fn canonicalize_and_validate_shadow_decision_json(json_str: &str) -> Result<String> {
     if json_str.len() > SHADOW_DECISION_JSON_MAX_BYTES {
-        bail!(
-            "would_select_decision_json exceeds maximum {} bytes (P058-SEC-M1)",
-            SHADOW_DECISION_JSON_MAX_BYTES
-        );
+        bail!("would_select_decision_json exceeds maximum {} bytes (P058-SEC-M1)", SHADOW_DECISION_JSON_MAX_BYTES);
     }
     // LOW-001: reject duplicate object keys before serde_json canonicalization.
     // Note: reject_duplicate_json_keys also catches malformed JSON during its visitor pass,
     // so the error message covers both cases to satisfy test assertions.
-    reject_duplicate_json_keys(json_str).map_err(|e| {
-        anyhow!("would_select_decision_json contains malformed JSON or duplicate keys: {e}")
-    })?;
-    let v: serde_json::Value = serde_json::from_str(json_str)
-        .map_err(|e| anyhow!("would_select_decision_json contains malformed JSON: {e}"))?;
-    let obj = match &v {
-        serde_json::Value::Object(o) => o,
-        _ => bail!("would_select_decision_json top level must be a JSON object (P058-SEC-M1)"),
-    };
+    reject_duplicate_json_keys(json_str).map_err(|e| { anyhow!("would_select_decision_json contains malformed JSON or duplicate keys: {e}") })?;
+    let v: serde_json::Value = serde_json::from_str(json_str).map_err(|e| anyhow!("would_select_decision_json contains malformed JSON: {e}"))?;
+    let obj = match &v { serde_json::Value::Object(o) => o, _ => bail!("would_select_decision_json top level must be a JSON object (P058-SEC-M1)"), };
     for key in obj.keys() {
         if !SHADOW_DECISION_JSON_KEYS.contains(&key.as_str()) {
             bail!(
@@ -1791,31 +1323,20 @@ fn canonicalize_and_validate_shadow_decision_json(json_str: &str) -> Result<Stri
                 }
             }
             _ => {
-                let s = val.as_str().ok_or_else(|| {
-                    anyhow!(
-                    "would_select_decision_json key '{key}' must be a string value (P058-SEC-M1)"
-                )
-                })?;
+                let s = val.as_str().ok_or_else(|| { anyhow!("would_select_decision_json key '{key}' must be a string value (P058-SEC-M1)") })?;
                 validate_shadow_json_string_value(key, s)?;
             }
         }
     }
     // Re-serialize canonical form to collapse duplicate keys (HIGH-001).
-    let canonical = serde_json::to_string(&v)
-        .map_err(|e| anyhow!("failed to re-serialize would_select_decision_json: {e}"))?;
+    let canonical = serde_json::to_string(&v).map_err(|e| anyhow!("failed to re-serialize would_select_decision_json: {e}"))?;
     Ok(canonical)
 }
 
 /// Validate a would_select_* column input (not inside JSON): must be a bounded safe
 /// identifier with no credential patterns (P058-SEC-M1).
 fn validate_shadow_column_input(field: &str, value: &str) -> Result<()> {
-    check_bounded_identifier(
-        &format!("would_select_{field}"),
-        value,
-        SHADOW_COLUMN_VALUE_MAX,
-        true,
-        "P058-SEC-M1",
-    )
+    check_bounded_identifier(&format!("would_select_{field}"), value, SHADOW_COLUMN_VALUE_MAX, true, "P058-SEC-M1",)
 }
 
 pub async fn update_shadow_escalation_columns_tx(
@@ -1825,12 +1346,8 @@ pub async fn update_shadow_escalation_columns_tx(
     would_select_trigger_raw: Option<&str>,
     would_select_decision_json: Option<&str>,
 ) -> Result<()> {
-    if let Some(v) = would_select_tier_id {
-        validate_shadow_column_input("tier_id", v)?;
-    }
-    if let Some(v) = would_select_trigger_raw {
-        validate_shadow_column_input("trigger_raw", v)?;
-    }
+    if let Some(v) = would_select_tier_id { validate_shadow_column_input("tier_id", v)?; }
+    if let Some(v) = would_select_trigger_raw { validate_shadow_column_input("trigger_raw", v)?; }
     // HIGH-001: canonicalize before storage so duplicate-key smuggling in shadow JSON is
     // collapsed before the canonical form reaches GraphQL/MCP readback.
     let canonical_decision_json: Option<String> = match would_select_decision_json {
@@ -1844,18 +1361,10 @@ pub async fn update_shadow_escalation_columns_tx(
            would_select_trigger_raw = $2,
            would_select_decision_json = $3
            WHERE agent_execution_id = $4"#,
-    )
-    .bind(would_select_tier_id)
-    .bind(would_select_trigger_raw)
-    .bind(canonical_decision_json.as_deref())
-    .bind(agent_execution_id)
-    .execute(&mut **tx)
-    .await?
+    ).bind(would_select_tier_id).bind(would_select_trigger_raw).bind(canonical_decision_json.as_deref()).bind(agent_execution_id).execute(&mut **tx).await?
     .rows_affected();
 
-    if rows_affected == 0 {
-        bail!("no agent_execution_runtime_facts row found for agent_execution_id={agent_execution_id}");
-    }
+    if rows_affected == 0 { bail!("no agent_execution_runtime_facts row found for agent_execution_id={agent_execution_id}"); }
     Ok(())
 }
 
@@ -1863,14 +1372,10 @@ pub async fn update_shadow_escalation_columns_tx(
 /// Contains the existing ledger ID so callers can open a durable drift pause
 /// via `open_drift_pause` after rolling back any in-flight transaction.
 #[derive(Debug, Clone)]
-pub struct EscalationPolicyDrift {
-    pub ledger_id: String,
-}
+pub struct EscalationPolicyDrift { pub ledger_id: String, }
 
 impl std::fmt::Display for EscalationPolicyDrift {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "escalation_policy_drift: ledger_id={}", self.ledger_id)
-    }
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "escalation_policy_drift: ledger_id={}", self.ledger_id) }
 }
 
 impl std::error::Error for EscalationPolicyDrift {}
@@ -1889,11 +1394,7 @@ pub async fn open_drift_pause(pool: &PgPool, ledger_id: &str) -> Result<()> {
                runbook_anchor       = 'escalation/policy-drift',
                updated_at           = $1
            WHERE id = $2"#,
-    )
-    .bind(chrono::Utc::now().to_rfc3339())
-    .bind(ledger_id)
-    .execute(&mut **command_tx)
-    .await?;
+    ).bind(chrono::Utc::now().to_rfc3339()).bind(ledger_id).execute(&mut **command_tx).await?;
     command_tx.commit().await?;
     Ok(())
 }
@@ -1908,10 +1409,7 @@ mod tests {
 
     fn assert_rejected(cases: &[&str], expected_any: &[&str], label: &str) {
         for case in cases {
-            let msg = match validate_payload_json_shape(case) {
-                Ok(_) => panic!("{label}: expected rejection for: {case}"),
-                Err(err) => err.to_string(),
-            };
+            let msg = match validate_payload_json_shape(case) { Ok(_) => panic!("{label}: expected rejection for: {case}"), Err(err) => err.to_string(), };
             if !expected_any.is_empty() {
                 assert!(
                     expected_any.iter().any(|needle| msg.contains(needle)),
@@ -1923,8 +1421,7 @@ mod tests {
 
     fn assert_accepted(cases: &[String], label: &str) {
         for case in cases {
-            validate_payload_json_shape(case)
-                .unwrap_or_else(|e| panic!("{label}: should accept '{case}', got: {e}"));
+            validate_payload_json_shape(case).unwrap_or_else(|e| panic!("{label}: should accept '{case}', got: {e}"));
         }
     }
 
@@ -1962,17 +1459,9 @@ mod tests {
             r#"{"digest_inputs": {"unknown_key": "x"}}"#,
             r#"{"digest_inputs": {"FAILURE_KIND": "x"}}"#,
         ];
-        assert_rejected(
-            &unknown_key_cases,
-            &["unknown top-level key", "unknown key"],
-            "unknown key",
-        );
+        assert_rejected(&unknown_key_cases, &["unknown top-level key", "unknown key"], "unknown key",);
 
-        assert_rejected(
-            &["not json"],
-            &["not valid JSON", "payload_json rejected"],
-            "malformed JSON",
-        );
+        assert_rejected(&["not json"], &["not valid JSON", "payload_json rejected"], "malformed JSON",);
 
         assert_rejected(
             &[
@@ -2065,10 +1554,7 @@ mod tests {
         let long_ref = format!(r#"{{"redacted_evidence_ref": "sha256:{}" }}"#, "a".repeat(300));
         assert_rejected(&[&long_ref], &["exceeds maximum", "256"], "oversized evidence_ref");
 
-        let long_hash = format!(
-            r#"{{"digest_inputs": {{"redacted_message_fragment_hash": "sha256:{}"}} }}"#,
-            "a".repeat(200)
-        );
+        let long_hash = format!(r#"{{"digest_inputs": {{"redacted_message_fragment_hash": "sha256:{}"}} }}"#, "a".repeat(200));
         assert_rejected(&[&long_hash], &["exceeds maximum", "128"], "oversized fragment_hash");
 
         let long_val = format!(r#"{{"tier_id": "{}"}}"#, "x".repeat(600));
@@ -2164,11 +1650,7 @@ mod tests {
 
         // SEC-004 + HIGH-001: duplicate-key smuggling rejected regardless of ordering.
         for (payload, expected_any, label) in [
-            (
-                r#"{"redacted_evidence_ref":"sk-secret-token","redacted_evidence_ref":"sha256:abcdef01"}"#,
-                &["duplicate"][..],
-                "credential-first duplicate",
-            ),
+            (r#"{"redacted_evidence_ref":"sk-secret-token","redacted_evidence_ref":"sha256:abcdef01"}"#, &["duplicate"][..], "credential-first duplicate",),
             (
                 r#"{"redacted_evidence_ref":"sha256:abcdef01","redacted_evidence_ref":"sk-unsafe-credential"}"#,
                 &["duplicate", "hash/ref", "approved"][..],
@@ -2176,36 +1658,19 @@ mod tests {
             ),
         ] {
             let err = canonicalize_and_validate_payload_json(payload).unwrap_err().to_string();
-            assert!(
-                expected_any.iter().any(|needle| err.contains(needle)),
-                "{label}: got: {err}"
-            );
+            assert!(expected_any.iter().any(|needle| err.contains(needle)), "{label}: got: {err}");
         }
 
         // MEDIUM-002: check_identifier_field rejects credential/path/URL shapes and accepts safe ids.
-        for value in [
-            "sk-api-key-value",
-            "token-abc123",
-            "/Users/user/secret",
-            "https://example.com/tier",
-            "AKIA1234ABCD",
-            "ghp_abcdef12345",
-        ] {
+        for value in ["sk-api-key-value", "token-abc123", "/Users/user/secret", "https://example.com/tier", "AKIA1234ABCD", "ghp_abcdef12345",] {
             let err = check_identifier_field("test_field", value).unwrap_err().to_string();
             assert!(
                 err.contains("credential") || err.contains("path") || err.contains("MEDIUM-002"),
                 "MEDIUM-002: expected rejection for '{value}', got: {err}"
             );
         }
-        for value in [
-            "same_backend_retry",
-            "contract_output_failure",
-            "code_writer_default_escalation",
-            "escalation.tier_selected",
-            "primary_retry",
-        ] {
-            check_identifier_field("test_field", value)
-                .unwrap_or_else(|e| panic!("MEDIUM-002: should accept '{value}', got: {e}"));
+        for value in ["same_backend_retry", "contract_output_failure", "code_writer_default_escalation", "escalation.tier_selected", "primary_retry",] {
+            check_identifier_field("test_field", value).unwrap_or_else(|e| panic!("MEDIUM-002: should accept '{value}', got: {e}"));
         }
     }
 }

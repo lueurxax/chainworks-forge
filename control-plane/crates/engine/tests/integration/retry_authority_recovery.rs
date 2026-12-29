@@ -2,8 +2,7 @@ fn make_retry_orchestrator(pool: sqlx::PgPool, bus_capacity: usize) -> Orchestra
     Orchestrator::new(pool.clone(), event_bus::new_bus(bus_capacity), WorkQueue::new(pool))
 }
 
-async fn rar_seed_stage(
-    pool: &sqlx::PgPool, id: StageExecutionId, run_id: RunId, stage_id: &str, status: StageStatus,
+async fn rar_seed_stage(pool: &sqlx::PgPool, id: StageExecutionId, run_id: RunId, stage_id: &str, status: StageStatus,
     attempt_number: i64, started_at: Option<chrono::DateTime<Utc>>, stage_type: Option<&str>, retry_reason: Option<&str>,
 ) {
     let mut stage = make_stage(id, run_id, status);
@@ -11,8 +10,7 @@ async fn rar_seed_stage(
     stage.attempt_number = attempt_number;
     if let Some(ts) = started_at {
         stage.started_at = ts;
-        if stage.status == StageStatus::Completed { stage.completed_at = Some(ts); stage.settlement_kind = Some(StageSettlementKind::Completed); }
-    }
+        if stage.status == StageStatus::Completed { stage.completed_at = Some(ts); stage.settlement_kind = Some(StageSettlementKind::Completed); } }
     stage.stage_type = stage_type.map(str::to_owned);
     stage.retry_reason = retry_reason.map(str::to_owned);
     stages::insert(pool, &stage).await.unwrap();
@@ -28,52 +26,44 @@ async fn rar_seed_workflow_run(pool: &sqlx::PgPool, idea_id: IdeaId, run_id: Run
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn rar_seed_active_authority(
-    pool: &sqlx::PgPool, id: String, run_id: RunId, stage_id: &str, target_id: StageExecutionId,
+async fn rar_seed_active_authority(pool: &sqlx::PgPool, id: String, run_id: RunId, stage_id: &str, target_id: StageExecutionId,
     entry_kind: RetryAuthorityEntryKind, source_command_journal_id: Option<&str>,
     source_retry_work_item_id: Option<&str>, source_invoke_work_item_id: Option<&str>, now: chrono::DateTime<Utc>,
 ) {
     retry_stage_execution_authorities::create_active(pool, &RetryStageExecutionAuthority {
         id, run_id, stage_id: stage_id.into(), target_stage_execution_id: target_id, entry_kind,
-        source_command_journal_id: source_command_journal_id.map(str::to_owned),
-        source_retry_work_item_id: source_retry_work_item_id.map(str::to_owned),
+        source_command_journal_id: source_command_journal_id.map(str::to_owned), source_retry_work_item_id: source_retry_work_item_id.map(str::to_owned),
         source_invoke_work_item_id: source_invoke_work_item_id.map(str::to_owned),
-        source_agent_execution_id: None, authority_state: RetryAuthorityState::Active,
-        created_at: now, updated_at: now, terminal_reason: None,
+        source_agent_execution_id: None, authority_state: RetryAuthorityState::Active, created_at: now, updated_at: now, terminal_reason: None,
     }).await.unwrap();
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn rar_enqueue_work(
-    pool: &sqlx::PgPool, id: String, kind: WorkItemKind, run_id: RunId, stage_id: &str,
-    status: WorkItemStatus, attempt_count: i64, payload: serde_json::Value,
-    last_error: Option<String>, now: chrono::DateTime<Utc>,
+async fn rar_enqueue_work(pool: &sqlx::PgPool, id: String, kind: WorkItemKind, run_id: RunId, stage_id: &str,
+    status: WorkItemStatus, attempt_count: i64, payload: serde_json::Value, last_error: Option<String>, now: chrono::DateTime<Utc>,
 ) {
-    work_items::enqueue(pool, &db::work_item::WorkItem {
-        id, kind, payload_json: payload.to_string(), status, run_id: Some(run_id),
-        stage_id: Some(stage_id.into()), created_at: now, scheduled_at: now, attempt_count, last_error,
-    }).await.unwrap();
+    let item = db::work_item::WorkItem { id, kind, payload_json: payload.to_string(), status, run_id: Some(run_id),
+        stage_id: Some(stage_id.into()), created_at: now, scheduled_at: now, attempt_count, last_error, };
+    if item.kind == WorkItemKind::InvokeAgent && (item.status != WorkItemStatus::Pending || item.attempt_count != 0) {
+        let mut history = db::writer::begin_repository_transaction(pool, "test.retry_authority.historical_invoke").await.unwrap();
+        work_items::enqueue_tx(&mut history, &item).await.unwrap(); history.commit().await.unwrap();
+    } else { work_items::enqueue(pool, &item).await.unwrap(); }
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn rar_insert_completed_exec(
-    pool: &sqlx::PgPool, exec_id: AgentExecutionId, stage_id: StageExecutionId,
+async fn rar_insert_completed_exec(pool: &sqlx::PgPool, exec_id: AgentExecutionId, stage_id: StageExecutionId,
     agent_id: &str, provider: &str, family: &str, model: &str, now: chrono::DateTime<Utc>,
 ) {
-    pg_test_support::execute!(
-        pool,
+    pg_test_support::execute!(pool,
         "INSERT INTO agent_executions (id, stage_execution_id, agent_id, provider, provider_family, model, status, started_at, completed_at, owner_kind, owner_id) VALUES ($1, $2, $3, $4, $5, $6, 'completed', $7, $7, 'stage_execution', $2)",
-        exec_id.to_string(), stage_id.to_string(), agent_id, provider, family, model, now.to_rfc3339(),
-    );
+        exec_id.to_string(), stage_id.to_string(), agent_id, provider, family, model, now.to_rfc3339(),);
 }
 
 #[tokio::test]
 async fn p091_startup_orphan_repair_enforce_settles_retry_with_recovered_authority() {
     let _env_lock = P091_ENV_LOCK.lock().await;
     let (_mode, _disable) = (EnvVarRestore::set("CHAINWORKS_P091_STARTUP_ORPHAN_REPAIR_MODE", "enforce"), EnvVarRestore::set("CHAINWORKS_P091_DISABLE_STARTUP_ORPHAN_REPAIR", "0"));
-    let pool = test_pool().await;
-    let (idea_id, run_id, orphan_id) = new_stage_ids();
-    let (sibling_id, now) = (StageExecutionId::new(), Utc::now());
+    let pool = test_pool().await; let (idea_id, run_id, orphan_id) = new_stage_ids(); let (sibling_id, now) = (StageExecutionId::new(), Utc::now());
     seed_run_at(&pool, idea_id, run_id, RunStatus::Running, "stage_test").await;
     rar_seed_stage(&pool, orphan_id, run_id, "stage_test", StageStatus::Pending, 2, Some(now), None, None).await;
     rar_seed_stage(&pool, sibling_id, run_id, "stage_test", StageStatus::Completed, 3, Some(now + chrono::Duration::seconds(1)), None, None).await;
@@ -81,22 +71,16 @@ async fn p091_startup_orphan_repair_enforce_settles_retry_with_recovered_authori
     let row = sqlx::query("SELECT status, settlement_kind, terminal_reason FROM stage_executions WHERE id = $1").bind(orphan_id.to_string()).fetch_one(&pool).await.unwrap();
     let authority = retry_stage_execution_authorities::find_by_id(&pool, &format!("p091-recovered-orphan:{orphan_id}")).await.unwrap().unwrap();
     assert_eq!(
-        (
-            row.get::<String, _>("status").as_str(), row.get::<String, _>("settlement_kind").as_str(),
-            row.get::<String, _>("terminal_reason").as_str(),
-            authority.authority_state.to_string().as_str(), authority.terminal_reason.as_deref(),
-            work_items::list_by_run(&pool, run_id).await.unwrap().iter().all(|i| i.kind != WorkItemKind::AdvanceRun),
-        ),
-        ("skipped", "skipped", "stale_retry_recovered", "recovered_orphan", Some("stale_retry_recovered"), true)
-    );
+        (row.get::<String, _>("status").as_str(), row.get::<String, _>("settlement_kind").as_str(),
+            row.get::<String, _>("terminal_reason").as_str(), authority.authority_state.to_string().as_str(), authority.terminal_reason.as_deref(),
+            work_items::list_by_run(&pool, run_id).await.unwrap().iter().all(|i| i.kind != WorkItemKind::AdvanceRun),),
+        ("skipped", "skipped", "stale_retry_recovered", "recovered_orphan", Some("stale_retry_recovered"), true));
 }
 
 #[tokio::test]
 async fn targeted_blocked_review_synthesis_reuses_retry_stage() {
     use domain::artifact_contracts::IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID;
-    let pool = test_pool().await;
-    let tmp = tempfile::tempdir().unwrap();
-    let artifact_root = tmp.path().join(".chainworks");
+    let pool = test_pool().await; let tmp = tempfile::tempdir().unwrap(); let artifact_root = tmp.path().join(".chainworks");
     let implementation_dir = artifact_root.join("implementation");
     std::fs::create_dir_all(&implementation_dir).unwrap();
     let (idea_id, run_id, retry_stage_id) = new_stage_ids();
@@ -119,22 +103,18 @@ async fn targeted_blocked_review_synthesis_reuses_retry_stage() {
     retry_stage.retry_reason = Some("operator_retry".into());
     stages::insert(&pool, &retry_stage).await.unwrap();
     let authority_id = format!("p091-retry-authority:{retry_stage_id}");
-    rar_seed_active_authority(
-        &pool, authority_id.clone(), run_id, "state_9_implementation_reviewed", retry_stage_id,
+    rar_seed_active_authority(&pool, authority_id.clone(), run_id, "state_9_implementation_reviewed", retry_stage_id,
         RetryAuthorityEntryKind::FullStageRetry, Some("journal-targeted-review"), Some(&retry_stage_id.to_string()), None, Utc::now(),
     ).await;
     let raw_path = implementation_dir.join("self-assessment.json");
-    let raw = serde_json::json!({
-        "contract_id": IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID, "implementation_complete": true,
+    let raw = serde_json::json!({ "contract_id": IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID, "implementation_complete": true,
         "verification_green": false, "remaining_code_tasks": [], "handoff_tasks": [], "known_risks": [],
         "tests_run": [], "docs_impacted": []
     });
     std::fs::write(&raw_path, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
-    let artifact = Artifact {
-        stage_id: "state_10_implementation_refined".into(), agent_id: "code_writer".into(),
+    let artifact = Artifact { stage_id: "state_10_implementation_refined".into(), agent_id: "code_writer".into(),
         name: "implementation_self_assessment".into(), contract_id: IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID.into(),
-        file_path: raw_path.to_string_lossy().into_owned(), provider: "test".into(), ..crate::test_records::test_artifact(run_id)
-    };
+        file_path: raw_path.to_string_lossy().into_owned(), provider: "test".into(), ..crate::test_records::test_artifact(run_id) };
     artifacts::insert(&pool, &artifact).await.unwrap();
     activate_transition_assessment(&pool, &artifact, &raw).await;
     let payload = p091_advance_payload(run_id, "state_9_implementation_reviewed", retry_stage_id, &authority_id);
@@ -143,13 +123,11 @@ async fn targeted_blocked_review_synthesis_reuses_retry_stage() {
     assert_eq!(
         (stored_stage(&pool, retry_stage_id).await.status, same_state, retry_stage_execution_authorities::find_by_id(&pool, &authority_id).await.unwrap().unwrap().authority_state),
         (StageStatus::Completed, 1, RetryAuthorityState::Terminalized),
-        "blocked review synthesis must settle targeted retry stage without forking a sibling"
-    );
+        "blocked review synthesis must settle targeted retry stage without forking a sibling");
 }
 
 async fn seed_p091_orphan_candidate(pool: &sqlx::PgPool, suffix: &str) -> (RunId, StageExecutionId) {
-    let (idea_id, run_id, orphan_id) = new_stage_ids();
-    let (sibling_id, now) = (StageExecutionId::new(), Utc::now());
+    let (idea_id, run_id, orphan_id) = new_stage_ids(); let (sibling_id, now) = (StageExecutionId::new(), Utc::now());
     seed_run_at(pool, idea_id, run_id, RunStatus::Running, "stage_test").await;
     let mut orphan = make_stage(orphan_id, run_id, StageStatus::Pending);
     orphan.attempt_number = 2;
@@ -162,8 +140,7 @@ async fn seed_p091_orphan_candidate(pool: &sqlx::PgPool, suffix: &str) -> (RunId
 
 fn make_p091_side_effect(run_id: RunId, stage_execution_id: StageExecutionId) -> SideEffect {
     let now = Utc::now();
-    SideEffect {
-        id: SideEffectId::new(), run_id, stage_execution_id, agent_execution_id: None,
+    SideEffect { id: SideEffectId::new(), run_id, stage_execution_id, agent_execution_id: None,
         effect_kind: EffectKind::GitPush, target_key: format!("refs/heads/p091-{stage_execution_id}"),
         idempotency_key: format!("idem-p091-{stage_execution_id}"), idempotency_key_version: 1,
         request_fingerprint: format!("fp-p091-{stage_execution_id}"), request_fingerprint_version: 1,
@@ -171,17 +148,13 @@ fn make_p091_side_effect(run_id: RunId, stage_execution_id: StageExecutionId) ->
         lease_renewed_at: None, lease_expires_at: None, deadline_at: Some(now + chrono::Duration::seconds(120)),
         external_write_started_at: None, external_write_attempted: false, attempt_budget_remaining: 3,
         expected_evidence_json: None, observed_evidence_summary_json: None, evidence_root: None,
-        last_error_kind: None, last_error: None, settlement_txn_id: None, created_at: now, updated_at: now,
-    }
+        last_error_kind: None, last_error: None, settlement_txn_id: None, created_at: now, updated_at: now, }
 }
 
 async fn p091_latest_repair_sample_reasons(pool: &sqlx::PgPool) -> Vec<String> {
-    sqlx::query("SELECT bounded_samples_json FROM p091_orphan_repair_passes").fetch_all(pool).await.unwrap()
-        .into_iter().flat_map(|row| {
-            row.get::<Option<String>, _>("bounded_samples_json")
-                .and_then(|v| serde_json::from_str::<serde_json::Value>(&v).ok())
-                .and_then(|v| v.as_array().cloned()).unwrap_or_default()
-        })
+    sqlx::query("SELECT bounded_samples_json FROM p091_orphan_repair_passes").fetch_all(pool).await.unwrap().into_iter().flat_map(|row| {
+            row.get::<Option<String>, _>("bounded_samples_json").and_then(|v| serde_json::from_str::<serde_json::Value>(&v).ok())
+                .and_then(|v| v.as_array().cloned()).unwrap_or_default() })
         .filter_map(|s| s.get("reason").and_then(|r| r.as_str()).map(str::to_string)).collect()
 }
 
@@ -189,23 +162,19 @@ async fn p091_latest_repair_sample_reasons(pool: &sqlx::PgPool) -> Vec<String> {
 async fn p091_startup_orphan_repair_preserves_legitimate_waits() {
     let _env_lock = P091_ENV_LOCK.lock().await;
     let (_mode, _disable) = (EnvVarRestore::set("CHAINWORKS_P091_STARTUP_ORPHAN_REPAIR_MODE", "enforce"), EnvVarRestore::set("CHAINWORKS_P091_DISABLE_STARTUP_ORPHAN_REPAIR", "0"));
-    let (pool, now) = (test_pool().await, Utc::now());
-    let (approval_run, approval_stage) = seed_p091_orphan_candidate(&pool, "approval").await;
+    let (pool, now) = (test_pool().await, Utc::now()); let (approval_run, approval_stage) = seed_p091_orphan_candidate(&pool, "approval").await;
     approvals::insert(&pool, &make_approval(approval_run, "stage_test", ApprovalDecision::Pending)).await.unwrap();
     let (side_effect_run, side_effect_stage) = seed_p091_orphan_candidate(&pool, "side-effect").await;
     side_effects::insert(&pool, &make_p091_side_effect(side_effect_run, side_effect_stage)).await.unwrap();
     let (cursor_run, cursor_stage) = seed_p091_orphan_candidate(&pool, "cursor").await;
     workflow_conflicts::upsert_transition_cursor(&pool, &WorkflowTransitionCursorRecord {
-        schema_version: WorkflowTransitionCursorRecord::SCHEMA_VERSION.to_string(),
-        run_id: cursor_run.to_string(), current_state_id: "stage_test".into(),
+        schema_version: WorkflowTransitionCursorRecord::SCHEMA_VERSION.to_string(), run_id: cursor_run.to_string(), current_state_id: "stage_test".into(),
         cursor_status: "awaiting_conflict_resolution".into(), resume_policy: "await_conflict_resolution".into(),
         selected_transition_id: None, selected_next_state_id: None,
         conflict_id: Some("p091-cursor".into()), conflict_fingerprint: Some("sha256:p091-cursor".into()),
-        candidate_transition_hash: Some("sha256:p091-candidates".into()), terminal_failure_reason: None, updated_at: now,
-    }).await.unwrap();
+        candidate_transition_hash: Some("sha256:p091-candidates".into()), terminal_failure_reason: None, updated_at: now, }).await.unwrap();
     let (live_work_run, live_work_stage) = seed_p091_orphan_candidate(&pool, "live-work").await;
-    rar_enqueue_work(
-        &pool, "p091-live-invoke".into(), WorkItemKind::InvokeAgent, live_work_run, "stage_test", WorkItemStatus::Pending, 0,
+    rar_enqueue_work(&pool, "p091-live-invoke".into(), WorkItemKind::InvokeAgent, live_work_run, "stage_test", WorkItemStatus::Pending, 0,
         serde_json::json!({"run_id":live_work_run.to_string(),"stage_id":"stage_test","stage_execution_id":live_work_stage.to_string()}), None, now,
     ).await;
     let (_retry_after_run, retry_after_stage) = seed_p091_orphan_candidate(&pool, "retry-after").await;
@@ -219,7 +188,6 @@ async fn p091_startup_orphan_repair_preserves_legitimate_waits() {
     agent_execution_runtime_facts::upsert(&pool, &facts).await.unwrap();
     let (_snapshot_run, snapshot_stage) = seed_p091_orphan_candidate(&pool, "snapshot").await;
     pg_test_support::execute!(&pool, "UPDATE stage_executions SET recovery_snapshot_json = $1 WHERE id = $2", r#"{"recovery_action":"wait_until_retry_after"}"#, snapshot_stage.to_string());
-
     test_recovery_service(&pool, 8).run_startup_repair().await.unwrap();
     for stage_id in [approval_stage, side_effect_stage, cursor_stage, live_work_stage, retry_after_stage, snapshot_stage] {
         assert_eq!(stored_stage(&pool, stage_id).await.status, StageStatus::Pending, "legitimate wait {stage_id} must not be repaired as stale");
@@ -234,32 +202,25 @@ async fn p091_startup_orphan_repair_preserves_legitimate_waits() {
 async fn p091_startup_orphan_repair_terminalizes_stale_active_authority() {
     let _env_lock = P091_ENV_LOCK.lock().await;
     let (_mode, _disable) = (EnvVarRestore::set("CHAINWORKS_P091_STARTUP_ORPHAN_REPAIR_MODE", "enforce"), EnvVarRestore::set("CHAINWORKS_P091_DISABLE_STARTUP_ORPHAN_REPAIR", "0"));
-    let pool = test_pool().await;
-    let (run_id, orphan_stage_id) = seed_p091_orphan_candidate(&pool, "active-authority").await;
+    let pool = test_pool().await; let (run_id, orphan_stage_id) = seed_p091_orphan_candidate(&pool, "active-authority").await;
     insert_p091_authority_row(&pool, "auth-stale-active", run_id, "stage_test", orphan_stage_id, "full_stage_retry", "active", None).await;
     test_recovery_service(&pool, 8).run_startup_repair().await.unwrap();
     let terminal_reason: String = sqlx::query_scalar("SELECT terminal_reason FROM stage_executions WHERE id = $1").bind(orphan_stage_id.to_string()).fetch_one(&pool).await.unwrap();
     let authority = retry_stage_execution_authorities::find_by_id(&pool, "auth-stale-active").await.unwrap().unwrap();
-    assert_eq!(
-        (stored_stage(&pool, orphan_stage_id).await.status, terminal_reason.as_str(), authority.authority_state, authority.terminal_reason.as_deref()),
-        (StageStatus::Skipped, "stale_retry_recovered", RetryAuthorityState::Terminalized, Some("stale_retry_recovered_after_conflict_resolution"))
-    );
+    assert_eq!((stored_stage(&pool, orphan_stage_id).await.status, terminal_reason.as_str(), authority.authority_state, authority.terminal_reason.as_deref()),
+        (StageStatus::Skipped, "stale_retry_recovered", RetryAuthorityState::Terminalized, Some("stale_retry_recovered_after_conflict_resolution")));
 }
 
 #[tokio::test]
 async fn p091_startup_recovery_requeues_abandoned_targeted_advance_by_authority() {
-    let pool = test_pool().await;
-    let (idea_id, run_id, target_id) = new_stage_ids();
+    let pool = test_pool().await; let (idea_id, run_id, target_id) = new_stage_ids();
     seed_run_at(&pool, idea_id, run_id, RunStatus::Running, "stage_test").await;
     rar_seed_stage(&pool, target_id, run_id, "stage_test", StageStatus::Pending, 2, None, None, None).await;
     insert_p091_authority_row(&pool, "auth-requeue-targeted", run_id, "stage_test", target_id, "full_stage_retry", "active", None).await;
-    rar_enqueue_work(
-        &pool, "advance-targeted-running".into(), WorkItemKind::AdvanceRun, run_id, "stage_test", WorkItemStatus::Running, 0,
-        serde_json::json!({
-            "schema_version":"advance_run_payload.v1","run_id":run_id.to_string(),
+    rar_enqueue_work(&pool, "advance-targeted-running".into(), WorkItemKind::AdvanceRun, run_id, "stage_test", WorkItemStatus::Running, 0,
+        serde_json::json!({ "schema_version":"advance_run_payload.v1","run_id":run_id.to_string(),
             "stage_id":"stage_test","target_stage_execution_id":target_id.to_string(),
-            "retry_authority_id":"auth-requeue-targeted","enqueue_reason":"abandoned_advance_requeue"
-        }),
+            "retry_authority_id":"auth-requeue-targeted","enqueue_reason":"abandoned_advance_requeue" }),
         None, Utc::now(),
     ).await;
     test_recovery_service(&pool, 8).run_startup_repair().await.unwrap();
@@ -269,42 +230,32 @@ async fn p091_startup_recovery_requeues_abandoned_targeted_advance_by_authority(
 
 #[tokio::test]
 async fn auto_contract_retry_authority_gap_recovery_completes_valid_legacy_invoke() {
-    let pool = test_pool().await;
-    let (idea_id, run_id, stage_id) = new_stage_ids();
+    let pool = test_pool().await; let (idea_id, run_id, stage_id) = new_stage_ids();
     let (source_exec_id, retry_exec_id, now) = (AgentExecutionId::new(), AgentExecutionId::new(), Utc::now());
     let work_item_id = format!("auto-contract-output-retry:{stage_id}:{source_exec_id}");
     seed_run_at(&pool, idea_id, run_id, RunStatus::Running, "stage_test").await;
     rar_seed_stage(&pool, stage_id, run_id, "stage_test", StageStatus::Running, 1, None, None, Some("auto_contract_output_retry:security_checker")).await;
     rar_insert_completed_exec(&pool, retry_exec_id, stage_id, "security_checker", "claude_acp", "claude", "sonnet", now).await;
     seed_valid_output_facts(&pool, retry_exec_id, now).await;
-    rar_enqueue_work(
-        &pool, work_item_id.clone(), WorkItemKind::InvokeAgent, run_id, "stage_test", WorkItemStatus::Running, 1,
-        serde_json::json!({
-            "run_id":run_id.to_string(),"stage_id":"stage_test","stage_execution_id":stage_id.to_string(),
-            "agent_id":"security_checker","provider":"claude_acp",
-            "p058_claimed":{"agent_execution_id":retry_exec_id.to_string()},
+    rar_enqueue_work(&pool, work_item_id.clone(), WorkItemKind::InvokeAgent, run_id, "stage_test", WorkItemStatus::Running, 1,
+        serde_json::json!({ "run_id":run_id.to_string(),"stage_id":"stage_test","stage_execution_id":stage_id.to_string(),
+            "agent_id":"security_checker","provider":"claude_acp", "p058_claimed":{"agent_execution_id":retry_exec_id.to_string()},
             "targeted_retry":{"reason":"auto_contract_output_retry","source_stage_execution_id":StageExecutionId::new().to_string(),"source_agent_execution_id":source_exec_id.to_string(),"source_work_item_id":"p058-invoke:source:0"}
         }),
         None, now,
     ).await;
     test_recovery_service(&pool, 8).run_startup_repair().await.unwrap();
     let authority = retry_stage_execution_authorities::find_active_by_target(&pool, stage_id).await.unwrap().expect("recovery should create missing authority");
-    let item = stored_work_item(&pool, &work_item_id).await;
-    let payload: serde_json::Value = serde_json::from_str(&item.payload_json).unwrap();
+    let item = stored_work_item(&pool, &work_item_id).await; let payload: serde_json::Value = serde_json::from_str(&item.payload_json).unwrap();
     let advance = work_items::find_by_id(&pool, &format!("advance-after-invoke:{work_item_id}")).await.unwrap().expect("completion should enqueue targeted post-invoke advance");
     let advance_payload: serde_json::Value = serde_json::from_str(&advance.payload_json).unwrap();
     assert_eq!(
-        (
-            authority.source_invoke_work_item_id.as_deref(), authority.source_agent_execution_id.as_deref(),
+        (authority.source_invoke_work_item_id.as_deref(), authority.source_agent_execution_id.as_deref(),
             item.status, &payload["retry_authority_id"], payload.pointer("/targeted_retry/retry_authority_id"),
-            advance.status, &advance_payload["target_stage_execution_id"], &advance_payload["retry_authority_id"],
-        ),
-        (
-            Some(work_item_id.as_str()), Some(source_exec_id.to_string().as_str()),
+            advance.status, &advance_payload["target_stage_execution_id"], &advance_payload["retry_authority_id"],),
+        (Some(work_item_id.as_str()), Some(source_exec_id.to_string().as_str()),
             WorkItemStatus::Completed, &serde_json::json!(authority.id), Some(&serde_json::json!(authority.id.clone())),
-            WorkItemStatus::Pending, &serde_json::json!(stage_id.to_string()), &serde_json::json!(authority.id),
-        )
-    );
+            WorkItemStatus::Pending, &serde_json::json!(stage_id.to_string()), &serde_json::json!(authority.id),));
 }
 
 #[tokio::test]
@@ -314,24 +265,16 @@ async fn startup_recovery_completes_normal_invoke_blocked_by_stale_targeted_auth
 }
 
 async fn check_stale_authority_recovery(has_source_claim: bool) {
-    let pool = test_pool().await;
-    let (idea_id, run_id, stage_id) = new_stage_ids();
-    let (agent_execution_id, now) = (AgentExecutionId::new(), Utc::now());
-    let (authority_id, stale_source_work_item_id, normal_work_item_id) = (
-        format!("p091-retry-authority:{stage_id}"),
-        format!("auto-contract-output-retry:{stage_id}:stale"),
-        format!("p058-invoke:{stage_id}:2"),
-    );
+    let pool = test_pool().await; let (idea_id, run_id, stage_id) = new_stage_ids(); let (agent_execution_id, now) = (AgentExecutionId::new(), Utc::now());
+    let (authority_id, stale_source_work_item_id, normal_work_item_id) = (format!("p091-retry-authority:{stage_id}"),
+        format!("auto-contract-output-retry:{stage_id}:stale"), format!("p058-invoke:{stage_id}:2"),);
     seed_run_at(&pool, idea_id, run_id, RunStatus::Running, "stage_test").await;
     rar_seed_stage(&pool, stage_id, run_id, "stage_test", StageStatus::Running, 1, None, None, Some("auto_contract_output_retry:docs_guardian")).await;
     insert_p091_authority_row(&pool, &authority_id, run_id, "stage_test", stage_id, "targeted_agent_retry", "active", Some(&stale_source_work_item_id)).await;
     rar_insert_completed_exec(&pool, agent_execution_id, stage_id, "proposal_implementation_auditor", "codex", "codex", "gpt-5.6", now).await;
-    rar_enqueue_work(
-        &pool, normal_work_item_id.clone(), WorkItemKind::InvokeAgent, run_id, "stage_test", WorkItemStatus::Running, 1,
-        serde_json::json!({
-            "run_id":run_id.to_string(),"stage_id":"stage_test","stage_execution_id":stage_id.to_string(),
-            "agent_id":"proposal_implementation_auditor","provider":"codex","p058_claimed":{"agent_execution_id":agent_execution_id.to_string()}
-        }),
+    rar_enqueue_work(&pool, normal_work_item_id.clone(), WorkItemKind::InvokeAgent, run_id, "stage_test", WorkItemStatus::Running, 1,
+        serde_json::json!({ "run_id":run_id.to_string(),"stage_id":"stage_test","stage_execution_id":stage_id.to_string(),
+            "agent_id":"proposal_implementation_auditor","provider":"codex","p058_claimed":{"agent_execution_id":agent_execution_id.to_string()} }),
         None, now,
     ).await;
     if has_source_claim { seed_completed_retry_output(&pool, run_id, stage_id, agent_execution_id, &normal_work_item_id, now).await; }
@@ -343,58 +286,46 @@ async fn check_stale_authority_recovery(has_source_claim: bool) {
     let advance = work_items::find_by_id(&pool, &format!("advance-after-invoke:{normal_work_item_id}")).await.unwrap().expect("normal completion should enqueue post-invoke advance");
     let advance_payload: serde_json::Value = serde_json::from_str(&advance.payload_json).unwrap();
     assert_eq!(
-        (
-            item.status, authority.authority_state, authority.terminal_reason.as_deref(),
-            advance.status, advance_payload.get("retry_authority_id").is_none(), advance_payload.get("target_stage_execution_id").is_none(),
-        ),
+        (item.status, authority.authority_state, authority.terminal_reason.as_deref(),
+            advance.status, advance_payload.get("retry_authority_id").is_none(), advance_payload.get("target_stage_execution_id").is_none(),),
         (WorkItemStatus::Completed, RetryAuthorityState::Terminalized, Some("stale_targeted_authority_superseded_by_normal_invoke"), WorkItemStatus::Pending, true, true)
     );
 }
 
 #[tokio::test]
 async fn terminal_targeted_advance_recovery_terminalizes_authority_and_clears_failure() {
-    let pool = test_pool().await;
-    let (idea_id, run_id, stage_id) = new_stage_ids();
+    let pool = test_pool().await; let (idea_id, run_id, stage_id) = new_stage_ids();
     let (authority_id, advance_id) = (format!("p091-retry-authority:{stage_id}"), format!("advance-after-invoke:auto-contract-output-retry:{stage_id}:source"));
     seed_run_at(&pool, idea_id, run_id, RunStatus::Blocked, "stage_test").await;
     rar_seed_stage(&pool, stage_id, run_id, "stage_test", StageStatus::Blocked, 1, None, None, Some("auto_contract_output_retry:security_checker")).await;
     insert_p091_authority_row(&pool, &authority_id, run_id, "stage_test", stage_id, "targeted_agent_retry", "active", Some("auto-contract-output-retry:legacy")).await;
-    rar_enqueue_work(
-        &pool, advance_id.clone(), WorkItemKind::AdvanceRun, run_id, "stage_test", WorkItemStatus::Failed, 1,
+    rar_enqueue_work(&pool, advance_id.clone(), WorkItemKind::AdvanceRun, run_id, "stage_test", WorkItemStatus::Failed, 1,
         serde_json::json!({"schema_version":"advance_run_payload.v1","run_id":run_id.to_string(),"stage_id":"stage_test","target_stage_execution_id":stage_id.to_string(),"retry_authority_id":authority_id.clone(),"enqueue_reason":"post_invoke","reason":"invoke_agent_completed"}),
         Some(format!("advance_run_target_unexpected_terminal: target stage {stage_id} is blocked while authority {authority_id} is active")), Utc::now(),
     ).await;
     test_recovery_service(&pool, 8).run_startup_repair().await.unwrap();
     let authority = retry_stage_execution_authorities::find_by_id(&pool, &authority_id).await.unwrap().unwrap();
     let item = stored_work_item(&pool, &advance_id).await;
-    assert_eq!(
-        (authority.authority_state, authority.terminal_reason.as_deref(), item.status, item.last_error.is_none()),
-        (RetryAuthorityState::Terminalized, Some("target_stage_terminal"), WorkItemStatus::Completed, true)
-    );
+    assert_eq!((authority.authority_state, authority.terminal_reason.as_deref(), item.status, item.last_error.is_none()),
+        (RetryAuthorityState::Terminalized, Some("target_stage_terminal"), WorkItemStatus::Completed, true));
 }
 
 #[tokio::test]
 async fn test_retry_stage_creates_new_attempt_and_skips_old() {
-    let pool = test_pool().await;
-    let (idea_id, run_id, old_stage_exec_id) = new_stage_ids();
+    let pool = test_pool().await; let (idea_id, run_id, old_stage_exec_id) = new_stage_ids();
     seed_idea_and_run(&pool, idea_id, run_id, RunStatus::Running).await;
     rar_seed_stage(&pool, old_stage_exec_id, run_id, "flaky_stage", StageStatus::Failed, 1, None, None, None).await;
     fixture_command(&make_command_handler(pool.clone()), Command::RetryStage(retry_stage_command(run_id, "flaky_stage".into()))).await.unwrap();
-    let old = stored_stage(&pool, old_stage_exec_id).await;
-    let all_stages = stages::list_by_run(&pool, run_id).await.unwrap();
+    let old = stored_stage(&pool, old_stage_exec_id).await; let all_stages = stages::list_by_run(&pool, run_id).await.unwrap();
     let new_stage = all_stages.iter().find(|s| s.stage_id == "flaky_stage" && s.attempt_number == 2).expect("new stage execution with attempt_number=2 must exist after retry");
     let updated_run = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
-    assert_eq!(
-        (old.status, old.settlement_kind, new_stage.status.clone(), updated_run.status, updated_run.current_state.as_deref()),
-        (StageStatus::Skipped, Some(StageSettlementKind::Skipped), StageStatus::Pending, RunStatus::Running, Some("flaky_stage"))
-    );
+    assert_eq!((old.status, old.settlement_kind, new_stage.status.clone(), updated_run.status, updated_run.current_state.as_deref()),
+        (StageStatus::Skipped, Some(StageSettlementKind::Skipped), StageStatus::Pending, RunStatus::Running, Some("flaky_stage")));
 }
 
 #[tokio::test]
 async fn p091_targeted_advance_uses_explicit_stage_execution_under_sibling_pressure() {
-    let pool = test_pool().await;
-    let (idea_id, run_id, target_id) = new_stage_ids();
-    let (sibling_id, now) = (StageExecutionId::new(), Utc::now());
+    let pool = test_pool().await; let (idea_id, run_id, target_id) = new_stage_ids(); let (sibling_id, now) = (StageExecutionId::new(), Utc::now());
     rar_seed_workflow_run(&pool, idea_id, run_id, "state_6_implementation_approval").await;
     rar_seed_stage(&pool, target_id, run_id, "state_6_implementation_approval", StageStatus::Pending, 2, Some(now), Some("manual_gate"), None).await;
     rar_seed_stage(&pool, sibling_id, run_id, "state_6_implementation_approval", StageStatus::Pending, 3, Some(now + chrono::Duration::seconds(1)), Some("manual_gate"), None).await;
@@ -406,9 +337,7 @@ async fn p091_targeted_advance_uses_explicit_stage_execution_under_sibling_press
 
 #[tokio::test]
 async fn p091_completed_targeted_retry_advances_the_workflow() {
-    let pool = test_pool().await;
-    let (idea_id, run_id, target_id) = new_stage_ids();
-    let now = Utc::now();
+    let pool = test_pool().await; let (idea_id, run_id, target_id) = new_stage_ids(); let now = Utc::now();
     rar_seed_workflow_run(&pool, idea_id, run_id, "state_6_implementation_approval").await;
     rar_seed_stage(&pool, target_id, run_id, "state_6_implementation_approval", StageStatus::Completed, 2, Some(now), Some("manual_gate"), None).await;
     let mut approval = make_approval(run_id, "state_6_implementation_approval", ApprovalDecision::Granted);
@@ -426,8 +355,7 @@ async fn p091_completed_targeted_retry_advances_the_workflow() {
     assert_eq!(
         (runs::find_by_id(&pool, run_id).await.unwrap().unwrap().current_state.as_deref(), retry_stage_execution_authorities::find_by_id(&pool, authority_id).await.unwrap().unwrap().authority_state),
         (Some("state_7_implementation_started"), RetryAuthorityState::Terminalized),
-        "a completed targeted retry must evaluate the workflow transition"
-    );
+        "a completed targeted retry must evaluate the workflow transition");
 }
 
 async fn seed_p091_runtime_target_case(pool: &sqlx::PgPool, run_id: RunId, idea_id: IdeaId, target_id: StageExecutionId, stage_id: &str, status: StageStatus) {
@@ -436,13 +364,11 @@ async fn seed_p091_runtime_target_case(pool: &sqlx::PgPool, run_id: RunId, idea_
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn insert_p091_authority_row(
-    pool: &sqlx::PgPool, authority_id: &str, run_id: RunId, stage_id: &str, target_stage_execution_id: StageExecutionId,
+async fn insert_p091_authority_row(pool: &sqlx::PgPool, authority_id: &str, run_id: RunId, stage_id: &str, target_stage_execution_id: StageExecutionId,
     entry_kind: &str, authority_state: &str, source_invoke_work_item_id: Option<&str>,
 ) {
     let now = Utc::now().to_rfc3339();
-    pg_test_support::execute!(
-        pool,
+    pg_test_support::execute!(pool,
         "INSERT INTO retry_stage_execution_authorities (id, run_id, stage_id, target_stage_execution_id, entry_kind, source_invoke_work_item_id, authority_state, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
         authority_id, run_id.to_string(), stage_id, target_stage_execution_id.to_string(), entry_kind, source_invoke_work_item_id, authority_state, &now, &now,
     );
@@ -458,32 +384,26 @@ fn p091_advance_payload(run_id: RunId, stage_id: &str, target_stage_execution_id
 
 #[tokio::test]
 async fn p091_runtime_advance_matrix_returns_typed_target_authority_outcomes() {
-    let pool = test_pool().await;
-    let orchestrator = make_retry_orchestrator(pool.clone(), 64);
+    let pool = test_pool().await; let orchestrator = make_retry_orchestrator(pool.clone(), 64);
     assert!(orchestrator.advance_run_from_payload(&p091_advance_payload(RunId::new(), "implement", StageExecutionId::new(), "missing-authority")).await.unwrap_err().to_string().contains("advance_run_target_missing"));
-
     let (payload_run, wrong_run_target) = (RunId::new(), StageExecutionId::new());
     seed_p091_runtime_target_case(&pool, payload_run, IdeaId::new(), StageExecutionId::new(), "implement", StageStatus::Pending).await;
     seed_p091_runtime_target_case(&pool, RunId::new(), IdeaId::new(), wrong_run_target, "implement", StageStatus::Pending).await;
     assert!(orchestrator.advance_run_from_payload(&p091_advance_payload(payload_run, "implement", wrong_run_target, "missing-authority")).await.unwrap_err().to_string().contains("advance_run_target_wrong_run"));
-
     let (wrong_stage_run, wrong_stage_target) = (RunId::new(), StageExecutionId::new());
     seed_p091_runtime_target_case(&pool, wrong_stage_run, IdeaId::new(), wrong_stage_target, "other_stage", StageStatus::Pending).await;
     assert!(orchestrator.advance_run_from_payload(&p091_advance_payload(wrong_stage_run, "implement", wrong_stage_target, "missing-authority")).await.unwrap_err().to_string().contains("advance_run_target_wrong_stage"));
-
     let (terminal_run, terminal_target) = (RunId::new(), StageExecutionId::new());
     seed_p091_runtime_target_case(&pool, terminal_run, IdeaId::new(), terminal_target, "implement", StageStatus::Completed).await;
     insert_p091_authority_row(&pool, "auth-terminal-active", terminal_run, "implement", terminal_target, "full_stage_retry", "active", None).await;
     orchestrator.advance_run_from_payload(&p091_advance_payload(terminal_run, "implement", terminal_target, "auth-terminal-active")).await.unwrap();
     let terminal_auth = retry_stage_execution_authorities::find_by_id(&pool, "auth-terminal-active").await.unwrap().unwrap();
     assert_eq!((terminal_auth.authority_state, terminal_auth.terminal_reason.as_deref()), (RetryAuthorityState::Terminalized, Some("target_stage_terminal")));
-
     let (superseded_run, superseded_target) = (RunId::new(), StageExecutionId::new());
     seed_p091_runtime_target_case(&pool, superseded_run, IdeaId::new(), superseded_target, "implement", StageStatus::Pending).await;
     insert_p091_authority_row(&pool, "auth-superseded", superseded_run, "implement", superseded_target, "full_stage_retry", "superseded", None).await;
     orchestrator.advance_run_from_payload(&p091_advance_payload(superseded_run, "implement", superseded_target, "auth-superseded")).await.unwrap();
     assert_eq!(stored_stage(&pool, superseded_target).await.status, StageStatus::Pending);
-
     let (mismatch_run, mismatch_target, auth_target) = (RunId::new(), StageExecutionId::new(), StageExecutionId::new());
     seed_p091_runtime_target_case(&pool, mismatch_run, IdeaId::new(), mismatch_target, "implement", StageStatus::Pending).await;
     rar_seed_stage(&pool, auth_target, mismatch_run, "implement", StageStatus::Pending, 1, None, None, None).await;
@@ -498,22 +418,18 @@ async fn seed_valid_output_facts(pool: &sqlx::PgPool, execution_id: AgentExecuti
     agent_execution_runtime_facts::upsert(pool, &facts).await.unwrap();
 }
 
-async fn seed_completed_retry_output(
-    pool: &sqlx::PgPool, run_id: RunId, stage_execution_id: StageExecutionId,
+async fn seed_completed_retry_output(pool: &sqlx::PgPool, run_id: RunId, stage_execution_id: StageExecutionId,
     agent_execution_id: AgentExecutionId, work_item_id: &str, now: chrono::DateTime<Utc>,
 ) {
     use domain::artifact_contracts::{ArtifactSourceGenerationClaim, ArtifactSourceGenerationClaimKey};
     use domain::mediation::OwnerKind;
     seed_valid_output_facts(pool, agent_execution_id, now).await;
     artifact_contracts::insert_source_generation_claim(pool, ArtifactSourceGenerationClaim {
-        key: ArtifactSourceGenerationClaimKey {
-            run_id, owner_kind: OwnerKind::StageExecution, owner_id: stage_execution_id.to_string(),
-            stage_execution_id: Some(stage_execution_id), agent_execution_id, source_work_item_id: work_item_id.into(),
-        },
+        key: ArtifactSourceGenerationClaimKey { run_id, owner_kind: OwnerKind::StageExecution, owner_id: stage_execution_id.to_string(),
+            stage_execution_id: Some(stage_execution_id), agent_execution_id, source_work_item_id: work_item_id.into(), },
         current_session_generation_id: None, claim_state: ArtifactSourceClaimState::Active,
         superseding_work_item_id: None, superseded_by_agent_execution_id: None, supersession_journal_id: None,
-        superseded_at: None, closed_at: None, created_at: now, updated_at: now,
-    }).await.unwrap();
+        superseded_at: None, closed_at: None, created_at: now, updated_at: now, }).await.unwrap();
 }
 
 async fn seed_p091_post_invoke_settlement_case(pool: &sqlx::PgPool, entry_kind: &str, should_fail: bool) -> (RunId, StageExecutionId, StageExecutionId, String) {
@@ -530,15 +446,12 @@ async fn seed_p091_post_invoke_settlement_case(pool: &sqlx::PgPool, entry_kind: 
     execution.provider = "junie".into();
     execution.completed_at = Some(now);
     agent_executions::insert(pool, &execution).await.unwrap();
-    rar_enqueue_work(
-        pool, invoke_id.clone(), WorkItemKind::InvokeAgent, run_id, "state_8_implementation_continued", WorkItemStatus::Running, 1,
-        serde_json::json!({
-            "run_id":run_id.to_string(),"stage_id":"state_8_implementation_continued","stage_execution_id":target_id.to_string(),
+    rar_enqueue_work(pool, invoke_id.clone(), WorkItemKind::InvokeAgent, run_id, "state_8_implementation_continued", WorkItemStatus::Running, 1,
+        serde_json::json!({ "run_id":run_id.to_string(),"stage_id":"state_8_implementation_continued","stage_execution_id":target_id.to_string(),
             "task_name":"continue_implementation","agent_id":"code_writer","provider":"junie","task_index":0,"total_tasks":1,
             "target_stage_execution_id":target_id.to_string(),"retry_authority_id":"auth-post-invoke-e2e",
             "targeted_retry":{"retry_authority_id":"auth-post-invoke-e2e","source_agent_execution_id":agent_execution_id.to_string()},
-            "p058_claimed":{"agent_execution_id":agent_execution_id.to_string()}
-        }),
+            "p058_claimed":{"agent_execution_id":agent_execution_id.to_string()} }),
         None, now,
     ).await;
     if !should_fail { seed_completed_retry_output(pool, run_id, target_id, agent_execution_id, &invoke_id, now).await; }
@@ -547,10 +460,8 @@ async fn seed_p091_post_invoke_settlement_case(pool: &sqlx::PgPool, entry_kind: 
 
 #[tokio::test]
 async fn p091_post_invoke_completion_failure_settle_exact_retry_target_end_to_end() {
-    for (entry_kind, should_fail, expected_status) in [
-        ("full_stage_retry", false, StageStatus::Completed),
-        ("full_stage_retry", true, StageStatus::Failed),
-        ("targeted_agent_retry", false, StageStatus::Completed),
+    for (entry_kind, should_fail, expected_status) in [("full_stage_retry", false, StageStatus::Completed),
+        ("full_stage_retry", true, StageStatus::Failed), ("targeted_agent_retry", false, StageStatus::Completed),
         ("targeted_agent_retry", true, StageStatus::Failed),
     ] {
         let pool = test_pool().await;
@@ -558,8 +469,7 @@ async fn p091_post_invoke_completion_failure_settle_exact_retry_target_end_to_en
         let queue = WorkQueue::new(pool.clone());
         if should_fail { queue.fail(&invoke_id, "provider failed").await.unwrap(); } else { queue.complete(&invoke_id).await.unwrap(); }
         let advance = work_items::list_by_run(&pool, run_id).await.unwrap().into_iter()
-            .find(|i| i.kind == WorkItemKind::AdvanceRun && i.status == WorkItemStatus::Pending)
-            .expect("post-invoke AdvanceRun should be enqueued");
+            .find(|i| i.kind == WorkItemKind::AdvanceRun && i.status == WorkItemStatus::Pending).expect("post-invoke AdvanceRun should be enqueued");
         let payload = domain::retry_authority::AdvanceRunPayloadV1::parse_json(&advance.payload_json).unwrap();
         assert_eq!(payload.target_stage_execution_id, Some(target_id), "{entry_kind}/{should_fail} must preserve target");
         make_retry_orchestrator(pool.clone(), 64).advance_run_from_payload(&payload).await.unwrap();
@@ -581,16 +491,13 @@ async fn seed_p092_stranded_retry_payload_case(pool: &sqlx::PgPool) -> (RunId, S
     execution.provider = "junie".into();
     execution.completed_at = Some(now);
     agent_executions::insert(pool, &execution).await.unwrap();
-    rar_enqueue_work(
-        pool, invoke_id.clone(), WorkItemKind::InvokeAgent, run_id, "state_8_implementation_continued", WorkItemStatus::Running, 1,
-        serde_json::json!({
-            "run_id":run_id.to_string(),"stage_id":"state_8_implementation_continued",
+    rar_enqueue_work(pool, invoke_id.clone(), WorkItemKind::InvokeAgent, run_id, "state_8_implementation_continued", WorkItemStatus::Running, 1,
+        serde_json::json!({ "run_id":run_id.to_string(),"stage_id":"state_8_implementation_continued",
             "stage_execution_id":target_id.to_string(),"target_stage_execution_id":stale_id.to_string(),
             "source_stage_execution_id":stale_id.to_string(),"source_agent_execution_id":"old-agent",
             "source_work_item_id":"old-work-item","retry_authority_id":authority_id.clone(),
             "targeted_retry":{"retry_authority_id":authority_id,"source_stage_execution_id":stale_id.to_string(),"source_agent_execution_id":"old-agent","source_work_item_id":"old-work-item"},
-            "p058_claimed":{"agent_execution_id":agent_execution_id.to_string()}
-        }),
+            "p058_claimed":{"agent_execution_id":agent_execution_id.to_string()} }),
         None, now,
     ).await;
     seed_completed_retry_output(pool, run_id, target_id, agent_execution_id, &invoke_id, now).await;
@@ -613,13 +520,11 @@ async fn assert_p092_enforced_advance(pool: &sqlx::PgPool, run_id: RunId, target
 }
 
 async fn rar_update_p092_payload(pool: &sqlx::PgPool, invoke_id: &str, target_id: StageExecutionId, strip_source: bool) {
-    let invoke = stored_work_item(pool, invoke_id).await;
-    let mut payload: serde_json::Value = serde_json::from_str(&invoke.payload_json).unwrap();
+    let invoke = stored_work_item(pool, invoke_id).await; let mut payload: serde_json::Value = serde_json::from_str(&invoke.payload_json).unwrap();
     payload["target_stage_execution_id"] = serde_json::json!(target_id.to_string());
     if strip_source {
         let obj = payload.as_object_mut().unwrap();
-        for key in ["source_stage_execution_id", "source_agent_execution_id", "source_work_item_id"] { obj.remove(key); }
-    }
+        for key in ["source_stage_execution_id", "source_agent_execution_id", "source_work_item_id"] { obj.remove(key); } }
     sqlx::query("UPDATE work_items SET payload_json = $1 WHERE id = $2")
         .bind(serde_json::to_string(&payload).unwrap()).bind(invoke_id).execute(pool).await.unwrap();
 }
@@ -628,8 +533,7 @@ async fn rar_update_p092_payload(pool: &sqlx::PgPool, invoke_id: &str, target_id
 async fn p092_startup_diagnostic_records_stranded_retry_and_skips_generic_requeue() {
     let _env_lock = P092_ENV_LOCK.lock().await;
     let (_mode, _disabled) = (EnvVarRestore::set("CHAINWORKS_P092_RETRY_PAYLOAD_RECOVERY_MODE", "diagnostic"), EnvVarRestore::set("CHAINWORKS_P092_RETRY_PAYLOAD_RECOVERY_DISABLED", "0"));
-    let pool = test_pool().await;
-    let (run_id, _target_id, _stale_id, invoke_id) = seed_p092_stranded_retry_payload_case(&pool).await;
+    let pool = test_pool().await; let (run_id, _target_id, _stale_id, invoke_id) = seed_p092_stranded_retry_payload_case(&pool).await;
     test_recovery_service(&pool, 64).run_startup_repair().await.unwrap();
     let event = single_p092_event(&pool, run_id).await;
     assert_eq!(
@@ -640,9 +544,7 @@ async fn p092_startup_diagnostic_records_stranded_retry_and_skips_generic_requeu
 
 #[tokio::test]
 async fn p082_retry_agent_execution_stale_rejection_writes_valid_r08_readback() {
-    let pool = test_pool().await;
-    let (idea_id, run_id, stale_stage_id) = new_stage_ids();
-    let (latest_stage_id, now) = (StageExecutionId::new(), Utc::now());
+    let pool = test_pool().await; let (idea_id, run_id, stale_stage_id) = new_stage_ids(); let (latest_stage_id, now) = (StageExecutionId::new(), Utc::now());
     seed_idea_and_run(&pool, idea_id, run_id, RunStatus::Running).await;
     rar_seed_stage(&pool, stale_stage_id, run_id, "review", StageStatus::Failed, 1, Some(now), None, None).await;
     rar_seed_stage(&pool, latest_stage_id, run_id, "review", StageStatus::Failed, 1, Some(now + chrono::Duration::seconds(1)), None, None).await;
@@ -650,12 +552,9 @@ async fn p082_retry_agent_execution_stale_rejection_writes_valid_r08_readback() 
     stale_exec.completed_at = Some(now);
     let stale_agent_id = stale_exec.id;
     agent_executions::insert(&pool, &stale_exec).await.unwrap();
-    let latest_exec = make_agent_execution(latest_stage_id, AgentStatus::Failed);
-    let latest_agent_id = latest_exec.id;
+    let latest_exec = make_agent_execution(latest_stage_id, AgentStatus::Failed); let latest_agent_id = latest_exec.id;
     agent_executions::insert(&pool, &latest_exec).await.unwrap();
-
-    let err = fixture_command(
-        &make_command_handler(pool.clone()),
+    let err = fixture_command(&make_command_handler(pool.clone()),
         Command::RetryStage(RetryStageCmd { agent_execution_id: Some(stale_agent_id), ..retry_stage_command(run_id, "review".into()) }),
     ).await.err().expect("stale targeted retry must be rejected before mutation");
     assert!(err.to_string().contains("stale stage execution"), "unexpected retry rejection: {err:#}");
@@ -674,25 +573,20 @@ async fn p082_retry_agent_execution_stale_rejection_writes_valid_r08_readback() 
 async fn p092_startup_enforce_completes_stranded_retry_and_enqueues_targeted_advance() {
     let _env_lock = P092_ENV_LOCK.lock().await;
     let (_mode, _disabled) = (EnvVarRestore::set("CHAINWORKS_P092_RETRY_PAYLOAD_RECOVERY_MODE", "enforce"), EnvVarRestore::set("CHAINWORKS_P092_RETRY_PAYLOAD_RECOVERY_DISABLED", "0"));
-    let pool = test_pool().await;
-    let (run_id, target_id, _stale_id, invoke_id) = seed_p092_stranded_retry_payload_case(&pool).await;
+    let pool = test_pool().await; let (run_id, target_id, _stale_id, invoke_id) = seed_p092_stranded_retry_payload_case(&pool).await;
     test_recovery_service(&pool, 64).run_startup_repair().await.unwrap();
     let payload: serde_json::Value = serde_json::from_str(&stored_work_item(&pool, &invoke_id).await.payload_json).unwrap();
     assert_eq!(
         (&payload["target_stage_execution_id"], payload.get("source_stage_execution_id").is_none(), payload.get("source_agent_execution_id").is_none(), payload.get("source_work_item_id").is_none()),
-        (&serde_json::json!(target_id.to_string()), true, true, true)
-    );
+        (&serde_json::json!(target_id.to_string()), true, true, true));
     assert_p092_enforced_advance(&pool, run_id, target_id, &invoke_id, "P092 recovery should enqueue post-invoke AdvanceRun").await;
 }
 
 #[tokio::test]
 async fn p092_live_helper_promotes_existing_diagnostic_row_idempotently() {
-    let _env_lock = P092_ENV_LOCK.lock().await;
-    let _diagnostic = EnvVarRestore::set("CHAINWORKS_P092_RETRY_PAYLOAD_RECOVERY_MODE", "diagnostic");
-    let _disabled = EnvVarRestore::set("CHAINWORKS_P092_RETRY_PAYLOAD_RECOVERY_DISABLED", "0");
-    let pool = test_pool().await;
-    let (run_id, target_id, _stale_id, invoke_id) = seed_p092_stranded_retry_payload_case(&pool).await;
-    let recovery = test_recovery_service(&pool, 64);
+    let _env_lock = P092_ENV_LOCK.lock().await; let _diagnostic = EnvVarRestore::set("CHAINWORKS_P092_RETRY_PAYLOAD_RECOVERY_MODE", "diagnostic");
+    let _disabled = EnvVarRestore::set("CHAINWORKS_P092_RETRY_PAYLOAD_RECOVERY_DISABLED", "0"); let pool = test_pool().await;
+    let (run_id, target_id, _stale_id, invoke_id) = seed_p092_stranded_retry_payload_case(&pool).await; let recovery = test_recovery_service(&pool, 64);
     recovery.run_p092_retry_payload_recovery_for_active_runs().await.unwrap();
     drop(_diagnostic);
     let _enforce = EnvVarRestore::set("CHAINWORKS_P092_RETRY_PAYLOAD_RECOVERY_MODE", "enforce");
@@ -703,13 +597,10 @@ async fn p092_live_helper_promotes_existing_diagnostic_row_idempotently() {
 #[tokio::test]
 async fn p092_live_helper_honors_configured_batch_limit() {
     let _env_lock = P092_ENV_LOCK.lock().await;
-    let (_mode, _disabled, _batch) = (
-        EnvVarRestore::set("CHAINWORKS_P092_RETRY_PAYLOAD_RECOVERY_MODE", "enforce"),
+    let (_mode, _disabled, _batch) = (EnvVarRestore::set("CHAINWORKS_P092_RETRY_PAYLOAD_RECOVERY_MODE", "enforce"),
         EnvVarRestore::set("CHAINWORKS_P092_RETRY_PAYLOAD_RECOVERY_DISABLED", "0"),
-        EnvVarRestore::set("CHAINWORKS_P092_RETRY_PAYLOAD_RECOVERY_BATCH_LIMIT", "1"),
-    );
-    let pool = test_pool().await;
-    let (_, _, _, first_invoke_id) = seed_p092_stranded_retry_payload_case(&pool).await;
+        EnvVarRestore::set("CHAINWORKS_P092_RETRY_PAYLOAD_RECOVERY_BATCH_LIMIT", "1"),);
+    let pool = test_pool().await; let (_, _, _, first_invoke_id) = seed_p092_stranded_retry_payload_case(&pool).await;
     let (_, _, _, second_invoke_id) = seed_p092_stranded_retry_payload_case(&pool).await;
     assert_eq!(test_recovery_service(&pool, 64).run_p092_retry_payload_recovery_for_active_runs().await.unwrap(), 1);
     let completed = [stored_work_item(&pool, &first_invoke_id).await.status, stored_work_item(&pool, &second_invoke_id).await.status]
@@ -721,8 +612,7 @@ async fn p092_live_helper_honors_configured_batch_limit() {
 async fn p092_live_helper_emits_source_provenance_reason_for_source_only_repair() {
     let _env_lock = P092_ENV_LOCK.lock().await;
     let (_mode, _disabled) = (EnvVarRestore::set("CHAINWORKS_P092_RETRY_PAYLOAD_RECOVERY_MODE", "diagnostic"), EnvVarRestore::set("CHAINWORKS_P092_RETRY_PAYLOAD_RECOVERY_DISABLED", "0"));
-    let pool = test_pool().await;
-    let (run_id, target_id, _stale_id, invoke_id) = seed_p092_stranded_retry_payload_case(&pool).await;
+    let pool = test_pool().await; let (run_id, target_id, _stale_id, invoke_id) = seed_p092_stranded_retry_payload_case(&pool).await;
     rar_update_p092_payload(&pool, &invoke_id, target_id, false).await;
     test_recovery_service(&pool, 64).run_p092_retry_payload_recovery_for_active_runs().await.unwrap();
     assert_eq!(single_p092_event(&pool, run_id).await.reason_code, "retry_payload_source_provenance_ignored_for_target");
@@ -732,8 +622,7 @@ async fn p092_live_helper_emits_source_provenance_reason_for_source_only_repair(
 async fn p092_live_helper_emits_valid_recovery_reason_for_clean_stranded_retry() {
     let _env_lock = P092_ENV_LOCK.lock().await;
     let (_mode, _disabled) = (EnvVarRestore::set("CHAINWORKS_P092_RETRY_PAYLOAD_RECOVERY_MODE", "diagnostic"), EnvVarRestore::set("CHAINWORKS_P092_RETRY_PAYLOAD_RECOVERY_DISABLED", "0"));
-    let pool = test_pool().await;
-    let (run_id, target_id, _stale_id, invoke_id) = seed_p092_stranded_retry_payload_case(&pool).await;
+    let pool = test_pool().await; let (run_id, target_id, _stale_id, invoke_id) = seed_p092_stranded_retry_payload_case(&pool).await;
     rar_update_p092_payload(&pool, &invoke_id, target_id, true).await;
     test_recovery_service(&pool, 64).run_p092_retry_payload_recovery_for_active_runs().await.unwrap();
     assert_eq!(single_p092_event(&pool, run_id).await.reason_code, "valid_retry_invoke_completion_recovered");
@@ -743,10 +632,8 @@ async fn p092_live_helper_emits_valid_recovery_reason_for_clean_stranded_retry()
 async fn p092_live_helper_disabled_records_excluded_counter() {
     let _env_lock = P092_ENV_LOCK.lock().await;
     let (_mode, _disabled) = (EnvVarRestore::set("CHAINWORKS_P092_RETRY_PAYLOAD_RECOVERY_MODE", "enforce"), EnvVarRestore::set("CHAINWORKS_P092_RETRY_PAYLOAD_RECOVERY_DISABLED", "1"));
-    let pool = test_pool().await;
-    let (run_id, _target_id, _stale_id, invoke_id) = seed_p092_stranded_retry_payload_case(&pool).await;
+    let pool = test_pool().await; let (run_id, _target_id, _stale_id, invoke_id) = seed_p092_stranded_retry_payload_case(&pool).await;
     assert_eq!(test_recovery_service(&pool, 64).run_p092_retry_payload_recovery_for_active_runs().await.unwrap(), 0);
-    let event = single_p092_event(&pool, run_id).await;
-    let diag = event.diagnostic_json.as_ref().unwrap();
+    let event = single_p092_event(&pool, run_id).await; let diag = event.diagnostic_json.as_ref().unwrap();
     assert_eq!((stored_work_item(&pool, &invoke_id).await.status, &diag["excluded_total"], &diag["disabled"]), (WorkItemStatus::Running, &serde_json::json!(1), &serde_json::json!(1)));
 }

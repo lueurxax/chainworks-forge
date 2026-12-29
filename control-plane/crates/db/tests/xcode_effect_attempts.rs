@@ -541,9 +541,9 @@ async fn reboot_and_rename_cannot_escape_unknown_holds_or_rewrite_history() {
     let snapshot_raw = |pool: &PgPool, attempt_id: Uuid| {
         let pool = pool.clone();
         async move {
-            let attempt: String = sqlx::query_scalar("SELECT json_object('intent', intent_json, 'key', project_key, 'state', state, 'revision', revision, 'outcome', outcome_json, 'digest', result_digest, 'settlement', settlement_proof_json, 'reconciliation', reconciliation_json, 'updated', updated_at) FROM xcode_effect_attempts WHERE attempt_id = ?")
+            let attempt: String = sqlx::query_scalar("SELECT json_build_object('intent', intent_json, 'key', project_key, 'state', state, 'revision', revision, 'outcome', outcome_json, 'digest', result_digest, 'settlement', settlement_proof_json, 'reconciliation', reconciliation_json, 'updated', updated_at)::text FROM xcode_effect_attempts WHERE attempt_id = $1")
                 .bind(attempt_id.to_string()).fetch_one(&pool).await.unwrap();
-            let hold: String = sqlx::query_scalar("SELECT json_object('key', project_key, 'attempt', attempt_id, 'uid', uid, 'path', canonical_path, 'device', device, 'inode', inode) FROM xcode_project_holds")
+            let hold: String = sqlx::query_scalar("SELECT json_build_object('key', project_key, 'attempt', attempt_id, 'uid', uid, 'path', canonical_path, 'device', device, 'inode', inode)::text FROM xcode_project_holds")
                 .fetch_one(&pool).await.unwrap();
             (attempt, hold)
         }

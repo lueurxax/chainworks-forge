@@ -1,10 +1,5 @@
 #[cfg(unix)]
-fn envelope_fixture_runtime(
-    dir: &std::path::Path,
-    script_name: &str,
-    session_id: &str,
-    output_name: &str,
-) -> Arc<acp::AcpRuntimeManager> {
+fn envelope_fixture_runtime(dir: &std::path::Path, script_name: &str, session_id: &str, output_name: &str,) -> Arc<acp::AcpRuntimeManager> {
     let body = format!(
         r#"msg = recv()
 if msg is None: sys.exit(1)
@@ -31,96 +26,50 @@ sys.exit(0)
     acp_session::runtime(&dir.join(script_name), &body)
 }
 
-fn declared_json_output(
-    output_name: &str,
-    target_path: &std::path::Path,
-    contract_id: &str,
-    normalized_artifact_name: Option<&str>,
-    required_fields: &[&str],
+fn declared_json_output(output_name: &str,
+    target_path: &std::path::Path, contract_id: &str, normalized_artifact_name: Option<&str>, required_fields: &[&str],
 ) -> serde_json::Value {
-    serde_json::json!({
-        "output_name": output_name,
+    serde_json::json!({ "output_name": output_name,
         "target_path": target_path.to_string_lossy(),
-        "schema": {
-            "contract_id": contract_id,
-            "format": "json",
-            "human_format": serde_json::Value::Null,
-            "machine_format": "json",
-            "validation_mode": "strict_structured",
-            "normalized_artifact_name": normalized_artifact_name,
-            "raw_artifact_name": serde_json::Value::Null,
-            "required_fields": required_fields,
-        },
-        "companion_output_name": serde_json::Value::Null,
-        "companion_path": serde_json::Value::Null,
-    })
+        "schema": { "contract_id": contract_id,
+            "format": "json", "human_format": serde_json::Value::Null, "machine_format": "json", "validation_mode": "strict_structured",
+            "normalized_artifact_name": normalized_artifact_name, "raw_artifact_name": serde_json::Value::Null, "required_fields": required_fields, },
+        "companion_output_name": serde_json::Value::Null, "companion_path": serde_json::Value::Null, })
 }
 
-struct P057Adapter {
-    provider: &'static str,
-    status: domain::agent::AgentStatus,
-    transcript: &'static str,
-    session_id: &'static str,
-}
+struct P057Adapter { provider: &'static str, status: domain::agent::AgentStatus, transcript: &'static str, session_id: &'static str, }
 
 #[async_trait::async_trait]
 impl acp::adapters::AcpAdapter for P057Adapter {
-    fn provider_name(&self) -> &str {
-        self.provider
-    }
+    fn provider_name(&self) -> &str { self.provider }
 
-    async fn open_session(
-        &self,
-        _req: &acp::ExecutionRequest,
-    ) -> anyhow::Result<acp::session::AcpSessionHandle> {
-        anyhow::bail!("P057 {} adapter does not provide reusable sessions", self.provider)
-    }
+    async fn open_session(&self, _req: &acp::ExecutionRequest,) -> anyhow::Result<acp::session::AcpSessionHandle> {
+        anyhow::bail!("P057 {} adapter does not provide reusable sessions", self.provider) }
 
     async fn execute(&self, req: acp::ExecutionRequest) -> anyhow::Result<acp::ExecutionResult> {
         Ok(acp::ExecutionResult {
-            discovered_artifacts: vec![acp::DiscoveredArtifact {
-                name: "prepush_review_report".into(),
-                content: br#"{"status":"pass"}"#.to_vec(),
-                source_path: None,
-                source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
+            discovered_artifacts: vec![acp::DiscoveredArtifact { name: "prepush_review_report".into(),
+                content: br#"{"status":"pass"}"#.to_vec(), source_path: None, source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
             }],
-            transcript_text: Some(self.transcript.into()),
-            provider_session_id: Some(self.session_id.into()),
-            session_generation_id: req.session_generation_id,
-            ..acp::ExecutionResult::new(AgentExecutionId::new(), self.status.clone())
-        })
+            transcript_text: Some(self.transcript.into()), provider_session_id: Some(self.session_id.into()), session_generation_id: req.session_generation_id,
+            ..acp::ExecutionResult::new(AgentExecutionId::new(), self.status.clone()) })
     }
 }
 
-async fn seed_p057_review_stage(
-    pool: &sqlx::PgPool,
-    tmp: &tempfile::TempDir,
-    workflow_id: &str,
-    workflow_title: &str,
+async fn seed_p057_review_stage(pool: &sqlx::PgPool,
+    tmp: &tempfile::TempDir, workflow_id: &str, workflow_title: &str,
 ) -> (RunId, StageExecutionId, std::path::PathBuf) {
-    let workspace_root = tmp.path().to_string_lossy().into_owned();
-    let meta_root = tmp.path().join(".chainworks");
+    let workspace_root = tmp.path().to_string_lossy().into_owned(); let meta_root = tmp.path().join(".chainworks");
     let target_path = meta_root.join("review/prepush.json");
     std::fs::create_dir_all(target_path.parent().unwrap()).unwrap();
-
     let (idea_id, run_id, stage_exec_id) = new_stage_ids();
     ideas::insert(pool, &make_idea(idea_id)).await.unwrap();
-    runs::insert(
-        pool,
-        &Run {
-            id: run_id,
-            workflow_id: workflow_id.into(),
-            workflow_title: workflow_title.into(),
-            workspace_root: workspace_root.clone(),
-            artifact_root: workspace_root,
-            current_state: Some("state_review".into()),
-            chainworks_meta_root: Some(meta_root.to_string_lossy().into_owned()),
-            ..crate::test_records::test_run(idea_id)
-        },
-    )
-    .await
-    .unwrap();
-
+    runs::insert(pool,
+        &Run { id: run_id,
+            workflow_id: workflow_id.into(), workflow_title: workflow_title.into(), workspace_root: workspace_root.clone(), artifact_root: workspace_root,
+            current_state: Some("state_review".into()), chainworks_meta_root: Some(meta_root.to_string_lossy().into_owned()),
+            ..crate::test_records::test_run(idea_id) },
+    ).await.unwrap();
     let mut stage = make_stage(stage_exec_id, run_id, StageStatus::Running);
     stage.stage_id = "review_stage".into();
     stage.label = "Review Stage".into();
@@ -128,39 +77,22 @@ async fn seed_p057_review_stage(
     (run_id, stage_exec_id, target_path)
 }
 
-fn ao_p057_runtime(
-    provider: &'static str,
-    status: AgentStatus,
-    transcript: &'static str,
-    session_id: &'static str,
-) -> Arc<acp::AcpRuntimeManager> {
-    Arc::new(acp::AcpRuntimeManager::new_with_adapters(vec![Arc::new(P057Adapter {
-        provider,
-        status,
-        transcript,
-        session_id,
+fn ao_p057_runtime(provider: &'static str, status: AgentStatus, transcript: &'static str, session_id: &'static str,) -> Arc<acp::AcpRuntimeManager> {
+    Arc::new(acp::AcpRuntimeManager::new_with_adapters(vec![Arc::new(P057Adapter { provider,
+        status, transcript, session_id,
     }) as Arc<dyn acp::adapters::AcpAdapter>]))
 }
 
-async fn ao_insert_self_assessment_artifact(
-    pool: &sqlx::PgPool,
-    artifact_root: &std::path::Path,
-    run_id: RunId,
-    content: &[u8],
-) -> Artifact {
+async fn ao_insert_self_assessment_artifact(pool: &sqlx::PgPool, artifact_root: &std::path::Path, run_id: RunId, content: &[u8],) -> Artifact {
     let implementation_dir = artifact_root.join("implementation");
     std::fs::create_dir_all(&implementation_dir).unwrap();
     let path = implementation_dir.join("self-assessment.json");
     std::fs::write(&path, content).unwrap();
-    let artifact = Artifact {
-        stage_id: "state_8_implementation_continued".into(),
-        agent_id: "code_writer".into(),
-        name: "implementation_self_assessment".into(),
-        contract_id: domain::artifact_contracts::IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID.into(),
-        file_path: path.to_string_lossy().into_owned(),
+    let artifact = Artifact { stage_id: "state_8_implementation_continued".into(),
+        agent_id: "code_writer".into(), name: "implementation_self_assessment".into(),
+        contract_id: domain::artifact_contracts::IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID.into(), file_path: path.to_string_lossy().into_owned(),
         provider: "test".into(),
-        ..crate::test_records::test_artifact(run_id)
-    };
+        ..crate::test_records::test_artifact(run_id) };
     artifacts::insert(pool, &artifact).await.unwrap();
     artifact
 }
@@ -168,58 +100,31 @@ async fn ao_insert_self_assessment_artifact(
 #[cfg(unix)]
 #[tokio::test]
 async fn test_invoke_agent_persists_undeclared_envelope_output_as_generic_artifact() {
-    let pool = test_pool().await;
-    let tmp = tempfile::tempdir().unwrap();
-    let workspace_root = tmp.path().to_string_lossy().into_owned();
-    let acp = envelope_fixture_runtime(
-        tmp.path(), "acp_envelope_undeclared_fixture.py", "undeclared-envelope-session", "stdout_only_report",
-    );
+    let pool = test_pool().await; let tmp = tempfile::tempdir().unwrap(); let workspace_root = tmp.path().to_string_lossy().into_owned();
+    let acp = envelope_fixture_runtime(tmp.path(), "acp_envelope_undeclared_fixture.py", "undeclared-envelope-session", "stdout_only_report",);
     let (run_id, stage_exec_id) = seed_workspace_stage(
-        &pool, &workspace_root, ("wf-undeclared-envelope", "Undeclared Envelope Workflow"), ("undeclared_stage", "Undeclared Stage"),
-    )
-    .await;
+        &pool, &workspace_root, ("wf-undeclared-envelope", "Undeclared Envelope Workflow"), ("undeclared_stage", "Undeclared Stage"),).await;
     let (work_queue, executor) = executor_and_queue(&pool, acp);
-    work_queue
-        .enqueue(
-            WorkItemKind::InvokeAgent,
-            Some(run_id),
-            Some("undeclared_stage".into()),
-            serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "undeclared_stage",
-                "stage_execution_id": stage_exec_id.to_string(),
-                "agent_id": "fixture-agent",
-                "provider": "claude",
-                "session_reuse_scope": serde_json::Value::Null,
-            }),
-        )
-        .await
-        .unwrap();
-
+    work_queue.enqueue(WorkItemKind::InvokeAgent,
+            Some(run_id), Some("undeclared_stage".into()),
+            serde_json::json!({ "run_id": run_id.to_string(),
+                "stage_id": "undeclared_stage", "stage_execution_id": stage_exec_id.to_string(), "agent_id": "fixture-agent", "provider": "claude",
+                "session_reuse_scope": serde_json::Value::Null, }),
+        ).await.unwrap();
     assert!(process_due_item(&executor).await.unwrap());
     let persisted = artifacts::list_by_run(&pool, run_id).await.unwrap();
-    let artifact = persisted
-        .iter()
-        .find(|a| a.name == "stdout_only_report")
-        .expect("undeclared envelope output should persist as a generic artifact");
-    assert_eq!(artifact.contract_id, "claude.output");
-    assert!(std::path::Path::new(&artifact.file_path).is_file());
+    let artifact = persisted.iter().find(|a| a.name == "stdout_only_report").expect("undeclared envelope output should persist as a generic artifact");
+    assert_eq!(artifact.contract_id, "claude.output"); assert!(std::path::Path::new(&artifact.file_path).is_file());
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn test_invoke_agent_persists_declared_machine_artifact_under_normalized_name() {
-    let pool = test_pool().await;
-    let tmp = tempfile::tempdir().unwrap();
-    let workspace_root = tmp.path().to_string_lossy().into_owned();
+    let pool = test_pool().await; let tmp = tempfile::tempdir().unwrap(); let workspace_root = tmp.path().to_string_lossy().into_owned();
     let target_path = tmp.path().join("proposal_review_summary.json");
-    let acp = envelope_fixture_runtime(
-        tmp.path(), "acp_normalized_name_fixture.py", "normalized-name-session", "review_alias",
-    );
+    let acp = envelope_fixture_runtime(tmp.path(), "acp_normalized_name_fixture.py", "normalized-name-session", "review_alias",);
     let (run_id, stage_exec_id) = seed_workspace_stage(
-        &pool, &workspace_root, ("wf-normalized-name", "Normalized Name Workflow"), ("normalized_stage", "Normalized Stage"),
-    )
-    .await;
+        &pool, &workspace_root, ("wf-normalized-name", "Normalized Name Workflow"), ("normalized_stage", "Normalized Stage"),).await;
     // The PostgreSQL claim is fenced to the run's active stage.
     sqlx::query("UPDATE runs SET current_state='normalized_stage' WHERE id=$1")
         .bind(run_id.to_string())
@@ -227,34 +132,19 @@ async fn test_invoke_agent_persists_declared_machine_artifact_under_normalized_n
         .await
         .unwrap();
     let (work_queue, executor) = executor_and_queue(&pool, acp);
-    work_queue
-        .enqueue(
-            WorkItemKind::InvokeAgent,
-            Some(run_id),
-            Some("normalized_stage".into()),
-            serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "normalized_stage",
-                "stage_execution_id": stage_exec_id.to_string(),
-                "agent_id": "fixture-agent",
-                "provider": "claude",
+    work_queue.enqueue(WorkItemKind::InvokeAgent,
+            Some(run_id), Some("normalized_stage".into()),
+            serde_json::json!({ "run_id": run_id.to_string(),
+                "stage_id": "normalized_stage", "stage_execution_id": stage_exec_id.to_string(), "agent_id": "fixture-agent", "provider": "claude",
                 "session_reuse_scope": serde_json::Value::Null,
-                "declared_outputs": [declared_json_output(
-                    "review_alias", &target_path, "proposal_review_v1", Some("proposal_review_summary"), &["summary"],
+                "declared_outputs": [declared_json_output("review_alias", &target_path, "proposal_review_v1", Some("proposal_review_summary"), &["summary"],
                 )]
             }),
-        )
-        .await
-        .unwrap();
-
+        ).await.unwrap();
     assert!(process_due_item(&executor).await.unwrap());
     let persisted = artifacts::list_by_run(&pool, run_id).await.unwrap();
-    let artifact = persisted
-        .iter()
-        .find(|a| a.contract_id == "proposal_review_v1")
-        .expect("declared output should persist");
-    assert_eq!(artifact.name, "proposal_review_summary");
-    assert!(artifact.file_path.ends_with("proposal_review_summary.json"));
+    let artifact = persisted.iter().find(|a| a.contract_id == "proposal_review_v1").expect("declared output should persist");
+    assert_eq!(artifact.name, "proposal_review_summary"); assert!(artifact.file_path.ends_with("proposal_review_summary.json"));
 
     // No reaper, next stage or terminal checkpoint runs in this harness.
     // The committed file must already have its own, matching operator entry.
@@ -277,115 +167,60 @@ async fn test_invoke_agent_persists_declared_machine_artifact_under_normalized_n
 #[cfg(unix)]
 #[tokio::test]
 async fn proposal_057_invoke_agent_imports_declared_contract_output_into_active_index() {
-    let pool = test_pool().await;
-    let tmp = tempfile::tempdir().unwrap();
-    let acp = ao_p057_runtime(
-        "fixture",
-        AgentStatus::Completed,
-        r#"<<<CHAINWORKS_OUTPUT:prepush_review_report>>>{"status":"pass"}<<<END_CHAINWORKS_OUTPUT>>>"#,
-        "p057-fixture-session",
-    );
-    let (run_id, stage_exec_id, target_path) =
-        seed_p057_review_stage(&pool, &tmp, "wf-p057-contract-import", "P057 Contract Import Workflow").await;
+    let pool = test_pool().await; let tmp = tempfile::tempdir().unwrap();
+    let acp = ao_p057_runtime("fixture",
+        AgentStatus::Completed, r#"<<<CHAINWORKS_OUTPUT:prepush_review_report>>>{"status":"pass"}<<<END_CHAINWORKS_OUTPUT>>>"#, "p057-fixture-session",);
+    let (run_id, stage_exec_id, target_path) = seed_p057_review_stage(&pool, &tmp, "wf-p057-contract-import", "P057 Contract Import Workflow").await;
     let (work_queue, executor) = executor_and_queue(&pool, acp);
-    work_queue
-        .enqueue(
-            WorkItemKind::InvokeAgent,
-            Some(run_id),
-            Some("review_stage".into()),
-            serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "review_stage",
-                "stage_execution_id": stage_exec_id.to_string(),
-                "agent_id": "fixture-agent",
-                "provider": "fixture",
-                "session_reuse_scope": "same_agent_family_within_run",
-                "session_family_id": "fixture-agent",
+    work_queue.enqueue(WorkItemKind::InvokeAgent,
+            Some(run_id), Some("review_stage".into()),
+            serde_json::json!({ "run_id": run_id.to_string(),
+                "stage_id": "review_stage", "stage_execution_id": stage_exec_id.to_string(), "agent_id": "fixture-agent", "provider": "fixture",
+                "session_reuse_scope": "same_agent_family_within_run", "session_family_id": "fixture-agent",
                 "declared_outputs": [declared_json_output(
                     "prepush_review_report", &target_path, "prepush_review_v1", Some("prepush_review_report"), &["status"],
                 )]
             }),
-        )
-        .await
-        .unwrap();
-
+        ).await.unwrap();
     assert!(process_due_item(&executor).await.unwrap());
-    let canonical = artifact_contracts::canonical_contract_field(&pool, run_id, "prepush_review_report", "status")
-        .await
-        .unwrap();
+    let canonical = artifact_contracts::canonical_contract_field(&pool, run_id, "prepush_review_report", "status").await.unwrap();
     assert_eq!(canonical, Some(serde_json::json!("pass")));
-    let projection = artifact_contracts::find_run_state_projection(&pool, run_id)
-        .await
-        .unwrap()
-        .expect("P057 run-state projection");
+    let projection = artifact_contracts::find_run_state_projection(&pool, run_id).await.unwrap().expect("P057 run-state projection");
     assert_eq!(projection.active_index_json["contracts"]["prepush_review_v1"]["status"], "pass");
-    assert_eq!(
-        projection.active_index_json["contracts"]["prepush_review_v1"]["source_stage_execution_id"],
-        stage_exec_id.to_string()
-    );
-    assert!(tmp.path().join(".chainworks/artifacts/active-index.json").exists());
-    assert!(tmp.path().join(".chainworks/state/run-state.json").exists());
+    assert_eq!(projection.active_index_json["contracts"]["prepush_review_v1"]["source_stage_execution_id"],
+        stage_exec_id.to_string());
+    assert!(tmp.path().join(".chainworks/artifacts/active-index.json").exists()); assert!(tmp.path().join(".chainworks/state/run-state.json").exists());
 }
 
 #[tokio::test]
 async fn proposal_057_failed_provider_result_settles_valid_outputs_by_degraded_policy() {
-    let pool = test_pool().await;
-    let tmp = tempfile::tempdir().unwrap();
-    let acp = ao_p057_runtime(
-        "failed_fixture",
-        AgentStatus::Failed,
-        "provider quota limit reached after producing valid structured output",
-        "p057-failed-fixture-session",
-    );
-    let (run_id, stage_exec_id, target_path) =
-        seed_p057_review_stage(&pool, &tmp, "wf-p057-degraded-import", "P057 Degraded Import Workflow").await;
+    let pool = test_pool().await; let tmp = tempfile::tempdir().unwrap();
+    let acp = ao_p057_runtime("failed_fixture",
+        AgentStatus::Failed, "provider quota limit reached after producing valid structured output", "p057-failed-fixture-session",);
+    let (run_id, stage_exec_id, target_path) = seed_p057_review_stage(&pool, &tmp, "wf-p057-degraded-import", "P057 Degraded Import Workflow").await;
     let (work_queue, executor) = executor_and_queue(&pool, acp);
-    work_queue
-        .enqueue(
-            WorkItemKind::InvokeAgent,
-            Some(run_id),
-            Some("review_stage".into()),
-            serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "review_stage",
-                "stage_execution_id": stage_exec_id.to_string(),
-                "agent_id": "fixture-agent",
-                "provider": "failed_fixture",
+    work_queue.enqueue(WorkItemKind::InvokeAgent,
+            Some(run_id), Some("review_stage".into()),
+            serde_json::json!({ "run_id": run_id.to_string(),
+                "stage_id": "review_stage", "stage_execution_id": stage_exec_id.to_string(), "agent_id": "fixture-agent", "provider": "failed_fixture",
                 "session_reuse_scope": serde_json::Value::Null,
-                "stage_degraded_output_policy": {
-                    "mode": "allow_valid_contract_outputs",
-                    "contracts": ["prepush_review_v1"],
-                    "failure_kinds": ["provider_quota"],
-                    "max_settlement": "valid_outputs_from_failed_execution"
-                },
+                "stage_degraded_output_policy": { "mode": "allow_valid_contract_outputs",
+                    "contracts": ["prepush_review_v1"], "failure_kinds": ["provider_quota"],
+                    "max_settlement": "valid_outputs_from_failed_execution" },
                 "declared_outputs": [declared_json_output(
                     "prepush_review_report", &target_path, "prepush_review_v1", Some("prepush_review_report"), &["status"],
                 )]
             }),
-        )
-        .await
-        .unwrap();
-
+        ).await.unwrap();
     assert!(process_due_item(&executor).await.unwrap());
-    assert_eq!(
-        artifact_contracts::canonical_contract_field(&pool, run_id, "prepush_review_report", "status").await.unwrap(),
-        Some(serde_json::json!("pass"))
-    );
-    let projection = artifact_contracts::find_run_state_projection(&pool, run_id)
-        .await
-        .unwrap()
-        .expect("P057 degraded run-state projection");
+    assert_eq!(artifact_contracts::canonical_contract_field(&pool, run_id, "prepush_review_report", "status").await.unwrap(),
+        Some(serde_json::json!("pass")));
+    let projection = artifact_contracts::find_run_state_projection(&pool, run_id).await.unwrap().expect("P057 degraded run-state projection");
     let contract = &projection.active_index_json["contracts"]["prepush_review_v1"];
-    assert_eq!(contract["status"], "pass");
-    assert_eq!(contract["output_settlement"], AgentOutputSettlement::ValidOutputsFromFailedExecution.to_string());
-    assert_eq!(contract["partial"], true);
-    assert_eq!(contract["source_stage_execution_id"], stage_exec_id.to_string());
-
+    assert_eq!(contract["status"], "pass"); assert_eq!(contract["output_settlement"], AgentOutputSettlement::ValidOutputsFromFailedExecution.to_string());
+    assert_eq!(contract["partial"], true); assert_eq!(contract["source_stage_execution_id"], stage_exec_id.to_string());
     let agent_exec = agent_executions::find_by_stage(&pool, stage_exec_id).await.unwrap().pop().expect("agent execution");
-    let runtime_facts = agent_execution_runtime_facts::find_by_execution_id(&pool, agent_exec.id)
-        .await
-        .unwrap()
-        .expect("runtime facts");
+    let runtime_facts = agent_execution_runtime_facts::find_by_execution_id(&pool, agent_exec.id).await.unwrap().expect("runtime facts");
     assert_eq!(runtime_facts.failure_kind, Some(AgentFailureKind::ProviderQuota));
     assert_eq!(runtime_facts.output_settlement, AgentOutputSettlement::ValidOutputsFromFailedExecution);
 }
@@ -394,18 +229,10 @@ async fn proposal_057_failed_provider_result_settles_valid_outputs_by_degraded_p
 #[tokio::test]
 async fn test_invoke_agent_imports_implementation_self_assessment_summary() {
     use domain::artifact_contracts::ImplementationSelfAssessmentStatus;
-
-    let pool = test_pool().await;
-    let tmp = tempfile::tempdir().unwrap();
-    let workspace_root = tmp.path().to_string_lossy().into_owned();
-    let target_path = tmp
-        .path()
-        .join("implementation")
-        .join("self-assessment.json");
-
+    let pool = test_pool().await; let tmp = tempfile::tempdir().unwrap(); let workspace_root = tmp.path().to_string_lossy().into_owned();
+    let target_path = tmp.path().join("implementation").join("self-assessment.json");
     let script = tmp.path().join("acp_self_assessment_fixture.py");
-    let acp = acp_session::runtime(
-        &script,
+    let acp = acp_session::runtime(&script,
         r#"msg = recv_strict()
 reply(msg, {"protocolVersion": 1})
 
@@ -439,192 +266,100 @@ except Exception:
 sys.exit(0)
 "#,
     );
-
-    let (run_id, stage_exec_id) = seed_workspace_stage(
-        &pool,
-        &workspace_root,
-        ("wf-self-assessment", "Self Assessment Workflow"),
-        ("implementation_stage", "Implementation Stage"),
-    )
-    .await;
-
+    let (run_id, stage_exec_id) = seed_workspace_stage(&pool,
+        &workspace_root, ("wf-self-assessment", "Self Assessment Workflow"), ("implementation_stage", "Implementation Stage"),).await;
     let (work_queue, executor) = executor_and_queue(&pool, acp);
-
-    work_queue
-        .enqueue(
-            db::work_item::WorkItemKind::InvokeAgent,
-            Some(run_id),
-            Some("implementation_stage".into()),
-            serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "implementation_stage",
-                "stage_execution_id": stage_exec_id.to_string(),
-                "agent_id": "code_writer",
-                "provider": "claude",
-                "legacy_broad_discovery_policy": "workflow_opt_in",
-                "session_reuse_scope": "same_agent_family_within_run",
+    work_queue.enqueue(db::work_item::WorkItemKind::InvokeAgent,
+            Some(run_id), Some("implementation_stage".into()),
+            serde_json::json!({ "run_id": run_id.to_string(),
+                "stage_id": "implementation_stage", "stage_execution_id": stage_exec_id.to_string(), "agent_id": "code_writer", "provider": "claude",
+                "legacy_broad_discovery_policy": "workflow_opt_in", "session_reuse_scope": "same_agent_family_within_run",
                 "session_family_id": "self-assessment",
-                "declared_outputs": [declared_json_output(
-                    "implementation_self_assessment",
-                    &target_path,
-                    "implementation_self_assessment_v2",
-                    None,
-                    &[
-                        "implementation_complete",
-                        "verification_green",
-                        "remaining_code_tasks",
-                        "handoff_tasks",
-                        "known_risks",
-                        "tests_run",
-                        "docs_impacted",
-                    ],
+                "declared_outputs": [declared_json_output("implementation_self_assessment",
+                    &target_path, "implementation_self_assessment_v2", None,
+                    &["implementation_complete",
+                        "verification_green", "remaining_code_tasks", "handoff_tasks", "known_risks", "tests_run", "docs_impacted",],
                 )]
             }),
-        )
-        .await
-        .unwrap();
-
+        ).await.unwrap();
     assert!(process_due_item(&executor).await.unwrap());
-
-    let summary =
-        artifact_contracts::find_active_implementation_self_assessment_summary(&pool, run_id)
-            .await
-            .unwrap()
+    let summary = artifact_contracts::find_active_implementation_self_assessment_summary(&pool, run_id).await.unwrap()
             .expect("implementation self-assessment summary should be imported");
-    assert_eq!(
-        summary.summary.status,
-        ImplementationSelfAssessmentStatus::Blocked
-    );
-    assert_eq!(summary.summary.implementation_complete, Some(true));
-    assert_eq!(summary.summary.verification_green, Some(false));
+    assert_eq!(summary.summary.status,
+        ImplementationSelfAssessmentStatus::Blocked);
+    assert_eq!(summary.summary.implementation_complete, Some(true)); assert_eq!(summary.summary.verification_green, Some(false));
     assert_eq!(summary.summary.blocking_remaining_code_task_count, Some(0));
 }
 
 #[tokio::test]
 async fn malformed_implementation_self_assessment_import_persists_invalid_active_summary() {
     use domain::artifact_contracts::ImplementationSelfAssessmentStatus;
-
-    let pool = test_pool().await;
-    let tmp = tempfile::tempdir().unwrap();
-    let artifact_root = tmp.path().join(".chainworks");
-    let idea_id = IdeaId::new();
+    let pool = test_pool().await; let tmp = tempfile::tempdir().unwrap(); let artifact_root = tmp.path().join(".chainworks"); let idea_id = IdeaId::new();
     let run_id = RunId::new();
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
     let mut run = make_run(run_id, idea_id, RunStatus::Running);
     run.workspace_root = tmp.path().to_string_lossy().into_owned();
     run.artifact_root = artifact_root.to_string_lossy().into_owned();
     runs::insert(&pool, &run).await.unwrap();
-
-    let artifact =
-        ao_insert_self_assessment_artifact(&pool, &artifact_root, run_id, br#"{ "implementation_complete": true, "#)
-            .await;
+    let artifact = ao_insert_self_assessment_artifact(&pool, &artifact_root, run_id, br#"{ "implementation_complete": true, "#).await;
     let (events, work_queue, orchestrator) = runtime_parts(&pool);
-    let executor = BackgroundExecutor::new(
-        pool.clone(),
-        work_queue,
-        orchestrator,
-        Arc::new(acp::AcpRuntimeManager::new_with_adapters(vec![])),
-        events,
-    );
+    let executor = BackgroundExecutor::new(pool.clone(),
+        work_queue, orchestrator, Arc::new(acp::AcpRuntimeManager::new_with_adapters(vec![])), events,);
     executor.persist_implementation_self_assessment_summary_if_applicable(&artifact).await.unwrap();
-
-    let summary = artifact_contracts::find_active_implementation_self_assessment_summary(&pool, run_id)
-        .await
-        .unwrap()
+    let summary = artifact_contracts::find_active_implementation_self_assessment_summary(&pool, run_id).await.unwrap()
         .expect("malformed v2 generation should remain active as invalid truth");
-    assert_eq!(summary.summary.status, ImplementationSelfAssessmentStatus::Invalid);
-    assert_eq!(summary.source_kind, "v2");
-    assert!(summary.summary.raw_artifact_available);
-    assert!(summary.summary.validation_errors.iter().any(|issue| issue.code == "malformed_json"));
+    assert_eq!(summary.summary.status, ImplementationSelfAssessmentStatus::Invalid); assert_eq!(summary.source_kind, "v2");
+    assert!(summary.summary.raw_artifact_available); assert!(summary.summary.validation_errors.iter().any(|issue| issue.code == "malformed_json"));
 }
 
 #[tokio::test]
 async fn blocked_implementation_assessment_routes_back_to_refinement() {
-    use domain::artifact_contracts::{
-        ImplementationSelfAssessmentStatus, IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID,
+    use domain::artifact_contracts::{ ImplementationSelfAssessmentStatus, IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID,
     };
-
-    let pool = test_pool().await;
-    let tmp = tempfile::tempdir().unwrap();
-    let artifact_root = tmp.path().join(".chainworks");
-    let idea_id = IdeaId::new();
+    let pool = test_pool().await; let tmp = tempfile::tempdir().unwrap(); let artifact_root = tmp.path().join(".chainworks"); let idea_id = IdeaId::new();
     let run_id = RunId::new();
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
     let mut run = make_run(run_id, idea_id, RunStatus::Running);
     run.workspace_root = tmp.path().to_string_lossy().into_owned();
     run.artifact_root = artifact_root.to_string_lossy().into_owned();
     run.current_state = Some("state_9_implementation_reviewed".into());
-    freeze_review_transitions(
-        &mut run,
+    freeze_review_transitions(&mut run,
         "implementation_review_summary.status == vars.implementation_review_target_status or implementation_review_summary.status == 'release_evidence_blocked'",
         "implementation_review_summary.status != vars.implementation_review_target_status and implementation_review_summary.status != 'release_evidence_blocked'",
     );
     freeze_file_transport(&mut run);
     runs::insert(&pool, &run).await.unwrap();
-
-    let raw = serde_json::json!({
-        "contract_id": IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID,
-        "implementation_complete": true,
-        "verification_green": false,
-        "remaining_code_tasks": [],
-        "handoff_tasks": [{
-            "summary": "Capture manual smoke evidence",
-            "owner_class": "manual_evidence",
-            "target_stage": "state_9_implementation_reviewed",
-            "blocking_review": true,
+    let raw = serde_json::json!({ "contract_id": IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID,
+        "implementation_complete": true, "verification_green": false, "remaining_code_tasks": [],
+        "handoff_tasks": [{ "summary": "Capture manual smoke evidence",
+            "owner_class": "manual_evidence", "target_stage": "state_9_implementation_reviewed", "blocking_review": true,
             "evidence": "verification is blocked until the operator captures smoke evidence"
         }],
-        "known_risks": ["Rust toolchain missing in verification environment"],
-        "tests_run": ["cargo test: blocked"],
+        "known_risks": ["Rust toolchain missing in verification environment"], "tests_run": ["cargo test: blocked"],
         "docs_impacted": []
     });
-    let artifact =
-        ao_insert_self_assessment_artifact(&pool, &artifact_root, run_id, &serde_json::to_vec_pretty(&raw).unwrap())
-            .await;
+    let artifact = ao_insert_self_assessment_artifact(&pool, &artifact_root, run_id, &serde_json::to_vec_pretty(&raw).unwrap()).await;
     activate_transition_assessment(&pool, &artifact, &raw).await;
-    let active = artifact_contracts::find_active_implementation_self_assessment_summary(&pool, run_id)
-        .await
-        .unwrap()
-        .expect("active self-assessment summary");
+    let active = artifact_contracts::find_active_implementation_self_assessment_summary(&pool, run_id).await.unwrap().expect("active self-assessment summary");
     assert_eq!(active.summary.status, ImplementationSelfAssessmentStatus::Blocked);
-
     test_orchestrator(&pool).advance_run(run_id).await.unwrap();
-    let review_artifact = artifacts::list_by_run(&pool, run_id)
-        .await
-        .unwrap()
-        .into_iter()
-        .find(|a| a.name == "implementation_review_summary")
+    let review_artifact = artifacts::list_by_run(&pool, run_id).await.unwrap().into_iter().find(|a| a.name == "implementation_review_summary")
         .expect("blocked verification should synthesize implementation review summary");
-    let review: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(review_artifact.file_path).unwrap()).unwrap();
+    let review: serde_json::Value = serde_json::from_slice(&std::fs::read(review_artifact.file_path).unwrap()).unwrap();
     assert_eq!(review["status"], serde_json::json!("release_evidence_blocked"));
     assert_eq!(review["implementation_self_assessment_summary"]["status"], serde_json::json!("blocked"));
     assert_eq!(review["handoff_tasks"][0]["summary"], serde_json::json!("Capture manual smoke evidence"));
-    assert_eq!(
-        review["implementation_self_assessment_summary"]["handoff_tasks"][0]["owner_class"],
-        serde_json::json!("manual_evidence")
-    );
-
+    assert_eq!(review["implementation_self_assessment_summary"]["handoff_tasks"][0]["owner_class"],
+        serde_json::json!("manual_evidence"));
     let updated = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
-    assert_eq!(updated.current_state.as_deref(), Some("state_10_implementation_refined"));
-    assert_eq!(updated.status, RunStatus::Running);
+    assert_eq!(updated.current_state.as_deref(), Some("state_10_implementation_refined")); assert_eq!(updated.status, RunStatus::Running);
+    assert!(stages::list_by_run(&pool, run_id).await.unwrap().iter().all(|s| s.stage_id != "state_11_manual_release"),
+        "release evidence blockers must not create a manual release gate");
     assert!(
-        stages::list_by_run(&pool, run_id).await.unwrap().iter().all(|s| s.stage_id != "state_11_manual_release"),
-        "release evidence blockers must not create a manual release gate"
-    );
-    assert!(
-        !approvals::list_by_run(&pool, run_id)
-            .await
-            .unwrap()
-            .iter()
+        !approvals::list_by_run(&pool, run_id).await.unwrap().iter()
             .any(|a| a.stage_id == "state_11_manual_release" && a.decision == ApprovalDecision::Requested),
-        "release evidence blockers must not request operator release approval"
-    );
-    let queued_invocations = work_items::list_by_run(&pool, run_id)
-        .await
-        .unwrap()
-        .into_iter()
-        .filter(|i| i.kind == WorkItemKind::InvokeAgent && i.stage_id.as_deref() == Some("state_9_implementation_reviewed"))
-        .count();
+        "release evidence blockers must not request operator release approval");
+    let queued_invocations = work_items::list_by_run(&pool, run_id).await.unwrap().into_iter()
+        .filter(|i| i.kind == WorkItemKind::InvokeAgent && i.stage_id.as_deref() == Some("state_9_implementation_reviewed")).count();
     assert_eq!(queued_invocations, 0);
 }

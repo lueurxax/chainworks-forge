@@ -120,34 +120,16 @@ const SELECT_COLS: &str = r#"
 "#;
 
 fn bounded_p086_metric_labels(labels: serde_json::Value) -> serde_json::Value {
-    let Some(object) = labels.as_object() else {
-        return serde_json::json!({});
-    };
+    let Some(object) = labels.as_object() else { return serde_json::json!({}); };
     let allowed = [
-        "mode",
-        "trigger_kind",
-        "outcome",
-        "terminal_status",
-        "failure_reason",
-        "failure_class",
-        "evidence_source",
-        "resurrection_status",
-        "orphan_reap_policy",
-        "estimate_source",
-        "validation_outcome",
-        "budget_dimension",
+        "mode", "trigger_kind", "outcome", "terminal_status", "failure_reason", "failure_class", "evidence_source", "resurrection_status",
+        "orphan_reap_policy", "estimate_source", "validation_outcome", "budget_dimension",
     ];
     let mut bounded = serde_json::Map::new();
     for key in allowed {
         if let Some(value) = object.get(key) {
-            let normalized = value
-                .as_str()
-                .map(|s| {
-                    s.chars()
-                        .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.'))
-                        .take(96)
-                        .collect::<String>()
-                })
+            let normalized = value.as_str()
+                .map(|s| { s.chars().filter(|ch|ch.is_ascii_alphanumeric() || matches!(ch, '_'|'-'|'.')).take(96).collect::<String>() })
                 .unwrap_or_else(|| value.to_string().chars().take(96).collect());
             bounded.insert(key.to_string(), serde_json::Value::String(normalized));
         }
@@ -156,14 +138,8 @@ fn bounded_p086_metric_labels(labels: serde_json::Value) -> serde_json::Value {
 }
 
 pub async fn record_p086_continuation_metric_event_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    run_id: Option<&str>,
-    stage_execution_id: Option<&str>,
-    agent_execution_id: Option<&str>,
-    continuation_id: Option<&str>,
-    metric_name: &str,
-    labels_json: serde_json::Value,
-    value: i64,
+    tx: &mut Transaction<'_, Postgres>, run_id: Option<&str>, stage_execution_id: Option<&str>, agent_execution_id: Option<&str>,
+    continuation_id: Option<&str>, metric_name: &str, labels_json: serde_json::Value, value: i64,
 ) -> Result<String> {
     let event_id = uuid::Uuid::new_v4().to_string();
     let occurred_at = chrono::Utc::now().to_rfc3339();
@@ -173,56 +149,25 @@ pub async fn record_p086_continuation_metric_event_tx(
          (id, run_id, stage_execution_id, agent_execution_id, continuation_id,
           metric_name, labels_json, value, occurred_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
-    )
-    .bind(&event_id)
-    .bind(run_id)
-    .bind(stage_execution_id)
-    .bind(agent_execution_id)
-    .bind(continuation_id)
-    .bind(metric_name)
-    .bind(labels)
-    .bind(value.max(0))
-    .bind(&occurred_at)
-    .execute(&mut **tx)
-    .await
-    .context("record P086 continuation metric event")?;
+    ).bind(&event_id).bind(run_id).bind(stage_execution_id).bind(agent_execution_id).bind(continuation_id).bind(metric_name).bind(labels).bind(value.max(0))
+    .bind(&occurred_at).execute(&mut * * tx).await.context("record P086 continuation metric event")?;
     Ok(event_id)
 }
 
 pub async fn record_p086_continuation_metric_event(
-    pool: &PgPool,
-    run_id: Option<&str>,
-    stage_execution_id: Option<&str>,
-    agent_execution_id: Option<&str>,
-    continuation_id: Option<&str>,
-    metric_name: &str,
-    labels_json: serde_json::Value,
-    value: i64,
+    pool: &PgPool, run_id: Option<&str>, stage_execution_id: Option<&str>, agent_execution_id: Option<&str>,
+    continuation_id: Option<&str>, metric_name: &str, labels_json: serde_json::Value, value: i64,
 ) -> Result<String> {
-    let mut tx =
-        crate::writer::begin_repository_transaction(pool, "agent_work_continuations.metric_event")
-            .await?;
+    let mut tx = crate::writer::begin_repository_transaction(pool, "agent_work_continuations.metric_event").await?;
     let id = record_p086_continuation_metric_event_tx(
-        &mut tx,
-        run_id,
-        stage_execution_id,
-        agent_execution_id,
-        continuation_id,
-        metric_name,
-        labels_json,
-        value,
-    )
-    .await?;
-    tx.commit()
-        .await
-        .context("commit P086 continuation metric event")?;
+        &mut tx, run_id, stage_execution_id, agent_execution_id, continuation_id, metric_name, labels_json, value,
+    ).await?;
+    tx.commit().await.context("commit P086 continuation metric event")?;
     Ok(id)
 }
 
 pub async fn list_p086_continuation_metric_events_for_run(
-    pool: &PgPool,
-    run_id: &str,
-    limit: i64,
+    pool: &PgPool, run_id: &str, limit: i64,
 ) -> Result<Vec<P086ContinuationMetricEvent>> {
     let rows = sqlx::query(
         "SELECT id, run_id, stage_execution_id, agent_execution_id, continuation_id,
@@ -231,141 +176,76 @@ pub async fn list_p086_continuation_metric_events_for_run(
          WHERE run_id = $1
          ORDER BY occurred_at DESC
          LIMIT $2",
-    )
-    .bind(run_id)
-    .bind(limit.clamp(1, 500))
-    .fetch_all(pool)
-    .await
-    .context("list P086 continuation metric events for run")?;
+    ).bind(run_id).bind(limit.clamp(1, 500)).fetch_all(pool).await.context("list P086 continuation metric events for run")?;
     Ok(rows.iter().map(row_to_metric_event).collect())
 }
 
 pub async fn p086_continuation_metrics_summary_for_run(
-    pool: &PgPool,
-    run_id: &str,
+    pool: &PgPool, run_id: &str,
 ) -> Result<P086ContinuationMetricsSummary> {
     let events = list_p086_continuation_metric_events_for_run(pool, run_id, 500).await?;
-    let mut summary = P086ContinuationMetricsSummary {
-        run_id: run_id.to_string(),
-        ..Default::default()
-    };
+    let mut summary = P086ContinuationMetricsSummary { run_id: run_id.to_string(),..Default::default() };
     for event in events {
         let value = event.value.max(0);
         match event.metric_name.as_str() {
             "continuation_admission_total" => {
                 summary.admission_total += value;
                 match event.labels_json.get("outcome").and_then(|v| v.as_str()) {
-                    Some("accepted") => summary.accepted_total += value,
-                    Some("replay") => summary.replay_total += value,
-                    Some(outcome) if outcome.starts_with("rejected") => {
-                        summary.rejected_total += value
-                    }
+                    Some("accepted") => summary.accepted_total += value, Some("replay") => summary.replay_total += value,
+                    Some(outcome) if outcome.starts_with("rejected") => { summary.rejected_total += value }
                     _ => {}
                 }
-                match event
-                    .labels_json
-                    .get("trigger_kind")
-                    .and_then(|v| v.as_str())
-                {
-                    Some("lead_auto") => summary.lead_auto_total += value,
-                    Some("operator_mcp") => summary.operator_mcp_total += value,
-                    _ => {}
-                }
+                match event.labels_json.get("trigger_kind").and_then(|v|v.as_str())
+                { Some("lead_auto") => summary.lead_auto_total += value, Some("operator_mcp") => summary.operator_mcp_total += value, _ => {} }
             }
             "continuation_settlement_total" => {
-                match event
-                    .labels_json
-                    .get("terminal_status")
-                    .and_then(|v| v.as_str())
+                match event.labels_json.get("terminal_status").and_then(|v|v.as_str())
                 {
                     Some("succeeded") => {
                         summary.success_total += value;
-                        match event
-                            .labels_json
-                            .get("trigger_kind")
-                            .and_then(|v| v.as_str())
+                        match event.labels_json.get("trigger_kind").and_then(|v|v.as_str())
                         {
-                            Some("lead_auto") => summary.lead_auto_success_total += value,
-                            Some("operator_mcp") => summary.operator_mcp_success_total += value,
+                            Some("lead_auto") => summary.lead_auto_success_total += value, Some("operator_mcp") => summary.operator_mcp_success_total += value,
                             _ => {}
                         }
                     }
-                    Some("no_progress") => summary.no_progress_total += value,
-                    Some("failed") => summary.failed_total += value,
-                    Some("cancelled") => summary.cancelled_total += value,
-                    _ => {}
+                    Some("no_progress") => summary.no_progress_total += value, Some("failed") => summary.failed_total += value,
+                    Some("cancelled") => summary.cancelled_total += value, _ => {}
                 }
             }
-            "continuation_fresh_session_avoided_total" => {
-                summary.fresh_session_avoided_total += value
-            }
+            "continuation_fresh_session_avoided_total" => { summary.fresh_session_avoided_total += value }
             "continuation_changed_files_total" => summary.changed_files_total += value,
             "continuation_tests_or_gates_total" => summary.tests_or_gates_total += value,
-            "continuation_tests_passed_total" => {
-                summary.tests_passed_after_continuation_total += value
-            }
+            "continuation_tests_passed_total" => { summary.tests_passed_after_continuation_total += value }
             "continuation_useful_progress_total" => summary.useful_progress_total += value,
             "continuation_followup_validation_total" => {
                 summary.followup_validation_total += value;
-                if event
-                    .labels_json
-                    .get("validation_outcome")
-                    .and_then(|v| v.as_str())
+                if event.labels_json.get("validation_outcome").and_then(|v|v.as_str())
                     == Some("success")
-                {
-                    summary.followup_validation_success_total += value;
-                }
+                { summary.followup_validation_success_total += value; }
             }
-            "continuation_time_saved_seconds" => {
-                summary.time_saved_seconds_total += value;
-                summary.time_saved_sample_count += 1;
-            }
-            "continuation_provider_session_budget_input_tokens_total" => {
-                summary.provider_session_budget_input_tokens_total += value
-            }
-            "continuation_provider_session_budget_output_tokens_total" => {
-                summary.provider_session_budget_output_tokens_total += value
-            }
-            "continuation_provider_session_budget_cached_input_tokens_total" => {
-                summary.provider_session_budget_cached_input_tokens_total += value
-            }
-            "continuation_provider_session_budget_cost_cents_total" => {
-                summary.provider_session_budget_cost_cents_total += value
-            }
-            "continuation_orphan_reap_attempted_total" => {
-                summary.orphan_reap_attempted_total += value
-            }
-            "continuation_orphan_reap_verified_total" => {
-                summary.orphan_reap_verified_total += value
-            }
+            "continuation_time_saved_seconds" => { summary.time_saved_seconds_total += value; summary.time_saved_sample_count += 1; }
+            "continuation_provider_session_budget_input_tokens_total" => { summary.provider_session_budget_input_tokens_total += value }
+            "continuation_provider_session_budget_output_tokens_total" => { summary.provider_session_budget_output_tokens_total += value }
+            "continuation_provider_session_budget_cached_input_tokens_total" => { summary.provider_session_budget_cached_input_tokens_total += value }
+            "continuation_provider_session_budget_cost_cents_total" => { summary.provider_session_budget_cost_cents_total += value }
+            "continuation_orphan_reap_attempted_total" => { summary.orphan_reap_attempted_total += value }
+            "continuation_orphan_reap_verified_total" => { summary.orphan_reap_verified_total += value }
             "continuation_resurrection_total" => {
-                match event
-                    .labels_json
-                    .get("resurrection_status")
-                    .and_then(|v| v.as_str())
+                match event.labels_json.get("resurrection_status").and_then(|v|v.as_str())
                 {
-                    Some("success") | Some("attached") => {
-                        summary.provider_session_resurrection_attach_success_total += value;
-                    }
+                    Some("success") |Some("attached") => { summary.provider_session_resurrection_attach_success_total += value; }
                     Some("unsupported") => {
                         summary.resurrection_unsupported_total += value;
                         summary.provider_session_resurrection_attach_failure_total += value;
                     }
-                    Some("failed") | Some("failure") => {
-                        summary.provider_session_resurrection_attach_failure_total += value;
-                    }
+                    Some("failed") |Some("failure") => { summary.provider_session_resurrection_attach_failure_total += value; }
                     _ => {}
                 }
             }
-            "provider_session_resurrection_attach_success_total" => {
-                summary.provider_session_resurrection_attach_success_total += value;
-            }
-            "provider_session_resurrection_attach_failure_total" => {
-                summary.provider_session_resurrection_attach_failure_total += value;
-            }
-            "provider_session_resurrection_prompt_sent_total" => {
-                summary.provider_session_resurrection_prompt_sent_total += value;
-            }
+            "provider_session_resurrection_attach_success_total" => { summary.provider_session_resurrection_attach_success_total += value; }
+            "provider_session_resurrection_attach_failure_total" => { summary.provider_session_resurrection_attach_failure_total += value; }
+            "provider_session_resurrection_prompt_sent_total" => { summary.provider_session_resurrection_prompt_sent_total += value; }
             _ => {}
         }
     }
@@ -374,25 +254,17 @@ pub async fn p086_continuation_metrics_summary_for_run(
         + summary.failed_total
         + summary.cancelled_total;
     if summary.terminal_total > 0 {
-        summary.useful_progress_rate =
-            summary.useful_progress_total as f64 / summary.terminal_total as f64;
+        summary.useful_progress_rate = summary.useful_progress_total as f64 / summary.terminal_total as f64;
         summary.no_progress_rate = summary.no_progress_total as f64 / summary.terminal_total as f64;
     }
     if summary.followup_validation_total > 0 {
         summary.followup_validation_success_rate = summary.followup_validation_success_total as f64
             / summary.followup_validation_total as f64;
     }
-    if summary.lead_auto_total > 0 {
-        summary.lead_auto_success_rate =
-            summary.lead_auto_success_total as f64 / summary.lead_auto_total as f64;
-    }
-    if summary.operator_mcp_total > 0 {
-        summary.operator_mcp_success_rate =
-            summary.operator_mcp_success_total as f64 / summary.operator_mcp_total as f64;
-    }
+    if summary.lead_auto_total>0 { summary.lead_auto_success_rate = summary.lead_auto_success_total as f64 / summary.lead_auto_total as f64; }
+    if summary.operator_mcp_total>0 { summary.operator_mcp_success_rate = summary.operator_mcp_success_total as f64 / summary.operator_mcp_total as f64; }
     if summary.time_saved_sample_count > 0 {
-        summary.average_time_saved_seconds =
-            summary.time_saved_seconds_total as f64 / summary.time_saved_sample_count as f64;
+        summary.average_time_saved_seconds = summary.time_saved_seconds_total as f64 / summary.time_saved_sample_count as f64;
     }
     Ok(summary)
 }
@@ -401,16 +273,10 @@ pub async fn p086_continuation_metrics_summary_for_run(
 /// Capped at 200 rows to prevent O(N) reads at the SQLite reader pool; a pagination
 /// cursor must be added before Phase 2 enablement if deeper history is needed.
 pub async fn list_for_agent_execution(
-    pool: &PgPool,
-    agent_execution_id: &str,
+    pool: &PgPool, agent_execution_id: &str,
 ) -> Result<Vec<ContinuationRecord>> {
-    let query = format!(
-        "SELECT {SELECT_COLS} FROM agent_work_continuations WHERE agent_execution_id = $1 ORDER BY created_at DESC LIMIT 200"
-    );
-    let rows = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
-        .bind(agent_execution_id)
-        .fetch_all(pool)
-        .await
+    let query = format!("SELECT {SELECT_COLS} FROM agent_work_continuations WHERE agent_execution_id = $1 ORDER BY created_at DESC LIMIT 200");
+    let rows = sqlx::query(sqlx::AssertSqlSafe(query.as_str())).bind(agent_execution_id).fetch_all(pool).await
         .context("list continuations for agent execution")?;
 
     Ok(rows.iter().map(row_to_record).collect())
@@ -418,30 +284,20 @@ pub async fn list_for_agent_execution(
 
 /// P086: Run-level continuation history for operator readback.
 pub async fn list_for_run(pool: &PgPool, run_id: &str) -> Result<Vec<ContinuationRecord>> {
-    let query = format!(
-        "SELECT {SELECT_COLS} FROM agent_work_continuations WHERE run_id = $1 ORDER BY created_at DESC LIMIT 200"
-    );
-    let rows = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
-        .bind(run_id)
-        .fetch_all(pool)
-        .await
-        .context("list continuations for run")?;
+    let query = format!("SELECT {SELECT_COLS} FROM agent_work_continuations WHERE run_id = $1 ORDER BY created_at DESC LIMIT 200");
+    let rows = sqlx::query(sqlx::AssertSqlSafe(query.as_str())).bind(run_id).fetch_all(pool).await.context("list continuations for run")?;
 
     Ok(rows.iter().map(row_to_record).collect())
 }
 
 /// P086: Find active (non-terminal) continuation for a given agent_execution_id.
 pub async fn find_active_for_agent_execution(
-    pool: &PgPool,
-    agent_execution_id: &str,
+    pool: &PgPool, agent_execution_id: &str,
 ) -> Result<Option<ContinuationRecord>> {
     let query = format!(
         "SELECT {SELECT_COLS} FROM agent_work_continuations WHERE agent_execution_id = $1 AND status NOT IN ('succeeded', 'no_progress', 'failed', 'cancelled') ORDER BY created_at DESC LIMIT 1"
     );
-    let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
-        .bind(agent_execution_id)
-        .fetch_optional(pool)
-        .await
+    let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str())).bind(agent_execution_id).fetch_optional(pool).await
         .context("find active continuation for agent execution")?;
 
     Ok(row.as_ref().map(row_to_record))
@@ -474,37 +330,20 @@ const CANDIDATES_SQL: &str = r#"SELECT
 /// that have no already-active continuation. Uses a single query with an
 /// EXISTS subquery to avoid the N+1 per-row active-continuation lookup.
 pub async fn list_candidates_for_run(
-    pool: &PgPool,
-    run_id: &str,
+    pool: &PgPool, run_id: &str,
 ) -> Result<Vec<ContinuationCandidate>> {
-    let rows = sqlx::query(CANDIDATES_SQL)
-        .bind(run_id)
-        .fetch_all(pool)
-        .await
-        .context("list continuation candidates for run")?;
+    let rows = sqlx::query(CANDIDATES_SQL).bind(run_id).fetch_all(pool).await.context("list continuation candidates for run")?;
 
-    let candidates: Vec<ContinuationCandidate> = rows
-        .iter()
-        .map(|row| {
+    let candidates: Vec<ContinuationCandidate> = rows.iter().map(|row| {
             let has_active: i64 = row.try_get("has_active_continuation").unwrap_or(0);
             let eligible = has_active == 0;
-            let disabled_reason = if !eligible {
-                Some("agent_already_running".to_string())
-            } else {
-                None
-            };
+            let disabled_reason = if!eligible { Some("agent_already_running".to_string()) } else { None };
             ContinuationCandidate {
-                agent_execution_id: row.get("agent_execution_id"),
-                run_id: row.get("run_id"),
-                stage_execution_id: row.try_get("stage_execution_id").unwrap_or_default(),
-                agent_role: row.get("agent_role"),
-                provider_session_id: row.get("provider_session_id"),
-                status: row.get("status"),
-                eligible,
-                disabled_reason,
+                agent_execution_id: row.get("agent_execution_id"), run_id: row.get("run_id"),
+                stage_execution_id: row.try_get("stage_execution_id").unwrap_or_default(), agent_role: row.get("agent_role"),
+                provider_session_id: row.get("provider_session_id"), status: row.get("status"), eligible, disabled_reason,
             }
-        })
-        .collect();
+        }).collect();
 
     Ok(candidates)
 }
@@ -516,8 +355,7 @@ pub async fn list_candidates_for_run(
 /// is the caller's responsibility (see handle_continue_work).
 /// Returns None when the agent execution does not exist or does not meet role/ownership criteria.
 pub async fn check_eligibility(
-    pool: &PgPool,
-    agent_execution_id: &str,
+    pool: &PgPool, agent_execution_id: &str,
 ) -> Result<Option<ContinuationEligibilityInfo>> {
     let row = sqlx::query(
         "SELECT ae.id AS agent_execution_id, ae.owner_id AS stage_execution_id,
@@ -536,23 +374,13 @@ pub async fn check_eligibility(
            AND ae.agent_id = 'code_writer'
            AND ae.owner_kind = 'stage_execution'
            AND ae.owner_id IS NOT NULL",
-    )
-    .bind(agent_execution_id)
-    .fetch_optional(pool)
-    .await
-    .context("check_eligibility: query agent execution")?;
+    ).bind(agent_execution_id).fetch_optional(pool).await.context("check_eligibility: query agent execution")?;
 
     Ok(row.map(|r| ContinuationEligibilityInfo {
-        agent_execution_id: r.get("agent_execution_id"),
-        stage_execution_id: r.get("stage_execution_id"),
-        run_id: r.get("run_id"),
-        logical_stage_id: r.get("logical_stage_id"),
-        stage_type: r.get("stage_type"),
-        agent_status: r.get("agent_status"),
-        provider: r.get("provider"),
-        provider_family: r.get("provider_family"),
-        session_generation_id: r.get("session_generation_id"),
-        provider_session_id: r.get("provider_session_id"),
+        agent_execution_id: r.get("agent_execution_id"), stage_execution_id: r.get("stage_execution_id"),
+        run_id: r.get("run_id"), logical_stage_id: r.get("logical_stage_id"), stage_type: r.get("stage_type"), agent_status: r.get("agent_status"),
+        provider: r.get("provider"), provider_family: r.get("provider_family"),
+        session_generation_id: r.get("session_generation_id"), provider_session_id: r.get("provider_session_id"),
         catalog_snapshot_json: r.get("catalog_snapshot_json"),
     }))
 }
@@ -561,9 +389,7 @@ pub async fn check_eligibility(
 /// Continuation is only an implementation/code-editing lane; release/publish side-effect
 /// recovery remains owned by P078/P080.
 pub async fn has_unresolved_side_effects_for_stage(
-    pool: &PgPool,
-    run_id: &str,
-    stage_execution_id: &str,
+    pool: &PgPool, run_id: &str, stage_execution_id: &str,
 ) -> Result<bool> {
     let count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM side_effects
@@ -573,12 +399,7 @@ pub async fn has_unresolved_side_effects_for_stage(
              'prepared','executing','externally_observed',
              'needs_reconciliation','conflict','unrecoverable'
            )",
-    )
-    .bind(run_id)
-    .bind(stage_execution_id)
-    .fetch_one(pool)
-    .await
-    .context("has_unresolved_side_effects_for_stage: query side_effects")?;
+    ).bind(run_id).bind(stage_execution_id).fetch_one(pool).await.context("has_unresolved_side_effects_for_stage: query side_effects")?;
     Ok(count > 0)
 }
 
@@ -595,11 +416,7 @@ pub async fn has_pending_approval_for_run(pool: &PgPool, run_id: &str) -> Result
                   WHERE r.id = approvals.run_id
                     AND r.status NOT IN ('completed', 'failed', 'cancelled')
                )",
-    )
-    .bind(run_id)
-    .fetch_one(pool)
-    .await
-    .context("has_pending_approval_for_run: query approvals")?;
+    ).bind(run_id).fetch_one(pool).await.context("has_pending_approval_for_run: query approvals")?;
     Ok(count > 0)
 }
 
@@ -607,18 +424,12 @@ pub async fn has_pending_approval_for_run(pool: &PgPool, run_id: &str) -> Result
 /// Used for replay detection (same scope+key+fingerprint) and conflict detection
 /// (same scope+key, different fingerprint → -32044).
 pub async fn find_by_idempotency(
-    pool: &PgPool,
-    idempotency_scope: &str,
-    idempotency_key: &str,
+    pool: &PgPool, idempotency_scope: &str, idempotency_key: &str,
 ) -> Result<Option<ContinuationRecord>> {
     let query = format!(
         "SELECT {SELECT_COLS} FROM agent_work_continuations WHERE idempotency_scope = $1 AND idempotency_key = $2 ORDER BY created_at DESC LIMIT 1"
     );
-    let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
-        .bind(idempotency_scope)
-        .bind(idempotency_key)
-        .fetch_optional(pool)
-        .await
+    let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str())).bind(idempotency_scope).bind(idempotency_key).fetch_optional(pool).await
         .context("find_by_idempotency: query")?;
 
     Ok(row.as_ref().map(row_to_record))
@@ -637,10 +448,7 @@ pub const CONCURRENCY_MAX: i64 = 16;
 /// Updates both `status` and `updated_at`; sets `failure_reason` when provided.
 /// Returns the number of rows affected (0 if the id was not found).
 pub async fn update_continuation_status(
-    pool: &PgPool,
-    continuation_id: &str,
-    new_status: &str,
-    failure_reason: Option<&str>,
+    pool: &PgPool, continuation_id: &str, new_status: &str, failure_reason: Option<&str>,
 ) -> Result<u64> {
     let now = chrono::Utc::now().to_rfc3339();
     let mut command_tx=crate::writer::begin_repository_transaction(pool,"agent_work_continuations.update_continuation_status").await?;
@@ -648,14 +456,7 @@ pub async fn update_continuation_status(
         "UPDATE agent_work_continuations
          SET status = $1, failure_reason = $2, updated_at = $3
          WHERE id = $4",
-    )
-    .bind(new_status)
-    .bind(failure_reason)
-    .bind(&now)
-    .bind(continuation_id)
-    .execute(&mut **command_tx)
-    .await
-    .context("update_continuation_status")?;
+    ).bind(new_status).bind(failure_reason).bind(&now).bind(continuation_id).execute(&mut * * command_tx).await.context("update_continuation_status")?;
     command_tx.commit().await?;
     Ok(rows.rows_affected())
 }
@@ -663,10 +464,7 @@ pub async fn update_continuation_status(
 /// P086: Transition a continuation row unless cancellation has claimed it.
 /// Used after provider_send so a late provider result cannot erase run cancellation.
 pub async fn update_continuation_status_unless_cancelling(
-    pool: &PgPool,
-    continuation_id: &str,
-    new_status: &str,
-    failure_reason: Option<&str>,
+    pool: &PgPool, continuation_id: &str, new_status: &str, failure_reason: Option<&str>,
 ) -> Result<u64> {
     let now = chrono::Utc::now().to_rfc3339();
     let mut command_tx=crate::writer::begin_repository_transaction(pool,"agent_work_continuations.update_continuation_status_unless_cancelling").await?;
@@ -674,13 +472,7 @@ pub async fn update_continuation_status_unless_cancelling(
         "UPDATE agent_work_continuations
          SET status = $1, failure_reason = $2, updated_at = $3
          WHERE id = $4 AND status != 'cancelling'",
-    )
-    .bind(new_status)
-    .bind(failure_reason)
-    .bind(&now)
-    .bind(continuation_id)
-    .execute(&mut **command_tx)
-    .await
+    ).bind(new_status).bind(failure_reason).bind(&now).bind(continuation_id).execute(&mut * * command_tx).await
     .context("update_continuation_status_unless_cancelling")?;
     command_tx.commit().await?;
     Ok(rows.rows_affected())
@@ -695,9 +487,7 @@ pub async fn update_continuation_status_unless_cancelling(
 ///
 /// Returns the number of rows swept.
 pub async fn sweep_admission_timeouts(pool: &PgPool, max_seconds: i64) -> Result<u64> {
-    let cutoff = (chrono::Utc::now()
-        - chrono::Duration::try_seconds(max_seconds).unwrap_or(chrono::Duration::zero()))
-    .to_rfc3339();
+    let cutoff = (chrono::Utc::now() - chrono::Duration::try_seconds(max_seconds).unwrap_or(chrono::Duration::zero())).to_rfc3339();
     let now = chrono::Utc::now().to_rfc3339();
     let mut command_tx=crate::writer::begin_repository_transaction(pool,"agent_work_continuations.sweep_admission_timeouts").await?;
     let rows = sqlx::query(
@@ -707,12 +497,7 @@ pub async fn sweep_admission_timeouts(pool: &PgPool, max_seconds: i64) -> Result
              updated_at = $1
          WHERE status IN ('accepted', 'queued', 'starting')
            AND created_at < $2",
-    )
-    .bind(&now)
-    .bind(&cutoff)
-    .execute(&mut **command_tx)
-    .await
-    .context("sweep_admission_timeouts")?;
+    ).bind(&now).bind(&cutoff).execute(&mut * * command_tx).await.context("sweep_admission_timeouts")?;
     command_tx.commit().await?;
     Ok(rows.rows_affected())
 }
@@ -721,8 +506,7 @@ pub async fn sweep_admission_timeouts(pool: &PgPool, max_seconds: i64) -> Result
 /// artifacts.  Used by admission-timeout recovery and startup repair to fail closed
 /// instead of leaving terminal rows without durable evidence.
 pub async fn list_terminal_missing_artifacts(
-    pool: &PgPool,
-    limit: i64,
+    pool: &PgPool, limit: i64,
 ) -> Result<Vec<ContinuationRecord>> {
     let limit = limit.clamp(1, 500);
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -731,11 +515,7 @@ pub async fn list_terminal_missing_artifacts(
            AND (response_artifact_id IS NULL OR result_or_no_progress_artifact_id IS NULL)
          ORDER BY updated_at ASC
          LIMIT $1"
-    )))
-    .bind(limit)
-    .fetch_all(pool)
-    .await
-    .context("list terminal continuations missing artifacts")?;
+    ))).bind(limit).fetch_all(pool).await.context("list terminal continuations missing artifacts")?;
     Ok(rows.iter().map(row_to_record).collect())
 }
 
@@ -750,11 +530,7 @@ pub enum AtomicAdmissionOutcome {
     /// A non-terminal continuation already exists for this agent execution.
     AlreadyRunning(Box<ContinuationRecord>),
     /// Lead-auto policy cap exceeded before insertion.
-    LeadAutoLimitExceeded {
-        scope: &'static str,
-        current_count: i64,
-        max_count: i64,
-    },
+    LeadAutoLimitExceeded { scope: &'static str, current_count: i64, max_count: i64,},
     /// Global queue depth or concurrency cap exceeded (-32051).
     Saturated { queue_depth: i64, concurrency: i64 },
 }
@@ -779,85 +555,47 @@ pub enum ContinuationClaimOutcome {
 /// (active-row non-atomic). Saturation is computed in-transaction so concurrent admits
 /// don't race past the cap.
 async fn record_admission_outcome_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    admission: &ContinuationAdmission,
-    continuation_id: Option<&str>,
-    outcome: &str,
+    tx: &mut Transaction<'_, Postgres>, admission: &ContinuationAdmission, continuation_id: Option<&str>, outcome: &str,
 ) -> Result<()> {
     record_p086_continuation_metric_event_tx(
-        tx,
-        Some(&admission.run_id),
-        Some(&admission.stage_execution_id),
-        Some(&admission.agent_execution_id),
-        continuation_id,
-        "continuation_admission_total",
-        serde_json::json!({
-            "mode": admission.mode,
-            "trigger_kind": admission.trigger_kind,
-            "outcome": outcome
-        }),
-        1,
-    )
-    .await?;
+        tx, Some(&admission.run_id), Some(&admission.stage_execution_id), Some(&admission.agent_execution_id), continuation_id, "continuation_admission_total",
+        serde_json::json!({ "mode": admission.mode, "trigger_kind": admission.trigger_kind, "outcome": outcome }), 1,
+    ).await?;
     Ok(())
 }
 
 async fn insert_admission_command_journal_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    admission: &ContinuationAdmission,
-    payload_json: &str,
-    result_status: &str,
-    context: &'static str,
+    tx: &mut Transaction<'_, Postgres>, admission: &ContinuationAdmission, payload_json: &str, result_status: &str, context: &'static str,
 ) -> Result<()> {
     sqlx::query(
         "INSERT INTO command_journal
          (id, command_type, payload_json, result_status, run_id, created_at,
           caller_surface, caller_principal_id, caller_principal_class, caller_tool)
          VALUES ($1, 'agents.continue_work', $2, $3, $4, $5, $6, $7, $8, $9)",
-    )
-    .bind(&admission.command_journal_id)
-    .bind(payload_json)
-    .bind(result_status)
-    .bind(&admission.run_id)
-    .bind(&admission.created_at)
-    .bind(&admission.caller_surface)
-    .bind(&admission.caller_principal_id)
-    .bind(&admission.caller_principal_class)
-    .bind(&admission.caller_tool)
-    .execute(&mut **tx)
-    .await
-    .context(context)?;
+    ).bind(&admission.command_journal_id).bind(payload_json).bind(result_status).bind(&admission.run_id).bind(&admission.created_at)
+    .bind(&admission.caller_surface).bind(&admission.caller_principal_id).bind(&admission.caller_principal_class).bind(&admission.caller_tool)
+    .execute(&mut * * tx).await.context(context)?;
     Ok(())
 }
 
 pub async fn admit_continuation_atomic(
-    pool: &PgPool,
-    admission: &ContinuationAdmission,
-    payload_json: &str,
+    pool: &PgPool, admission: &ContinuationAdmission, payload_json: &str,
 ) -> Result<AtomicAdmissionOutcome> {
-    let mut tx =
-        crate::writer::begin_repository_transaction(pool, "agent_work_continuations.admit_atomic")
-            .await?;
+    let mut tx = crate::writer::begin_repository_transaction(pool, "agent_work_continuations.admit_atomic").await?;
 
     // 1. Idempotency check inside the transaction (P086-SEC-MED-001 fix).
     //    Any duplicate request with the same scope+key is detected here before insert.
     let idempotency_query = format!(
         "SELECT {SELECT_COLS} FROM agent_work_continuations WHERE idempotency_scope = $1 AND idempotency_key = $2 ORDER BY created_at DESC LIMIT 1"
     );
-    let existing_row = sqlx::query(sqlx::AssertSqlSafe(idempotency_query.as_str()))
-        .bind(&admission.idempotency_scope)
-        .bind(&admission.idempotency_key)
-        .fetch_optional(&mut **tx)
-        .await
-        .context("admit_atomic: check idempotency")?;
+    let existing_row = sqlx::query(sqlx::AssertSqlSafe(idempotency_query.as_str())).bind(&admission.idempotency_scope).bind(&admission.idempotency_key)
+        .fetch_optional(&mut * * tx).await.context("admit_atomic: check idempotency")?;
 
     if let Some(ref row) = existing_row {
         let record = row_to_record(row);
         if record.request_fingerprint_sha256 == admission.request_fingerprint_sha256 {
             record_admission_outcome_tx(&mut tx, admission, Some(&record.id), "replay").await?;
-            tx.commit()
-                .await
-                .context("admit_atomic: commit replay metric")?;
+            tx.commit().await.context("admit_atomic: commit replay metric")?;
             return Ok(AtomicAdmissionOutcome::Replay(Box::new(record)));
         } else {
             // P086-SEC-LOW-B fix: increment conflict_count on the matched row and commit,
@@ -865,15 +603,9 @@ pub async fn admit_continuation_atomic(
             sqlx::query(
                 "UPDATE agent_work_continuations SET conflict_count = conflict_count + 1
                  WHERE id = $1",
-            )
-            .bind(&record.id)
-            .execute(&mut **tx)
-            .await
-            .context("admit_atomic: increment conflict_count")?;
+            ).bind(&record.id).execute(&mut * * tx).await.context("admit_atomic: increment conflict_count")?;
             record_admission_outcome_tx(&mut tx, admission, Some(&record.id), "rejected_idempotency_conflict").await?;
-            tx.commit()
-                .await
-                .context("admit_atomic: commit conflict_count increment")?;
+            tx.commit().await.context("admit_atomic: commit conflict_count increment")?;
             return Ok(AtomicAdmissionOutcome::IdempotencyConflict);
         }
     }
@@ -883,18 +615,13 @@ pub async fn admit_continuation_atomic(
     let active_query = format!(
         "SELECT {SELECT_COLS} FROM agent_work_continuations WHERE agent_execution_id = $1 AND status NOT IN ('succeeded', 'no_progress', 'failed', 'cancelled') ORDER BY created_at DESC LIMIT 1"
     );
-    let active_row = sqlx::query(sqlx::AssertSqlSafe(active_query.as_str()))
-        .bind(&admission.agent_execution_id)
-        .fetch_optional(&mut **tx)
-        .await
+    let active_row = sqlx::query(sqlx::AssertSqlSafe(active_query.as_str())).bind(&admission.agent_execution_id).fetch_optional(&mut * * tx).await
         .context("admit_atomic: check active continuation")?;
 
     if let Some(ref row) = active_row {
         let record = row_to_record(row);
         record_admission_outcome_tx(&mut tx, admission, Some(&record.id), "rejected_agent_already_running").await?;
-        tx.commit()
-            .await
-            .context("admit_atomic: commit already-running metric")?;
+        tx.commit().await.context("admit_atomic: commit already-running metric")?;
         return Ok(AtomicAdmissionOutcome::AlreadyRunning(Box::new(record)));
     }
 
@@ -905,47 +632,21 @@ pub async fn admit_continuation_atomic(
         let lead_auto_agent_count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM agent_work_continuations
              WHERE trigger_kind = 'lead_auto' AND agent_execution_id = $1",
-        )
-        .bind(&admission.agent_execution_id)
-        .fetch_one(&mut **tx)
-        .await
-        .context("admit_atomic: count lead_auto rows for agent")?;
+        ).bind(&admission.agent_execution_id).fetch_one(&mut * * tx).await.context("admit_atomic: count lead_auto rows for agent")?;
         if lead_auto_agent_count >= 1 {
-            record_admission_outcome_tx(
-                &mut tx, admission, None, "rejected_lead_auto_agent_limit",
-            )
-            .await?;
-            tx.commit()
-                .await
-                .context("admit_atomic: commit lead_auto agent limit metric")?;
-            return Ok(AtomicAdmissionOutcome::LeadAutoLimitExceeded {
-                scope: "agent_execution",
-                current_count: lead_auto_agent_count,
-                max_count: 1,
-            });
+            record_admission_outcome_tx(&mut tx, admission, None, "rejected_lead_auto_agent_limit",).await?;
+            tx.commit().await.context("admit_atomic: commit lead_auto agent limit metric")?;
+            return Ok(AtomicAdmissionOutcome::LeadAutoLimitExceeded { scope: "agent_execution", current_count: lead_auto_agent_count, max_count: 1,});
         }
 
         let lead_auto_stage_count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM agent_work_continuations
              WHERE trigger_kind = 'lead_auto' AND stage_execution_id = $1",
-        )
-        .bind(&admission.stage_execution_id)
-        .fetch_one(&mut **tx)
-        .await
-        .context("admit_atomic: count lead_auto rows for stage")?;
+        ).bind(&admission.stage_execution_id).fetch_one(&mut * * tx).await.context("admit_atomic: count lead_auto rows for stage")?;
         if lead_auto_stage_count >= 2 {
-            record_admission_outcome_tx(
-                &mut tx, admission, None, "rejected_lead_auto_stage_limit",
-            )
-            .await?;
-            tx.commit()
-                .await
-                .context("admit_atomic: commit lead_auto stage limit metric")?;
-            return Ok(AtomicAdmissionOutcome::LeadAutoLimitExceeded {
-                scope: "stage_execution",
-                current_count: lead_auto_stage_count,
-                max_count: 2,
-            });
+            record_admission_outcome_tx(&mut tx, admission, None, "rejected_lead_auto_stage_limit",).await?;
+            tx.commit().await.context("admit_atomic: commit lead_auto stage limit metric")?;
+            return Ok(AtomicAdmissionOutcome::LeadAutoLimitExceeded { scope: "stage_execution", current_count: lead_auto_stage_count, max_count: 2,});
         }
     }
 
@@ -955,54 +656,29 @@ pub async fn admit_continuation_atomic(
     let queue_depth: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM agent_work_continuations
          WHERE status NOT IN ('succeeded', 'no_progress', 'failed', 'cancelled')",
-    )
-    .fetch_one(&mut **tx)
-    .await
-    .context("admit_atomic: count queue depth")?;
+    ).fetch_one(&mut * * tx).await.context("admit_atomic: count queue depth")?;
 
     let concurrency: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM agent_work_continuations
          WHERE status IN ('starting', 'running', 'preflight_passed',
                           'prompt_sent', 'observing', 'worktree_observed', 'finalizing')",
-    )
-    .fetch_one(&mut **tx)
-    .await
-    .context("admit_atomic: count concurrency")?;
+    ).fetch_one(&mut * * tx).await.context("admit_atomic: count concurrency")?;
 
     if queue_depth >= QUEUE_DEPTH_MAX || concurrency >= CONCURRENCY_MAX {
         // P086: proposal requires an admission rejection audit row on saturation so the
         // command receipt is durable for forensics. Write to command_journal with
         // result_status='rejected' before returning, then commit.
-        insert_admission_command_journal_tx(
-            &mut tx,
-            admission,
-            payload_json,
-            "rejected",
-            "admit_atomic: insert saturation rejection audit row",
-        )
-        .await?;
+        insert_admission_command_journal_tx(&mut tx, admission, payload_json, "rejected", "admit_atomic: insert saturation rejection audit row",).await?;
         record_admission_outcome_tx(&mut tx, admission, Some(&admission.continuation_id), "rejected_saturation_capacity_exceeded").await?;
-        tx.commit()
-            .await
-            .context("admit_atomic: commit saturation rejection")?;
-        return Ok(AtomicAdmissionOutcome::Saturated {
-            queue_depth,
-            concurrency,
-        });
+        tx.commit().await.context("admit_atomic: commit saturation rejection")?;
+        return Ok(AtomicAdmissionOutcome::Saturated { queue_depth, concurrency,});
     }
 
     // 5. All checks passed — insert command_journal + continuation row atomically.
     // result_status='completed': the MCP command reception and atomic admission are complete.
     // The continuation lifecycle is tracked in agent_work_continuations; command_journal
     // records command receipt and should not stay pending indefinitely with no background handler.
-    insert_admission_command_journal_tx(
-        &mut tx,
-        admission,
-        payload_json,
-        "completed",
-        "admit_atomic: insert command_journal",
-    )
-    .await?;
+    insert_admission_command_journal_tx(&mut tx, admission, payload_json, "completed", "admit_atomic: insert command_journal",).await?;
 
     sqlx::query(
         "INSERT INTO agent_work_continuations
@@ -1021,24 +697,10 @@ pub async fn admit_continuation_atomic(
           CASE WHEN $6 = 'provider_session_resurrection' THEN 'admitted' ELSE NULL END,
           CASE WHEN $6 = 'provider_session_resurrection' THEN to_char(clock_timestamp() AT TIME ZONE 'UTC' + interval '300 seconds','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') ELSE NULL END,
           CASE WHEN $6 = 'provider_session_resurrection' THEN to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') ELSE NULL END)",
-    )
-    .bind(&admission.continuation_id)
-    .bind(&admission.run_id)
-    .bind(&admission.stage_execution_id)
-    .bind(&admission.agent_execution_id)
-    .bind(&admission.command_journal_id)
-    .bind(&admission.mode)
-    .bind(&admission.trigger_kind)
-    .bind(&admission.idempotency_scope)
-    .bind(&admission.idempotency_key)
-    .bind(&admission.request_fingerprint_sha256)
-    .bind(&admission.lead_decision_artifact_id)
-    .bind(&admission.lead_decision_artifact_sha256)
-    .bind(&admission.continuation_instruction_sha256)
-    .bind(&admission.budget_json)
-    .bind(&admission.created_at)
-    .execute(&mut **tx)
-    .await
+    ).bind(&admission.continuation_id).bind(&admission.run_id).bind(&admission.stage_execution_id).bind(&admission.agent_execution_id)
+    .bind(&admission.command_journal_id).bind(&admission.mode).bind(&admission.trigger_kind).bind(&admission.idempotency_scope).bind(&admission.idempotency_key)
+    .bind(&admission.request_fingerprint_sha256).bind(&admission.lead_decision_artifact_id).bind(&admission.lead_decision_artifact_sha256)
+    .bind(&admission.continuation_instruction_sha256).bind(&admission.budget_json).bind(&admission.created_at).execute(&mut * * tx).await
     .context("admit_atomic: insert agent_work_continuations")?;
 
     record_admission_outcome_tx(&mut tx, admission, Some(&admission.continuation_id), "accepted").await?;
@@ -1047,19 +709,10 @@ pub async fn admit_continuation_atomic(
     Ok(AtomicAdmissionOutcome::Accepted)
 }
 
-fn status_is_terminal(status: &str) -> bool {
-    matches!(status, "succeeded" | "no_progress" | "failed" | "cancelled")
-}
+fn status_is_terminal(status: &str) -> bool { matches!(status, "succeeded"|"no_progress"|"failed"|"cancelled") }
 
 fn status_is_prompt_sent_or_later(status: &str) -> bool {
-    matches!(
-        status,
-        "prompt_sent"
-            | "observing"
-            | "worktree_observed"
-            | "needs_continuation_reconciliation"
-            | "finalizing"
-    )
+    matches!(status, "prompt_sent"|"observing"|"worktree_observed"|"needs_continuation_reconciliation"|"finalizing")
 }
 
 /// P086 Phase 2: Claim a continuation row before any provider I/O.
@@ -1067,60 +720,30 @@ fn status_is_prompt_sent_or_later(status: &str) -> bool {
 /// This is the replay guard for duplicate ProcessContinuation work items.  A
 /// row that has reached `prompt_sent` is never rewound to queued/starting.
 pub async fn claim_for_continuation_worker(
-    pool: &PgPool,
-    continuation_id: &str,
-    worker_pid: i64,
-    daemon_generation_id: &str,
-    session_generation_id: &str,
+    pool: &PgPool, continuation_id: &str, worker_pid: i64, daemon_generation_id: &str, session_generation_id: &str,
 ) -> Result<ContinuationClaimOutcome> {
-    let mut tx =
-        crate::writer::begin_repository_transaction(pool, "agent_work_continuations.claim_worker")
-            .await?;
+    let mut tx = crate::writer::begin_repository_transaction(pool, "agent_work_continuations.claim_worker").await?;
 
     let query = format!("SELECT {SELECT_COLS} FROM agent_work_continuations WHERE id = $1");
-    let Some(row) = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
-        .bind(continuation_id)
-        .fetch_optional(&mut **tx)
-        .await
+    let Some(row) = sqlx::query(sqlx::AssertSqlSafe(query.as_str())).bind(continuation_id).fetch_optional(&mut * * tx).await
         .context("claim_worker: load continuation")?
-    else {
-        return Ok(ContinuationClaimOutcome::Missing);
-    };
+    else { return Ok(ContinuationClaimOutcome::Missing); };
     let record = row_to_record(&row);
 
-    if status_is_terminal(&record.status) {
-        return Ok(ContinuationClaimOutcome::Terminal(Box::new(record)));
-    }
+    if status_is_terminal(&record.status) { return Ok(ContinuationClaimOutcome::Terminal(Box::new(record))); }
 
-    if status_is_prompt_sent_or_later(&record.status) {
-        return Ok(ContinuationClaimOutcome::PromptAlreadySent(Box::new(
-            record,
-        )));
-    }
+    if status_is_prompt_sent_or_later(&record.status) { return Ok(ContinuationClaimOutcome::PromptAlreadySent(Box::new(record,))); }
 
-    if !matches!(record.status.as_str(), "accepted" | "queued" | "starting") {
-        return Ok(ContinuationClaimOutcome::AlreadyActive(Box::new(record)));
-    }
+    if!matches!(record.status.as_str(), "accepted"|"queued"|"starting") { return Ok(ContinuationClaimOutcome::AlreadyActive(Box::new(record))); }
 
     let now = chrono::Utc::now().to_rfc3339();
     let changed = sqlx::query(
         "UPDATE agent_work_continuations
          SET status = 'starting', updated_at = $1
          WHERE id = $2 AND status IN ('accepted', 'queued', 'starting')",
-    )
-    .bind(&now)
-    .bind(continuation_id)
-    .execute(&mut **tx)
-    .await
-    .context("claim_worker: transition to starting")?
-    .rows_affected();
+    ).bind(&now).bind(continuation_id).execute(&mut * * tx).await.context("claim_worker: transition to starting")?.rows_affected();
 
-    if changed == 0 {
-        tx.commit()
-            .await
-            .context("claim_worker: commit no-op claim")?;
-        return Ok(ContinuationClaimOutcome::AlreadyActive(Box::new(record)));
-    }
+    if changed == 0 { tx.commit().await.context("claim_worker: commit no-op claim")?; return Ok(ContinuationClaimOutcome::AlreadyActive(Box::new(record))); }
 
     sqlx::query(
         "WITH proposed AS MATERIALIZED (
@@ -1129,35 +752,19 @@ pub async fn claim_for_continuation_worker(
 INSERT INTO supervised_workers_continuation (continuation_id,worker_pid,daemon_generation_id,session_generation_id,registered_at,last_heartbeat_at)
     SELECT excluded.continuation_id,excluded.worker_pid,excluded.daemon_generation_id,excluded.session_generation_id,excluded.registered_at,excluded.last_heartbeat_at FROM proposed excluded
     WHERE NOT EXISTS (SELECT 1 FROM supervised_workers_continuation WHERE (supervised_workers_continuation.continuation_id=excluded.continuation_id AND supervised_workers_continuation.worker_pid=excluded.worker_pid AND supervised_workers_continuation.daemon_generation_id=excluded.daemon_generation_id))",
-    )
-    .bind(continuation_id)
-    .bind(worker_pid)
-    .bind(daemon_generation_id)
-    .bind(session_generation_id)
-    .bind(&now)
-    .bind(&now)
-    .execute(&mut **tx)
-    .await
+    ).bind(continuation_id).bind(worker_pid).bind(daemon_generation_id).bind(session_generation_id).bind(&now).bind(&now).execute(&mut * * tx).await
     .context("claim_worker: register supervised worker")?;
 
     tx.commit().await.context("claim_worker: commit")?;
 
-    let claimed = find_by_id(pool, continuation_id)
-        .await?
-        .context("claim_worker: claimed row disappeared")?;
+    let claimed = find_by_id(pool, continuation_id).await?.context("claim_worker: claimed row disappeared")?;
     Ok(ContinuationClaimOutcome::Claimed(Box::new(claimed)))
 }
 
 /// P086 Phase 2: Insert an ordered side-effect ledger row.
 pub async fn insert_side_effect_ledger_row(
-    pool: &PgPool,
-    continuation_id: &str,
-    idempotency_key: &str,
-    side_effect_kind: &str,
-    sequence_number: i64,
-    status: &str,
-    request_fingerprint_sha256: Option<&str>,
-    response_fingerprint_sha256: Option<&str>,
+    pool: &PgPool, continuation_id: &str, idempotency_key: &str, side_effect_kind: &str,
+    sequence_number: i64, status: &str, request_fingerprint_sha256: Option<&str>, response_fingerprint_sha256: Option<&str>,
 ) -> Result<u64> {
     let now = chrono::Utc::now().to_rfc3339();
     let mut command_tx=crate::writer::begin_repository_transaction(pool,"agent_work_continuations.insert_side_effect_ledger_row").await?;
@@ -1168,21 +775,8 @@ pub async fn insert_side_effect_ledger_row(
 INSERT INTO agent_external_side_effect_ledger (continuation_id,idempotency_key,side_effect_kind,sequence_number,status,request_fingerprint_sha256,response_fingerprint_sha256,committed_at)
     SELECT excluded.continuation_id,excluded.idempotency_key,excluded.side_effect_kind,excluded.sequence_number,excluded.status,excluded.request_fingerprint_sha256,excluded.response_fingerprint_sha256,excluded.committed_at FROM proposed excluded
     WHERE NOT EXISTS (SELECT 1 FROM agent_external_side_effect_ledger WHERE (agent_external_side_effect_ledger.continuation_id=excluded.continuation_id AND agent_external_side_effect_ledger.sequence_number=excluded.sequence_number))",
-    )
-    .bind(continuation_id)
-    .bind(idempotency_key)
-    .bind(side_effect_kind)
-    .bind(sequence_number)
-    .bind(status)
-    .bind(request_fingerprint_sha256)
-    .bind(response_fingerprint_sha256)
-    .bind(if status == "committed" {
-        Some(now.as_str())
-    } else {
-        None
-    })
-    .execute(&mut **command_tx)
-    .await
+    ).bind(continuation_id).bind(idempotency_key).bind(side_effect_kind).bind(sequence_number).bind(status).bind(request_fingerprint_sha256)
+    .bind(response_fingerprint_sha256).bind(if status == "committed" { Some(now.as_str()) } else { None }).execute(&mut * * command_tx).await
     .context("insert side-effect ledger row")?;
     command_tx.commit().await?;
     Ok(rows.rows_affected())
@@ -1191,17 +785,10 @@ INSERT INTO agent_external_side_effect_ledger (continuation_id,idempotency_key,s
 /// P086: advance the provider-session resurrection phase and heartbeat.
 /// Terminal phases must clear the active deadline to satisfy the DB invariant.
 pub async fn update_resurrection_phase(
-    pool: &PgPool,
-    continuation_id: &str,
-    phase: ResurrectionPhase,
-    timeout_class: Option<&str>,
+    pool: &PgPool, continuation_id: &str, phase: ResurrectionPhase, timeout_class: Option<&str>,
 ) -> Result<u64> {
     let now = chrono::Utc::now().to_rfc3339();
-    let deadline = if phase.is_terminal() {
-        None
-    } else {
-        Some((chrono::Utc::now() + chrono::Duration::seconds(300)).to_rfc3339())
-    };
+    let deadline = if phase.is_terminal() { None } else { Some((chrono::Utc::now() + chrono::Duration::seconds(300)).to_rfc3339()) };
     let phase = phase.to_string();
     let mut command_tx=crate::writer::begin_repository_transaction(pool,"agent_work_continuations.update_resurrection_phase").await?;
     let rows = sqlx::query(
@@ -1212,43 +799,25 @@ pub async fn update_resurrection_phase(
              resurrection_timeout_class = $4,
              updated_at = $5
          WHERE id = $6 AND mode = 'provider_session_resurrection'",
-    )
-    .bind(&phase)
-    .bind(deadline)
-    .bind(&now)
-    .bind(timeout_class)
-    .bind(&now)
-    .bind(continuation_id)
-    .execute(&mut **command_tx)
-    .await
+    ).bind(&phase).bind(deadline).bind(&now).bind(timeout_class).bind(&now).bind(continuation_id).execute(&mut * * command_tx).await
     .context("update_resurrection_phase")?;
     command_tx.commit().await?;
     Ok(rows.rows_affected())
 }
 
 pub async fn has_side_effect_ledger_row(
-    pool: &PgPool,
-    continuation_id: &str,
-    side_effect_kind: &str,
+    pool: &PgPool, continuation_id: &str, side_effect_kind: &str,
 ) -> Result<bool> {
     let count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*)
          FROM agent_external_side_effect_ledger
          WHERE continuation_id = $1 AND side_effect_kind = $2",
-    )
-    .bind(continuation_id)
-    .bind(side_effect_kind)
-    .fetch_one(pool)
-    .await
-    .context("has side-effect ledger row")?;
+    ).bind(continuation_id).bind(side_effect_kind).fetch_one(pool).await.context("has side-effect ledger row")?;
     Ok(count > 0)
 }
 
 pub async fn release_supervised_worker(
-    pool: &PgPool,
-    continuation_id: &str,
-    release_reason: &str,
-    stale_generation_evidence_json: Option<&str>,
+    pool: &PgPool, continuation_id: &str, release_reason: &str, stale_generation_evidence_json: Option<&str>,
 ) -> Result<u64> {
     let now = chrono::Utc::now().to_rfc3339();
     let mut command_tx=crate::writer::begin_repository_transaction(pool,"agent_work_continuations.release_supervised_worker").await?;
@@ -1258,13 +827,7 @@ pub async fn release_supervised_worker(
              release_reason = $2,
              stale_generation_evidence_json = COALESCE($3, stale_generation_evidence_json)
          WHERE continuation_id = $4 AND released_at IS NULL",
-    )
-    .bind(&now)
-    .bind(release_reason)
-    .bind(stale_generation_evidence_json)
-    .bind(continuation_id)
-    .execute(&mut **command_tx)
-    .await
+    ).bind(&now).bind(release_reason).bind(stale_generation_evidence_json).bind(continuation_id).execute(&mut * * command_tx).await
     .context("release supervised continuation worker")?;
     command_tx.commit().await?;
     Ok(rows.rows_affected())
@@ -1274,13 +837,8 @@ pub async fn release_supervised_worker(
 /// worker. Recovery uses this binding to target only the process group that was
 /// registered while the live session was still present in memory.
 pub async fn set_supervised_worker_provider_process(
-    pool: &PgPool,
-    continuation_id: &str,
-    worker_pid: i64,
-    daemon_generation_id: &str,
-    provider_child_pid: i64,
-    provider_process_group_id: i64,
-    provider_process_uid: i64,
+    pool: &PgPool, continuation_id: &str, worker_pid: i64, daemon_generation_id: &str,
+    provider_child_pid: i64, provider_process_group_id: i64, provider_process_uid: i64,
 ) -> Result<u64> {
     let mut command_tx=crate::writer::begin_repository_transaction(pool,"agent_work_continuations.set_supervised_worker_provider_process").await?;
     let rows = sqlx::query(
@@ -1292,16 +850,8 @@ pub async fn set_supervised_worker_provider_process(
            AND worker_pid = $5
            AND daemon_generation_id = $6
            AND released_at IS NULL",
-    )
-    .bind(provider_child_pid)
-    .bind(provider_process_group_id)
-    .bind(provider_process_uid)
-    .bind(continuation_id)
-    .bind(worker_pid)
-    .bind(daemon_generation_id)
-    .execute(&mut **command_tx)
-    .await
-    .context("set supervised continuation provider process binding")?;
+    ).bind(provider_child_pid).bind(provider_process_group_id).bind(provider_process_uid).bind(continuation_id).bind(worker_pid).bind(daemon_generation_id)
+    .execute(&mut * * command_tx).await.context("set supervised continuation provider process binding")?;
     command_tx.commit().await?;
     Ok(rows.rows_affected())
 }
@@ -1309,13 +859,8 @@ pub async fn set_supervised_worker_provider_process(
 /// P086 Phase 2: Settle terminal status while recording the mandatory response
 /// and result/no-progress artifacts.
 pub async fn settle_with_artifacts(
-    pool: &PgPool,
-    continuation_id: &str,
-    terminal_status: &str,
-    failure_reason: Option<&str>,
-    response_artifact_id: &str,
-    response_fingerprint_sha256: &str,
-    result_or_no_progress_artifact_id: &str,
+    pool: &PgPool, continuation_id: &str, terminal_status: &str, failure_reason: Option<&str>,
+    response_artifact_id: &str, response_fingerprint_sha256: &str, result_or_no_progress_artifact_id: &str,
 ) -> Result<u64> {
     let now = chrono::Utc::now().to_rfc3339();
     let mut command_tx=crate::writer::begin_repository_transaction(pool,"agent_work_continuations.settle_with_artifacts").await?;
@@ -1328,30 +873,16 @@ pub async fn settle_with_artifacts(
              result_or_no_progress_artifact_id = $5,
              updated_at = $6
          WHERE id = $7",
-    )
-    .bind(terminal_status)
-    .bind(failure_reason)
-    .bind(response_artifact_id)
-    .bind(response_fingerprint_sha256)
-    .bind(result_or_no_progress_artifact_id)
-    .bind(&now)
-    .bind(continuation_id)
-    .execute(&mut **command_tx)
-    .await
-    .context("settle continuation with artifacts")?;
+    ).bind(terminal_status).bind(failure_reason).bind(response_artifact_id).bind(response_fingerprint_sha256).bind(result_or_no_progress_artifact_id).bind(&now)
+    .bind(continuation_id).execute(&mut * * command_tx).await.context("settle continuation with artifacts")?;
     command_tx.commit().await?;
     Ok(rows.rows_affected())
 }
 
 /// P086: Terminal settlement unless cancellation has claimed the row.
 pub async fn settle_with_artifacts_unless_cancelling(
-    pool: &PgPool,
-    continuation_id: &str,
-    terminal_status: &str,
-    failure_reason: Option<&str>,
-    response_artifact_id: &str,
-    response_fingerprint_sha256: &str,
-    result_or_no_progress_artifact_id: &str,
+    pool: &PgPool, continuation_id: &str, terminal_status: &str, failure_reason: Option<&str>,
+    response_artifact_id: &str, response_fingerprint_sha256: &str, result_or_no_progress_artifact_id: &str,
 ) -> Result<u64> {
     let now = chrono::Utc::now().to_rfc3339();
     let mut command_tx=crate::writer::begin_repository_transaction(pool,"agent_work_continuations.settle_with_artifacts_unless_cancelling").await?;
@@ -1364,17 +895,8 @@ pub async fn settle_with_artifacts_unless_cancelling(
              result_or_no_progress_artifact_id = $5,
              updated_at = $6
          WHERE id = $7 AND status != 'cancelling'",
-    )
-    .bind(terminal_status)
-    .bind(failure_reason)
-    .bind(response_artifact_id)
-    .bind(response_fingerprint_sha256)
-    .bind(result_or_no_progress_artifact_id)
-    .bind(&now)
-    .bind(continuation_id)
-    .execute(&mut **command_tx)
-    .await
-    .context("settle continuation with artifacts unless cancelling")?;
+    ).bind(terminal_status).bind(failure_reason).bind(response_artifact_id).bind(response_fingerprint_sha256).bind(result_or_no_progress_artifact_id).bind(&now)
+    .bind(continuation_id).execute(&mut * * command_tx).await.context("settle continuation with artifacts unless cancelling")?;
     command_tx.commit().await?;
     Ok(rows.rows_affected())
 }
@@ -1382,9 +904,7 @@ pub async fn settle_with_artifacts_unless_cancelling(
 /// P086 Phase 2: Attach the canonical request artifact after the worker has
 /// materialized the exact prompt/session request snapshot it is about to use.
 pub async fn set_canonical_request_artifact(
-    pool: &PgPool,
-    continuation_id: &str,
-    canonical_request_artifact_id: &str,
+    pool: &PgPool, continuation_id: &str, canonical_request_artifact_id: &str,
 ) -> Result<u64> {
     let now = chrono::Utc::now().to_rfc3339();
     let mut command_tx=crate::writer::begin_repository_transaction(pool,"agent_work_continuations.set_canonical_request_artifact").await?;
@@ -1392,13 +912,7 @@ pub async fn set_canonical_request_artifact(
         "UPDATE agent_work_continuations
          SET canonical_request_artifact_id = $1, updated_at = $2
          WHERE id = $3",
-    )
-    .bind(canonical_request_artifact_id)
-    .bind(&now)
-    .bind(continuation_id)
-    .execute(&mut **command_tx)
-    .await
-    .context("set canonical request artifact")?;
+    ).bind(canonical_request_artifact_id).bind(&now).bind(continuation_id).execute(&mut * * command_tx).await.context("set canonical request artifact")?;
     command_tx.commit().await?;
     Ok(rows.rows_affected())
 }
@@ -1408,12 +922,8 @@ pub async fn set_canonical_request_artifact(
 /// provider-session resurrection can fail closed while still exposing the
 /// missing evidence in readback.
 pub async fn set_evidence_artifact_ids(
-    pool: &PgPool,
-    continuation_id: &str,
-    attach_receipt_artifact_id: Option<&str>,
-    evidence_bundle_artifact_id: Option<&str>,
-    worktree_readback_artifact_id: Option<&str>,
-    continuation_report_artifact_id: Option<&str>,
+    pool: &PgPool, continuation_id: &str, attach_receipt_artifact_id: Option<&str>, evidence_bundle_artifact_id: Option<&str>,
+    worktree_readback_artifact_id: Option<&str>, continuation_report_artifact_id: Option<&str>,
 ) -> Result<u64> {
     let now = chrono::Utc::now().to_rfc3339();
     let mut command_tx=crate::writer::begin_repository_transaction(pool,"agent_work_continuations.set_evidence_artifact_ids").await?;
@@ -1425,16 +935,8 @@ pub async fn set_evidence_artifact_ids(
              continuation_report_artifact_id = COALESCE($4, continuation_report_artifact_id),
              updated_at = $5
          WHERE id = $6",
-    )
-    .bind(attach_receipt_artifact_id)
-    .bind(evidence_bundle_artifact_id)
-    .bind(worktree_readback_artifact_id)
-    .bind(continuation_report_artifact_id)
-    .bind(&now)
-    .bind(continuation_id)
-    .execute(&mut **command_tx)
-    .await
-    .context("set P086 evidence artifact ids")?;
+    ).bind(attach_receipt_artifact_id).bind(evidence_bundle_artifact_id).bind(worktree_readback_artifact_id).bind(continuation_report_artifact_id).bind(&now)
+    .bind(continuation_id).execute(&mut * * command_tx).await.context("set P086 evidence artifact ids")?;
     command_tx.commit().await?;
     Ok(rows.rows_affected())
 }
@@ -1442,11 +944,7 @@ pub async fn set_evidence_artifact_ids(
 /// P086 Phase 2: Find a continuation row by its primary key.
 pub async fn find_by_id(pool: &PgPool, id: &str) -> Result<Option<ContinuationRecord>> {
     let query = format!("SELECT {SELECT_COLS} FROM agent_work_continuations WHERE id = $1");
-    let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
-        .bind(id)
-        .fetch_optional(pool)
-        .await
-        .context("find_by_id: query agent_work_continuations")?;
+    let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str())).bind(id).fetch_optional(pool).await.context("find_by_id: query agent_work_continuations")?;
     Ok(row.as_ref().map(row_to_record))
 }
 
@@ -1473,8 +971,7 @@ pub struct ContinuationExecutionContext {
 /// P086 Phase 2: Load the execution context the worker needs to send a continuation prompt.
 /// Joins agent_executions → session_generations → stage_executions → runs in a single query.
 pub async fn find_continuation_execution_context(
-    pool: &PgPool,
-    continuation: &ContinuationRecord,
+    pool: &PgPool, continuation: &ContinuationRecord,
 ) -> Result<ContinuationExecutionContext> {
     let row = sqlx::query(
         r#"SELECT
@@ -1491,32 +988,18 @@ pub async fn find_continuation_execution_context(
            JOIN stage_executions se ON se.id = ae.owner_id
            JOIN runs r ON r.id = se.run_id
            WHERE ae.id = $1"#,
-    )
-    .bind(&continuation.agent_execution_id)
-    .fetch_optional(pool)
-    .await
-    .context("find_continuation_execution_context")?;
+    ).bind(&continuation.agent_execution_id).fetch_optional(pool).await.context("find_continuation_execution_context")?;
 
     Ok(match row {
         Some(r) => ContinuationExecutionContext {
-            stage_id: r.try_get("stage_id").unwrap_or(None),
-            session_generation_id: r.try_get("session_generation_id").unwrap_or(None),
-            provider_session_id: r.try_get("provider_session_id").unwrap_or(None),
-            runtime_provider: r.try_get("runtime_provider").unwrap_or(None),
-            runtime_model: r.try_get("runtime_model").unwrap_or(None),
-            workspace_root: r.try_get("workspace_root").unwrap_or(None),
-            worktree_root: r.try_get("worktree_root").unwrap_or(None),
-            chainworks_meta_root: r.try_get("chainworks_meta_root").unwrap_or(None),
+            stage_id: r.try_get("stage_id").unwrap_or(None), session_generation_id: r.try_get("session_generation_id").unwrap_or(None),
+            provider_session_id: r.try_get("provider_session_id").unwrap_or(None), runtime_provider: r.try_get("runtime_provider").unwrap_or(None),
+            runtime_model: r.try_get("runtime_model").unwrap_or(None), workspace_root: r.try_get("workspace_root").unwrap_or(None),
+            worktree_root: r.try_get("worktree_root").unwrap_or(None), chainworks_meta_root: r.try_get("chainworks_meta_root").unwrap_or(None),
         },
         None => ContinuationExecutionContext {
-            stage_id: None,
-            session_generation_id: None,
-            provider_session_id: None,
-            runtime_provider: None,
-            runtime_model: None,
-            workspace_root: None,
-            worktree_root: None,
-            chainworks_meta_root: None,
+            stage_id: None, session_generation_id: None, provider_session_id: None, runtime_provider: None,
+            runtime_model: None, workspace_root: None, worktree_root: None, chainworks_meta_root: None,
         },
     })
 }
@@ -1524,10 +1007,7 @@ pub async fn find_continuation_execution_context(
 /// P086 Phase 2: Stamp session_generation_id and provider_session_id onto the continuation row
 /// when the worker claims it, so the row carries provenance for recovery and reconciliation.
 pub async fn update_continuation_session(
-    pool: &PgPool,
-    continuation_id: &str,
-    session_generation_id: &str,
-    provider_session_id: Option<&str>,
+    pool: &PgPool, continuation_id: &str, session_generation_id: &str, provider_session_id: Option<&str>,
 ) -> Result<u64> {
     let now = chrono::Utc::now().to_rfc3339();
     let mut command_tx=crate::writer::begin_repository_transaction(pool,"agent_work_continuations.update_continuation_session").await?;
@@ -1535,13 +1015,7 @@ pub async fn update_continuation_session(
         "UPDATE agent_work_continuations
          SET session_generation_id = $1, provider_session_id = $2, updated_at = $3
          WHERE id = $4",
-    )
-    .bind(session_generation_id)
-    .bind(provider_session_id)
-    .bind(&now)
-    .bind(continuation_id)
-    .execute(&mut **command_tx)
-    .await
+    ).bind(session_generation_id).bind(provider_session_id).bind(&now).bind(continuation_id).execute(&mut * * command_tx).await
     .context("update_continuation_session")?;
     command_tx.commit().await?;
     Ok(rows.rows_affected())
@@ -1551,10 +1025,7 @@ pub async fn update_continuation_session(
 /// this at each long-running boundary so startup recovery can distinguish active
 /// ownership from a stale daemon generation.
 pub async fn refresh_supervised_worker_heartbeat(
-    pool: &PgPool,
-    continuation_id: &str,
-    worker_pid: i64,
-    daemon_generation_id: &str,
+    pool: &PgPool, continuation_id: &str, worker_pid: i64, daemon_generation_id: &str,
 ) -> Result<u64> {
     let now = chrono::Utc::now().to_rfc3339();
     let mut command_tx=crate::writer::begin_repository_transaction(pool,"agent_work_continuations.refresh_supervised_worker_heartbeat").await?;
@@ -1565,13 +1036,7 @@ pub async fn refresh_supervised_worker_heartbeat(
            AND worker_pid = $3
            AND daemon_generation_id = $4
            AND released_at IS NULL",
-    )
-    .bind(&now)
-    .bind(continuation_id)
-    .bind(worker_pid)
-    .bind(daemon_generation_id)
-    .execute(&mut **command_tx)
-    .await
+    ).bind(&now).bind(continuation_id).bind(worker_pid).bind(daemon_generation_id).execute(&mut * * command_tx).await
     .context("refresh supervised continuation worker heartbeat")?;
     command_tx.commit().await?;
     Ok(rows.rows_affected())
@@ -1595,10 +1060,7 @@ pub struct StaleContinuationWorker {
 /// or have a stale heartbeat. Recovery uses these rows to prove orphan reap or
 /// fail closed before allowing provider-session resurrection.
 pub async fn list_stale_supervised_workers(
-    pool: &PgPool,
-    current_daemon_generation_id: &str,
-    stale_before: &str,
-    limit: i64,
+    pool: &PgPool, current_daemon_generation_id: &str, stale_before: &str, limit: i64,
 ) -> Result<Vec<StaleContinuationWorker>> {
     let rows = sqlx::query(
         "SELECT swc.continuation_id, swc.worker_pid, swc.daemon_generation_id,
@@ -1612,47 +1074,29 @@ pub async fn list_stale_supervised_workers(
            AND (swc.daemon_generation_id != $1 OR swc.last_heartbeat_at < $2)
          ORDER BY swc.last_heartbeat_at ASC
          LIMIT $3",
-    )
-    .bind(current_daemon_generation_id)
-    .bind(stale_before)
-    .bind(limit.clamp(1, 500))
-    .fetch_all(pool)
-    .await
+    ).bind(current_daemon_generation_id).bind(stale_before).bind(limit.clamp(1, 500)).fetch_all(pool).await
     .context("list stale supervised continuation workers")?;
 
-    Ok(rows
-        .into_iter()
-        .map(|row| StaleContinuationWorker {
-            continuation_id: row.get("continuation_id"),
-            worker_pid: row.get("worker_pid"),
-            daemon_generation_id: row.get("daemon_generation_id"),
-            session_generation_id: row.get("session_generation_id"),
-            provider_child_pid: row.get("provider_child_pid"),
-            provider_process_group_id: row.get("provider_process_group_id"),
-            provider_process_uid: row.get("provider_process_uid"),
-            last_heartbeat_at: row.get("last_heartbeat_at"),
-            provider_session_id: row.get("provider_session_id"),
-            status: row.get("status"),
-        })
-        .collect())
+    Ok(rows.into_iter().map(|row|StaleContinuationWorker {
+            continuation_id: row.get("continuation_id"), worker_pid: row.get("worker_pid"),
+            daemon_generation_id: row.get("daemon_generation_id"), session_generation_id: row.get("session_generation_id"),
+            provider_child_pid: row.get("provider_child_pid"), provider_process_group_id: row.get("provider_process_group_id"),
+            provider_process_uid: row.get("provider_process_uid"), last_heartbeat_at: row.get("last_heartbeat_at"),
+            provider_session_id: row.get("provider_session_id"), status: row.get("status"),
+        }).collect())
 }
 
 /// Crash/replay recovery candidates. Rows at prompt_sent-or-later are never
 /// replayed; they must be settled from captured worktree/transcript evidence.
 pub async fn list_needing_continuation_reconciliation(
-    pool: &PgPool,
-    limit: i64,
+    pool: &PgPool, limit: i64,
 ) -> Result<Vec<ContinuationRecord>> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {SELECT_COLS} FROM agent_work_continuations
          WHERE status = 'needs_continuation_reconciliation'
          ORDER BY updated_at ASC
          LIMIT $1"
-    )))
-    .bind(limit.clamp(1, 500))
-    .fetch_all(pool)
-    .await
-    .context("list P086 continuations needing reconciliation")?;
+    ))).bind(limit.clamp(1, 500)).fetch_all(pool).await.context("list P086 continuations needing reconciliation")?;
     Ok(rows.iter().map(row_to_record).collect())
 }
 
@@ -1660,9 +1104,7 @@ pub async fn list_needing_continuation_reconciliation(
 /// into cancelled or reconciliation-needed outcomes depending on whether
 /// provider_send had already been committed.
 pub async fn mark_active_for_run_cancelling_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    run_id: &str,
-    now: &str,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, run_id: &str, now: &str,
 ) -> Result<u64> {
     let rows = sqlx::query(
         "UPDATE agent_work_continuations
@@ -1671,29 +1113,15 @@ pub async fn mark_active_for_run_cancelling_tx(
              updated_at = $1
          WHERE run_id = $2
            AND status NOT IN ('succeeded', 'no_progress', 'failed', 'cancelled')",
-    )
-    .bind(now)
-    .bind(run_id)
-    .execute(&mut **tx)
-    .await
-    .context("mark active P086 continuations cancelling")?;
+    ).bind(now).bind(run_id).execute(&mut * * tx).await.context("mark active P086 continuations cancelling")?;
     Ok(rows.rows_affected())
 }
 
 fn decode_resurrection_phase(value: Option<String>) -> Option<ResurrectionPhase> {
-    value.map(|phase| {
-        phase
-            .parse()
-            .expect("database resurrection_phase must match domain enum")
-    })
+    value.map(|phase| { phase.parse().expect("database resurrection_phase must match domain enum") })
 }
-fn decode_metric_labels(value: String) -> serde_json::Value {
-    serde_json::from_str(&value).unwrap_or_else(|_| serde_json::json!({}))
-}
-include!(concat!(
-    env!("OUT_DIR"),
-    "/record-adapters/agent_work_continuations.rs"
-));
+fn decode_metric_labels(value: String) -> serde_json::Value { serde_json::from_str(&value).unwrap_or_else(|_|serde_json::json!({})) }
+include!(concat!(env!("OUT_DIR"), "/record-adapters/agent_work_continuations.rs"));
 
 #[cfg(test)]
 mod tests {
@@ -1704,53 +1132,28 @@ mod tests {
         // Regression: prior version aliased owner_kind as agent_role without
         // filtering by agent_id. Verify the canonical SQL enforces the correct
         // role predicate and join structure.
+        assert!(CANDIDATES_SQL.contains("ae.agent_id = 'code_writer'"), "candidates query must filter by agent_id = 'code_writer'");
+        assert!(CANDIDATES_SQL.contains("ae.owner_kind = 'stage_execution'"), "candidates query must filter by owner_kind = 'stage_execution'");
         assert!(
-            CANDIDATES_SQL.contains("ae.agent_id = 'code_writer'"),
-            "candidates query must filter by agent_id = 'code_writer'"
+            CANDIDATES_SQL.contains("JOIN stage_executions se ON se.id = ae.owner_id"), "candidates query must JOIN stage_executions to verify stage ownership"
         );
-        assert!(
-            CANDIDATES_SQL.contains("ae.owner_kind = 'stage_execution'"),
-            "candidates query must filter by owner_kind = 'stage_execution'"
-        );
-        assert!(
-            CANDIDATES_SQL.contains("JOIN stage_executions se ON se.id = ae.owner_id"),
-            "candidates query must JOIN stage_executions to verify stage ownership"
-        );
-        assert!(
-            CANDIDATES_SQL.contains("JOIN runs r ON r.id = se.run_id"),
-            "candidates query must JOIN runs to scope by run_id"
-        );
-        assert!(
-            CANDIDATES_SQL.contains("ae.status IN ('completed', 'failed')"),
-            "candidates query must filter by terminal agent execution status"
-        );
+        assert!(CANDIDATES_SQL.contains("JOIN runs r ON r.id = se.run_id"), "candidates query must JOIN runs to scope by run_id");
+        assert!(CANDIDATES_SQL.contains("ae.status IN ('completed', 'failed')"), "candidates query must filter by terminal agent execution status");
     }
 
     #[test]
     fn candidates_sql_uses_exists_not_n_plus_1() {
         // Regression: prior version issued a separate find_active_for_agent_execution
         // query per candidate row (N+1). Verify the single-query EXISTS approach.
-        assert!(
-            CANDIDATES_SQL.contains("EXISTS("),
-            "candidates query must use EXISTS subquery, not per-row lookup"
-        );
-        assert!(
-            CANDIDATES_SQL.contains("has_active_continuation"),
-            "candidates query must expose has_active_continuation column"
-        );
+        assert!(CANDIDATES_SQL.contains("EXISTS("), "candidates query must use EXISTS subquery, not per-row lookup");
+        assert!(CANDIDATES_SQL.contains("has_active_continuation"), "candidates query must expose has_active_continuation column");
     }
 
     #[test]
     fn max_admission_seconds_constant_is_positive_and_bounded() {
-        assert!(
-            MAX_ADMISSION_TO_START_SECONDS > 0,
-            "MAX_ADMISSION_TO_START_SECONDS must be positive"
-        );
+        assert!(MAX_ADMISSION_TO_START_SECONDS>0, "MAX_ADMISSION_TO_START_SECONDS must be positive");
         // Must be less than 1 hour — values above this suggest a config error.
-        assert!(
-            MAX_ADMISSION_TO_START_SECONDS <= 3600,
-            "MAX_ADMISSION_TO_START_SECONDS must be <= 3600"
-        );
+        assert!(MAX_ADMISSION_TO_START_SECONDS <= 3600, "MAX_ADMISSION_TO_START_SECONDS must be <= 3600");
     }
 
     #[test]
@@ -1783,10 +1186,7 @@ mod tests {
     fn queue_and_concurrency_caps_are_consistent() {
         assert!(QUEUE_DEPTH_MAX > 0);
         assert!(CONCURRENCY_MAX > 0);
-        assert!(
-            QUEUE_DEPTH_MAX >= CONCURRENCY_MAX,
-            "queue cap must be >= concurrency cap"
-        );
+        assert!(QUEUE_DEPTH_MAX >= CONCURRENCY_MAX, "queue cap must be >= concurrency cap");
     }
 
     #[test]
@@ -1802,18 +1202,9 @@ mod tests {
            AND ae.agent_id = 'code_writer'
            AND ae.owner_kind = 'stage_execution'
            AND ae.owner_id IS NOT NULL";
-        assert!(
-            !sql.contains("ae.status IN ('completed', 'failed')"),
-            "check_eligibility SQL must NOT filter by terminal status; caller is responsible"
-        );
-        assert!(
-            sql.contains("ae.agent_id = 'code_writer'"),
-            "check_eligibility SQL must still require code_writer role"
-        );
-        assert!(
-            sql.contains("ae.owner_kind = 'stage_execution'"),
-            "check_eligibility SQL must still require stage_execution owner"
-        );
+        assert!(!sql.contains("ae.status IN ('completed', 'failed')"), "check_eligibility SQL must NOT filter by terminal status; caller is responsible");
+        assert!(sql.contains("ae.agent_id = 'code_writer'"), "check_eligibility SQL must still require code_writer role");
+        assert!(sql.contains("ae.owner_kind = 'stage_execution'"), "check_eligibility SQL must still require stage_execution owner");
     }
 
     #[test]
@@ -1827,13 +1218,7 @@ mod tests {
               caller_surface, caller_principal_id, caller_principal_class, caller_tool)
              VALUES ($1, 'agents.continue_work', $2, 'rejected', $3, $4,
                      'mcp', $5, 'operator', 'agents.continue_work')";
-        assert!(
-            rejection_sql.contains("result_status, "),
-            "saturation rejection SQL must include result_status column"
-        );
-        assert!(
-            rejection_sql.contains("'rejected'"),
-            "saturation rejection SQL must set result_status = 'rejected'"
-        );
+        assert!(rejection_sql.contains("result_status, "), "saturation rejection SQL must include result_status column");
+        assert!(rejection_sql.contains("'rejected'"), "saturation rejection SQL must set result_status = 'rejected'");
     }
 }

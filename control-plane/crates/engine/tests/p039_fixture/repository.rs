@@ -164,7 +164,14 @@ pub(crate) fn install_restart_workflow(root: &Path) -> (workflow::plan::RunPlan,
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
     copy_tree(&repo.join("examples/agents"), &root.join("examples/agents"));
     fs::create_dir_all(root.join("examples/workflows")).unwrap();
-    let original = fs::read_to_string(repo.join("examples/workflows/workflow.yaml")).unwrap();
+    // Continuation carries file artifacts, so its target keeps the file
+    // transport instead of following the default of new runs.
+    let mut original: Value = serde_yaml::from_slice(
+        &fs::read(repo.join("examples/workflows/workflow.yaml")).unwrap(),
+    )
+    .unwrap();
+    original["workflow"]["execution"]["artifact_transport"] = "files".into();
+    let original = serde_yaml::to_string(&original).unwrap();
     let workflow = root.join("examples/workflows/current.yaml");
     fs::write(&workflow, &original).unwrap();
     let catalog = root.join("examples/agents/agents.yaml");

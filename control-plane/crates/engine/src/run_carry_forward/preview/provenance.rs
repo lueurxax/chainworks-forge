@@ -111,7 +111,7 @@ pub(super) async fn declared_output(
                     == "valid_outputs_from_completed_execution",
             "artifact_provenance_invalid: plain output settlement"
         );
-    } else if row.try_get::<i64, _>("valid_required_outputs")? != 1 {
+    } else if row.try_get::<i64, _>("valid_required_outputs")? == 0 {
         // Successful mixed tasks contain NoContractDeclared results. Their completed
         // settlement still proves that no required result failed or was missing.
         ensure!(

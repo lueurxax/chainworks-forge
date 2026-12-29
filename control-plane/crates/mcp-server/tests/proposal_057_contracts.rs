@@ -162,7 +162,7 @@ async fn proposal_057_runs_get_exposes_canonical_artifact_contract_parity() {
     );
     assert_eq!(
         payload["run_state_projection"]["active_index_owner"],
-        "sqlite"
+        "postgresql"
     );
     assert_eq!(payload["operator_overrides"][0]["to_status"], "implemented");
 }

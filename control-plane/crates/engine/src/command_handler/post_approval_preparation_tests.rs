@@ -12,72 +12,41 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{mpsc, Condvar, Mutex, MutexGuard, OnceLock};
 use tokio::sync::Notify;
 
-fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
-    value.lock().unwrap_or_else(|error| error.into_inner())
-}
+fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> { value.lock().unwrap_or_else(|error| error.into_inner()) }
 
 #[derive(Default)]
-struct CompilePhase {
-    calls: usize,
-    active: usize,
-    entered: bool,
-    released: bool,
-    caller_threads: Vec<thread::ThreadId>,
-}
+struct CompilePhase { calls: usize, active: usize, entered: bool, released: bool, caller_threads: Vec<thread::ThreadId>, }
 
 #[derive(Default)]
-struct CompileProbe {
-    phase: Mutex<CompilePhase>,
-    changed: Condvar,
-    entered_async: Notify,
-}
+struct CompileProbe { phase: Mutex<CompilePhase>, changed: Condvar, entered_async: Notify, }
 
 impl CompileProbe {
     async fn wait_for_entry_async(&self) -> bool {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 let entered = self.entered_async.notified();
-                if lock(&self.phase).entered {
-                    return;
-                }
+                if lock(&self.phase).entered { return; }
                 entered.await;
             }
-        })
-        .await
-        .is_ok()
+        }).await.is_ok()
     }
 
     fn wait_for_entry(&self) -> bool {
-        let (phase, _) = self
-            .changed
-            .wait_timeout_while(lock(&self.phase), Duration::from_secs(5), |p| !p.entered)
-            .unwrap_or_else(|error| error.into_inner());
+        let (phase, _) = self.changed.wait_timeout_while(lock(&self.phase), Duration::from_secs(5), |p| !p.entered).unwrap_or_else(|error| error.into_inner());
         phase.entered
     }
 
-    fn release(&self) {
-        lock(&self.phase).released = true;
-        self.changed.notify_all();
-    }
+    fn release(&self) { lock(&self.phase).released = true; self.changed.notify_all(); }
 
     fn wait_for_physical_finish(&self) -> bool {
-        let (phase, _) = self
-            .changed
-            .wait_timeout_while(lock(&self.phase), Duration::from_secs(10), |p| {
-                p.active != 0
-            })
+        let (phase, _) = self.changed.wait_timeout_while(lock(&self.phase), Duration::from_secs(10), |p| { p.active != 0 })
             .unwrap_or_else(|error| error.into_inner());
         phase.active == 0
     }
 
     fn drain_physical(&self) {
         let mut phase = lock(&self.phase);
-        while phase.active != 0 {
-            phase = self
-                .changed
-                .wait(phase)
-                .unwrap_or_else(|error| error.into_inner());
-        }
+        while phase.active != 0 { phase = self.changed.wait(phase).unwrap_or_else(|error| error.into_inner()); }
     }
 }
 
@@ -86,17 +55,10 @@ fn probes() -> &'static Mutex<HashMap<RunId, Arc<CompileProbe>>> {
     PROBES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-pub(super) struct CompileObservation {
-    probe: Option<Arc<CompileProbe>>,
-}
+pub(super) struct CompileObservation { probe: Option<Arc<CompileProbe>>, }
 
 impl Drop for CompileObservation {
-    fn drop(&mut self) {
-        if let Some(probe) = self.probe.as_ref() {
-            lock(&probe.phase).active -= 1;
-            probe.changed.notify_all();
-        }
-    }
+    fn drop(&mut self) { if let Some(probe) = self.probe.as_ref() { lock(&probe.phase).active -= 1; probe.changed.notify_all(); } }
 }
 
 /// No compile result, snapshots, writer identity or command outcome is replaced.
@@ -111,20 +73,12 @@ pub(super) fn observe_compile(run_id: RunId) -> CompileObservation {
         phase.entered = true;
         probe.changed.notify_all();
         probe.entered_async.notify_one();
-        while !phase.released {
-            phase = probe
-                .changed
-                .wait(phase)
-                .unwrap_or_else(|error| error.into_inner());
-        }
+        while !phase.released { phase = probe.changed.wait(phase).unwrap_or_else(|error| error.into_inner()); }
     }
     CompileObservation { probe }
 }
 
-struct Registration {
-    run_id: RunId,
-    probe: Arc<CompileProbe>,
-}
+struct Registration { run_id: RunId, probe: Arc<CompileProbe>, }
 
 impl Registration {
     fn install(run_id: RunId) -> Self {
@@ -135,58 +89,28 @@ impl Registration {
 }
 
 impl Drop for Registration {
-    fn drop(&mut self) {
-        self.probe.release();
-        lock(probes()).remove(&self.run_id);
-    }
+    fn drop(&mut self) { self.probe.release(); lock(probes()).remove(&self.run_id); }
 }
 
-struct ReleaseOnExit {
-    probe: Arc<CompileProbe>,
-    kick: Arc<Notify>,
-}
+struct ReleaseOnExit { probe: Arc<CompileProbe>, kick: Arc<Notify>, }
 
 impl Drop for ReleaseOnExit {
-    fn drop(&mut self) {
-        self.kick.notify_one();
-        self.probe.release();
-    }
+    fn drop(&mut self) { self.kick.notify_one(); self.probe.release(); }
 }
 
 #[derive(Debug)]
-struct ControllerReport {
-    entered_compile: bool,
-    progress_before_release: bool,
-    physical_compile_finished: bool,
-    progress_error: Option<String>,
-}
+struct ControllerReport { entered_compile: bool, progress_before_release: bool, physical_compile_finished: bool, progress_error: Option<String>, }
 
-fn controller(
-    probe: Arc<CompileProbe>,
-    kick: Arc<Notify>,
-    progress: mpsc::Receiver<std::result::Result<(), String>>,
-) -> thread::JoinHandle<ControllerReport> {
+fn controller(probe: Arc<CompileProbe>, kick: Arc<Notify>, progress: mpsc::Receiver<std::result::Result<(), String>>,) -> thread::JoinHandle<ControllerReport> {
     thread::spawn(move || {
-        let _release = ReleaseOnExit {
-            probe: probe.clone(),
-            kick: kick.clone(),
-        };
+        let _release = ReleaseOnExit { probe: probe.clone(), kick: kick.clone(), };
         let entered_compile = probe.wait_for_entry();
         kick.notify_one();
         let progress = progress.recv_timeout(Duration::from_millis(500));
         let progress_before_release = matches!(&progress, Ok(Ok(())));
-        let progress_error = match progress {
-            Ok(Err(error)) => Some(error),
-            Err(error) => Some(error.to_string()),
-            Ok(Ok(())) => None,
-        };
+        let progress_error = match progress { Ok(Err(error)) => Some(error), Err(error) => Some(error.to_string()), Ok(Ok(())) => None, };
         probe.release();
-        ControllerReport {
-            entered_compile,
-            progress_before_release,
-            physical_compile_finished: probe.wait_for_physical_finish(),
-            progress_error,
-        }
+        ControllerReport { entered_compile, progress_before_release, physical_compile_finished: probe.wait_for_physical_finish(), progress_error, }
     })
 }
 
@@ -196,105 +120,56 @@ fn test_serial() -> &'static tokio::sync::Mutex<()> {
 }
 
 fn approve_cmd(run_id: RunId, comment: Option<&str>) -> Command {
-    Command::ApproveStage(ApproveStageCmd {
-        run_id,
-        stage_id: "gate".into(),
-        comment: comment.map(str::to_owned),
-    })
+    Command::ApproveStage(ApproveStageCmd { run_id, stage_id: "gate".into(), comment: comment.map(str::to_owned), })
 }
 
 fn resolve_cmd(approval_id: ApprovalId, run_id: RunId, rationale: Option<&str>) -> Command {
-    Command::ResolveApproval(ResolveApprovalCmd {
-        approval_id,
-        decision: ApprovalResolutionDecision::Approved,
-        rationale: rationale.map(str::to_owned),
-        run_id,
-        stage_id: "gate".into(),
-        idempotency_key: None,
+    Command::ResolveApproval(ResolveApprovalCmd { approval_id,
+        decision: ApprovalResolutionDecision::Approved, rationale: rationale.map(str::to_owned), run_id, stage_id: "gate".into(), idempotency_key: None,
         request_id: Some(uuid::Uuid::new_v4().to_string()),
     })
 }
 
-fn sha256_hex_str(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
-}
+fn sha256_hex_str(bytes: &[u8]) -> String { format!("{:x}", Sha256::digest(bytes)) }
 
-struct Fixture {
-    _root: tempfile::TempDir,
-    pool: PgPool,
-    handler: Arc<CommandHandler>,
-    writer: Arc<DbWriter>,
-    run_id: RunId,
-    old_stage_id: StageExecutionId,
-    other_idea_id: IdeaId,
+struct Fixture { _root: tempfile::TempDir,
+    pool: PgPool, handler: Arc<CommandHandler>, writer: Arc<DbWriter>, run_id: RunId, old_stage_id: StageExecutionId, other_idea_id: IdeaId,
 }
 
 impl Fixture {
-    async fn new() -> Self {
-        Self::with_task_agent(None).await
-    }
+    async fn new() -> Self { Self::with_task_agent(None).await }
 
-    async fn with_post_tasks(post_tasks: bool) -> Self {
-        Self::with_task_agent(post_tasks.then_some("worker")).await
-    }
+    async fn with_post_tasks(post_tasks: bool) -> Self { Self::with_task_agent(post_tasks.then_some("worker")).await }
 
     async fn with_task_agent(task_agent: Option<&str>) -> Self {
         let root = tempfile::tempdir().unwrap();
-        let pool = crate::pg_fixture::open(&format!(
-            "{}",
-            root.path().join("commands.sqlite").display()
-        ))
-        .await
-        .unwrap();
-        let handler = Arc::new(CommandHandler::new(
-            pool.clone(),
-            crate::event_bus::new_bus(64),
-            WorkQueue::new(pool.clone()),
-        ));
+        let pool = crate::pg_fixture::open(&format!("{}", root.path().join("commands.sqlite").display())).await.unwrap();
+        let handler = Arc::new(CommandHandler::new(pool.clone(), crate::event_bus::new_bus(64), WorkQueue::new(pool.clone()),));
         let writer = handler.db_writer();
-        db::writer::register_shared_writer(&pool, writer.clone())
-            .await
-            .unwrap();
+        db::writer::register_shared_writer(&pool, writer.clone()).await.unwrap();
         let now = Utc::now();
         let (idea_id, other_idea_id) = (IdeaId::new(), IdeaId::new());
         for id in [idea_id, other_idea_id] {
-            ideas::insert(
-                &pool,
-                &Idea {
-                    id,
-                    title: "Compile preparation fixture".into(),
-                    body: "Fixture".into(),
-                    workspace_root_path: None,
-                    project_key: None,
-                    status: IdeaStatus::Active,
-                    created_at: now,
-                    archived_at: None,
-                },
-            )
-            .await
-            .unwrap();
+            ideas::insert(&pool,
+                &Idea { id,
+                    title: "Compile preparation fixture".into(), body: "Fixture".into(), workspace_root_path: None, project_key: None,
+                    status: IdeaStatus::Active, created_at: now, archived_at: None, },
+            ).await.unwrap();
         }
-        let mut workflow = serde_json::json!({
-            "schema_version": 1, "workflow": {"id": "compile-preparation-fixture"},
+        let mut workflow = serde_json::json!({ "schema_version": 1, "workflow": {"id": "compile-preparation-fixture"},
             "initial_state": "gate", "states": {
                 "gate": {"type": "manual_gate", "label": "Gate", "owner": "worker",
                     "approval": "required", "transitions": [{"to": "done", "when": "approval.granted == true"}]},
                 "done": {"type": "end", "label": "Done", "owner": "worker"}
-            }
-        });
+            }});
         if let Some(agent) = task_agent {
-            workflow["states"]["gate"]["run_after_approval"] = serde_json::json!({
-                "sequence": [{"agent": agent, "task": "after_approval_fixture"}]
-            });
+            workflow["states"]["gate"]["run_after_approval"] = serde_json::json!({ "sequence": [{"agent": agent, "task": "after_approval_fixture"}] });
         }
-        let mut catalog = serde_json::json!({
-            "schema_version": 1,
-            "backend_profiles": {"worker": {"provider": "claude", "model": "fixture"}},
-            "permission_profiles": {"ORCH": {}},
+        let mut catalog = serde_json::json!({ "schema_version": 1,
+            "backend_profiles": {"worker": {"provider": "claude", "model": "fixture"}}, "permission_profiles": {"ORCH": {}},
             "contracts": {"LeadResolutionContract": {"format": "json", "required_fields": ["resolution_mode"]}},
             "agents": [{"id": "worker", "backend_profile": "worker", "system_role": "lead",
-                "permission_profile": "ORCH", "lead_resolution_contract": "LeadResolutionContract", "prompt": "Fixture"}]
-        });
+                "permission_profile": "ORCH", "lead_resolution_contract": "LeadResolutionContract", "prompt": "Fixture"}]});
         if let Some(agent) = task_agent.filter(|agent| *agent != "worker") {
             let mut binding = catalog["agents"][0].clone();
             binding["id"] = serde_json::json!(agent);
@@ -303,220 +178,94 @@ impl Fixture {
             obj.remove("lead_resolution_contract");
             catalog["agents"].as_array_mut().unwrap().push(binding);
         }
-        let policy_bytes = include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../examples/agents/codex-model-variant-matrix.v1.json"
-        ));
+        let policy_bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../examples/agents/codex-model-variant-matrix.v1.json"));
         let policy: serde_json::Value = serde_json::from_slice(policy_bytes).unwrap();
         for profile in policy["production_profiles"].as_array().unwrap() {
             let id = profile["backend_profile_id"].as_str().unwrap();
-            catalog["backend_profiles"][id] = serde_json::json!({
-                "provider": domain::codex_model_variant_policy::AUTHORED_CODEX_PROVIDER,
-                "model": profile["model_id"], "effort": profile["effort"]
-            });
+            catalog["backend_profiles"][id] = serde_json::json!({ "provider": domain::codex_model_variant_policy::AUTHORED_CODEX_PROVIDER,
+                "model": profile["model_id"], "effort": profile["effort"]});
         }
         let workflow_path = root.path().join("workflow.yaml");
         let catalog_path = root.path().join("agents.yaml");
         std::fs::write(&workflow_path, workflow.to_string()).unwrap();
         std::fs::write(&catalog_path, catalog.to_string()).unwrap();
-        std::fs::write(
-            root.path()
-                .join(domain::codex_model_variant_policy::CODEX_MODEL_VARIANT_POLICY_FILE_V1),
-            policy_bytes,
-        )
-        .unwrap();
-        let plan = workflow::compiler::compile_for_new_run_v1(
-            workflow_path.to_str().unwrap(),
-            catalog_path.to_str().unwrap(),
-        )
-        .unwrap()
-        .into_plan();
+        std::fs::write(root.path().join(domain::codex_model_variant_policy::CODEX_MODEL_VARIANT_POLICY_FILE_V1), policy_bytes,).unwrap();
+        let plan = workflow::compiler::compile_for_new_run_v1(workflow_path.to_str().unwrap(), catalog_path.to_str().unwrap(),).unwrap().into_plan();
         let (workflow, catalog) = (plan.workflow_snapshot_json, plan.catalog_snapshot_json);
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&catalog).unwrap()
-                ["catalog_snapshot_format_version"],
-            2
-        );
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&catalog).unwrap() ["catalog_snapshot_format_version"], 2);
         assert!(catalog_path.is_absolute() && catalog_path.as_os_str().len() <= 4096);
-        assert!(
-            workflow.len() + catalog.len() + catalog_path.as_os_str().len() + 128 + "gate".len()
-                <= 128 * 1024
-        );
+        assert!(workflow.len() + catalog.len() + catalog_path.as_os_str().len() + 128 + "gate".len() <= 128 * 1024);
         let run_id = RunId::new();
-        runs::insert(
-            &pool,
-            &Run {
-                id: run_id,
-                idea_id,
-                status: RunStatus::Blocked,
-                workflow_id: "compile-preparation-fixture".into(),
-                workflow_title: "Compile preparation".into(),
-                workspace_root: root.path().to_string_lossy().into_owned(),
-                artifact_root: root.path().join("artifacts").to_string_lossy().into_owned(),
-                started_at: now,
-                completed_at: None,
-                cancellation_requested_at: None,
-                cancellation_settled_at: None,
-                cancellation_settlement_log: None,
-                current_state: Some("gate".into()),
-                workflow_yaml_path: Some(workflow_path.to_string_lossy().into_owned()),
-                agent_catalog_yaml_path: Some(catalog_path.to_string_lossy().into_owned()),
-                worktree_root: None,
-                base_branch: None,
-                base_revision: None,
-                target_branch: None,
-                delivery_configuration_json: None,
-                delivery_preflight_json: None,
-                workflow_family: None,
-                project_key: None,
-                risk_class: None,
-                stack: None,
-                workflow_snapshot_hash: Some(sha256_hex_str(workflow.as_bytes())),
-                catalog_snapshot_hash: Some(sha256_hex_str(catalog.as_bytes())),
-                workflow_snapshot_json: Some(workflow),
-                catalog_snapshot_json: Some(catalog),
-                drift_detected_at: None,
-                drift_details_json: None,
-                chainworks_meta_root: Some(root.path().join("meta").to_string_lossy().into_owned()),
-                review_routing_json: None,
-                closeout_readiness_mode: None,
-            },
-        )
-        .await
-        .unwrap();
+        runs::insert(&pool,
+            &Run { id: run_id,
+                idea_id, status: RunStatus::Blocked, workflow_id: "compile-preparation-fixture".into(), workflow_title: "Compile preparation".into(),
+                workspace_root: root.path().to_string_lossy().into_owned(), artifact_root: root.path().join("artifacts").to_string_lossy().into_owned(),
+                started_at: now, completed_at: None, cancellation_requested_at: None, cancellation_settled_at: None, cancellation_settlement_log: None,
+                current_state: Some("gate".into()), workflow_yaml_path: Some(workflow_path.to_string_lossy().into_owned()),
+                agent_catalog_yaml_path: Some(catalog_path.to_string_lossy().into_owned()), worktree_root: None, base_branch: None, base_revision: None,
+                target_branch: None, delivery_configuration_json: None, delivery_preflight_json: None, workflow_family: None, project_key: None,
+                risk_class: None, stack: None, workflow_snapshot_hash: Some(sha256_hex_str(workflow.as_bytes())),
+                catalog_snapshot_hash: Some(sha256_hex_str(catalog.as_bytes())), workflow_snapshot_json: Some(workflow), catalog_snapshot_json: Some(catalog),
+                drift_detected_at: None, drift_details_json: None, chainworks_meta_root: Some(root.path().join("meta").to_string_lossy().into_owned()),
+                review_routing_json: None, closeout_readiness_mode: None, },
+        ).await.unwrap();
         let old_stage_id = StageExecutionId::new();
-        stages::insert(
-            &pool,
-            &StageExecution {
-                id: old_stage_id,
-                run_id,
-                stage_id: "gate".into(),
-                label: "Gate".into(),
-                status: StageStatus::Failed,
-                iteration: 1,
-                attempt_number: 1,
-                settlement_kind: None,
-                started_at: now,
-                completed_at: Some(now),
-                owner_agent: Some("worker".into()),
-                provider: Some("claude".into()),
-                model: Some("fixture".into()),
-                stage_type: Some("manual_gate".into()),
-                validation_failure_json: None,
-                evidence_packet_json: None,
-                recovery_snapshot_json: None,
-                retry_reason: None,
-            },
-        )
-        .await
-        .unwrap();
-        Self {
-            _root: root,
-            pool,
-            handler,
-            writer,
-            run_id,
-            old_stage_id,
-            other_idea_id,
-        }
+        stages::insert(&pool,
+            &StageExecution { id: old_stage_id,
+                run_id, stage_id: "gate".into(), label: "Gate".into(), status: StageStatus::Failed, iteration: 1, attempt_number: 1, settlement_kind: None,
+                started_at: now, completed_at: Some(now), owner_agent: Some("worker".into()), provider: Some("claude".into()), model: Some("fixture".into()),
+                stage_type: Some("manual_gate".into()), validation_failure_json: None, evidence_packet_json: None, recovery_snapshot_json: None,
+                retry_reason: None, },
+        ).await.unwrap();
+        Self { _root: root, pool, handler, writer, run_id, old_stage_id, other_idea_id, }
     }
 
     fn retry(&self) -> Command {
-        Command::RetryStage(RetryStageCmd {
-            run_id: self.run_id,
-            stage_id: "gate".into(),
-            consume_quota_budget_now: false,
-            agent_execution_id: None,
-            legacy_discovery_override_policy: None,
-            legacy_discovery_override_reason: None,
-            operator_instruction: None,
-            request_id: Some(uuid::Uuid::new_v4().to_string()),
+        Command::RetryStage(RetryStageCmd { run_id: self.run_id,
+            stage_id: "gate".into(), consume_quota_budget_now: false, agent_execution_id: None, legacy_discovery_override_policy: None,
+            legacy_discovery_override_reason: None, operator_instruction: None, request_id: Some(uuid::Uuid::new_v4().to_string()),
         })
     }
 
     async fn request_approval(&self) -> Result<ApprovalId> {
         let id = ApprovalId::new();
-        let mut tx = db::writer::begin_repository_transaction(
-            &self.pool,
-            "test.post_approval_preparation.request_approval",
-        )
-        .await?;
+        let mut tx = db::writer::begin_repository_transaction(&self.pool, "test.post_approval_preparation.request_approval",).await?;
         sqlx::query("UPDATE stage_executions SET status = 'waiting_approval', completed_at = NULL, settlement_kind = NULL WHERE id = $1")
             .bind(self.old_stage_id.to_string()).execute(&mut **tx).await?;
-        sqlx::query("UPDATE runs SET status = 'running' WHERE id = $1")
-            .bind(self.run_id.to_string())
-            .execute(&mut **tx)
-            .await?;
-        approvals::insert_tx(
-            &mut tx,
-            &Approval {
-                id,
-                run_id: self.run_id,
-                stage_id: "gate".into(),
-                decision: ApprovalDecision::Pending,
-                requested_at: Utc::now(),
-                decided_at: None,
-                comment: None,
-                expires_at: None,
-            },
-        )
-        .await?;
+        sqlx::query("UPDATE runs SET status = 'running' WHERE id = $1").bind(self.run_id.to_string()).execute(&mut **tx).await?;
+        approvals::insert_tx(&mut tx,
+            &Approval { id,
+                run_id: self.run_id, stage_id: "gate".into(), decision: ApprovalDecision::Pending, requested_at: Utc::now(), decided_at: None, comment: None,
+                expires_at: None, },).await?;
         tx.commit().await?;
         Ok(id)
     }
 
-    async fn close(self) {
-        self.writer.shutdown().await;
-        self.pool.close().await;
-    }
+    async fn close(self) { self.writer.shutdown().await; self.pool.close().await; }
 }
 
-async fn update_run_snapshots(
-    pool: &PgPool,
-    run_id: RunId,
-    workflow_json: &Option<String>,
-    workflow_hash: &Option<String>,
-    catalog_json: &Option<String>,
-    catalog_hash: &Option<String>,
-    catalog_path: &Option<String>,
-    op: &'static str,
+async fn update_run_snapshots(pool: &PgPool,
+    run_id: RunId, workflow_json: &Option<String>, workflow_hash: &Option<String>, catalog_json: &Option<String>, catalog_hash: &Option<String>,
+    catalog_path: &Option<String>, op: &'static str,
 ) -> Result<()> {
     let mut tx = db::writer::begin_repository_transaction(pool, op).await?;
     let rows = sqlx::query(
         "UPDATE runs SET workflow_snapshot_json = $1, workflow_snapshot_hash = $2, \
          catalog_snapshot_json = $3, catalog_snapshot_hash = $4, agent_catalog_yaml_path = $5 \
          WHERE id = $6",
-    )
-    .bind(workflow_json)
-    .bind(workflow_hash)
-    .bind(catalog_json)
-    .bind(catalog_hash)
-    .bind(catalog_path)
-    .bind(run_id.to_string())
-    .execute(&mut **tx)
-    .await?;
+    ).bind(workflow_json).bind(workflow_hash).bind(catalog_json).bind(catalog_hash).bind(catalog_path).bind(run_id.to_string()).execute(&mut **tx).await?;
     anyhow::ensure!(rows.rows_affected() == 1, "fixture run was not changed");
     tx.commit().await?;
     Ok(())
 }
 
-struct DurableState {
-    stages: Vec<StageExecution>,
-    authorities: Vec<RetryStageExecutionAuthority>,
-    work: Vec<WorkItem>,
-    run: Run,
-    approvals: Vec<Approval>,
-}
+struct DurableState { stages: Vec<StageExecution>, authorities: Vec<RetryStageExecutionAuthority>, work: Vec<WorkItem>, run: Run, approvals: Vec<Approval>, }
 
 async fn durable(fixture: &Fixture) -> Result<DurableState> {
-    Ok(DurableState {
-        stages: stages::list_by_run(&fixture.pool, fixture.run_id).await?,
-        authorities: retry_stage_execution_authorities::list_by_run(&fixture.pool, fixture.run_id)
-            .await?,
+    Ok(DurableState { stages: stages::list_by_run(&fixture.pool, fixture.run_id).await?,
+        authorities: retry_stage_execution_authorities::list_by_run(&fixture.pool, fixture.run_id).await?,
         work: work_items::list_by_run(&fixture.pool, fixture.run_id).await?,
-        run: runs::find_by_id(&fixture.pool, fixture.run_id)
-            .await?
-            .ok_or_else(|| anyhow!("fixture run disappeared"))?,
+        run: runs::find_by_id(&fixture.pool, fixture.run_id).await?.ok_or_else(|| anyhow!("fixture run disappeared"))?,
         approvals: approvals::list_by_run(&fixture.pool, fixture.run_id).await?,
     })
 }
@@ -533,18 +282,12 @@ fn assert_retry_published(state: &DurableState, original: StageExecutionId) {
     let authority = &state.authorities[0];
     assert_eq!(authority.target_stage_execution_id, new.id);
     assert_eq!(authority.authority_state, RetryAuthorityState::Active);
-    assert_eq!(
-        authority.entry_kind,
-        RetryAuthorityEntryKind::FullStageRetry
-    );
+    assert_eq!(authority.entry_kind, RetryAuthorityEntryKind::FullStageRetry);
     assert_eq!(state.work.len(), 1);
     let work = &state.work[0];
     assert_eq!(work.kind, WorkItemKind::AdvanceRun);
     assert_eq!(work.status, WorkItemStatus::Pending);
-    assert_eq!(
-        authority.source_retry_work_item_id.as_deref(),
-        Some(work.id.as_str())
-    );
+    assert_eq!(authority.source_retry_work_item_id.as_deref(), Some(work.id.as_str()));
     let payload: serde_json::Value = serde_json::from_str(&work.payload_json).unwrap();
     assert_eq!(payload["run_id"], state.run.id.to_string());
     assert_eq!(payload["target_stage_execution_id"], new.id.to_string());
@@ -559,35 +302,20 @@ fn spawn_retry(fixture: &Fixture) -> tokio::task::JoinHandle<Result<Commanded>> 
     tokio::spawn(async move { handler.handle(command, CallerContext::test_fixture()).await })
 }
 
-fn release_watchdog(
-    probes: Vec<Arc<CompileProbe>>,
-) -> (mpsc::Sender<()>, thread::JoinHandle<Vec<bool>>) {
+fn release_watchdog(probes: Vec<Arc<CompileProbe>>,) -> (mpsc::Sender<()>, thread::JoinHandle<Vec<bool>>) {
     let (done, wait) = mpsc::channel();
     let handle = thread::spawn(move || {
         let _ = wait.recv_timeout(Duration::from_secs(20));
-        for probe in &probes {
-            probe.release();
-        }
-        probes
-            .iter()
-            .map(|probe| probe.wait_for_physical_finish())
-            .collect()
-    });
+        for probe in &probes { probe.release(); }
+        probes.iter().map(|probe| probe.wait_for_physical_finish()).collect()});
     (done, handle)
 }
 
 #[derive(Clone, Copy)]
-enum ProgressProbe {
-    Heartbeat,
-    UnrelatedWriter,
-}
+enum ProgressProbe { Heartbeat, UnrelatedWriter, }
 
-async fn execute_with_progress_probe(
-    fixture: Fixture,
-    command: Command,
-    mode: ProgressProbe,
-    writer_op: &'static str,
-    writer_title: &'static str,
+async fn execute_with_progress_probe(fixture: Fixture,
+    command: Command, mode: ProgressProbe, writer_op: &'static str, writer_title: &'static str,
 ) -> (Commanded, ControllerReport, usize, bool, DurableState, Option<String>) {
     let registration = Registration::install(fixture.run_id);
     let kick = Arc::new(Notify::new());
@@ -601,31 +329,20 @@ async fn execute_with_progress_probe(
             match mode {
                 ProgressProbe::Heartbeat => tokio::task::yield_now().await,
                 ProgressProbe::UnrelatedWriter => {
-                    let mut tx =
-                        db::writer::begin_repository_transaction(&observer_pool, writer_op).await?;
-                    let changed = sqlx::query("UPDATE ideas SET title = $1 WHERE id = $2")
-                        .bind(writer_title)
-                        .bind(observer_idea.to_string())
-                        .execute(&mut **tx)
+                    let mut tx = db::writer::begin_repository_transaction(&observer_pool, writer_op).await?;
+                    let changed = sqlx::query("UPDATE ideas SET title = $1 WHERE id = $2").bind(writer_title).bind(observer_idea.to_string()).execute(&mut **tx)
                         .await?;
-                    anyhow::ensure!(
-                        changed.rows_affected() == 1,
-                        "real unrelated idea was not updated"
-                    );
+                    anyhow::ensure!(changed.rows_affected() == 1, "real unrelated idea was not updated");
                     tx.commit().await?;
                 }
             }
             Ok(())
-        }
-        .await;
+        }.await;
         let _ = progress_tx.send(outcome.as_ref().map(|_| ()).map_err(ToString::to_string));
-        outcome
-    });
+        outcome});
     let control = controller(registration.probe.clone(), kick, progress_rx);
     let handler = fixture.handler.clone();
-    let command =
-        tokio::spawn(async move { handler.handle(command, CallerContext::test_fixture()).await })
-            .await;
+    let command = tokio::spawn(async move { handler.handle(command, CallerContext::test_fixture()).await }).await;
     let observer = observer.await;
     let report = control.join();
     registration.probe.drain_physical();
@@ -636,19 +353,10 @@ async fn execute_with_progress_probe(
     fixture.close().await;
     drop(registration);
 
-    observer
-        .expect("progress observer task panicked")
-        .expect("real progress observer failed");
+    observer.expect("progress observer task panicked").expect("real progress observer failed");
     let report = report.expect("native controller panicked after releasing the compile");
     let title = independent_title.unwrap().map(|idea| idea.title);
-    (
-        command.expect("command task panicked").expect("command failed"),
-        report,
-        calls,
-        physical_drained,
-        state.unwrap(),
-        title,
-    )
+    (command.expect("command task panicked").expect("command failed"), report, calls, physical_drained, state.unwrap(), title,)
 }
 
 async fn run_retry_probe(mode: ProgressProbe) {
@@ -656,47 +364,28 @@ async fn run_retry_probe(mode: ProgressProbe) {
     let fixture = Fixture::new().await;
     let original = fixture.old_stage_id;
     let command = fixture.retry();
-    let (result, report, calls, drained, state, title) = execute_with_progress_probe(
-        fixture,
-        command,
-        mode,
-        "test.post_approval_preparation.unrelated_writer",
-        "Independent writer completed",
-    )
-    .await;
+    let (result, report, calls, drained, state, title) = execute_with_progress_probe(fixture,
+        command, mode, "test.post_approval_preparation.unrelated_writer", "Independent writer completed",
+    ).await;
     assert!(matches!(result.result, CommandResult::StageRetryScheduled { .. }));
     assert!(report.entered_compile && calls > 0, "never entered compiler: {report:?}");
     assert!(drained && report.physical_compile_finished, "compile did not drain: {report:?}");
-    if matches!(mode, ProgressProbe::UnrelatedWriter) {
-        assert_eq!(title.as_deref(), Some("Independent writer completed"));
-    }
+    if matches!(mode, ProgressProbe::UnrelatedWriter) { assert_eq!(title.as_deref(), Some("Independent writer completed")); }
     assert_retry_published(&state, original);
-    assert!(
-        report.progress_before_release,
-        "progress waited for compile release: {report:?}; observer error: {:?}",
-        report.progress_error
-    );
+    assert!(report.progress_before_release, "progress waited for compile release: {report:?}; observer error: {:?}", report.progress_error);
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn retry_frozen_compile_keeps_current_thread_heartbeat_alive() {
-    run_retry_probe(ProgressProbe::Heartbeat).await;
-}
+async fn retry_frozen_compile_keeps_current_thread_heartbeat_alive() { run_retry_probe(ProgressProbe::Heartbeat).await; }
 
 #[tokio::test(flavor = "current_thread")]
-async fn retry_frozen_compile_allows_unrelated_writer_before_release() {
-    run_retry_probe(ProgressProbe::UnrelatedWriter).await;
-}
+async fn retry_frozen_compile_allows_unrelated_writer_before_release() { run_retry_probe(ProgressProbe::UnrelatedWriter).await; }
 
 #[tokio::test(flavor = "current_thread")]
 async fn retry_cancelled_caller_retains_two_physical_preparation_slots() {
     let _serial = test_serial().lock().await;
     let (a, b, c) = (Fixture::new().await, Fixture::new().await, Fixture::new().await);
-    let registrations = [
-        Registration::install(a.run_id),
-        Registration::install(b.run_id),
-        Registration::install(c.run_id),
-    ];
+    let registrations = [Registration::install(a.run_id), Registration::install(b.run_id), Registration::install(c.run_id),];
     let probes = registrations.iter().map(|r| r.probe.clone()).collect::<Vec<_>>();
     let (done, watchdog) = release_watchdog(probes.clone());
     let first = spawn_retry(&a);
@@ -707,12 +396,8 @@ async fn retry_cancelled_caller_retains_two_physical_preparation_slots() {
     let first_result = first.await;
     let first_still_physical = lock(&probes[0].phase).active == 1;
     let third = spawn_retry(&c);
-    let third_waited_for_physical_owner =
-        tokio::time::timeout(Duration::from_millis(250), probes[2].wait_for_entry_async())
-            .await
-            .is_err();
-    let selected_active_before_release: usize =
-        probes.iter().map(|p| lock(&p.phase).active).sum();
+    let third_waited_for_physical_owner = tokio::time::timeout(Duration::from_millis(250), probes[2].wait_for_entry_async()).await.is_err();
+    let selected_active_before_release: usize = probes.iter().map(|p| lock(&p.phase).active).sum();
     probes[0].release();
     let first_physically_finished = probes[0].wait_for_physical_finish();
     let third_entered_after_physical_release = probes[2].wait_for_entry_async().await;
@@ -720,9 +405,7 @@ async fn retry_cancelled_caller_retains_two_physical_preparation_slots() {
     let _ = done.send(());
     let physical = watchdog.join();
     let (second_result, third_result) = (second.await, third.await);
-    for probe in &probes {
-        probe.drain_physical();
-    }
+    for probe in &probes { probe.drain_physical(); }
     let states = [durable(&a).await, durable(&b).await, durable(&c).await];
     let originals = [a.old_stage_id, b.old_stage_id, c.old_stage_id];
     a.close().await;
@@ -737,9 +420,7 @@ async fn retry_cancelled_caller_retains_two_physical_preparation_slots() {
     assert_eq!(selected_active_before_release, 2);
     assert!(first_physically_finished && first_drained_before_third && third_entered_after_physical_release);
     assert!(physical.unwrap().into_iter().all(|finished| finished));
-    for result in [second_result, third_result] {
-        assert!(matches!(result.unwrap().unwrap().result, CommandResult::StageRetryScheduled { .. }));
-    }
+    for result in [second_result, third_result] { assert!(matches!(result.unwrap().unwrap().result, CommandResult::StageRetryScheduled { .. })); }
     let [a_state, b_state, c_state] = states.map(Result::unwrap);
     assert_eq!(a_state.stages.len(), 1);
     assert_eq!(a_state.stages[0].id, originals[0]);
@@ -758,26 +439,15 @@ async fn run_retry_drift(corrupt_hash: bool) {
     let replacement = Fixture::with_task_agent(Some("commit_and_push_to_github")).await;
     let changed = runs::find_by_id(&replacement.pool, replacement.run_id).await.unwrap().unwrap();
     let changed_release = retry_state_has_release_post_approval_tasks(&changed, "gate");
-    let catalog_hash = if corrupt_hash {
-        before.catalog_snapshot_hash.clone()
-    } else {
-        changed.catalog_snapshot_hash.clone()
-    };
+    let catalog_hash = if corrupt_hash { before.catalog_snapshot_hash.clone() } else { changed.catalog_snapshot_hash.clone() };
     let registration = Registration::install(fixture.run_id);
     let (done, watchdog) = release_watchdog(vec![registration.probe.clone()]);
     let command = spawn_retry(&fixture);
     let entered = registration.probe.wait_for_entry_async().await;
-    let mutation = update_run_snapshots(
-        &fixture.pool,
-        fixture.run_id,
-        &changed.workflow_snapshot_json,
-        &changed.workflow_snapshot_hash,
-        &changed.catalog_snapshot_json,
-        &catalog_hash,
-        &changed.agent_catalog_yaml_path,
-        "test.post_approval_preparation.context_drift",
-    )
-    .await;
+    let mutation = update_run_snapshots(&fixture.pool,
+        fixture.run_id, &changed.workflow_snapshot_json, &changed.workflow_snapshot_hash, &changed.catalog_snapshot_json, &catalog_hash,
+        &changed.agent_catalog_yaml_path, "test.post_approval_preparation.context_drift",
+    ).await;
     let _ = done.send(());
     let physical = watchdog.join();
     let command = command.await;
@@ -789,16 +459,13 @@ async fn run_retry_drift(corrupt_hash: bool) {
         let mut tx = fixture.pool.begin().await.unwrap();
         let run = runs::find_by_id_tx(&mut tx, fixture.run_id).await.unwrap().unwrap();
         tx.rollback().await.unwrap();
-        Ok(DurableState {
-            run,
+        Ok(DurableState { run,
             stages: stages::list_by_run(&fixture.pool, fixture.run_id).await.unwrap(),
             authorities: retry_stage_execution_authorities::list_by_run(&fixture.pool, fixture.run_id).await.unwrap(),
             work: work_items::list_by_run(&fixture.pool, fixture.run_id).await.unwrap(),
             approvals: approvals::list_by_run(&fixture.pool, fixture.run_id).await.unwrap(),
         })
-    } else {
-        durable(&fixture).await
-    };
+    } else { durable(&fixture).await };
     fixture.close().await;
     replacement.close().await;
     drop(registration);
@@ -820,10 +487,7 @@ async fn run_retry_drift(corrupt_hash: bool) {
     } else {
         assert!(verified_run_snapshot_pair(&state.run).unwrap().is_some());
         let error = command.unwrap().err().unwrap().to_string();
-        assert!(
-            error.to_lowercase().contains("requires_effect_reconciliation"),
-            "unexpected canonical release guard: {error}"
-        );
+        assert!(error.to_lowercase().contains("requires_effect_reconciliation"), "unexpected canonical release guard: {error}");
         assert_eq!(state.stages.len(), 1);
         assert_eq!(state.stages[0].id, original);
         assert_eq!(state.stages[0].status, StageStatus::Failed);
@@ -833,14 +497,10 @@ async fn run_retry_drift(corrupt_hash: bool) {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn retry_valid_exact_context_drift_rechecks_canonical_snapshot() {
-    run_retry_drift(false).await;
-}
+async fn retry_valid_exact_context_drift_rechecks_canonical_snapshot() { run_retry_drift(false).await; }
 
 #[tokio::test(flavor = "current_thread")]
-async fn retry_corrupt_context_drift_preserves_canonical_warning_fallback() {
-    run_retry_drift(true).await;
-}
+async fn retry_corrupt_context_drift_preserves_canonical_warning_fallback() { run_retry_drift(true).await; }
 
 #[tokio::test(flavor = "current_thread")]
 async fn retry_p083_replays_and_validation_short_circuit_before_preparation() {
@@ -854,19 +514,13 @@ async fn retry_p083_replays_and_validation_short_circuit_before_preparation() {
     registration.probe.release();
     let replay = fixture.handler.handle(command.clone(), CallerContext::test_fixture()).await;
     let mut alias = command.clone();
-    if let Command::RetryStage(ref mut retry) = alias {
-        retry.request_id = Some(uuid::Uuid::new_v4().to_string());
-    }
+    if let Command::RetryStage(ref mut retry) = alias { retry.request_id = Some(uuid::Uuid::new_v4().to_string()); }
     let alias = fixture.handler.handle(alias, CallerContext::test_fixture()).await;
     let mut missing = command.clone();
-    if let Command::RetryStage(ref mut retry) = missing {
-        retry.request_id = None;
-    }
+    if let Command::RetryStage(ref mut retry) = missing { retry.request_id = None; }
     let missing = fixture.handler.handle(missing, CallerContext::test_fixture()).await;
     let mut mismatch = command;
-    if let Command::RetryStage(ref mut retry) = mismatch {
-        retry.consume_quota_budget_now = true;
-    }
+    if let Command::RetryStage(ref mut retry) = mismatch { retry.consume_quota_budget_now = true; }
     let mismatch = fixture.handler.handle(mismatch, CallerContext::test_fixture()).await;
     registration.probe.drain_physical();
     let calls = lock(&registration.probe.phase).calls;
@@ -874,19 +528,14 @@ async fn retry_p083_replays_and_validation_short_circuit_before_preparation() {
     fixture.close().await;
     drop(registration);
 
-    for outcome in [first, replay, alias] {
-        assert!(matches!(outcome.unwrap().result, CommandResult::StageRetryScheduled { .. }));
-    }
+    for outcome in [first, replay, alias] { assert!(matches!(outcome.unwrap().result, CommandResult::StageRetryScheduled { .. })); }
     assert!(missing.err().unwrap().to_string().contains("MISSING_REQUEST_ID"));
     assert!(mismatch.err().unwrap().to_string().contains("REQUEST_INTENT_MISMATCH"));
     assert_eq!(calls, 0, "P083 replay or early validation ran preparation");
     let (before, after) = (first_state.unwrap(), final_state.unwrap());
     assert_retry_published(&before, original);
     assert_retry_published(&after, original);
-    assert_eq!(
-        before.stages.iter().map(|r| r.id).collect::<Vec<_>>(),
-        after.stages.iter().map(|r| r.id).collect::<Vec<_>>()
-    );
+    assert_eq!(before.stages.iter().map(|r| r.id).collect::<Vec<_>>(), after.stages.iter().map(|r| r.id).collect::<Vec<_>>());
     assert_eq!(before.authorities[0].id, after.authorities[0].id);
     assert_eq!(before.work[0].id, after.work[0].id);
 }
@@ -896,44 +545,24 @@ async fn grant_waiting_gate(resolve: bool, post_tasks: bool, other_wait: bool) {
     let fixture = Fixture::with_post_tasks(post_tasks).await;
     let approval_id = fixture.request_approval().await.unwrap();
     let run_id = fixture.run_id;
-    runs::update_status(&fixture.pool, run_id, RunStatus::WaitingApproval)
-        .await
-        .unwrap();
+    runs::update_status(&fixture.pool, run_id, RunStatus::WaitingApproval).await.unwrap();
     if other_wait {
-        approvals::insert(
-            &fixture.pool,
-            &Approval {
-                id: ApprovalId::new(),
-                run_id,
-                stage_id: "other".into(),
-                decision: ApprovalDecision::Requested,
-                requested_at: Utc::now(),
-                decided_at: None,
-                comment: None,
-                expires_at: None,
-            },
-        )
-        .await
-        .unwrap();
+        approvals::insert(&fixture.pool,
+            &Approval { id: ApprovalId::new(),
+                run_id, stage_id: "other".into(), decision: ApprovalDecision::Requested, requested_at: Utc::now(), decided_at: None, comment: None,
+                expires_at: None, },
+        ).await.unwrap();
     }
     let mut notifications = fixture.handler.events.subscribe();
-    let command = if resolve {
-        resolve_cmd(approval_id, run_id, None)
-    } else {
-        approve_cmd(run_id, None)
-    };
+    let command = if resolve { resolve_cmd(approval_id, run_id, None) } else { approve_cmd(run_id, None) };
     fixture.handler.handle(command.clone(), CallerContext::test_fixture()).await.unwrap();
     let initial = durable(&fixture).await.unwrap();
-    if resolve {
-        fixture.handler.handle(command, CallerContext::test_fixture()).await.unwrap();
-    }
+    if resolve { fixture.handler.handle(command, CallerContext::test_fixture()).await.unwrap(); }
     let after = durable(&fixture).await.unwrap();
     let mut resumed = 0;
     while let Ok(event) = notifications.try_recv() {
         if matches!(event, DomainEvent::RunStatusChanged { run_id: id, status: RunStatus::Running } if id == run_id)
-        {
-            resumed += 1;
-        }
+        { resumed += 1; }
     }
     if post_tasks {
         let orchestrator = crate::orchestrator::Orchestrator::new(
@@ -967,14 +596,10 @@ async fn grant_waiting_gate(resolve: bool, post_tasks: bool, other_wait: bool) {
 }
 
 #[tokio::test]
-async fn manual_grant_resumes_once_with_exact_command_replay() {
-    grant_waiting_gate(true, false, false).await;
-}
+async fn manual_grant_resumes_once_with_exact_command_replay() { grant_waiting_gate(true, false, false).await; }
 
 #[tokio::test]
-async fn manual_grant_resumes_with_stage_approval() {
-    grant_waiting_gate(false, false, false).await;
-}
+async fn manual_grant_resumes_with_stage_approval() { grant_waiting_gate(false, false, false).await; }
 
 #[tokio::test]
 async fn manual_grant_preserves_other_waits_and_post_approval_tasks() {
@@ -998,10 +623,8 @@ async fn manual_grant_requires_live_attempt_and_rolls_back_with_decision() {
     approvals::resolve_tx(&mut tx, approval, ApprovalDecision::Granted, now, None).await.unwrap();
     assert!(!runs::resume_settled_gate_tx(&mut tx, run, stage, approval).await.unwrap());
     stages::settle_tx(&mut tx, stage, StageSettlementKind::Completed, now).await.unwrap();
-    for change in [
-        "UPDATE runs SET current_state = 'other' WHERE id=$1",
-        "UPDATE runs SET cancellation_requested_at = started_at WHERE id=$1",
-        "UPDATE runs SET status = 'blocked' WHERE id=$1",
+    for change in ["UPDATE runs SET current_state = 'other' WHERE id=$1",
+        "UPDATE runs SET cancellation_requested_at = started_at WHERE id=$1", "UPDATE runs SET status = 'blocked' WHERE id=$1",
         "UPDATE runs SET completed_at = started_at WHERE id=$1",
     ] {
         let mut nested = sqlx::Acquire::begin(&mut *tx).await.unwrap();
@@ -1037,24 +660,15 @@ async fn run_approval_probe(post_tasks: bool, mode: ProgressProbe) {
     let original = fixture.old_stage_id;
     let command = if post_tasks {
         resolve_cmd(approval_id, fixture.run_id, Some("Fixture approval"))
-    } else {
-        approve_cmd(fixture.run_id, Some("Fixture approval"))
-    };
-    let (result, report, calls, _drained, state, title) = execute_with_progress_probe(
-        fixture,
-        command,
-        mode,
-        "test.post_approval_preparation.approval_unrelated_writer",
-        "Approval independent writer completed",
-    )
-    .await;
+    } else { approve_cmd(fixture.run_id, Some("Fixture approval")) };
+    let (result, report, calls, _drained, state, title) = execute_with_progress_probe(fixture,
+        command, mode, "test.post_approval_preparation.approval_unrelated_writer", "Approval independent writer completed",
+    ).await;
     assert!(matches!(result.result, CommandResult::StageApproved { approval_id: actual } if actual == approval_id));
     assert!(report.entered_compile && report.physical_compile_finished);
     assert_eq!(calls, 1, "approval did not reuse its exact prepared facts");
     assert!(report.progress_before_release, "approval progress waited for compile release: {report:?}");
-    if matches!(mode, ProgressProbe::UnrelatedWriter) {
-        assert_eq!(title.as_deref(), Some("Approval independent writer completed"));
-    }
+    if matches!(mode, ProgressProbe::UnrelatedWriter) { assert_eq!(title.as_deref(), Some("Approval independent writer completed")); }
     assert_eq!(state.stages.len(), 1);
     assert_eq!(state.stages[0].id, original);
     assert_eq!(state.stages[0].status, if post_tasks { StageStatus::Running } else { StageStatus::Completed });
@@ -1072,14 +686,10 @@ async fn run_approval_probe(post_tasks: bool, mode: ProgressProbe) {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn resolve_approval_with_tasks_keeps_heartbeat_and_runs_stage() {
-    run_approval_probe(true, ProgressProbe::Heartbeat).await;
-}
+async fn resolve_approval_with_tasks_keeps_heartbeat_and_runs_stage() { run_approval_probe(true, ProgressProbe::Heartbeat).await; }
 
 #[tokio::test(flavor = "current_thread")]
-async fn approve_without_tasks_allows_unrelated_writer_and_completes_stage() {
-    run_approval_probe(false, ProgressProbe::UnrelatedWriter).await;
-}
+async fn approve_without_tasks_allows_unrelated_writer_and_completes_stage() { run_approval_probe(false, ProgressProbe::UnrelatedWriter).await; }
 
 #[tokio::test(flavor = "current_thread")]
 async fn unsupported_preparation_contexts_keep_actual_canonical_retry_behavior() {
@@ -1090,10 +700,8 @@ async fn unsupported_preparation_contexts_keep_actual_canonical_retry_behavior()
         let original = fixture.old_stage_id;
         let mut run = runs::find_by_id(&fixture.pool, fixture.run_id).await.unwrap().unwrap();
         match case {
-            "relative_path" => run.agent_catalog_yaml_path = Some("agents.yaml".into()),
-            "default_path" => run.agent_catalog_yaml_path = None,
-            "root_path" => run.agent_catalog_yaml_path = Some("/".into()),
-            "long_path" => run.agent_catalog_yaml_path = Some(format!("/{}", "x".repeat(4096))),
+            "relative_path" => run.agent_catalog_yaml_path = Some("agents.yaml".into()), "default_path" => run.agent_catalog_yaml_path = None,
+            "root_path" => run.agent_catalog_yaml_path = Some("/".into()), "long_path" => run.agent_catalog_yaml_path = Some(format!("/{}", "x".repeat(4096))),
             "large_input" => {
                 let mut workflow: serde_json::Value = serde_json::from_str(run.workflow_snapshot_json.as_deref().unwrap()).unwrap();
                 workflow["states"]["gate"]["label"] = serde_json::json!("x".repeat(128 * 1024));
@@ -1108,20 +716,11 @@ async fn unsupported_preparation_contexts_keep_actual_canonical_retry_behavior()
                 run.catalog_snapshot_hash = Some(sha256_hex_str(raw.as_bytes()));
                 run.catalog_snapshot_json = Some(raw);
             }
-            _ => unreachable!(),
-        }
-        update_run_snapshots(
-            &fixture.pool,
-            fixture.run_id,
-            &run.workflow_snapshot_json,
-            &run.workflow_snapshot_hash,
-            &run.catalog_snapshot_json,
-            &run.catalog_snapshot_hash,
-            &run.agent_catalog_yaml_path,
-            "test.post_approval_preparation.unsupported_context",
-        )
-        .await
-        .unwrap();
+            _ => unreachable!(), }
+        update_run_snapshots(&fixture.pool,
+            fixture.run_id, &run.workflow_snapshot_json, &run.workflow_snapshot_hash, &run.catalog_snapshot_json, &run.catalog_snapshot_hash,
+            &run.agent_catalog_yaml_path, "test.post_approval_preparation.unsupported_context",
+        ).await.unwrap();
         let registration = Registration::install(fixture.run_id);
         registration.probe.release();
         let outcome = fixture.handler.handle(fixture.retry(), CallerContext::test_fixture()).await;
@@ -1144,63 +743,38 @@ async fn unsupported_preparation_contexts_keep_actual_canonical_retry_behavior()
 struct AdvanceTraceFields(BTreeMap<String, String>);
 
 impl tracing::field::Visit for AdvanceTraceFields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        self.0.insert(field.name().into(), format!("{value:?}"));
-    }
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.0.insert(field.name().into(), value.into());
-    }
-    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
-        self.0.insert(field.name().into(), value.to_string());
-    }
-    fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
-        self.0.insert(field.name().into(), value.to_string());
-    }
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) { self.0.insert(field.name().into(), format!("{value:?}")); }
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) { self.0.insert(field.name().into(), value.into()); }
+    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) { self.0.insert(field.name().into(), value.to_string()); }
+    fn record_i64(&mut self, field: &tracing::field::Field, value: i64) { self.0.insert(field.name().into(), value.to_string()); }
 }
 
 #[derive(Clone, Default)]
-struct AdvanceTraceCapture {
-    events: Arc<Mutex<Vec<BTreeMap<String, String>>>>,
-    errors_only: bool,
-    next_span: Arc<std::sync::atomic::AtomicU64>,
-}
+struct AdvanceTraceCapture { events: Arc<Mutex<Vec<BTreeMap<String, String>>>>, errors_only: bool, next_span: Arc<std::sync::atomic::AtomicU64>, }
 
 impl tracing::Subscriber for AdvanceTraceCapture {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool { true }
     fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(
-            self.next_span.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1,
-        )
+        tracing::span::Id::from_u64(self.next_span.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1,)
     }
     fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
     fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
     fn enter(&self, _: &tracing::span::Id) {}
     fn exit(&self, _: &tracing::span::Id) {}
     fn event(&self, event: &tracing::Event<'_>) {
-        if self.errors_only && *event.metadata().level() != tracing::Level::ERROR {
-            return;
-        }
+        if self.errors_only && *event.metadata().level() != tracing::Level::ERROR { return; }
         let mut fields = AdvanceTraceFields::default();
         event.record(&mut fields);
-        if self.errors_only || fields.0.contains_key("advance_event") {
-            lock(&self.events).push(fields.0);
-        }
+        if self.errors_only || fields.0.contains_key("advance_event") { lock(&self.events).push(fields.0); }
     }
 }
 
-fn independent_trace_hash(id: &str) -> String {
-    sha256_hex_str(id.as_bytes())[..16].to_owned()
-}
+fn independent_trace_hash(id: &str) -> String { sha256_hex_str(id.as_bytes())[..16].to_owned() }
 
 fn assert_safe_advance_trace(rows: &[BTreeMap<String, String>]) {
-    let allowed = [
-        "message", "advance_event", "event_version", "run_id", "work_item_id_hash",
+    let allowed = ["message", "advance_event", "event_version", "run_id", "work_item_id_hash",
         "work_item_attempt", "origin", "command_journal_id_hash", "submitted_mono_us",
-        "event_mono_us", "enqueue_elapsed_us", "admission_wait_us", "claim_call_elapsed_us",
-        "item_id", "kind", "attempt", "outcome", "elapsed_us",
-    ];
+        "event_mono_us", "enqueue_elapsed_us", "admission_wait_us", "claim_call_elapsed_us", "item_id", "kind", "attempt", "outcome", "elapsed_us",];
     for row in rows {
         assert!(row.keys().all(|k| allowed.contains(&k.as_str())), "unexpected trace field names");
         assert_eq!(row["event_version"], "1");
@@ -1210,13 +784,7 @@ fn assert_safe_advance_trace(rows: &[BTreeMap<String, String>]) {
     }
 }
 
-fn assert_enqueued_trace(
-    row: &BTreeMap<String, String>,
-    origin: &str,
-    run_id: RunId,
-    work_id: &str,
-    journal_id: &str,
-) {
+fn assert_enqueued_trace(row: &BTreeMap<String, String>, origin: &str, run_id: RunId, work_id: &str, journal_id: &str,) {
     assert_eq!(row["origin"], origin);
     assert_eq!(row["run_id"], run_id.to_string());
     assert_eq!(row["work_item_id_hash"], independent_trace_hash(work_id));
@@ -1252,9 +820,7 @@ async fn advance_trace_rolled_back_retry_never_claims_committed_enqueue() {
     let _serial = test_serial().lock().await;
     let mut fixture = Fixture::new().await;
     Arc::get_mut(&mut fixture.handler).unwrap().retry_stage_failure_injection = Some(Arc::new(|phase| {
-        if phase == "enqueue_retry_wake" {
-            anyhow::bail!("trace fixture rollback after staging");
-        }
+        if phase == "enqueue_retry_wake" { anyhow::bail!("trace fixture rollback after staging"); }
         Ok(())
     }));
     let capture = AdvanceTraceCapture::default();
@@ -1276,18 +842,8 @@ async fn advance_trace_rolled_back_retry_never_claims_committed_enqueue() {
 fn atomic_advance_executor(fixture: &Fixture) -> crate::executor::BackgroundExecutor {
     let queue = fixture.handler.work_queue.clone();
     let events = crate::event_bus::new_bus(64);
-    let orchestrator = Arc::new(crate::orchestrator::Orchestrator::new(
-        fixture.pool.clone(),
-        events.clone(),
-        queue.clone(),
-    ));
-    crate::executor::BackgroundExecutor::new(
-        fixture.pool.clone(),
-        queue,
-        orchestrator,
-        Arc::new(AcpRuntimeManager::new_with_adapters(vec![])),
-        events,
-    )
+    let orchestrator = Arc::new(crate::orchestrator::Orchestrator::new(fixture.pool.clone(), events.clone(), queue.clone(),));
+    crate::executor::BackgroundExecutor::new(fixture.pool.clone(), queue, orchestrator, Arc::new(AcpRuntimeManager::new_with_adapters(vec![])), events,)
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1330,10 +886,7 @@ async fn advance_trace_approval_and_followup_correlate_real_durable_attempts() {
             assert_eq!(events.len(), 1, "missing or duplicate phase {phase}");
             assert_eq!(events[0]["work_item_attempt"], "1");
         }
-        assert_eq!(
-            linked.iter().find(|r| r["advance_event"] == "attempt_settled").unwrap()["outcome"],
-            "changed"
-        );
+        assert_eq!(linked.iter().find(|r| r["advance_event"] == "attempt_settled").unwrap()["outcome"], "changed");
     }
     assert_safe_advance_trace(&rows);
 }
@@ -1360,35 +913,21 @@ async fn advance_trace_resolve_approval_matches_exact_persisted_uuid() {
 }
 
 #[derive(Clone, Copy)]
-enum AtomicAdvanceFault {
-    Transition,
-    BareEnd,
-}
+enum AtomicAdvanceFault { Transition, BareEnd, }
 
 impl AtomicAdvanceFault {
-    fn marker(self) -> &'static str {
-        match self {
-            Self::Transition => "atomic_current_state_abort",
-            Self::BareEnd => "atomic_run_completed_abort",
-        }
-    }
+    fn marker(self) -> &'static str { match self { Self::Transition => "atomic_current_state_abort", Self::BareEnd => "atomic_run_completed_abort", } }
     async fn inject(self, pool: &sqlx::PgPool) -> anyhow::Result<crate::pg_fixture::WriteProbe> {
         let (cond, action) = match self {
             Self::Transition => ("NEW.relation='control_runs' AND NEW.facts->>'current_state'='done'", "RAISE EXCEPTION 'atomic_current_state_abort'"),
-            Self::BareEnd => ("NEW.relation='control_runs' AND NEW.facts->>'status'='completed'", "RAISE EXCEPTION 'atomic_run_completed_abort'"),
-        };
+            Self::BareEnd => ("NEW.relation='control_runs' AND NEW.facts->>'status'='completed'", "RAISE EXCEPTION 'atomic_run_completed_abort'"), };
         crate::pg_fixture::WriteProbe::install(pool, "publication_guards", "UPDATE", cond, action).await
     }
 }
 
 #[derive(Debug, PartialEq)]
-struct AtomicDomainSnapshot {
-    run: String,
-    stages: String,
-    cursor: Option<String>,
-    projection: Option<String>,
-    progress: Option<(i64, i64, String, String, bool)>,
-    terminal_invalidations: String,
+struct AtomicDomainSnapshot { run: String,
+    stages: String, cursor: Option<String>, projection: Option<String>, progress: Option<(i64, i64, String, String, bool)>, terminal_invalidations: String,
     terminal_watermark: Option<String>,
 }
 
@@ -1429,59 +968,34 @@ fn assert_retry_work_payload(item: &WorkItem, run_id: RunId, request_id: &str) {
     assert_eq!(item.kind, WorkItemKind::AdvanceRun);
     assert_eq!(item.status, WorkItemStatus::Pending);
     assert_eq!(item.attempt_count, 0);
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&item.payload_json).unwrap(),
-        serde_json::json!({
-            "schema_version": "advance_run_payload.v1",
-            "run_id": run_id.to_string(),
-            "enqueue_reason": "retry_run",
-            "request_id": request_id
-        })
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&item.payload_json).unwrap(),
+        serde_json::json!({ "schema_version": "advance_run_payload.v1", "run_id": run_id.to_string(), "enqueue_reason": "retry_run", "request_id": request_id })
     );
 }
 
-struct AtomicAdvanceObservation {
-    fault: AtomicAdvanceFault,
-    injection_chain: Vec<String>,
-    before_probe: AtomicDomainSnapshot,
-    after_probe: AtomicDomainSnapshot,
-    before_advance: AtomicDomainSnapshot,
-    after_advance: AtomicDomainSnapshot,
-    failed: DurableState,
-    original_work: Vec<WorkItem>,
-    failed_work_id: String,
-    errors_before_recovery: Vec<BTreeMap<String, String>>,
-    errors_after_recovery: Vec<BTreeMap<String, String>>,
-    recovery_request: String,
-    before_recovery: DurableState,
-    recovered: DurableState,
-    recovered_projection: Option<String>,
+struct AtomicAdvanceObservation { fault: AtomicAdvanceFault,
+    injection_chain: Vec<String>, before_probe: AtomicDomainSnapshot, after_probe: AtomicDomainSnapshot, before_advance: AtomicDomainSnapshot,
+    after_advance: AtomicDomainSnapshot, failed: DurableState, original_work: Vec<WorkItem>, failed_work_id: String,
+    errors_before_recovery: Vec<BTreeMap<String, String>>, errors_after_recovery: Vec<BTreeMap<String, String>>, recovery_request: String,
+    before_recovery: DurableState, recovered: DurableState, recovered_projection: Option<String>,
 }
 
-async fn observe_atomic_advance(
-    fixture: &Fixture,
-    executor: &crate::executor::BackgroundExecutor,
-    fault: AtomicAdvanceFault,
+async fn observe_atomic_advance(fixture: &Fixture,
+    executor: &crate::executor::BackgroundExecutor, fault: AtomicAdvanceFault,
 ) -> Result<AtomicAdvanceObservation> {
     fixture.request_approval().await?;
     fixture.handler.handle(approve_cmd(fixture.run_id, None), CallerContext::test_fixture()).await?;
-    if matches!(fault, AtomicAdvanceFault::BareEnd) {
-        anyhow::ensure!(executor.process_next_item().await?, "first AdvanceRun not processed");
-    }
+    if matches!(fault, AtomicAdvanceFault::BareEnd) { anyhow::ensure!(executor.process_next_item().await?, "first AdvanceRun not processed"); }
     let original = durable(fixture).await?;
     let pending: Vec<_> = original.work.iter().filter(|i| i.kind == WorkItemKind::AdvanceRun && i.status == WorkItemStatus::Pending).collect();
     anyhow::ensure!(pending.len() == 1, "expected one pending AdvanceRun before fault");
     let failed_work_id = pending[0].id.clone();
     let probe_fault = fault.inject(&fixture.pool).await?;
     let before_probe = atomic_domain_snapshot(fixture).await?;
-    let probe = match fault {
-        AtomicAdvanceFault::Transition => runs::update_current_state(&fixture.pool, fixture.run_id, "done").await,
-        AtomicAdvanceFault::BareEnd => runs::mark_completed(&fixture.pool, fixture.run_id, Utc::now()).await,
-    };
-    let injection_chain = match probe {
-        Err(error) => error.chain().map(ToString::to_string).collect(),
-        Ok(()) => anyhow::bail!("static atomicity fault was not injected"),
-    };
+    let probe = match fault { AtomicAdvanceFault::Transition => runs::update_current_state(&fixture.pool, fixture.run_id, "done").await,
+        AtomicAdvanceFault::BareEnd => runs::mark_completed(&fixture.pool, fixture.run_id, Utc::now()).await, };
+    let injection_chain = match probe { Err(error) => error.chain().map(ToString::to_string).collect(),
+        Ok(()) => anyhow::bail!("static atomicity fault was not injected"), };
     let after_probe = atomic_domain_snapshot(fixture).await?;
     let errors = AdvanceTraceCapture { errors_only: true, ..Default::default() };
     let dispatcher = tracing::subscriber::set_default(errors.clone());
@@ -1489,9 +1003,7 @@ async fn observe_atomic_advance(
     let (arrived, mut exported) = tokio::sync::mpsc::channel(1);
     worker.after_transition_export = Some(arrived);
     let baseline = async {
-        let release = tokio::time::timeout(Duration::from_secs(5), exported.recv())
-            .await?
-            .context("advance did not reach post-export boundary")?;
+        let release = tokio::time::timeout(Duration::from_secs(5), exported.recv()).await?.context("advance did not reach post-export boundary")?;
         db::session_store::flush_execution(&fixture.pool).await?;
         let snapshot = atomic_domain_snapshot(fixture).await;
         drop(release);
@@ -1499,22 +1011,13 @@ async fn observe_atomic_advance(
     };
     let (processed, before_advance) = tokio::join!(worker.process_next_item(), baseline);
     let failed = durable(fixture).await;
-    let after_advance = async {
-        db::session_store::flush_execution(&fixture.pool).await?;
-        atomic_domain_snapshot(fixture).await
-    }
-    .await;
+    let after_advance = async { db::session_store::flush_execution(&fixture.pool).await?; atomic_domain_snapshot(fixture).await }.await;
     let errors_before_recovery = lock(&errors.events).clone();
     probe_fault.remove().await?;
     anyhow::ensure!(processed?, "faulted AdvanceRun was not processed");
     let (failed, before_advance, after_advance) = (failed?, before_advance?, after_advance?);
     let recovery_request = uuid::Uuid::new_v4().to_string();
-    fixture
-        .handler
-        .handle(
-            Command::RetryRun(RetryRunCmd { run_id: fixture.run_id, request_id: recovery_request.clone() }),
-            CallerContext::test_fixture(),
-        )
+    fixture.handler.handle(Command::RetryRun(RetryRunCmd { run_id: fixture.run_id, request_id: recovery_request.clone() }), CallerContext::test_fixture(),)
         .await?;
     let before_recovery = durable(fixture).await?;
     if matches!(fault, AtomicAdvanceFault::BareEnd) {
@@ -1522,41 +1025,26 @@ async fn observe_atomic_advance(
             "SELECT transition_export_sha256 FROM public.work_items \
              WHERE store_id=current_setting('chainworks.store_id') AND id=$1 \
                AND starts_with(id,'transition-export:') AND status='failed'",
-        )
-        .bind(&failed_work_id)
-        .fetch_one(&fixture.pool)
-        .await?;
+        ).bind(&failed_work_id).fetch_one(&fixture.pool).await?;
         let stale = db::evidence_spool::sha256_hex(format!("{receipt}/other").as_bytes());
         for value in [None, Some(stale.as_str()), Some(receipt.as_str())] {
             let count = sqlx::query(
                 "UPDATE public.work_items SET transition_export_sha256=$2 \
                  WHERE store_id=current_setting('chainworks.store_id') AND id=$1 AND status='failed'",
-            )
-            .bind(&failed_work_id)
-            .bind(value)
-            .execute(&fixture.pool)
-            .await?
-            .rows_affected();
+            ).bind(&failed_work_id).bind(value).execute(&fixture.pool).await?.rows_affected();
             anyhow::ensure!(count == 1, "failed export changed during recovery");
-            if value != Some(receipt.as_str()) {
-                anyhow::ensure!(!executor.process_next_item().await?, "unconfirmed export released a sibling");
-            }
+            if value != Some(receipt.as_str()) { anyhow::ensure!(!executor.process_next_item().await?, "unconfirmed export released a sibling"); }
         }
     }
     anyhow::ensure!(executor.process_next_item().await?, "RetryRun work was not processed");
-    if matches!(fault, AtomicAdvanceFault::Transition) {
-        anyhow::ensure!(executor.process_next_item().await?, "post-transition AdvanceRun not processed");
-    }
+    if matches!(fault, AtomicAdvanceFault::Transition) { anyhow::ensure!(executor.process_next_item().await?, "post-transition AdvanceRun not processed"); }
     let recovered = durable(fixture).await?;
     let recovered_projection =
-        sqlx::query_scalar("SELECT run_state_json FROM run_state_projections WHERE run_id=$1")
-            .bind(fixture.run_id.to_string())
-            .fetch_optional(&fixture.pool)
+        sqlx::query_scalar("SELECT run_state_json FROM run_state_projections WHERE run_id=$1").bind(fixture.run_id.to_string()).fetch_optional(&fixture.pool)
             .await?;
     let errors_after_recovery = lock(&errors.events)[errors_before_recovery.len()..].to_vec();
     drop(dispatcher);
-    Ok(AtomicAdvanceObservation {
-        fault, injection_chain, before_probe, after_probe, before_advance, after_advance,
+    Ok(AtomicAdvanceObservation { fault, injection_chain, before_probe, after_probe, before_advance, after_advance,
         failed, original_work: original.work, failed_work_id, errors_before_recovery,
         errors_after_recovery, recovery_request, before_recovery, recovered, recovered_projection,
     })
@@ -1596,9 +1084,7 @@ fn assert_atomic_advance_observation(o: AtomicAdvanceObservation) {
     assert!(o.errors_after_recovery.is_empty(), "recovery emitted errors: {:?}", o.errors_after_recovery);
     assert_eq!(o.failed.run.status, RunStatus::Running);
     assert_eq!(o.failed.run.completed_at, None);
-    for old in &o.original_work {
-        assert_eq!(o.recovered.work.iter().find(|i| i.id == old.id).unwrap().payload_json, old.payload_json);
-    }
+    for old in &o.original_work { assert_eq!(o.recovered.work.iter().find(|i| i.id == old.id).unwrap().payload_json, old.payload_json); }
     let retry: Vec<_> = o.before_recovery.work.iter().filter(|i| !o.original_work.iter().any(|old| old.id == i.id)).collect();
     assert_eq!(retry.len(), 1);
     assert_retry_work_payload(retry[0], o.recovered.run.id, &o.recovery_request);
@@ -1637,14 +1123,10 @@ async fn run_atomic_advance_fault(fault: AtomicAdvanceFault) {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn advance_atomic_transition_cursor_rolls_back_with_current_state() {
-    run_atomic_advance_fault(AtomicAdvanceFault::Transition).await;
-}
+async fn advance_atomic_transition_cursor_rolls_back_with_current_state() { run_atomic_advance_fault(AtomicAdvanceFault::Transition).await; }
 
 #[tokio::test(flavor = "current_thread")]
-async fn advance_atomic_bare_end_stage_rolls_back_with_run_completion() {
-    run_atomic_advance_fault(AtomicAdvanceFault::BareEnd).await;
-}
+async fn advance_atomic_bare_end_stage_rolls_back_with_run_completion() { run_atomic_advance_fault(AtomicAdvanceFault::BareEnd).await; }
 
 #[tokio::test(flavor = "current_thread")]
 async fn advance_retry_run_public_typed_payload_is_claimed_and_completed() {
@@ -1660,10 +1142,8 @@ async fn advance_retry_run_public_typed_payload_is_claimed_and_completed() {
         let original = durable(&fixture).await?;
         anyhow::ensure!(original.run.status == RunStatus::Running && original.work.len() == 1);
         let request_id = uuid::Uuid::new_v4().to_string();
-        let retried = fixture
-            .handler
-            .handle(Command::RetryRun(RetryRunCmd { run_id: fixture.run_id, request_id: request_id.clone() }), CallerContext::test_fixture())
-            .await?;
+        let retried = fixture.handler
+            .handle(Command::RetryRun(RetryRunCmd { run_id: fixture.run_id, request_id: request_id.clone() }), CallerContext::test_fixture()).await?;
         anyhow::ensure!(matches!(retried.result, CommandResult::RunRetried { run_id, idempotency_request_id, .. } if run_id == fixture.run_id && idempotency_request_id == request_id));
         let queued = durable(&fixture).await?;
         let added: Vec<_> = queued.work.iter().filter(|i| !original.work.iter().any(|old| old.id == i.id)).collect();
@@ -1673,23 +1153,17 @@ async fn advance_retry_run_public_typed_payload_is_claimed_and_completed() {
         for _ in 0..4 {
             let next = executor.process_next_item().await?;
             processed.push(next);
-            if !next {
-                break;
-            }
+            if !next { break; }
         }
         let finished = durable(&fixture).await?;
-        let projection: Option<String> = sqlx::query_scalar("SELECT run_state_json FROM run_state_projections WHERE run_id=$1")
-            .bind(fixture.run_id.to_string())
-            .fetch_optional(&fixture.pool)
-            .await?;
+        let projection: Option<String> = sqlx::query_scalar("SELECT run_state_json FROM run_state_projections WHERE run_id=$1").bind(fixture.run_id.to_string())
+            .fetch_optional(&fixture.pool).await?;
         Ok((original, queued, parsed, request_id, processed, finished, projection))
-    }
-    .await;
+    }.await;
     let owners_drained = executor.shutdown_advances(Duration::from_secs(5)).await;
     fixture.close().await;
     assert!(owners_drained, "actual Advance owners did not drain before cleanup");
-    let (original, queued, parsed, request_id, processed, finished, projection) =
-        observed.expect("public RetryRun queue execution failed");
+    let (original, queued, parsed, request_id, processed, finished, projection) = observed.expect("public RetryRun queue execution failed");
     let retry = queued.work.iter().find(|i| !original.work.iter().any(|old| old.id == i.id)).unwrap();
     assert_eq!(retry.run_id, Some(finished.run.id));
     assert_eq!(retry.stage_id, None);
@@ -1719,8 +1193,6 @@ async fn advance_retry_run_public_typed_payload_is_claimed_and_completed() {
             false
         }
     };
-    assert!(
-        parsed_ok && actual.status == WorkItemStatus::Completed && actual.attempt_count == 1 && actual.last_error.is_none(),
-        "public_retry_run_typed_payload_was_quarantined: parsed={parsed:?}, actual={actual:?}"
-    );
+    assert!(parsed_ok && actual.status == WorkItemStatus::Completed && actual.attempt_count == 1 && actual.last_error.is_none(),
+        "public_retry_run_typed_payload_was_quarantined: parsed={parsed:?}, actual={actual:?}");
 }

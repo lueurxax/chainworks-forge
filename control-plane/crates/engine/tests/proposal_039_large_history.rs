@@ -44,7 +44,7 @@ async fn roundtrip(count: usize) {
     let (service, principal) = f.service();
     let m = read_verified_manifest(&op).await.unwrap();
     assert_eq!(m.inputs.len(), count + 1);
-    let intent: String = sqlx::query_scalar("SELECT intent_json FROM run_continuation_steps WHERE operation_id=? AND step_key='finalizer_metadata'")
+    let intent: String = sqlx::query_scalar("SELECT intent_json FROM run_continuation_steps WHERE operation_id=$1 AND step_key='finalizer_metadata'")
         .bind(&op.operation_id).fetch_one(&f.pool).await.unwrap();
     assert!(intent.len() <= 65536);
     let intent: Value = serde_json::from_str(&intent).unwrap();
@@ -179,7 +179,8 @@ async fn roundtrip(count: usize) {
     );
 
     // Disposable successor at a later blocked frontier carries installed history again (no provider dispatch).
-    sqlx::query("UPDATE work_items SET status='completed' WHERE run_id=?")
+    sqlx::query("UPDATE work_items SET status='completed',completed_at=$1 WHERE run_id=$2 AND status<>'completed'")
+        .bind(chrono::Utc::now().to_rfc3339())
         .bind(successor.to_string())
         .execute(&f.pool)
         .await
@@ -190,9 +191,9 @@ async fn roundtrip(count: usize) {
     db::repos::runs::update_status(&f.pool, successor, domain::run::RunStatus::Blocked)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,iteration,attempt_number,started_at) VALUES (?,?,'state_7_implementation_started','Fixture frontier','blocked',0,1,'2026-09-27')")
+    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,iteration,attempt_number,started_at) VALUES ($1,$2,'state_7_implementation_started','Fixture frontier','blocked',0,1,'2026-09-27')")
         .bind(Uuid::new_v4().to_string()).bind(successor.to_string()).execute(&f.pool).await.unwrap();
-    sqlx::query("INSERT INTO approvals(id,run_id,stage_id,decision,requested_at,decided_at) VALUES (?,?,'state_6_implementation_approval','granted','2026-09-26','2026-09-27')")
+    sqlx::query("INSERT INTO approvals(id,run_id,stage_id,decision,requested_at,decided_at) VALUES ($1,$2,'state_6_implementation_approval','granted','2026-09-26','2026-09-27')")
         .bind(Uuid::new_v4().to_string()).bind(successor.to_string()).execute(&f.pool).await.unwrap();
     let mut again = f.input.clone();
     again.source_run_id = successor;
@@ -231,7 +232,7 @@ async fn roundtrip(count: usize) {
             .iter()
             .find(|i| i.role == EntryRole::ExecutionSeed)
             .unwrap();
-        sqlx::query("UPDATE run_continuation_inputs SET role='reference_only' WHERE input_id=?")
+        sqlx::query("UPDATE run_continuation_inputs SET role='reference_only' WHERE input_id=$1")
             .bind(seed.input_id.to_string())
             .execute(&f.pool)
             .await
@@ -243,7 +244,7 @@ async fn roundtrip(count: usize) {
                 .to_string()
                 .contains("continuation_budget_exceeded")
         );
-        sqlx::query("UPDATE run_continuation_inputs SET role='execution_seed' WHERE input_id=?")
+        sqlx::query("UPDATE run_continuation_inputs SET role='execution_seed' WHERE input_id=$1")
             .bind(seed.input_id.to_string())
             .execute(&f.pool)
             .await

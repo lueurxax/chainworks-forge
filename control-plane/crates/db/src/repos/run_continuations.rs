@@ -147,6 +147,7 @@ fn check_disposition(disposition: Option<&str>) -> Result<()> {
 pub async fn ensure_quiescent_tx(tx: &mut Transaction<'_, Postgres>, source: &str) -> Result<()> {
     // Resolve indirect owners and effective resources under the reservation's
     // writer lock. Unknown lifecycle/process ownership is not proof of absence.
+    // boundary-no-op: PostgreSQL CTE ordering and COUNT(*) FILTER fixes; no boundary contract change
     let busy: bool = sqlx::query_scalar(r#"WITH
         resources(resource_key) AS (
             SELECT resource_key FROM p039_run_resources WHERE run_id=$1 AND resource_key<>''
@@ -781,7 +782,7 @@ pub async fn mark_prepared(
         chrono::DateTime::parse_from_rfc3339(&op.deadline_at)? > Utc::now(),
         "continuation_budget_exceeded"
     );
-    let (count,unverified): (i64,i64) = sqlx::query_as("SELECT COUNT(*),COUNT(*) FILTER (WHERE status IS DISTINCT FROM 'verified' OR generation IS DISTINCT FROM $2) FROM run_continuation_steps WHERE operation_id=$1")
+    let (count,unverified): (i64,i64) = sqlx::query_as("SELECT COUNT(*),COUNT(*) FILTER (WHERE status<>'verified' OR generation<>$2) FROM run_continuation_steps WHERE operation_id=$1")
         .bind(id).bind(generation).fetch_one(&mut **tx).await?;
     ensure!(count > 0 && unverified == 0, "effect_outcome_unknown");
     let now = Utc::now().to_rfc3339();
@@ -1007,7 +1008,7 @@ pub async fn reconcile_prepared_command(
         expected == std::path::Path::new(manifest_ref),
         "unsafe_path"
     );
-    let (count,unverified):(i64,i64)=sqlx::query_as("SELECT COUNT(*),COUNT(*) FILTER (WHERE status IS DISTINCT FROM 'verified' OR generation IS DISTINCT FROM $2) FROM run_continuation_steps WHERE operation_id=$1")
+    let (count,unverified):(i64,i64)=sqlx::query_as("SELECT COUNT(*),COUNT(*) FILTER (WHERE status<>'verified' OR generation<>$2) FROM run_continuation_steps WHERE operation_id=$1")
         .bind(id).bind(op.generation).fetch_one(&mut **tx).await?;
     ensure!(count > 0 && unverified == 0, "effect_outcome_unknown");
     let receipt:Option<String>=sqlx::query_scalar("SELECT receipt_sha256 FROM run_continuation_steps WHERE operation_id=$1 AND step_key='selected_inputs_and_target' AND status='verified'")

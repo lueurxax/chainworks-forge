@@ -13,9 +13,9 @@ use uuid::Uuid;
 
 async fn request(f: &Fixture, run: &Run) -> ExecutionRequest {
     let (stage, execution) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
-    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,iteration,attempt_number,status,started_at) VALUES (?,?,'review','Review',0,1,'running','2026-09-20T00:00:00Z')")
+    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,iteration,attempt_number,status,started_at) VALUES ($1,$2,'review','Review',0,1,'running','2026-09-20T00:00:00Z')")
         .bind(&stage).bind(run.id.to_string()).execute(&f.pool).await.unwrap();
-    sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at,owner_kind,owner_id) VALUES (?,?,'reviewer','fixture','running','2026-09-20T00:00:00Z','stage_execution',?)")
+    sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at,owner_kind,owner_id) VALUES ($1,$2,'reviewer','fixture','running','2026-09-20T00:00:00Z','stage_execution',$3)")
         .bind(&execution).bind(&stage).bind(&stage).execute(&f.pool).await.unwrap();
     serde_json::from_value(json!({
         "run_id":run.id, "agent_execution_id":execution, "stage_execution_id":stage, "stage_id":"review",
@@ -108,12 +108,12 @@ async fn p039_metadata_authority_requires_activated_manifest_and_owned_execution
     approve_metadata_root(&f.pool, &mut ordinary).await.unwrap();
     assert!(ordinary.approved_metadata_root.is_none());
 
-    sqlx::query("UPDATE agent_executions SET status='completed',completed_at='2026-09-20T00:01:00Z' WHERE id=?")
+    sqlx::query("UPDATE agent_executions SET status='completed',completed_at='2026-09-20T00:01:00Z' WHERE id=$1")
         .bind(valid.agent_execution_id.unwrap().to_string()).execute(&f.pool).await.unwrap();
     let mut finished = valid.clone();
     assert!(approve_metadata_root(&f.pool, &mut finished).await.is_err());
     assert!(finished.approved_metadata_root.is_none());
-    sqlx::query("UPDATE agent_executions SET status='running',completed_at=NULL WHERE id=?")
+    sqlx::query("UPDATE agent_executions SET status='running',completed_at=NULL WHERE id=$1")
         .bind(valid.agent_execution_id.unwrap().to_string())
         .execute(&f.pool)
         .await

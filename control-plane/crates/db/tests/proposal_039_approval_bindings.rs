@@ -17,8 +17,8 @@ async fn successor() -> (PgPool, Run, ApprovalEvidenceV1) {
     let pool = registered_pool::registered_pool().await;
     let source = RunId::new();
     let idea = uuid::Uuid::new_v4();
-    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES (?,'Idea','Body','2026-09-20T00:00:00Z')").bind(idea.to_string()).execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES (?,?,'blocked','workflow','Workflow','/source','/source/meta','2026-09-20T00:00:00Z')")
+    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES ($1,'Idea','Body','2026-09-20T00:00:00Z')").bind(idea.to_string()).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES ($1,$2,'blocked','workflow','Workflow','/source','/source/meta','2026-09-20T00:00:00Z')")
         .bind(source.to_string()).bind(idea.to_string()).execute(&pool).await.unwrap();
     let op = c::reserve(
         &pool,
@@ -65,8 +65,11 @@ async fn successor() -> (PgPool, Run, ApprovalEvidenceV1) {
 
 async fn stage(pool: &PgPool, run: RunId) -> StageExecutionId {
     let id = StageExecutionId::new();
-    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES (?,?,'implementation_gate','Gate','waiting_approval',?)")
+    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES ($1,$2,'implementation_gate','Gate','waiting_approval',$3)")
         .bind(id.to_string()).bind(run.to_string()).bind(Utc::now().to_rfc3339()).execute(pool).await.unwrap();
+    // A request is bound only while its run is active at this very gate.
+    sqlx::query("UPDATE runs SET current_state='implementation_gate',status='running' WHERE id=$1")
+        .bind(run.to_string()).execute(pool).await.unwrap();
     id
 }
 
@@ -204,7 +207,7 @@ async fn repair_holds_same_stage_terminal_or_nonterminal_prior_binding() {
     assert!(b::repair_missing(&pool, &fresh, old_stage, &evidence).await.is_err(), "same-stage terminal binding must not be replaced");
     let new_stage = stage(&pool, run.id).await;
     assert!(b::repair_missing(&pool, &fresh, new_stage, &evidence).await.is_err(), "prior stage must be durably terminal");
-    sqlx::query("UPDATE stage_executions SET status='completed' WHERE id=?")
+    sqlx::query("UPDATE stage_executions SET status='completed' WHERE id=$1")
         .bind(old_stage.to_string())
         .execute(&pool)
         .await
@@ -218,7 +221,7 @@ async fn repair_holds_same_stage_terminal_or_nonterminal_prior_binding() {
 #[tokio::test]
 async fn resolution_rechecks_frozen_policy_in_the_decision_transaction() {
     let (pool, run, evidence, stage, approval) = seed_bound().await;
-    sqlx::query("UPDATE runs SET catalog_snapshot_hash=? WHERE id=?")
+    sqlx::query("UPDATE runs SET catalog_snapshot_hash=$1 WHERE id=$2")
         .bind("9".repeat(64))
         .bind(run.id.to_string())
         .execute(&pool)
@@ -260,13 +263,13 @@ async fn snapshot_admission_and_prompt_sent_cas_replay_keep_exact_identity() {
     let execution = domain::ids::AgentExecutionId::new();
     let snapshot = uuid::Uuid::new_v4().to_string();
     let now = Utc::now().to_rfc3339();
-    sqlx::query("UPDATE runs SET current_state='prepare' WHERE id=?")
+    sqlx::query("UPDATE runs SET current_state='prepare' WHERE id=$1")
         .bind(run.id.to_string()).execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES (?,?,'prepare','Prepare','running',?)")
+    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES ($1,$2,'prepare','Prepare','running',$3)")
         .bind(preparation.to_string()).bind(run.id.to_string()).bind(&now).execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,agent_id,status,provider,started_at) VALUES (?,?,'fixture','running','fixture',?)")
+    sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,agent_id,status,provider,started_at) VALUES ($1,$2,'fixture','running','fixture',$3)")
         .bind(execution.to_string()).bind(preparation.to_string()).bind(&now).execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,provider,is_pinned,created_at) VALUES (?,?,'prepare','engine','approved_proposal','approved_proposal','markdown','/fixture/snapshot',?,'engine',1,?)")
+    sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,provider,is_pinned,created_at) VALUES ($1,$2,'prepare','engine','approved_proposal','approved_proposal','markdown','/fixture/snapshot',$3,'engine',1,$4)")
         .bind(&snapshot).bind(run.id.to_string()).bind(evidence.proposal_sha256.as_str().trim_start_matches("sha256:")).bind(&now).execute(&pool).await.unwrap();
     macro_rules! pin { ($s:expr) => { b::pin_snapshot(&pool, approval.id, "entry", $s, "prepare") }; }
     let admit = || b::admit_execution(&pool, approval.id, "entry", &snapshot, preparation, execution, &evidence);
@@ -275,9 +278,9 @@ async fn snapshot_admission_and_prompt_sent_cas_replay_keep_exact_identity() {
     pin!(&snapshot).await.unwrap();
     assert!(pin!(&uuid::Uuid::new_v4().to_string()).await.is_err());
     assert!(sent!("entry", preparation, execution).await.is_err(), "PromptSent requires exact prior admission");
-    pg_test_support::execute!(&pool, "UPDATE artifacts SET is_pinned=0 WHERE id=?", &snapshot);
+    pg_test_support::execute!(&pool, "UPDATE artifacts SET is_pinned=0 WHERE id=$1", &snapshot);
     assert!(admit().await.is_err(), "snapshot metadata changed after preflight must fail at admission commit");
-    pg_test_support::execute!(&pool, "UPDATE artifacts SET is_pinned=1 WHERE id=?", &snapshot);
+    pg_test_support::execute!(&pool, "UPDATE artifacts SET is_pinned=1 WHERE id=$1", &snapshot);
     admit().await.unwrap();
     admit().await.unwrap();
     assert!(current_binding(&pool, run.id).await.first_execution_started_at.is_none());

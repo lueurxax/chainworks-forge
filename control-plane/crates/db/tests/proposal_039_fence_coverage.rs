@@ -17,12 +17,12 @@ async fn execute(pool: &PgPool, sql: &str) {
 async fn pool() -> PgPool {
     let pool = registered_pool::registered_pool().await;
     for id in ["source", "other"] {
-        sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES (?, 'Idea','Body','now')")
+        sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES ($1, 'Idea','Body','now')")
             .bind(format!("idea-{id}"))
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,worktree_root,artifact_root,started_at) VALUES (?,?,'blocked','workflow','Workflow',?,?, '/meta','now')")
+        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,worktree_root,artifact_root,started_at) VALUES ($1,$2,'blocked','workflow','Workflow',$3,$4, '/meta','now')")
             .bind(id).bind(format!("idea-{id}")).bind(format!("/repo/{id}")).bind(format!("/repo/{id}")).execute(&pool).await.unwrap();
         let seed = "INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES ('stage','source','s','S','completed','now');
             INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES ('agent','stage','stage','a','codex','completed','now');
@@ -71,7 +71,7 @@ fn request() -> Reservation {
 async fn idea_guard_fixture() -> (PgPool, domain::run::Run) {
     let pool = registered_pool::registered_pool().await;
     let idea = domain::ids::IdeaId::new();
-    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES (?,'Idea','Body','2026-09-20T00:00:00Z')")
+    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES ($1,'Idea','Body','2026-09-20T00:00:00Z')")
         .bind(idea.to_string()).execute(&pool).await.unwrap();
     let run = serde_json::from_value(serde_json::json!({
         "id": domain::ids::RunId::new(), "idea_id": idea, "status": "blocked",
@@ -127,16 +127,16 @@ async fn assert_tables_empty(pool: &PgPool, tables: &[&str], context: &str) {
 
 async fn mark_prepared(pool: &PgPool, set_generation: bool) {
     let sql = if set_generation {
-        "UPDATE run_continuations SET phase='prepared',version=2,generation=2,manifest_ref='manifest',manifest_sha256=?"
+        "UPDATE run_continuations SET phase='prepared',version=2,generation=2,manifest_ref='manifest',manifest_sha256=$1"
     } else {
-        "UPDATE run_continuations SET phase='prepared',version=2,manifest_ref='manifest',manifest_sha256=?"
+        "UPDATE run_continuations SET phase='prepared',version=2,manifest_ref='manifest',manifest_sha256=$1"
     };
     sqlx::query(sql).bind("d".repeat(64)).execute(pool).await.unwrap();
 }
 
 async fn seed_approval_binding(pool: &PgPool, consumed_transition_id: Option<&str>) {
     execute(pool, "INSERT INTO approvals(id,run_id,stage_id,decision,requested_at) VALUES ('approval','other','s','granted','now')").await;
-    sqlx::query("INSERT INTO run_continuation_approval_bindings(approval_id,successor_run_id,stage_execution_id,logical_stage_id,evidence_json,evidence_sha256,generation,status,consumed_transition_id) VALUES ('approval','other','other-stage','s','{}',?,1,'current',?)")
+    sqlx::query("INSERT INTO run_continuation_approval_bindings(approval_id,successor_run_id,stage_execution_id,logical_stage_id,evidence_json,evidence_sha256,generation,status,consumed_transition_id) VALUES ('approval','other','other-stage','s','{}',$1,1,'current',$2)")
         .bind("e".repeat(64))
         .bind(consumed_transition_id)
         .execute(pool)
@@ -220,7 +220,7 @@ async fn idea_guard_activated_successor_is_the_only_runnable_head() {
 
 async fn fence(pool: &PgPool) {
     execute(pool, "INSERT INTO command_journal(id,command_type,payload_json,created_at) VALUES ('op','ContinueBlocked','{}','now')").await;
-    sqlx::query("INSERT INTO run_continuations(operation_id,source_run_id,idea_id,reserved_successor_run_id,caller_fingerprint,caller_request_id,intent_sha256,profile,plan_ref,plan_sha256,target_ref,source_witness_sha256,journal_id,created_at,updated_at,deadline_at) VALUES ('op','source','idea-source','successor','operator','request',?,'implementation_restart_v1','plan',?,'target',?,'op','now','now','later')")
+    sqlx::query("INSERT INTO run_continuations(operation_id,source_run_id,idea_id,reserved_successor_run_id,caller_fingerprint,caller_request_id,intent_sha256,profile,plan_ref,plan_sha256,target_ref,source_witness_sha256,journal_id,created_at,updated_at,deadline_at) VALUES ('op','source','idea-source','successor','operator','request',$1,'implementation_restart_v1','plan',$2,'target',$3,'op','now','now','later')")
         .bind("a".repeat(64)).bind("b".repeat(64)).bind("c".repeat(64)).execute(pool).await.unwrap();
     execute(
         pool,
@@ -305,7 +305,7 @@ async fn admission_uses_canonical_approval_decisions_and_holds_unknowns() {
         ("superseded", false),
     ] {
         let pool = pool().await;
-        sqlx::query("INSERT INTO approvals(id,run_id,stage_id,decision,requested_at) VALUES ('approval','source','s',?,'now')")
+        sqlx::query("INSERT INTO approvals(id,run_id,stage_id,decision,requested_at) VALUES ('approval','source','s',$1,'now')")
             .bind(decision).execute(&pool).await.unwrap();
         let result = c::reserve(&pool, &request()).await;
         if allowed {
@@ -379,8 +379,7 @@ async fn replacement_cannot_reset_fence_identity_without_recursive_triggers() {
     let pool = pool().await;
     fence(&pool).await;
     let mut connection = pool.acquire().await.unwrap();
-    pg_test_support::execute!(&mut *connection, "PRAGMA recursive_triggers=OFF");
-    let error = sqlx::query("INSERT OR REPLACE INTO run_execution_fences(source_run_id,operation_id,generation,disposition,created_at) VALUES ('source','op',1,'reserved','rewritten')")
+    let error = sqlx::query("INSERT INTO run_execution_fences(source_run_id,operation_id,generation,disposition,created_at) VALUES ('source','op',1,'reserved','rewritten')")
         .execute(&mut *connection).await.expect_err("REPLACE must not erase an existing fence");
     assert!(error.to_string().contains("continuation_"));
     assert_eq!(
@@ -398,8 +397,7 @@ async fn replacement_cannot_reset_approval_consumption_without_recursive_trigger
     let pool = pool().await;
     seed_approval_binding(&pool, Some("consumed")).await;
     let mut connection = pool.acquire().await.unwrap();
-    pg_test_support::execute!(&mut *connection, "PRAGMA recursive_triggers=OFF");
-    let error = sqlx::query("INSERT OR REPLACE INTO run_continuation_approval_bindings(approval_id,successor_run_id,stage_execution_id,logical_stage_id,evidence_json,evidence_sha256,generation,status,consumed_transition_id) SELECT approval_id,successor_run_id,stage_execution_id,logical_stage_id,evidence_json,evidence_sha256,generation,'current',NULL FROM run_continuation_approval_bindings")
+    let error = sqlx::query("INSERT INTO run_continuation_approval_bindings(approval_id,successor_run_id,stage_execution_id,logical_stage_id,evidence_json,evidence_sha256,generation,status,consumed_transition_id) SELECT approval_id,successor_run_id,stage_execution_id,logical_stage_id,evidence_json,evidence_sha256,generation,'current',NULL FROM run_continuation_approval_bindings")
         .execute(&mut *connection).await.expect_err("REPLACE must not unconsume an approval");
     assert!(error.to_string().contains("continuation_binding"));
     assert_eq!(
@@ -620,11 +618,21 @@ async fn fence_surface_has_115_guards_and_preserves_approval_columns() {
         "runtime_invocations", "xcode_effect_attempts",
     ];
     let actual: Vec<String> = sqlx::query_scalar(
-        "SELECT name FROM sqlite_schema WHERE type='trigger' AND name GLOB 'p039_guard_*' ORDER BY name",
+        "SELECT 'p039_guard_' || c.relname || '_' || lower(op)
+         FROM pg_trigger t
+         JOIN pg_class c ON c.oid = t.tgrelid
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+         JOIN pg_proc p ON p.oid = t.tgfoid
+         CROSS JOIN unnest(ARRAY['INSERT', 'UPDATE', 'DELETE']) AS op
+         WHERE n.nspname = 'forge' AND t.tgname = 'save_row' AND t.tgenabled = 'O'
+           AND p.prosrc ~ ('(?n)IF TG_OP=''' || op || '''.*run_execution_fences.*THEN CASE')
+         ORDER BY 1",
     ).fetch_all(&pool).await.unwrap();
     let mut expected = vec![];
     for table in tables {
-        let columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info(?)")
+        let columns: Vec<String> = sqlx::query_scalar(
+            "SELECT column_name FROM information_schema.columns WHERE table_schema = 'forge' AND table_name = $1 ORDER BY ordinal_position",
+        )
             .bind(table)
             .fetch_all(&pool)
             .await
@@ -638,8 +646,8 @@ async fn fence_surface_has_115_guards_and_preserves_approval_columns() {
         // guarded tables not exercised by the behavioral owner matrix below.
         for statement in [
             format!("EXPLAIN INSERT INTO {table} DEFAULT VALUES"),
-            format!("EXPLAIN UPDATE {table} SET {assignments} WHERE 0"),
-            format!("EXPLAIN DELETE FROM {table} WHERE 0"),
+            format!("EXPLAIN UPDATE {table} SET {assignments} WHERE false"),
+            format!("EXPLAIN DELETE FROM {table} WHERE false"),
         ] {
             execute(&pool, &statement).await;
         }
@@ -656,7 +664,7 @@ async fn fence_surface_has_115_guards_and_preserves_approval_columns() {
     assert_eq!(expected.len(), 115);
     assert_eq!(actual, expected);
     let columns: Vec<String> = sqlx::query_scalar(
-        "SELECT name FROM pragma_table_info('run_continuation_approval_bindings')",
+        "SELECT column_name FROM information_schema.columns WHERE table_schema = 'forge' AND table_name = 'run_continuation_approval_bindings'",
     )
     .fetch_all(&pool)
     .await
@@ -692,7 +700,7 @@ async fn fence_readback_exceptions_do_not_grant_execution_or_replace_history() {
         "UPDATE side_effect_attempts SET attempt_kind='retry' WHERE id='readback'",
         "UPDATE side_effect_attempts SET attempt_number=3 WHERE id='readback'",
         "DELETE FROM side_effect_attempts WHERE id='readback'",
-        "INSERT OR REPLACE INTO side_effect_attempts(id,side_effect_id,attempt_number,attempt_kind,owner_instance_id,started_at) VALUES ('original','row',1,'readback','observer','later')",
+        "INSERT INTO side_effect_attempts(id,side_effect_id,attempt_number,attempt_kind,owner_instance_id,started_at) VALUES ('original','row',1,'readback','observer','later')",
     ] {
         assert_fenced(&pool, sql, "continuation_in_progress").await;
     }
@@ -758,11 +766,10 @@ async fn fence_replacement_cannot_rebind_source_or_child_identity() {
     let pool = pool().await;
     fence(&pool).await;
     let mut conn = pool.acquire().await.unwrap();
-    pg_test_support::execute!(&mut *conn, "PRAGMA recursive_triggers=OFF");
     for sql in [
-        "INSERT OR REPLACE INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES ('source','idea-other','completed','replacement','Replacement','/other','/other/meta','later')",
-        "INSERT OR REPLACE INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES ('stage','other','s','Replacement','completed','later')",
-        "INSERT OR REPLACE INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES ('agent','other-stage','other-stage','a','codex','completed','later')",
+        "INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES ('source','idea-other','completed','replacement','Replacement','/other','/other/meta','later')",
+        "INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES ('stage','other','s','Replacement','completed','later')",
+        "INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES ('agent','other-stage','other-stage','a','codex','completed','later')",
     ] {
         let error = sqlx::query(sql).execute(&mut *conn).await.expect_err(sql);
         assert!(error.to_string().contains("continuation_in_progress"), "{sql}: {error}");
@@ -788,7 +795,7 @@ async fn fence_unknown_typed_queue_owners_cannot_be_claimed() {
     fence(&pool).await;
     for key in ["run_id", "stage_execution_id", "agent_execution_id", "mediation_record_id", "lead_mediation_record_id", "continuation_id"] {
         let payload = serde_json::json!({key:"missing"}).to_string();
-        let error = sqlx::query("INSERT INTO work_items(id,kind,payload_json,status,created_at,scheduled_at) VALUES (?,'invoke_agent',?,'running','now','now')")
+        let error = sqlx::query("INSERT INTO work_items(id,kind,payload_json,status,created_at,scheduled_at) VALUES ($1,'invoke_agent',$2,'running','now','now')")
             .bind(key).bind(payload).execute(&pool).await.expect_err(key);
         assert_err_contains(error, "continuation_in_progress", key);
     }
@@ -800,7 +807,7 @@ async fn headless_insert(pool: &PgPool, run: &str, path: &str) -> Result<String,
     let operation = uuid::Uuid::new_v4().to_string();
     let project = serde_json::json!({"uid":501,"canonical_path":path,"device":"1","inode":"2"});
     let intent = serde_json::json!({"run_id":run,"owner_lineage":"opaque-lineage","operation_key":operation,"project_key":project,"origin":"lifecycle","effect_class":"mutate","binding_digest":null,"operation":"workspace_open"});
-    sqlx::query("INSERT INTO xcode_effect_attempts(attempt_id,nonce,owner_lineage,project_key,operation_key,intent_json,state,revision,created_at,updated_at) VALUES (?,?,'opaque-lineage',?,?,?,'prepared',0,'now','now')")
+    sqlx::query("INSERT INTO xcode_effect_attempts(attempt_id,nonce,owner_lineage,project_key,operation_key,intent_json,state,revision,created_at,updated_at) VALUES ($1,$2,'opaque-lineage',$3,$4,$5,'prepared',0,'now','now')")
         .bind(&id).bind(&id).bind(project.to_string()).bind(operation).bind(intent.to_string()).execute(pool).await?;
     Ok(id)
 }
@@ -810,7 +817,7 @@ async fn fence_headless_admission_dispatch_and_settlement_are_distinct() {
     let pool = pool().await;
     let prepared = headless_insert(&pool, "source", "/repo/source/App.xcodeproj").await.unwrap();
     let dispatched = headless_insert(&pool, "source", "/repo/source/App.xcodeproj").await.unwrap();
-    sqlx::query("UPDATE xcode_effect_attempts SET state='dispatched',dispatched_at='now',revision=1 WHERE attempt_id=?")
+    sqlx::query("UPDATE xcode_effect_attempts SET state='dispatched',dispatched_at='now',revision=1 WHERE attempt_id=$1")
         .bind(&dispatched).execute(&pool).await.unwrap();
     // A manual fixture fence models an already committed stale dispatch: it may
     // settle uncertainty, but cannot authorize another dispatch or identity.
@@ -823,17 +830,17 @@ async fn fence_headless_admission_dispatch_and_settlement_are_distinct() {
     ] {
         assert_err_contains(headless_insert(&pool, run, path).await.unwrap_err(), "continuation_in_progress", &format!("{run}: {path}"));
     }
-    let error = sqlx::query("UPDATE xcode_effect_attempts SET state='dispatched',dispatched_at='now',revision=1 WHERE attempt_id=?")
+    let error = sqlx::query("UPDATE xcode_effect_attempts SET state='dispatched',dispatched_at='now',revision=1 WHERE attempt_id=$1")
         .bind(&prepared).execute(&pool).await.unwrap_err();
     assert_err_contains(error, "continuation_in_progress", "dispatch");
-    sqlx::query("UPDATE xcode_effect_attempts SET state='unknown',uncertainty_reason='restart',revision=2 WHERE attempt_id=?")
+    sqlx::query("UPDATE xcode_effect_attempts SET state='unknown',uncertainty_reason='restart',revision=2 WHERE attempt_id=$1")
         .bind(&dispatched).execute(&pool).await.unwrap();
     let digest = "d".repeat(64);
     let outcome = serde_json::json!({"schema_version":1,"result_digest":digest,"payload":{"kind":"result"}}).to_string();
-    sqlx::query("UPDATE xcode_effect_attempts SET state='reconciled',revision=3,completed_at='later',outcome_json=?,result_digest=?,settlement_proof_json='{}',reconciliation_json='{}',reconciliation_evidence_ref='receipt' WHERE attempt_id=?")
+    sqlx::query("UPDATE xcode_effect_attempts SET state='reconciled',revision=3,completed_at='later',outcome_json=$1,result_digest=$2,settlement_proof_json='{}',reconciliation_json='{}',reconciliation_evidence_ref='receipt' WHERE attempt_id=$3")
         .bind(outcome).bind(digest).bind(&dispatched).execute(&pool).await.unwrap();
     assert_eq!(
-        pg_test_support::scalar!(String; &pool, "SELECT state FROM xcode_effect_attempts WHERE attempt_id=?", &dispatched),
+        pg_test_support::scalar!(String; &pool, "SELECT state FROM xcode_effect_attempts WHERE attempt_id=$1", &dispatched),
         "reconciled"
     );
     mark_prepared(&pool, false).await;

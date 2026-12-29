@@ -1,3 +1,4 @@
+// boundary-no-op: waveaj-aj3 test-only helper extraction and deduplication.
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::fs;
@@ -268,19 +269,54 @@ fn validate_shadow_replay_request(req: &ShadowReplayRequest) -> Result<()> {
     Ok(())
 }
 
+fn fixture_input_path(dir: &Path, fixture: &Value, group: &str, key: &str) -> PathBuf {
+    dir.join(fixture[group][key].as_str().unwrap())
+}
+
+fn overall_status_for(verdict: &str) -> &'static str {
+    if verdict == "ready" { "fixture_ready" } else { "blocked_divergence" }
+}
+
+fn make_shadow_request(fixture_id: &str, ns: &str, policy: &str) -> ShadowReplayRequest {
+    ShadowReplayRequest {
+        source_run_id: format!("source-{fixture_id}"),
+        shadow_run_id: format!("shadow-{fixture_id}"),
+        storage_namespace: ns.into(),
+        artifact_root: format!("target/parity/shadow/{}/{fixture_id}", active_generation_id()),
+        runtime_policy: policy.into(),
+        idempotency_key: format!("p041-shadow-{fixture_id}"),
+    }
+}
+
+async fn start_fixture_run(pool: &PgPool, fixture_id: &str, root: &Path, wf: &Path, cat: &Path) -> Result<RunId> {
+    let idea_id = IdeaId::new();
+    ideas::insert(pool, &make_idea(idea_id, fixture_id)).await?;
+    match make_handler(pool.clone())
+        .handle(make_start_cmd(idea_id, fixture_id, root, wf, cat), CallerContext::mcp("p041-parity", &PrincipalClass::Operator, "runs.start"))
+        .await
+        .context("canonical StartRun command path")?
+        .result
+    {
+        CommandResult::RunStarted { run_id } => Ok(run_id),
+        _ => Err(anyhow!("expected RunStarted")),
+    }
+}
+
+fn make_executor(pool: &PgPool, artifacts: Vec<FixtureArtifact>, bus_cap: usize) -> engine::executor::BackgroundExecutor {
+    use acp::AcpRuntimeManager;
+    use engine::{executor::BackgroundExecutor, orchestrator::Orchestrator};
+    let (events, queue) = (event_bus::new_bus(bus_cap), WorkQueue::new(pool.clone()));
+    let orch = Arc::new(Orchestrator::new(pool.clone(), events.clone(), queue.clone()));
+    let adapter = Arc::new(FixtureAcpAdapter { artifacts }) as Arc<dyn acp::adapters::AcpAdapter>;
+    BackgroundExecutor::new(pool.clone(), queue, orch, Arc::new(AcpRuntimeManager::new_with_adapters(vec![adapter])), events)
+}
+
 async fn replay_fixture_and_write_report(fixture_id: &str) -> Result<Value> {
     replay_fixture_with_mode(fixture_id, ReplayMode::OfflineFixtureReplay).await
 }
 
 async fn replay_shadow_fixture_and_write_report(fixture_id: &str) -> Result<Value> {
-    validate_shadow_replay_request(&ShadowReplayRequest {
-        source_run_id: format!("source-{fixture_id}"),
-        shadow_run_id: format!("shadow-{fixture_id}"),
-        storage_namespace: "shadow".into(),
-        artifact_root: format!("target/parity/shadow/{}/{fixture_id}", active_generation_id()),
-        runtime_policy: "stubbed".into(),
-        idempotency_key: format!("p041-shadow-{fixture_id}"),
-    })?;
+    validate_shadow_replay_request(&make_shadow_request(fixture_id, "shadow", "stubbed"))?;
     replay_fixture_with_mode(fixture_id, ReplayMode::LiveShadow).await
 }
 
@@ -368,19 +404,11 @@ async fn proposal_041_offline_replay_emits_behavioral_diff_reports() -> Result<(
 async fn proposal_041_shadow_side_effect_policy_is_fail_closed() -> Result<()> {
     for fixture_id in selected_required_fixtures() {
         let (dir, fixture) = load_fixture(fixture_id)?;
-        let profile = read_json(&dir.join(fixture["frozen_inputs"]["provider_profile"].as_str().unwrap()))?;
+        let profile = read_json(&fixture_input_path(&dir, &fixture, "frozen_inputs", "provider_profile"))?;
         assert_eq!((&profile["runtime_policy"], &profile["live_adapter_invocation"]), (&json!("stubbed"), &json!("forbidden")));
-        let make_req = |ns: &str, policy: &str| ShadowReplayRequest {
-            source_run_id: format!("source-{fixture_id}"),
-            shadow_run_id: format!("shadow-{fixture_id}"),
-            storage_namespace: ns.into(),
-            artifact_root: format!("target/parity/shadow/{}/{fixture_id}", active_generation_id()),
-            runtime_policy: policy.into(),
-            idempotency_key: format!("p041-{fixture_id}"),
-        };
-        assert!(validate_shadow_replay_request(&make_req("shadow", "stubbed")).is_ok());
-        assert!(validate_shadow_replay_request(&make_req("production", "stubbed")).is_err());
-        assert!(validate_shadow_replay_request(&make_req("shadow", "live")).is_err());
+        for (ns, policy, ok) in [("shadow", "stubbed", true), ("production", "stubbed", false), ("shadow", "live", false)] {
+            assert_eq!(validate_shadow_replay_request(&make_shadow_request(fixture_id, ns, policy)).is_ok(), ok);
+        }
 
         let shadow = replay_shadow_fixture_and_write_report(fixture_id).await?;
         assert_eq!(
@@ -428,7 +456,7 @@ async fn replay_fixture_with_mode(fixture_id: &str, mode: ReplayMode) -> Result<
     let _guard = lock.lock().await;
 
     let (dir, fixture) = load_fixture(fixture_id)?;
-    let f_path = |g: &str, k: &str| dir.join(fixture[g][k].as_str().unwrap());
+    let f_path = |g: &str, k: &str| fixture_input_path(&dir, &fixture, g, k);
     let f_rel = |g: &str, k: &str| repo_relative(&f_path(g, k));
     let runtime_events: RuntimeEvents = read_typed_json(&f_path("frozen_inputs", "runtime_events"), "runtime-events.json")?;
     let wf = read_json(&f_path("frozen_inputs", "workflow_snapshot"))?;
@@ -443,16 +471,7 @@ async fn replay_fixture_with_mode(fixture_id: &str, mode: ReplayMode) -> Result<
     let temp = tempfile::tempdir().context("create isolated P041 replay root")?;
     let (wf_path, cat_path) = write_replay_contracts_from_snapshots(temp.path(), fixture_id, &wf, &cat, &runtime_events)?;
     let pool = fixture_pool(&db_path).await?;
-    let idea_id = IdeaId::new();
-    ideas::insert(&pool, &make_idea(idea_id, fixture_id)).await?;
-    let CommandResult::RunStarted { run_id } = make_handler(pool.clone())
-        .handle(make_start_cmd(idea_id, fixture_id, temp.path(), &wf_path, &cat_path), CallerContext::mcp("p041-parity", &PrincipalClass::Operator, "runs.start"))
-        .await
-        .context("canonical StartRun command path")?
-        .result
-    else {
-        return Err(anyhow!("expected RunStarted"));
-    };
+    let run_id = start_fixture_run(&pool, fixture_id, temp.path(), &wf_path, &cat_path).await?;
 
     drive_runtime_events_through_executor(&pool, run_id, &runtime_events, &operator_decisions, expected_state["run_status"].as_str().unwrap_or("completed")).await?;
     annotate_fixture_report_artifact_metadata(&pool, run_id, &expected_artifacts).await?;
@@ -498,7 +517,7 @@ async fn replay_fixture_with_mode(fixture_id: &str, mode: ReplayMode) -> Result<
     let replay_path = replay_dir.join("server-replay.json");
     let server_replay = json!({
         "schema_version": "server-replay.v1",
-        "overall_status": if verdict == "ready" { "fixture_ready" } else { "blocked_divergence" },
+        "overall_status": overall_status_for(verdict),
         "publication_generation_id": active_generation_id(),
         "provenance": gate_provenance(),
         "fixture_id": fixture_id,
@@ -542,7 +561,7 @@ async fn replay_fixture_with_mode(fixture_id: &str, mode: ReplayMode) -> Result<
 
     let report = json!({
         "schema_version": mode.report_schema_version(),
-        "overall_status": if verdict == "ready" { "fixture_ready" } else { "blocked_divergence" },
+        "overall_status": overall_status_for(verdict),
         "publication_generation_id": active_generation_id(),
         "provenance": gate_provenance(),
         "report_id": format!("{fixture_id}-20260418T000000Z"),
@@ -712,8 +731,6 @@ async fn process_due_replay_item(executor: &engine::executor::BackgroundExecutor
 
 #[tokio::test]
 async fn proposal_041_explicit_empty_task_records_discovery_but_missing_output_still_fails() -> Result<()> {
-    use acp::AcpRuntimeManager;
-    use engine::{executor::BackgroundExecutor, orchestrator::Orchestrator};
     for required in [false, true] {
         let temp = tempfile::tempdir()?;
         let outputs = if required { vec!["required_result".to_owned()] } else { Vec::new() };
@@ -733,19 +750,8 @@ async fn proposal_041_explicit_empty_task_records_discovery_but_missing_output_s
         };
         let (wf_path, cat_path) = write_replay_contracts_from_snapshots(temp.path(), "empty-output-proof", &snapshot, &catalog, &runtime)?;
         let pool = fixture_pool(&temp.path().join("parity.sqlite")).await?;
-        let idea = make_idea(IdeaId::new(), "empty-output-proof");
-        ideas::insert(&pool, &idea).await?;
-        let CommandResult::RunStarted { run_id } = make_handler(pool.clone())
-            .handle(make_start_cmd(idea.id, "empty-output-proof", temp.path(), &wf_path, &cat_path), CallerContext::mcp("p041-parity", &PrincipalClass::Operator, "runs.start"))
-            .await?
-            .result
-        else {
-            panic!("fixture run did not start");
-        };
-        let (events, queue) = (event_bus::new_bus(8), WorkQueue::new(pool.clone()));
-        let orch = Arc::new(Orchestrator::new(pool.clone(), events.clone(), queue.clone()));
-        let adapter = Arc::new(FixtureAcpAdapter { artifacts: Vec::new() }) as Arc<dyn acp::adapters::AcpAdapter>;
-        let executor = BackgroundExecutor::new(pool.clone(), queue, orch, Arc::new(AcpRuntimeManager::new_with_adapters(vec![adapter])), events);
+        let run_id = start_fixture_run(&pool, "empty-output-proof", temp.path(), &wf_path, &cat_path).await?;
+        let executor = make_executor(&pool, Vec::new(), 8);
         for _ in 0..20 {
             if process_due_replay_item(&executor, &pool, run_id).await.is_err() {
                 break;
@@ -777,12 +783,7 @@ async fn drive_runtime_events_through_executor(
     operator_decisions: &Value,
     expected_run_status: &str,
 ) -> Result<()> {
-    use acp::AcpRuntimeManager;
-    use engine::{executor::BackgroundExecutor, orchestrator::Orchestrator};
-    let adapter = Arc::new(FixtureAcpAdapter { artifacts: runtime_events.artifacts.clone() }) as Arc<dyn acp::adapters::AcpAdapter>;
-    let (events, queue) = (event_bus::new_bus(64), WorkQueue::new(pool.clone()));
-    let orch = Arc::new(Orchestrator::new(pool.clone(), events.clone(), queue.clone()));
-    let executor = BackgroundExecutor::new(pool.clone(), queue, orch, Arc::new(AcpRuntimeManager::new_with_adapters(vec![adapter])), events);
+    let executor = make_executor(pool, runtime_events.artifacts.clone(), 64);
     let cancel_handler = make_handler(pool.clone());
     let mut processed = 0;
     for _ in 0..200 {
@@ -924,11 +925,8 @@ fn write_replay_contracts_from_snapshots(root: &Path, fixture_id: &str, wf: &Val
 #[tokio::test]
 async fn proposal_041_runtime_publication_contract_is_valid() -> Result<()> {
     let pub_generation_id = active_generation_id();
-    let pub_generation = target_parity_root().join("publication/generations").join(&pub_generation_id);
-    let pub_current = target_parity_root().join("publication/current");
-    fs::create_dir_all(&pub_generation)?;
-    fs::create_dir_all(&pub_current)?;
-
+    let (pub_gen, pub_cur) = (target_parity_root().join("publication/generations").join(&pub_generation_id), target_parity_root().join("publication/current"));
+    for d in [&pub_gen, &pub_cur] { fs::create_dir_all(d)?; }
     let (mut fixture_entries, mut missing_evidence, mut divergence_evidence, mut timeout_evidence, mut interrupted_evidence) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
 
@@ -1045,7 +1043,7 @@ async fn proposal_041_runtime_publication_contract_is_valid() -> Result<()> {
     });
     let row = json!({
         "schema_version": ROW_SCHEMA_VERSION, "id": "p041_parity_evidence",
-        "runtime_detail_path": repo_relative(&pub_current.join("p031-p041-parity-evidence.json")),
+        "runtime_detail_path": repo_relative(&pub_cur.join("p031-p041-parity-evidence.json")),
         "reference_detail_path": "docs/reference/p031-p041-parity-evidence.json",
         "validation_status": overall_status, "publication_state": publication_state,
         "publication_generation_id": pub_generation_id, "detail_schema_version": DETAIL_SCHEMA_VERSION, "provenance": provenance,
@@ -1062,11 +1060,11 @@ async fn proposal_041_runtime_publication_contract_is_valid() -> Result<()> {
     for entry in &fixture_entries {
         assert!(entry["provenance"].is_object() && entry["provenance"]["source"].is_string());
     }
-    for dir in [&pub_generation, &pub_current] {
+    for dir in [&pub_gen, &pub_cur] {
         write_atomic_json(&dir.join("p031-p041-parity-evidence.json"), &detail)?;
         write_atomic_json(&dir.join("p031-phase-0-manifest-row.json"), &row)?;
     }
-    assert!(pub_generation.join("p031-p041-parity-evidence.json").is_file() && pub_generation.join("p031-phase-0-manifest-row.json").is_file());
+    assert!(pub_gen.join("p031-p041-parity-evidence.json").is_file() && pub_gen.join("p031-phase-0-manifest-row.json").is_file());
     Ok(())
 }
 

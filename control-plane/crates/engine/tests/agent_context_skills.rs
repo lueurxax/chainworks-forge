@@ -1,3 +1,4 @@
+// boundary-no-op: waveaj-aj3 test-only consolidation and proof-manifest test-name restoration.
 use chrono::Utc;
 use db::repos::{ideas, runs, work_items};
 use domain::commands::{CallerContext, Command, PrincipalClass, StartRunCmd};
@@ -205,117 +206,69 @@ fn mediation_v1(
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ContextEvalCase {
-    case_id: String,
-    run_id: String,
-    idea_id: String,
-    idea: ContextEvalIdea,
-    frozen_plan: ContextEvalPlan,
-    dispatch_task: ContextEvalTask,
-    task_body: String,
+    case_id: String, run_id: String, idea_id: String, idea: ContextEvalIdea,
+    frozen_plan: ContextEvalPlan, dispatch_task: ContextEvalTask, task_body: String,
     expected_context: Value,
-    #[serde(default)]
-    required_prompt_substrings: Vec<String>,
-    #[serde(default)]
-    prohibited_mission_substrings: Vec<String>,
+    #[serde(default)] required_prompt_substrings: Vec<String>,
+    #[serde(default)] prohibited_mission_substrings: Vec<String>,
     negative_mutations: Vec<ContextEvalMutation>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ContextEvalIdea {
-    title: String,
-    body: String,
-}
+struct ContextEvalIdea { title: String, body: String }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ContextEvalPlan {
-    workflow_family: String,
-    state_id: String,
-    state_label: String,
-    owner: ContextEvalAgent,
-    #[serde(default)]
-    declared_tasks: Vec<ContextEvalTask>,
-    #[serde(default)]
-    transitions: Vec<ContextEvalTransition>,
-    #[serde(default)]
-    target_owners: HashMap<String, String>,
+    workflow_family: String, state_id: String, state_label: String, owner: ContextEvalAgent,
+    #[serde(default)] declared_tasks: Vec<ContextEvalTask>,
+    #[serde(default)] transitions: Vec<ContextEvalTransition>,
+    #[serde(default)] target_owners: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ContextEvalTask {
-    task_name: String,
-    agent: ContextEvalAgent,
-    #[serde(default)]
-    outputs: Vec<String>,
-    #[serde(default)]
-    parallel: bool,
-    #[serde(default)]
-    phase: u32,
+    task_name: String, agent: ContextEvalAgent,
+    #[serde(default)] outputs: Vec<String>,
+    #[serde(default)] parallel: bool,
+    #[serde(default)] phase: u32,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ContextEvalAgent {
-    agent_id: String,
-    provider: String,
-    #[serde(default)]
-    model: Option<String>,
-    #[serde(default)]
-    system_prompt: Option<String>,
-    #[serde(default)]
-    permission_profile: Option<String>,
-    #[serde(default)]
-    worktree_write_enabled: bool,
-    #[serde(default)]
-    output_contract: Option<String>,
-    #[serde(default)]
-    procedure: Option<ContextEvalProcedure>,
+    agent_id: String, provider: String,
+    #[serde(default)] model: Option<String>,
+    #[serde(default)] system_prompt: Option<String>,
+    #[serde(default)] permission_profile: Option<String>,
+    #[serde(default)] worktree_write_enabled: bool,
+    #[serde(default)] output_contract: Option<String>,
+    #[serde(default)] procedure: Option<ContextEvalProcedure>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ContextEvalProcedure {
-    id: String,
-    source_kind: String,
-    hash: String,
-    content: String,
-}
+struct ContextEvalProcedure { id: String, source_kind: String, hash: String, content: String }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ContextEvalTransition {
-    to: String,
-    when: String,
-}
+struct ContextEvalTransition { to: String, when: String }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ContextEvalMutation {
-    json_pointer: String,
-    replacement: Value,
-}
+struct ContextEvalMutation { json_pointer: String, replacement: Value }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ActiveReviewContextCase {
-    case_id: String,
-    workflow_path: String,
-    state_id: String,
-    task_name: String,
-    idea: ContextEvalIdea,
-    task_body: String,
-    expected_inputs: Vec<String>,
-    expected_output: String,
-    expected_contract: String,
-    expected_permission_profile: String,
-    expected_skill_ref: String,
-    expected_system_prompt_clause: String,
-    expected_consumer_task: String,
-    expected_consumer_agent: String,
-    expected_claim_ids: BTreeSet<String>,
-    negative_mutations: Vec<PromptMutation>,
+    case_id: String, workflow_path: String, state_id: String, task_name: String,
+    idea: ContextEvalIdea, task_body: String, expected_inputs: Vec<String>,
+    expected_output: String, expected_contract: String, expected_permission_profile: String,
+    expected_skill_ref: String, expected_system_prompt_clause: String,
+    expected_consumer_task: String, expected_consumer_agent: String,
+    expected_claim_ids: BTreeSet<String>, negative_mutations: Vec<PromptMutation>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -332,12 +285,9 @@ enum PromptMutation {
 impl PromptMutation {
     fn claim_id(&self) -> &str {
         match self {
-            Self::MissionJsonReplace { claim_id, .. }
-            | Self::SystemPromptRemove { claim_id, .. }
-            | Self::ProcedureRemove { claim_id, .. }
-            | Self::TaskInputRemove { claim_id, .. }
-            | Self::TaskInputAdd { claim_id, .. }
-            | Self::TaskBodyRemove { claim_id, .. } => claim_id,
+            Self::MissionJsonReplace { claim_id, .. } | Self::SystemPromptRemove { claim_id, .. }
+            | Self::ProcedureRemove { claim_id, .. } | Self::TaskInputRemove { claim_id, .. }
+            | Self::TaskInputAdd { claim_id, .. } | Self::TaskBodyRemove { claim_id, .. } => claim_id,
         }
     }
 }
@@ -345,28 +295,19 @@ impl PromptMutation {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct InvokeAgentProducerFixture {
-    producer_id: String,
-    source_file: String,
-    function: String,
-    classification: String,
-    guard: String,
+    producer_id: String, source_file: String, function: String, classification: String, guard: String,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SecurityPrepushSnapshotFixture {
-    schema_version: String,
-    source_commit: String,
-    workflow_snapshot: Value,
-    catalog_snapshot: Value,
+    schema_version: String, source_commit: String, workflow_snapshot: Value, catalog_snapshot: Value,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SecurityPrepushGoldenPrompts {
-    schema_version: String,
-    security_prompt: String,
-    prepush_prompt: String,
+    schema_version: String, security_prompt: String, prepush_prompt: String,
 }
 
 fn default_agent(id: &str, provider: &str) -> ResolvedAgent {
@@ -378,101 +319,53 @@ fn default_agent(id: &str, provider: &str) -> ResolvedAgent {
 }
 
 fn context_eval_agent(f: &ContextEvalAgent) -> ResolvedAgent {
-    let (skill_ref, skill_snapshot_hash, resolved_skill) = match &f.procedure {
-        Some(p) => (
-            Some(p.id.clone()),
-            Some(p.hash.clone()),
-            Some(ResolvedSkill {
-                id: p.id.clone(),
-                skill_type: p.source_kind.clone(),
-                injected_content: p.content.clone(),
-                role: None,
-            }),
-        ),
-        None => (None, None, None),
-    };
+    let (skill_ref, skill_snapshot_hash, resolved_skill) = f.procedure.as_ref().map_or((None, None, None), |p| {
+        (Some(p.id.clone()), Some(p.hash.clone()), Some(ResolvedSkill {
+            id: p.id.clone(), skill_type: p.source_kind.clone(), injected_content: p.content.clone(), role: None,
+        }))
+    });
     ResolvedAgent {
-        model: f.model.clone(),
-        prompt: f.system_prompt.clone(),
-        permission_profile: f.permission_profile.clone(),
-        skill_ref,
-        skill_snapshot_hash,
-        resolved_skill,
-        output_contract: f.output_contract.clone(),
-        worktree_write_enabled: f.worktree_write_enabled,
-        ..default_agent(&f.agent_id, &f.provider)
+        model: f.model.clone(), prompt: f.system_prompt.clone(), permission_profile: f.permission_profile.clone(),
+        skill_ref, skill_snapshot_hash, resolved_skill, output_contract: f.output_contract.clone(),
+        worktree_write_enabled: f.worktree_write_enabled, ..default_agent(&f.agent_id, &f.provider)
     }
 }
 
 fn context_eval_task(f: &ContextEvalTask) -> CompiledTask {
     CompiledTask {
-        conditional_inputs: Vec::new(),
-        agent: context_eval_agent(&f.agent),
-        task_name: f.task_name.clone(),
-        inputs: Vec::new(),
-        outputs: f.outputs.clone(),
-        output_policies: HashMap::new(),
-        output_schemas: HashMap::new(),
-        parallel: f.parallel,
-        phase: f.phase,
-        selected_outputs_from: None,
+        conditional_inputs: Vec::new(), agent: context_eval_agent(&f.agent), task_name: f.task_name.clone(),
+        inputs: Vec::new(), outputs: f.outputs.clone(), output_policies: HashMap::new(),
+        output_schemas: HashMap::new(), parallel: f.parallel, phase: f.phase, selected_outputs_from: None,
     }
 }
 
 fn empty_state(id: String, label: String, owner: ResolvedAgent, is_end: bool) -> CompiledState {
     CompiledState {
-        id,
-        label,
-        state_type: None,
-        owner,
-        is_manual_gate: false,
-        is_end,
-        tasks: Vec::new(),
-        post_approval_tasks: Vec::new(),
-        transitions: Vec::new(),
-        loop_config: None,
-        degraded_output_policy: DegradedOutputPolicy::default(),
-        dynamic_parallel: None,
-        system_task: None,
+        id, label, state_type: None, owner, is_manual_gate: false, is_end,
+        tasks: Vec::new(), post_approval_tasks: Vec::new(), transitions: Vec::new(),
+        loop_config: None, degraded_output_policy: DegradedOutputPolicy::default(),
+        dynamic_parallel: None, system_task: None,
     }
 }
 
 fn context_eval_plan(f: &ContextEvalPlan) -> RunPlan {
     let mut main = empty_state(f.state_id.clone(), f.state_label.clone(), context_eval_agent(&f.owner), false);
     main.tasks = f.declared_tasks.iter().map(context_eval_task).collect();
-    main.transitions = f
-        .transitions
-        .iter()
-        .map(|t| CompiledTransition { to: t.to.clone(), condition: t.when.clone() })
-        .collect();
+    main.transitions = f.transitions.iter().map(|t| CompiledTransition { to: t.to.clone(), condition: t.when.clone() }).collect();
     let mut states = HashMap::from([(f.state_id.clone(), main)]);
     for (state_id, owner_id) in &f.target_owners {
-        states.insert(
-            state_id.clone(),
-            empty_state(state_id.clone(), state_id.clone(), default_agent(owner_id, "fixture"), true),
-        );
+        states.insert(state_id.clone(), empty_state(state_id.clone(), state_id.clone(), default_agent(owner_id, "fixture"), true));
     }
     RunPlan {
-        review_context_contract_version: None,
-        review_obligation_schema_version: None,
-        versioned_outputs: false,
-        initial_state: f.state_id.clone(),
-        states,
-        variables: HashMap::new(),
-        artifact_paths: HashMap::new(),
-        workflow_family: Some(f.workflow_family.clone()),
-        risk_class: None,
-        stack: None,
+        review_context_contract_version: None, review_obligation_schema_version: None, versioned_outputs: false,
+        initial_state: f.state_id.clone(), states, variables: HashMap::new(), artifact_paths: HashMap::new(),
+        workflow_family: Some(f.workflow_family.clone()), risk_class: None, stack: None,
         legacy_broad_discovery_policy: Default::default(),
-        workflow_snapshot_hash: "1".repeat(64),
-        catalog_snapshot_hash: "2".repeat(64),
-        workflow_snapshot_json: "{}".into(),
-        catalog_snapshot_json: "{}".into(),
+        workflow_snapshot_hash: "1".repeat(64), catalog_snapshot_hash: "2".repeat(64),
+        workflow_snapshot_json: "{}".into(), catalog_snapshot_json: "{}".into(),
         mission_context_version: Some("agent_mission_context_v1".into()),
-        dynamic_candidate_bindings: Vec::new(),
-        run_plan_snapshot_format_version: None,
-        closeout_readiness_mode: None,
-        escalation_policies: Vec::new(),
+        dynamic_candidate_bindings: Vec::new(), run_plan_snapshot_format_version: None,
+        closeout_readiness_mode: None, escalation_policies: Vec::new(),
     }
 }
 
@@ -712,8 +605,7 @@ fn security_prepush_compatibility_prompts(plan: &RunPlan) -> (String, String) {
 }
 
 #[test]
-fn context_eval_and_active_review_matrix() {
-    // CTX-007 and CTX-008 compile active tasks and reject each 1:1 prompt mutation.
+fn ctx_007_and_008_compile_active_tasks_and_reject_each_prompt_mutation() {
     for case_id in ["CTX-007", "CTX-008"] {
         let f: ActiveReviewContextCase = read_fixture(&format!(
             "control-plane/crates/engine/tests/fixtures/agent_context/{case_id}.json"
@@ -731,8 +623,10 @@ fn context_eval_and_active_review_matrix() {
             assert_eq!(score_active_review_case(&f, &t, &p, &ms), exp, "{case_id} mutation {}", m.claim_id());
         }
     }
+}
 
-    // Active review tasks cover conditional tests_result evidence branches.
+#[test]
+fn active_review_tasks_cover_conditional_test_evidence_branches() {
     let sec_in = &["approved_proposal", "implementation_progress", "changed_files_manifest", "tests_result"][..];
     let pre_in = &["approved_proposal", "implementation_progress", "changed_files_manifest", "tests_result", "audit_report", "security_report"][..];
     for (wf, name, inputs, out, contract, c_task, c_agent) in [
@@ -749,25 +643,17 @@ fn context_eval_and_active_review_matrix() {
         assert_eq!(task.agent.resolved_skill.as_ref().map(|s| &*s.skill_type), Some("external"));
         let hdr = if contract == "security_report_v1" { "## Security Assignment" } else { "## Pre-Push Assignment" };
         let f = ActiveReviewContextCase {
-            case_id: format!("{wf}:{name}"),
-            workflow_path: format!("examples/workflows/{wf}"),
-            state_id: state.id.clone(),
-            task_name: task.task_name.clone(),
-            idea: ContextEvalIdea {
-                title: "Conditional evidence compatibility".into(),
-                body: "Use exactly the evidence declared by the compiled task.".into(),
-            },
+            case_id: format!("{wf}:{name}"), workflow_path: format!("examples/workflows/{wf}"),
+            state_id: state.id.clone(), task_name: task.task_name.clone(),
+            idea: ContextEvalIdea { title: "Conditional evidence compatibility".into(), body: "Use exactly the evidence declared by the compiled task.".into() },
             task_body: format!("{hdr}\nReview the declared evidence."),
             expected_inputs: inputs.iter().map(|s| s.to_string()).collect(),
-            expected_output: out.into(),
-            expected_contract: contract.into(),
+            expected_output: out.into(), expected_contract: contract.into(),
             expected_permission_profile: task.agent.permission_profile.clone().unwrap(),
             expected_skill_ref: task.agent.skill_ref.clone().unwrap(),
             expected_system_prompt_clause: task.agent.prompt.clone().unwrap_or_default(),
-            expected_consumer_task: c_task.into(),
-            expected_consumer_agent: c_agent.into(),
-            expected_claim_ids: BTreeSet::new(),
-            negative_mutations: Vec::new(),
+            expected_consumer_task: c_task.into(), expected_consumer_agent: c_agent.into(),
+            expected_claim_ids: BTreeSet::new(), negative_mutations: Vec::new(),
         };
         let (bt, bp, bm) = finalized_active_review_case(&f, None);
         let base = score_active_review_case(&f, &bt, &bp, &bm);
@@ -788,8 +674,10 @@ fn context_eval_and_active_review_matrix() {
             assert!(score_active_review_case(&u, &mt, &mp, &mm).contains("no_undeclared_test_evidence"));
         }
     }
+}
 
-    // CTX-001..CTX-006 positive and mutation-negative scores.
+#[test]
+fn ctx_001_through_ctx_006_have_exact_positive_and_mutation_negative_scores() {
     let dir = repository_root().join("control-plane/crates/engine/tests/fixtures/agent_context");
     for idx in 1..=6 {
         let path = dir.join(format!("CTX-{idx:03}.json"));
@@ -1116,25 +1004,42 @@ fn invoke_agent_producer_manifest_is_closed_and_each_guard_is_mutation_sensitive
     }
 }
 
-#[test]
-fn task_prompt_ordering_consumers_and_catalog_matrix() {
-    let plan = compile_plan();
+fn assert_external_procedure_once(
+    plan: &RunPlan, review_idea: &Idea, agent_id: &str, skill_id: &str, clause: &str, hdr: &str, extras: &[&str],
+) {
+    let (st, tk) = task_for_agent(plan, agent_id);
+    assert_eq!(tk.agent.resolved_skill.as_ref().unwrap().skill_type, "external");
+    assert!(!tk.agent.prompt.as_deref().unwrap_or_default().contains(clause));
+    let p = finalize_v1(plan, review_idea, st, tk, &format!("{hdr}\nReview only the declared evidence."));
+    let (m, s, b) = (
+        p.find("## Mission Context").unwrap(),
+        p.find(&format!("## Skill: {skill_id}")).unwrap(),
+        p.find(hdr).unwrap(),
+    );
+    assert!(m < s && s < b);
+    assert_eq!(p.matches(clause).count(), 1);
+    for needle in extras {
+        assert!(p.contains(needle), "{agent_id} missing {needle}");
+    }
+}
 
-    // Code writer mission ordering and authoritative outputs.
+fn review_safety_idea() -> Idea {
+    idea("Review the implementation safely", "Preserve the frozen evidence and authority boundaries.")
+}
+
+#[test]
+fn v1_task_prompt_orders_mission_before_skill_and_projects_authoritative_outputs() {
+    let plan = compile_plan();
     let (state, task) = task_for_agent(&plan, "code_writer");
     let prompt = finalize_v1(
         &plan,
         &idea("Implement the approved request", "The feature works by default; do not add a flag."),
-        state,
-        task,
-        "## Task Body\nPerform the implementation.",
+        state, task, "## Task Body\nPerform the implementation.",
     );
     assert_eq!(prompt.matches("## Mission Context").count(), 1);
     let (sys, mis, skl, body) = (
-        prompt.find("## System Instructions").unwrap(),
-        prompt.find("## Mission Context").unwrap(),
-        prompt.find("## Skill: code_writer_core").unwrap(),
-        prompt.find("## Task Body").unwrap(),
+        prompt.find("## System Instructions").unwrap(), prompt.find("## Mission Context").unwrap(),
+        prompt.find("## Skill: code_writer_core").unwrap(), prompt.find("## Task Body").unwrap(),
     );
     assert!(sys < mis && mis < skl && skl < body);
     for needle in [
@@ -1147,43 +1052,42 @@ fn task_prompt_ordering_consumers_and_catalog_matrix() {
         assert!(prompt.contains(needle));
     }
     validate_persisted_v1_prompt(&plan, &prompt).expect("fresh prompt validates");
+}
 
-    // External procedures inject once after mission without system-prompt duplication.
-    let review_idea = idea(
-        "Review the implementation safely",
-        "Preserve the frozen evidence and authority boundaries.",
+#[test]
+fn implementation_auditor_uses_external_procedure_without_prompt_duplication() {
+    assert_external_procedure_once(
+        &compile_plan(), &review_safety_idea(),
+        "proposal_implementation_auditor", "proposal_implementation_audit",
+        "Use changed_files_manifest as canonical Git evidence", "## Task Body",
+        &["\"permission_profile\":\"RO_VERIFY\"", "\"provider_outputs\":[\"audit_report\"]"],
     );
+}
+
+#[test]
+fn security_and_prepush_external_procedures_inject_once_after_mission() {
+    let (plan, review_idea) = (compile_plan(), review_safety_idea());
     for (agent_id, skill_id, clause, hdr) in [
-        ("proposal_implementation_auditor", "proposal_implementation_audit", "Use changed_files_manifest as canonical Git evidence", "## Task Body"),
         ("security_checker", "security_checker_core", "read-only scanner results as evidence rather than as a substitute for reasoning", "## Security Assignment"),
         ("prepush_code_reviewer", "prepush_review_core", "Never reinterpret a blocking security or audit result as `pass`.", "## Pre-Push Assignment"),
     ] {
-        let (st, tk) = task_for_agent(&plan, agent_id);
-        assert_eq!(tk.agent.resolved_skill.as_ref().unwrap().skill_type, "external");
-        assert!(!tk.agent.prompt.as_deref().unwrap_or_default().contains(clause));
-        let p = finalize_v1(&plan, &review_idea, st, tk, &format!("{hdr}\nReview only the declared evidence."));
-        let (m, s, b) = (
-            p.find("## Mission Context").unwrap(),
-            p.find(&format!("## Skill: {skill_id}")).unwrap(),
-            p.find(hdr).unwrap(),
-        );
-        assert!(m < s && s < b);
-        assert_eq!(p.matches(clause).count(), 1);
-        if agent_id == "proposal_implementation_auditor" {
-            assert!(p.contains("\"permission_profile\":\"RO_VERIFY\""));
-            assert!(p.contains("\"provider_outputs\":[\"audit_report\"]"));
-        }
+        assert_external_procedure_once(&plan, &review_idea, agent_id, skill_id, clause, hdr, &[]);
     }
+}
 
-    // Consumers cover next-phase task, transitions, multi-transition, owner-only, and terminal shapes.
-    let i = idea("Consumer grammar", "Preserve every downstream consumer shape.");
+#[test]
+fn mission_consumers_cover_next_phase_and_transitions() {
+    let (plan, i) = (compile_plan(), idea("Consumer grammar", "Preserve every downstream consumer shape."));
     let ns = &plan.states["state_10_implementation_refined"];
     assert!(finalize_v1(&plan, &i, ns, &ns.tasks[0], "body").contains("\"kind\":\"task\",\"task\":\"sync_docs_after_refinement\""));
     let ts = &plan.states["state_7_implementation_started"];
-    let tt = ts.tasks.iter().max_by_key(|t| t.phase).unwrap();
-    let tp = finalize_v1(&plan, &i, ts, tt, "body");
+    let tp = finalize_v1(&plan, &i, ts, ts.tasks.iter().max_by_key(|t| t.phase).unwrap(), "body");
     assert!(tp.contains("\"kind\":\"transition\"") && tp.contains("\"target_state_id\":\"state_8_implementation_continued\""));
+}
 
+#[test]
+fn consumer_grammar_covers_multi_transition_owner_and_terminal_shapes() {
+    let (plan, i) = (compile_plan(), idea("Consumer grammar", "Preserve every downstream consumer shape."));
     let multi = plan.states.values().find(|s| s.transitions.len() > 1).unwrap();
     let mp = match multi.tasks.iter().max_by_key(|t| t.phase) {
         Some(t) => finalize_v1(&plan, &i, multi, t, "multi body"),
@@ -1194,38 +1098,36 @@ fn task_prompt_ordering_consumers_and_catalog_matrix() {
     for t in &multi.transitions {
         assert!(consumers.iter().any(|c| c["kind"] == "transition" && c["target_state_id"] == t.to && c["when"] == t.condition));
     }
+    let mut term = plan.states.values().find(|s| s.is_end).unwrap().clone();
+    term.transitions.clear();
+    let mut tplan = plan.clone();
+    tplan.states.insert(term.id.clone(), term.clone());
+    let tctx = extract_mission_context(&finalize_owner_v1(&tplan, &i, &term, "terminal body"));
+    assert_eq!((&tctx["assignment"]["kind"], &tctx["assignment"]["consumers"]), (&json!("state_owner"), &json!([])));
+}
 
+#[test]
+fn owner_prompt_uses_state_owner_assignment_and_copy_validation_rejects_duplicates() {
+    let (plan, i) = (compile_plan(), idea("Consumer grammar", "Preserve every downstream consumer shape."));
     let owner_only = plan.states.values().find(|s| s.tasks.is_empty() && !s.is_end).unwrap();
     let op = finalize_owner_v1(&plan, &i, owner_only, "owner body");
     assert!(op.contains("\"kind\":\"state_owner\"") && !op.contains("\"declared_outputs\""));
     assert_eq!(extract_mission_context(&op)["assignment"]["consumers"].as_array().unwrap().len(), owner_only.transitions.len());
     assert!(validate_persisted_v1_prompt(&plan, &format!("{op}\n\n{op}")).unwrap_err().to_string().contains("exactly one"));
     assert!(validate_persisted_v1_payload_prompt(&plan, &json!({})).unwrap_err().to_string().contains("no persisted prompt"));
+}
 
-    let mut term = plan.states.values().find(|s| s.is_end).unwrap().clone();
-    term.transitions.clear();
-    let mut tplan = plan.clone();
-    tplan.states.insert(term.id.clone(), term.clone());
-    let tctx = extract_mission_context(&finalize_owner_v1(&tplan, &i, &term, "terminal body"));
-    assert_eq!(tctx["assignment"]["kind"], "state_owner");
-    assert_eq!(tctx["assignment"]["consumers"], json!([]));
-
-    // Dynamic, post-approval, and mediation assignments share the common finalizer.
+#[test]
+fn dynamic_post_approval_and_mediation_assignments_use_the_common_finalizer() {
+    let (plan, i) = (compile_plan(), idea("Consumer grammar", "Preserve every downstream consumer shape."));
     let dyn_state = plan.states.values().find(|s| s.dynamic_parallel.is_some()).unwrap();
-    let dyn_agent: ResolvedAgent =
-        serde_json::from_str(&plan.dynamic_candidate_bindings[0].resolved_agent_snapshot_json).unwrap();
+    let dyn_agent: ResolvedAgent = serde_json::from_str(&plan.dynamic_candidate_bindings[0].resolved_agent_snapshot_json).unwrap();
     assert!(dyn_agent.permission_profile.is_some() && dyn_agent.skill_ref.is_some() && dyn_agent.skill_snapshot_hash.is_some());
     let dyn_task = CompiledTask {
-        conditional_inputs: Vec::new(),
-        agent: dyn_agent,
-        task_name: "dynamic_review_fixture".into(),
-        inputs: vec!["proposal_current".into()],
-        outputs: vec!["proposal_review_dynamic".into()],
-        output_policies: HashMap::new(),
-        output_schemas: HashMap::new(),
-        parallel: true,
-        phase: 0,
-        selected_outputs_from: None,
+        conditional_inputs: Vec::new(), agent: dyn_agent, task_name: "dynamic_review_fixture".into(),
+        inputs: vec!["proposal_current".into()], outputs: vec!["proposal_review_dynamic".into()],
+        output_policies: HashMap::new(), output_schemas: HashMap::new(),
+        parallel: true, phase: 0, selected_outputs_from: None,
     };
     let dp = finalize_v1(&plan, &i, dyn_state, &dyn_task, "dynamic body");
     assert!(dp.contains("\"origin\":\"dynamic_parallel\"") && dp.matches("## Mission Context").count() == 1);
@@ -1243,12 +1145,16 @@ fn task_prompt_ordering_consumers_and_catalog_matrix() {
     for orig in ["p017_conflict", "p058_lead_mediation"] {
         let p = finalize_mediation_prompt_v1(
             &plan, &mr, ls, &ls.owner, &i, orig, "conflict-or-ledger-id", "LeadResolutionContract", "mediate the frozen evidence",
-        )
-        .unwrap();
+        ).unwrap();
         assert!(p.contains(&format!("\"origin\":\"{orig}\"")) && p.contains("\"kind\":\"mediation\"") && p.matches("## Mission Context").count() == 1);
     }
+}
 
-    // Active catalog preserves procedure kinds without duplicating bundle bodies.
+#[test]
+fn active_catalog_preserves_procedure_kinds_and_does_not_duplicate_bundle_body_in_prompts() {
+    let plan = compile_plan();
+    let (state, task) = task_for_agent(&plan, "code_writer");
+    let i = idea("Consumer grammar", "Preserve every downstream consumer shape.");
     let mut kinds = BTreeSet::new();
     for s in plan.states.values() {
         for a in std::iter::once(&s.owner).chain(s.tasks.iter().chain(&s.post_approval_tasks).map(|t| &t.agent)) {
@@ -1273,13 +1179,10 @@ fn task_prompt_ordering_consumers_and_catalog_matrix() {
 }
 
 #[test]
-fn persisted_prompt_bounds_validation_and_legacy_matrix() {
-    let mut plan = compile_plan();
+fn persisted_v1_parser_enforces_the_mission_bound_before_deserialization() {
+    let plan = compile_plan();
     let (state, task) = task_for_agent(&plan, "code_writer");
     let i = idea("Validate copied context", "Persisted bytes must remain authoritative.");
-    let r = run(&plan, &i, &state.id);
-
-    // Exact mission byte bound and +1 rejection.
     let prompt = finalize_v1(&plan, &i, state, task, "body");
     let (hdr, delim) = ("## Mission Context\n", "\n\nFrozen precedence rules:");
     let start = prompt.find(hdr).unwrap() + hdr.len();
@@ -1290,8 +1193,14 @@ fn persisted_prompt_bounds_validation_and_legacy_matrix() {
     validate_persisted_v1_prompt(&plan, &exact_bound).expect("exact limit passes");
     exact_bound.insert(exact_bound.find(delim).unwrap(), ' ');
     assert!(validate_persisted_v1_prompt(&plan, &exact_bound).unwrap_err().to_string().contains("mission_context_input_too_large"));
+}
 
-    // Structural, authority, and truth mutations rejected without rewriting.
+#[test]
+fn persisted_v1_validation_rejects_structural_and_authority_mutations_without_rewriting() {
+    let plan = compile_plan();
+    let (state, task) = task_for_agent(&plan, "code_writer");
+    let i = idea("Validate copied context", "Persisted bytes must remain authoritative.");
+    let r = run(&plan, &i, &state.id);
     let payload_prompt = finalize_task_prompt_v1(&plan, &r, state, task, &i, "Implement the bounded assignment.").unwrap();
     let payload = invoke_payload_base(&r, &state.id, &task.task_name, &task.outputs, &task.agent, task.agent.output_contract.as_deref(), payload_prompt);
     let exact = payload["prompt"].as_str().unwrap().to_string();
@@ -1307,10 +1216,8 @@ fn persisted_prompt_bounds_validation_and_legacy_matrix() {
         assert!(validate_persisted_v1_prompt(&plan, &replace_mission_context(&exact, &ctx)).is_err());
     }
     for (field, rep) in [
-        ("run_id", json!(RunId::new().to_string())),
-        ("stage_id", json!("different_state")),
-        ("agent_id", json!("different_agent")),
-        ("permission_profile", json!("BROADER_PROFILE")),
+        ("run_id", json!(RunId::new().to_string())), ("stage_id", json!("different_state")),
+        ("agent_id", json!("different_agent")), ("permission_profile", json!("BROADER_PROFILE")),
     ] {
         let mut mutated = payload.clone();
         mutated[field] = rep;
@@ -1342,75 +1249,49 @@ fn persisted_prompt_bounds_validation_and_legacy_matrix() {
         consumers.push(json!({"kind": "task", "task": "injected_consumer", "agent_id": task.agent.agent_id}));
     }
     assert!(validate_persisted_v1_payload_prompt_with_truth(&plan, &r, &i, &with_prompt(consumer_ctx)).is_err());
+}
 
-    // Persisted mediation copy validation rejects coordinated authority substitution.
+#[test]
+fn persisted_mediation_copy_validation_rejects_coordinated_frozen_authority_substitution() {
+    let mut plan = compile_plan();
+    let i = idea("Validate copied context", "Persisted bytes must remain authoritative.");
     plan.escalation_policies.push(EscalationPolicySnapshot {
-        policy_id: "mission_context_test_policy".into(),
-        schema_version: "p058_escalation_policy_v1".into(),
-        enabled_default: true,
-        applies_to_agent_id: Some("code_writer".into()),
-        applies_to_backend_profile_id: None,
-        applies_to_stage_id: None,
-        max_chain_attempts: 2,
-        max_chain_wall_clock_seconds: 300,
+        policy_id: "mission_context_test_policy".into(), schema_version: "p058_escalation_policy_v1".into(),
+        enabled_default: true, applies_to_agent_id: Some("code_writer".into()),
+        applies_to_backend_profile_id: None, applies_to_stage_id: None,
+        max_chain_attempts: 2, max_chain_wall_clock_seconds: 300,
         triggers: vec!["contract_output_failure".into()],
-        tiers: vec![EscalationTierSnapshot {
-            tier_id: "lead_mediation".into(),
-            kind: "lead_mediation".into(),
-            backend_profile_id: None,
-            max_attempts: Some(1),
-        }],
+        tiers: vec![EscalationTierSnapshot { tier_id: "lead_mediation".into(), kind: "lead_mediation".into(), backend_profile_id: None, max_attempts: Some(1) }],
         policy_hash: "sha256:mission-context-test-policy".into(),
-        digest_version: Some("escalation_blocker_digest_v1".into()),
-        rollout_override_state: None,
+        digest_version: Some("escalation_blocker_digest_v1".into()), rollout_override_state: None,
     });
     let lead_state = plan.states.values().find(|s| s.owner.agent_id == "lead_orchestrator").unwrap();
     let (_, alt) = task_for_agent(&plan, "code_writer");
-    let mr = run(&plan, &i, &lead_state.id);
-    let now = Utc::now();
+    let (mr, now) = (run(&plan, &i, &lead_state.id), Utc::now());
     let conflict = WorkflowConflictRecord {
-        conflict_id: "conflict-canonical".into(),
-        conflict_fingerprint: "sha256:mission-context-conflict".into(),
-        run_id: mr.id.to_string(),
-        current_state_id: lead_state.id.clone(),
+        conflict_id: "conflict-canonical".into(), conflict_fingerprint: "sha256:mission-context-conflict".into(),
+        run_id: mr.id.to_string(), current_state_id: lead_state.id.clone(),
         reason: WorkflowConflictReason::NoDeclarativeTransitionMatched,
-        operator_label: "No declarative transition matched".into(),
-        status: WorkflowConflictStatus::LeadMediationPending,
-        candidate_transition_hash: "sha256:empty".into(),
-        lead_agent_id: Some(lead_state.owner.agent_id.clone()),
+        operator_label: "No declarative transition matched".into(), status: WorkflowConflictStatus::LeadMediationPending,
+        candidate_transition_hash: "sha256:empty".into(), lead_agent_id: Some(lead_state.owner.agent_id.clone()),
         mediation_record_id: Some("mediation-conflict-canonical".into()),
-        created_at: now,
-        updated_at: now,
-        diagnostic_redaction_tier: "operator_safe".into(),
+        created_at: now, updated_at: now, diagnostic_redaction_tier: "operator_safe".into(),
         ..crate::test_records::workflow_conflict()
     };
     let mediation = LeadConflictMediationRecord {
-        id: "mediation-conflict-canonical".into(),
-        run_id: mr.id.to_string(),
-        conflict_id: conflict.conflict_id.clone(),
-        conflict_fingerprint: conflict.conflict_fingerprint.clone(),
-        lead_agent_id: lead_state.owner.agent_id.clone(),
-        status: LeadMediationStatus::Queued,
-        created_at: now,
-        updated_at: now,
-        ..crate::test_records::lead_mediation()
+        id: "mediation-conflict-canonical".into(), run_id: mr.id.to_string(),
+        conflict_id: conflict.conflict_id.clone(), conflict_fingerprint: conflict.conflict_fingerprint.clone(),
+        lead_agent_id: lead_state.owner.agent_id.clone(), status: LeadMediationStatus::Queued,
+        created_at: now, updated_at: now, ..crate::test_records::lead_mediation()
     };
     let p017 = p017_mediation_copy_truth(&plan, &mr, &conflict, &mediation).unwrap();
     let (policy, tier) = plan.escalation_policies.iter().find_map(|p| p.tiers.iter().find(|t| t.kind == "lead_mediation").map(|t| (p, t))).unwrap();
     let ledger = EscalationLedger {
-        id: "ledger-canonical".into(),
-        stage_id: lead_state.id.clone(),
-        agent_id: "code_writer".into(),
-        policy_id: policy.policy_id.clone(),
-        policy_hash: policy.policy_hash.clone(),
-        status_raw: "active".into(),
-        current_tier_id: Some(tier.tier_id.clone()),
-        current_tier_kind_raw: Some(tier.kind.clone()),
-        chain_attempt_index: 1,
-        trigger_raw: Some("contract_output_failure".into()),
-        created_at: now,
-        updated_at: now,
-        ..crate::test_records::test_escalation_ledger(mr.id)
+        id: "ledger-canonical".into(), stage_id: lead_state.id.clone(), agent_id: "code_writer".into(),
+        policy_id: policy.policy_id.clone(), policy_hash: policy.policy_hash.clone(), status_raw: "active".into(),
+        current_tier_id: Some(tier.tier_id.clone()), current_tier_kind_raw: Some(tier.kind.clone()),
+        chain_attempt_index: 1, trigger_raw: Some("contract_output_failure".into()),
+        created_at: now, updated_at: now, ..crate::test_records::test_escalation_ledger(mr.id)
     };
     let p058 = p058_mediation_copy_truth(&plan, &mr, &ledger).unwrap();
     for (orig, id, truth) in [("p017_conflict", "conflict-canonical", p017), ("p058_lead_mediation", "ledger-canonical", p058)] {
@@ -1419,15 +1300,18 @@ fn persisted_prompt_bounds_validation_and_legacy_matrix() {
         let sub = mediation_v1(&plan, &mr, lead_state, &alt.agent, &i, orig, &format!("{id}-substituted"), "AlternateLeadResolutionContract");
         assert!(validate_persisted_v1_payload_prompt_with_copy_truth(&plan, &mr, &i, &sub, Some(&truth)).is_err(), "{orig}");
     }
+}
 
-    // Run preflight idea byte bound.
+#[test]
+fn run_preflight_enforces_exact_idea_bound_without_writes() {
+    let plan = compile_plan();
     preflight_run_mission_context(&plan, RunId::new(), &idea("", &"x".repeat(MAX_IDEA_CONTEXT_BYTES))).unwrap();
     assert!(preflight_run_mission_context(&plan, RunId::new(), &idea("", &"x".repeat(MAX_IDEA_CONTEXT_BYTES + 1)))
-        .unwrap_err()
-        .to_string()
-        .contains("mission_context_input_too_large"));
+        .unwrap_err().to_string().contains("mission_context_input_too_large"));
+}
 
-    // Legacy prompt bytes and flat producer boundary.
+#[test]
+fn legacy_prompt_validation_preserves_pre_v1_bytes_exactly() {
     let mut legacy_plan = compile_plan();
     legacy_plan.mission_context_version = None;
     let legacy = "legacy prompt bytes\nwithout a mission block";
@@ -1435,7 +1319,10 @@ fn persisted_prompt_bounds_validation_and_legacy_matrix() {
     let legacy_payload = json!({"prompt": legacy});
     validate_persisted_v1_payload_prompt(&legacy_plan, &legacy_payload).unwrap();
     assert_eq!(legacy_payload["prompt"], legacy);
+}
 
+#[test]
+fn legacy_flat_producer_rejects_workflow_or_snapshot_backed_runs() {
     let mut legacy_run = run(&compile_plan(), &idea("Legacy boundary", "Keep V1 out of flat orchestration."), "legacy");
     clear_snapshots(&mut legacy_run);
     validate_legacy_flat_invoke_agent(&legacy_run).unwrap();
@@ -1704,7 +1591,7 @@ send({{"jsonrpc":"2.0","id":m["id"],"result":{{"stopReason":"end_turn","sessionI
 }
 
 #[test]
-fn persisted_snapshot_quartet_matrix() {
+fn persisted_snapshot_quartet_exhausts_all_presence_states_and_never_falls_back() {
     let plan = compile_plan();
     let base = run(&plan, &idea("Snapshot matrix", "Use authenticated bytes only."), "state_0_idea_submitted");
 

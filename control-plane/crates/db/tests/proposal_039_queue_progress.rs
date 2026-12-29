@@ -98,12 +98,12 @@ impl Fixture {
     }
 
     async fn row(&self, id: &str) -> String {
-        sqlx::query_scalar("SELECT json_object('id',id,'kind',kind,'payload',payload_json,'status',status,'run',run_id,'stage',stage_id,'created',created_at,'scheduled',scheduled_at,'attempts',attempt_count,'error',last_error,'started',started_at,'failed',failed_at) FROM work_items WHERE id=$1")
+        sqlx::query_scalar("SELECT json_build_object('id',id,'kind',kind,'payload',payload_json,'status',status,'run',run_id,'stage',stage_id,'created',created_at,'scheduled',scheduled_at,'attempts',attempt_count,'error',last_error,'started',started_at,'failed',failed_at)::text FROM work_items WHERE id=$1")
             .bind(id).fetch_one(&self.pool).await.unwrap()
     }
 
     async fn protected_state(&self) -> String {
-        sqlx::query_scalar("SELECT json_object('run',r.id,'status',r.status,'fence',f.disposition,'generation',f.generation,'operation',c.operation_id,'phase',c.phase,'version',c.version,'worker_claimed',c.worker_claimed,'manifest',c.manifest_sha256) FROM runs r JOIN run_execution_fences f ON f.source_run_id=r.id JOIN run_continuations c ON c.operation_id=f.operation_id")
+        sqlx::query_scalar("SELECT json_build_object('run',r.id,'status',r.status,'fence',f.disposition,'generation',f.generation,'operation',c.operation_id,'phase',c.phase,'version',c.version,'worker_claimed',c.worker_claimed,'manifest',c.manifest_sha256)::text FROM runs r JOIN run_execution_fences f ON f.source_run_id=r.id JOIN run_continuations c ON c.operation_id=f.operation_id")
             .fetch_one(&self.pool).await.unwrap()
     }
 

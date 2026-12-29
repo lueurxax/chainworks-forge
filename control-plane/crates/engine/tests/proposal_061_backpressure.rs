@@ -1,3 +1,4 @@
+// boundary-no-op: waveai-ai3 test-only SQLite-to-PG fixture drift fixes
 use std::collections::{BTreeMap, HashMap};
 use std::process::Command as ProcessCommand;
 use std::sync::{Arc, Mutex};
@@ -203,17 +204,6 @@ async fn seed_run_with_stage(
     (idea_id, run_id, stage_exec)
 }
 
-async fn enqueue_running_invoke(pool: &PgPool, item: &WorkItem) {
-    // The queue admits only new work. A running item is one that was claimed.
-    let new = WorkItem { status: WorkItemStatus::Pending, attempt_count: 0, ..item.clone() };
-    work_items::enqueue(pool, &new).await.unwrap();
-    let mut tx = pool.begin().await.unwrap();
-    work_items::mark_claimed_running_tx(&mut tx, &item.id, Utc::now())
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
-}
-
 #[allow(clippy::too_many_arguments)]
 async fn seed_exec_and_work(
     pool: &PgPool,
@@ -235,12 +225,20 @@ async fn seed_exec_and_work(
     let exec_id = exec.id;
     agent_executions::insert(pool, &exec).await.unwrap();
     let item = make_invoke(work_id, run_id, stage_exec, stage_id, provider, offset_secs, status, false);
-    if item.status == WorkItemStatus::Running {
-        enqueue_running_invoke(pool, &item).await;
-    } else {
+    if item.status == WorkItemStatus::Pending && item.attempt_count == 0 {
         work_items::enqueue(pool, &item).await.unwrap();
+    } else {
+        seed_historical_invoke(pool, &item).await;
     }
     exec_id
+}
+
+async fn seed_historical_invoke(pool: &PgPool, item: &WorkItem) {
+    let mut tx = db::writer::begin_repository_transaction(pool, "test.p061.historical_invoke")
+        .await
+        .unwrap();
+    work_items::enqueue_tx(&mut tx, item).await.unwrap();
+    tx.commit().await.unwrap();
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -260,7 +258,7 @@ async fn enqueue_claimed_running_invoke(
     let mut payload: Value = serde_json::from_str(&invoke.payload_json).unwrap();
     payload["p058_claimed"] = json!({ "agent_execution_id": exec_id.to_string() });
     invoke.payload_json = payload.to_string();
-    enqueue_running_invoke(pool, &invoke).await;
+    seed_historical_invoke(pool, &invoke).await;
     if let Some(ts) = started_at {
         sqlx::query("UPDATE work_items SET started_at = $1 WHERE id = $2")
             .bind(ts.to_rfc3339())
@@ -488,9 +486,9 @@ async fn p117_empty_queue_refresh_keeps_active_max_and_validates_running_work() 
             let run = seed_run(&pool, idea).await;
             let stage = seed_stage(&pool, run, "running", StageStatus::Running).await;
             let work = make_invoke(
-                &format!("refresh-{index}"), run, stage, "running", "codex", -30, WorkItemStatus::Pending, false,
+                &format!("refresh-{index}"), run, stage, "running", "codex", -30, WorkItemStatus::Running, false,
             );
-            enqueue_running_invoke(&pool, &work).await;
+            seed_historical_invoke(&pool, &work).await;
         }
         scheduler::refresh_queue_summaries(&pool, &capacity)
             .await
@@ -740,7 +738,7 @@ async fn start_run_closes_journal_with_run_wake_and_scheduler_refresh() {
     let run_id = match commanded.result {
         engine::command_handler::CommandResult::RunStarted { run_id } => run_id,
         engine::command_handler::CommandResult::StartRunBlockedByDeliveryPreflight(blocked) => {
-            panic!("unexpected delivery preflight refusal: {:?}", blocked.delivery_preflight.checks)
+        panic!("unexpected delivery preflight refusal: {:?}", blocked.delivery_preflight.checks)
         }
         _ => panic!("expected RunStarted"),
     };
@@ -1005,7 +1003,7 @@ async fn p061_unpinned_scheduler_and_contention_matrix() {
     let (_, run_id, running_xcode) =
         seed_run_with_stage(&pool, "P061", "xcode capacity", Utc::now(), "running_xcode", StageStatus::Running).await;
     let pending_xcode = seed_stage(&pool, run_id, "pending_xcode", StageStatus::Running).await;
-    enqueue_running_invoke(&pool, &make_invoke("running-xcode", run_id, running_xcode, "running_xcode", "claude", -2, WorkItemStatus::Pending, true)).await;
+    seed_historical_invoke(&pool, &make_invoke("running-xcode", run_id, running_xcode, "running_xcode", "claude", -2, WorkItemStatus::Running, true)).await;
     work_items::enqueue(&pool, &make_invoke("pending-xcode", run_id, pending_xcode, "pending_xcode", "claude", -1, WorkItemStatus::Pending, true)).await.unwrap();
     scheduler::refresh_queue_summaries(
         &pool,
@@ -1025,16 +1023,12 @@ async fn p061_unpinned_scheduler_and_contention_matrix() {
     let now = Utc::now();
     let (_, run_id, stage_exec) =
         seed_run_with_stage(&pool, "P061 transient DB contention", "SQLITE_BUSY", now, "implementation_reviewed", StageStatus::Running).await;
-    let item = make_invoke("p061-transient-persistence-contention", run_id, stage_exec, "implementation_reviewed", "codex", -1, WorkItemStatus::Pending, false);
-    enqueue_running_invoke(&pool, &item).await;
-    let requeued = work_items::requeue_running_after_transient_persistence_contention(
-        &pool, &item.id, now, "error returned from database: (code: 5) database is locked",
-    )
-    .await
-    .unwrap();
-    assert!(requeued);
+    let mut item = make_invoke("p061-transient-persistence-contention", run_id, stage_exec, "implementation_reviewed", "codex", -1, WorkItemStatus::Running, false);
+    item.attempt_count = 2;
+    seed_historical_invoke(&pool, &item).await;
+    assert!(work_items::requeue_running_after_transient_persistence_contention(&pool, &item.id, now, "error returned from database: (code: 5) database is locked").await.unwrap());
     let stored = work_items::find_by_id(&pool, &item.id).await.unwrap().unwrap();
-    assert_eq!((stored.status, stored.attempt_count), (WorkItemStatus::Pending, 1));
+    assert_eq!((stored.status, stored.attempt_count), (WorkItemStatus::Pending, 2));
     assert!(stored.scheduled_at > now);
     assert_eq!(stored.last_error.as_deref(), Some("transient_persistence_contention: error returned from database: (code: 5) database is locked"));
     let failed: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM work_items WHERE status = 'failed'").fetch_one(&pool).await.unwrap();
@@ -1168,7 +1162,7 @@ async fn p061_unpinned_host_interruption_cases() {
             payload["agent_id"] = json!(exec.agent_id);
             payload["p058_claimed"] = json!({ "agent_execution_id": exec.id, "artifact_claim_key": key });
             item.payload_json = payload.to_string();
-            enqueue_running_invoke(&pool, &item).await;
+            seed_historical_invoke(&pool, &item).await;
             insert_active_source_claim(&pool, &key, &gen_id, now).await;
             claim_keys.push(key);
         }

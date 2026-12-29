@@ -1,18 +1,14 @@
-fn stw_completed_run(
-    run_id: RunId,
-    idea_id: IdeaId,
-    completed_at: chrono::DateTime<Utc>,
-    workflow_snapshot_json: &str,
-) -> Run {
+fn stw_completed_run(run_id: RunId, idea_id: IdeaId, completed_at: chrono::DateTime <Utc>, workflow_snapshot_json: &str,) -> Run {
     let mut run = make_run(run_id, idea_id, RunStatus::Completed);
     run.workflow_family = Some("mvp_live".into());
     run.project_key = Some("crypto-savings".into());
     run.risk_class = Some("high".into());
     run.stack = Some("swiftui".into());
-    run.workflow_snapshot_hash = Some("a".repeat(64));
-    run.catalog_snapshot_hash = Some("b".repeat(64));
+    let catalog_snapshot_json = r#"{"agents":[]}"#;
+    run.workflow_snapshot_hash = Some(sha256_hex(workflow_snapshot_json));
+    run.catalog_snapshot_hash = Some(sha256_hex(catalog_snapshot_json));
     run.workflow_snapshot_json = Some(workflow_snapshot_json.into());
-    run.catalog_snapshot_json = Some(r#"{"agents":[]}"#.into());
+    run.catalog_snapshot_json = Some(catalog_snapshot_json.into());
     run.completed_at = Some(completed_at);
     run
 }
@@ -21,26 +17,12 @@ async fn stw_seed_ten_runs(pool: &sqlx::PgPool, duration_secs: i64) -> IdeaId {
     let idea_id = IdeaId::new();
     ideas::insert(pool, &make_idea(idea_id)).await.unwrap();
     let completed_at = Utc::now();
-    for idx in 0..10 {
-        insert_steward_completed_run(
-            pool,
-            idea_id,
-            completed_at - chrono::Duration::seconds(idx),
-            duration_secs,
-        )
-        .await;
-    }
+    for idx in 0..10 { insert_steward_completed_run(pool, idea_id, completed_at - chrono::Duration::seconds(idx), duration_secs,).await; }
     idea_id
 }
 
-async fn stw_write_and_seed_done_run(
-    pool: &sqlx::PgPool,
-    idea_id: IdeaId,
-    wf_path: &std::path::Path,
-    cat_path: &std::path::Path,
-) -> RunId {
-    let run_id = RunId::new();
-    let mut run = make_run(run_id, idea_id, RunStatus::Running);
+async fn stw_write_and_seed_done_run(pool: &sqlx::PgPool, idea_id: IdeaId, wf_path: &std::path::Path, cat_path: &std::path::Path,) -> RunId {
+    let run_id = RunId::new(); let mut run = make_run(run_id, idea_id, RunStatus::Running);
     run.current_state = Some("done".into());
     run.workflow_yaml_path = Some(wf_path.to_string_lossy().into_owned());
     run.agent_catalog_yaml_path = Some(cat_path.to_string_lossy().into_owned());
@@ -49,8 +31,7 @@ async fn stw_write_and_seed_done_run(
 }
 
 fn stw_write_fixtures(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
-    let wf = dir.join("workflow.yaml");
-    let cat = dir.join("catalog.yaml");
+    let wf = dir.join("workflow.yaml"); let cat = dir.join("catalog.yaml");
     std::fs::write(&wf, workflow_fixtures::STEWARD_WORKFLOW).unwrap();
     std::fs::write(&cat, workflow_fixtures::STEWARD_CATALOG).unwrap();
     (wf, cat)
@@ -58,340 +39,181 @@ fn stw_write_fixtures(dir: &std::path::Path) -> (std::path::PathBuf, std::path::
 
 #[tokio::test]
 async fn steward_pipeline_tests_persists_analysis_and_deterministic_artifacts() {
-    let pool = test_pool().await;
-    let idea_id = IdeaId::new();
+    let pool = test_pool().await; let idea_id = IdeaId::new();
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
     let completed_at = Utc::now();
     for idx in 0..10 {
-        let run = stw_completed_run(
-            RunId::new(),
-            idea_id,
-            completed_at - chrono::Duration::seconds(idx),
-            r#"{"workflow":{"id":"mvp_live"}}"#,
-        );
+        let run = stw_completed_run(RunId::new(), idea_id, completed_at - chrono::Duration::seconds(idx), r#"{"workflow":{"id":"mvp_live"}}"#,);
         runs::insert(&pool, &run).await.unwrap();
     }
     let mut legacy = make_run(RunId::new(), idea_id, RunStatus::Completed);
     legacy.completed_at = Some(completed_at - chrono::Duration::seconds(20));
     runs::insert(&pool, &legacy).await.unwrap();
-
-    let artifact_base = tempfile::tempdir().unwrap();
-    let runtime_inputs = steward_test_runtime_inputs();
-    let analysis = engine::steward::run_steward_analysis(
-        &pool,
-        &runtime_inputs,
-        engine::steward::StewardAnalysisRequest::manual(artifact_base.path()),
-    )
-    .await
+    let artifact_base = tempfile::tempdir().unwrap(); let runtime_inputs = steward_test_runtime_inputs();
+    let analysis = engine::steward::run_steward_analysis(&pool, &runtime_inputs, engine::steward::StewardAnalysisRequest::manual(artifact_base.path()),).await
     .unwrap();
-    assert_eq!(analysis.status.to_string(), "completed");
-    assert_eq!(analysis.cohort_quality.to_string(), "strong");
-    assert_eq!(analysis.run_count, 5);
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&analysis.cohort_keys_json).unwrap(),
-        serde_json::json!({"risk_class": "high", "workflow_family": "mvp_live"})
-    );
+    assert_eq!(analysis.status.to_string(), "completed"); assert_eq!(analysis.cohort_quality.to_string(), "strong"); assert_eq!(analysis.run_count, 5);
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&analysis.cohort_keys_json).unwrap(),
+        serde_json::json!({"risk_class": "high", "workflow_family": "mvp_live"}));
     assert_eq!(analysis.agent_catalog_snapshot_hash, runtime_inputs.agent_catalog_hash);
     assert_eq!(analysis.steward_config_snapshot_hash, runtime_inputs.steward_config_hash);
-
-    let persisted = db::repos::steward::find_analysis(&pool, &analysis.id)
-        .await
-        .unwrap()
-        .expect("analysis should persist");
+    let persisted = db::repos::steward::find_analysis(&pool, &analysis.id).await.unwrap().expect("analysis should persist");
     assert_eq!(persisted.metrics_snapshot_artifact_id, analysis.metrics_snapshot_artifact_id);
-
-    let steward_dir = analysis_root(artifact_base.path(), &analysis.id)
-        .join("active-catalog-io")
-        .join("steward");
-    let metrics: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(steward_dir.join("metrics-window.json")).unwrap()).unwrap();
-    assert_eq!(metrics["run_count"], 5);
-    assert_eq!(metrics["legacy_pre_p049_excluded_count"], 1);
-    let workflow_snapshot: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(steward_dir.join("workflow-snapshot.json")).unwrap()).unwrap();
+    let steward_dir = analysis_root(artifact_base.path(), &analysis.id).join("active-catalog-io").join("steward");
+    let metrics: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(steward_dir.join("metrics-window.json")).unwrap()).unwrap();
+    assert_eq!(metrics["run_count"], 5); assert_eq!(metrics["legacy_pre_p049_excluded_count"], 1);
+    let workflow_snapshot: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(steward_dir.join("workflow-snapshot.json")).unwrap()).unwrap();
     assert_eq!(workflow_snapshot["primary_workflow_family"], serde_json::json!("mvp_live"));
     assert_eq!(workflow_snapshot["snapshot_count"], serde_json::json!(1));
-    assert!(
-        steward_dir.join("catalog-snapshot.json").exists(),
-        "analysis must materialize current daemon-owned catalog snapshot"
-    );
+    assert!(steward_dir.join("catalog-snapshot.json").exists(), "analysis must materialize current daemon-owned catalog snapshot");
 }
 
 #[tokio::test]
 async fn steward_pipeline_tests_persists_failed_analysis_when_deterministic_slice_errors() {
-    let pool = test_pool().await;
-    let idea_id = IdeaId::new();
+    let pool = test_pool().await; let idea_id = IdeaId::new();
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    runs::insert(&pool, &stw_completed_run(RunId::new(), idea_id, Utc::now(), "{not-json"))
-        .await
-        .unwrap();
-
-    let result = engine::steward::run_steward_analysis(
-        &pool,
-        &steward_test_runtime_inputs(),
-        engine::steward::StewardAnalysisRequest::manual(tempfile::tempdir().unwrap().path()),
-    )
-    .await;
+    runs::insert(&pool, &stw_completed_run(RunId::new(), idea_id, Utc::now(), "{not-json")).await.unwrap();
+    let result = engine::steward::run_steward_analysis(&pool,
+        &steward_test_runtime_inputs(), engine::steward::StewardAnalysisRequest::manual(tempfile::tempdir().unwrap().path()),).await;
     assert!(result.is_err());
-    let failed = db::repos::steward::list_analyses(
-        &pool,
-        10,
-        Some(domain::steward::StewardAnalysisStatus::Failed),
-    )
-    .await
-    .unwrap();
-    assert_eq!(failed.len(), 1);
-    assert!(failed[0].error_summary.as_deref().unwrap_or_default().contains("parse workflow snapshot"));
+    let failed = db::repos::steward::list_analyses(&pool, 10, Some(domain::steward::StewardAnalysisStatus::Failed),).await.unwrap();
+    assert_eq!(failed.len(), 1); assert!(failed[0].error_summary.as_deref().unwrap_or_default().contains("parse workflow snapshot"));
 }
 
 #[tokio::test]
 async fn steward_pipeline_tests_detects_degradation_and_persists_recommendation() {
-    let pool = test_pool().await;
-    let idea_id = IdeaId::new();
+    let pool = test_pool().await; let idea_id = IdeaId::new();
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
     let completed_at = Utc::now();
     for idx in 0..10 {
         let secs = if idx < 5 { 200 } else { 100 };
         insert_steward_completed_run(&pool, idea_id, completed_at - chrono::Duration::seconds(idx), secs).await;
     }
-
     let mut runtime_inputs = steward_test_runtime_inputs();
-    runtime_inputs.steward_config.thresholds.insert(
-        "lead_time_median_seconds".into(),
-        engine::steward::config::StewardThreshold {
-            method: "median_percentage".into(),
-            trigger: 0.2,
-        },
+    runtime_inputs.steward_config.thresholds.insert("lead_time_median_seconds".into(),
+        engine::steward::config::StewardThreshold { method: "median_percentage".into(),
+            trigger: 0.2, },
     );
-
     let artifact_base = tempfile::tempdir().unwrap();
-    let analysis = engine::steward::run_steward_analysis(
-        &pool,
-        &runtime_inputs,
-        engine::steward::StewardAnalysisRequest::manual(artifact_base.path()),
-    )
-    .await
-    .unwrap();
+    let analysis = engine::steward::run_steward_analysis(&pool,
+        &runtime_inputs, engine::steward::StewardAnalysisRequest::manual(artifact_base.path()),).await.unwrap();
     assert_eq!(analysis.degradation_count, 1);
     let recommendations = db::repos::steward::list_recommendations(&pool, &analysis.id).await.unwrap();
-    assert_eq!(recommendations.len(), 1);
-    assert_eq!(recommendations[0].target_metric, "lead_time_median_seconds");
-
-    let alerts_json = std::fs::read_to_string(
-        analysis_root(artifact_base.path(), &analysis.id).join("degradation-alerts.json"),
-    )
-    .unwrap();
+    assert_eq!(recommendations.len(), 1); assert_eq!(recommendations[0].target_metric, "lead_time_median_seconds");
+    let alerts_json = std::fs::read_to_string(analysis_root(artifact_base.path(), &analysis.id).join("degradation-alerts.json"),
+    ).unwrap();
     assert!(!alerts_json.contains("analysis_id"), "deterministic alert artifacts must not embed random analysis ids");
-    let second = engine::steward::run_steward_analysis(
-        &pool,
-        &runtime_inputs,
-        engine::steward::StewardAnalysisRequest::manual(artifact_base.path()),
-    )
-    .await
-    .unwrap();
-    let second_alerts_json = std::fs::read_to_string(
-        analysis_root(artifact_base.path(), &second.id).join("degradation-alerts.json"),
-    )
-    .unwrap();
-    assert_eq!(
-        alerts_json, second_alerts_json,
-        "deterministic alert artifact bytes must be stable across unchanged reruns"
-    );
+    let second = engine::steward::run_steward_analysis(&pool,
+        &runtime_inputs, engine::steward::StewardAnalysisRequest::manual(artifact_base.path()),).await.unwrap();
+    let second_alerts_json = std::fs::read_to_string(analysis_root(artifact_base.path(), &second.id).join("degradation-alerts.json"),
+    ).unwrap();
+    assert_eq!(alerts_json, second_alerts_json,
+        "deterministic alert artifact bytes must be stable across unchanged reruns");
 }
 
 #[tokio::test]
 async fn steward_metrics_tests_use_domain_decisions_and_frozen_stage_families() {
-    let pool = test_pool().await;
-    let idea_id = IdeaId::new();
+    let pool = test_pool().await; let idea_id = IdeaId::new();
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-
-    let run_id = RunId::new();
-    let completed_at = Utc::now();
-    let mut run = stw_completed_run(
-        run_id,
-        idea_id,
-        completed_at,
-        &serde_json::json!({
-            "workflow": {"id": "mvp_live"},
-            "states": {
-                "alpha": {"label": "Proposal drafting", "owner": "writer"},
+    let run_id = RunId::new(); let completed_at = Utc::now();
+    let mut run = stw_completed_run(run_id,
+        idea_id, completed_at,
+        &serde_json::json!({ "workflow": {"id": "mvp_live"},
+            "states": { "alpha": {"label": "Proposal drafting", "owner": "writer"},
                 "beta": {"label": "Build execution", "run": {"sequence": [{"agent": "code_writer", "task": "Implementation pass"}]}},
-                "gamma": {"label": "Independent quality audit", "owner": "reviewer"}
-            }
-        })
-        .to_string(),
+                "gamma": {"label": "Independent quality audit", "owner": "reviewer"} }
+        }).to_string(),
     );
     run.started_at = completed_at - chrono::Duration::seconds(100);
     runs::insert(&pool, &run).await.unwrap();
-
     let mut granted = make_approval(run_id, "approval", ApprovalDecision::Granted);
     granted.decided_at = Some(completed_at);
     approvals::insert(&pool, &granted).await.unwrap();
     let mut rejected = make_approval(run_id, "approval", ApprovalDecision::Rejected);
     rejected.decided_at = Some(completed_at);
     approvals::insert(&pool, &rejected).await.unwrap();
-
     for (stage_id, cost) in [("alpha", 10), ("beta", 20), ("gamma", 30)] {
-        let stage_execution_id = StageExecutionId::new();
-        let mut stage = make_stage(stage_execution_id, run_id, StageStatus::Completed);
+        let stage_execution_id = StageExecutionId::new(); let mut stage = make_stage(stage_execution_id, run_id, StageStatus::Completed);
         stage.stage_id = stage_id.into();
         stage.started_at = completed_at - chrono::Duration::seconds(10);
         stage.completed_at = Some(completed_at);
         stages::insert(&pool, &stage).await.unwrap();
-
-        let lineage_id = format!("lineage-{stage_id}");
-        let generation_id = format!("generation-{stage_id}");
-        sessions::insert_lineage(
-            &pool,
-            &domain::session::SessionLineage {
-                id: lineage_id.clone(),
-                agent_id: "agent".into(),
-                lineage_id: stage_id.into(),
-                session_reuse_scope: "same_invocation_owner".into(),
-                active_generation_id: Some(generation_id.clone()),
-                created_at: completed_at,
-                closed_at: None,
-                ..crate::test_records::test_lineage(run_id.to_string())
-            },
-        )
-        .await
-        .unwrap();
-        sessions::insert_generation(
-            &pool,
-            &domain::session::SessionGeneration {
-                id: generation_id.clone(),
-                lineage_id,
-                generation: 1,
-                invocation_owner_key: "owner".into(),
-                provider_session_id: Some("provider-session".into()),
-                binding_fingerprint: "fingerprint".into(),
-                working_directory: "/tmp/ws".into(),
-                workspace_mode: "read_only".into(),
-                runtime_provider: "claude".into(),
-                runtime_model: "opus".into(),
-                status: domain::session::SessionGenerationStatus::Closed,
-                turn_count: 1,
-                cumulative_cost_cents: cost,
-                created_at: completed_at,
-                ended_at: Some(completed_at),
-                end_reason: Some("completed".into()),
-                ..crate::test_records::session_generation()
-            },
-        )
-        .await
-        .unwrap();
-
+        let lineage_id = format!("lineage-{stage_id}"); let generation_id = format!("generation-{stage_id}");
+        sessions::insert_lineage(&pool,
+            &domain::session::SessionLineage { id: lineage_id.clone(),
+                agent_id: "agent".into(), lineage_id: stage_id.into(), session_reuse_scope: "same_invocation_owner".into(),
+                active_generation_id: Some(generation_id.clone()), created_at: completed_at, closed_at: None,
+                ..crate::test_records::test_lineage(run_id.to_string()) },
+        ).await.unwrap();
+        sessions::insert_generation(&pool,
+            &domain::session::SessionGeneration { id: generation_id.clone(),
+                lineage_id, generation: 1, invocation_owner_key: "owner".into(), provider_session_id: Some("provider-session".into()),
+                binding_fingerprint: "fingerprint".into(), working_directory: "/tmp/ws".into(), workspace_mode: "read_only".into(),
+                runtime_provider: "claude".into(), runtime_model: "opus".into(), status: domain::session::SessionGenerationStatus::Closed, turn_count: 1,
+                cumulative_cost_cents: cost, created_at: completed_at, ended_at: Some(completed_at), end_reason: Some("completed".into()),
+                ..crate::test_records::session_generation() },
+        ).await.unwrap();
         let mut execution = make_agent_execution(stage_execution_id, AgentStatus::Completed);
         execution.session_generation_id = Some(generation_id);
         agent_executions::insert(&pool, &execution).await.unwrap();
     }
-
-    let metrics = engine::steward::metrics::collect_metrics(
-        &pool,
+    let metrics = engine::steward::metrics::collect_metrics(&pool,
         &[run],
-        Some(&engine::steward::cohort::CohortKey {
-            workflow_family: "mvp_live".into(),
-            risk_class: "high".into(),
-        }),
-        0,
-    )
-    .await
-    .unwrap();
-    assert_eq!(metrics.approval_rejection_rate, 0.5);
-    assert_eq!(metrics.cost_by_stage_family.get("proposal"), Some(&10));
-    assert_eq!(metrics.cost_by_stage_family.get("implementation"), Some(&20));
-    assert_eq!(metrics.cost_by_stage_family.get("audit"), Some(&30));
+        Some(&engine::steward::cohort::CohortKey { workflow_family: "mvp_live".into(),
+            risk_class: "high".into(), }),
+        0,).await.unwrap();
+    assert_eq!(metrics.approval_rejection_rate, 0.5); assert_eq!(metrics.cost_by_stage_family.get("proposal"), Some(&10));
+    assert_eq!(metrics.cost_by_stage_family.get("implementation"), Some(&20)); assert_eq!(metrics.cost_by_stage_family.get("audit"), Some(&30));
 }
 
 struct FakeStewardAgentExecutor;
 
 #[async_trait::async_trait]
 impl engine::steward::service::StewardAgentExecutor for FakeStewardAgentExecutor {
-    async fn run_steward_agent(
-        &self,
-        invocation: engine::steward::service::StewardAgentInvocation,
-    ) -> anyhow::Result<()> {
+    async fn run_steward_agent(&self, invocation: engine::steward::service::StewardAgentInvocation,) -> anyhow::Result<()> {
         let steward_root = invocation.chainworks_meta_root.join("steward");
         match invocation.agent_id.as_str() {
-            "system_steward" => {
-                std::fs::create_dir_all(steward_root.join("reports"))?;
+            "system_steward" => { std::fs::create_dir_all(steward_root.join("reports"))?;
                 std::fs::create_dir_all(steward_root.join("proposals"))?;
-                std::fs::write(
-                    steward_root.join("reports").join("health-report.json"),
-                    r#"{"analysis_id":"test","confidence":"high"}"#,
-                )?;
-                std::fs::write(
-                    steward_root.join("proposals").join("agent-tuning.json"),
-                    r#"{"analysis_id":"test","status":"proposed"}"#,
-                )?;
+                std::fs::write(steward_root.join("reports").join("health-report.json"),
+                    r#"{"analysis_id":"test","confidence":"high"}"#,)?;
+                std::fs::write(steward_root.join("proposals").join("agent-tuning.json"),
+                    r#"{"analysis_id":"test","status":"proposed"}"#,)?;
             }
-            "steward_auditor" => {
-                std::fs::create_dir_all(steward_root.join("reports"))?;
-                std::fs::write(
-                    steward_root.join("reports").join("audit-report.json"),
-                    r#"{"analysis_id":"test","confidence":"high"}"#,
-                )?;
+            "steward_auditor" => { std::fs::create_dir_all(steward_root.join("reports"))?;
+                std::fs::write(steward_root.join("reports").join("audit-report.json"),
+                    r#"{"analysis_id":"test","confidence":"high"}"#,)?;
             }
-            other => anyhow::bail!("unexpected steward agent {other}"),
-        }
-        Ok(())
-    }
+            other => anyhow::bail!("unexpected steward agent {other}"), }
+        Ok(()) }
 }
 
 #[tokio::test]
 async fn steward_pipeline_tests_runs_optional_catalog_lanes_after_inputs_exist() {
-    let pool = test_pool().await;
-    let _idea_id = stw_seed_ten_runs(&pool, 120).await;
-
-    let artifact_base = tempfile::tempdir().unwrap();
-    let runtime_inputs = steward_test_runtime_inputs();
-    let analysis = engine::steward::service::run_steward_analysis_with_executor(
-        &pool,
-        &runtime_inputs,
-        engine::steward::StewardAnalysisRequest::manual(artifact_base.path()),
-        Some(&FakeStewardAgentExecutor),
-    )
-    .await
-    .unwrap();
-
-    assert!(analysis.health_report_artifact_id.is_some());
-    assert!(analysis.audit_report_artifact_id.is_some());
+    let pool = test_pool().await; let _idea_id = stw_seed_ten_runs(&pool, 120).await;
+    let artifact_base = tempfile::tempdir().unwrap(); let runtime_inputs = steward_test_runtime_inputs();
+    let analysis = engine::steward::service::run_steward_analysis_with_executor(&pool,
+        &runtime_inputs, engine::steward::StewardAnalysisRequest::manual(artifact_base.path()), Some(&FakeStewardAgentExecutor),).await.unwrap();
+    assert!(analysis.health_report_artifact_id.is_some()); assert!(analysis.audit_report_artifact_id.is_some());
     assert!(analysis.agent_tuning_artifact_id.is_some());
-    let root = analysis_root(artifact_base.path(), &analysis.id)
-        .join("active-catalog-io")
-        .join("steward");
-    assert!(root.join("reports").join("health-report.json").exists());
-    assert!(root.join("reports").join("audit-report.json").exists());
+    let root = analysis_root(artifact_base.path(), &analysis.id).join("active-catalog-io").join("steward");
+    assert!(root.join("reports").join("health-report.json").exists()); assert!(root.join("reports").join("audit-report.json").exists());
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn steward_executor_tests_work_item_runs_active_catalog_agents_through_acp() {
-    let pool = test_pool().await;
-    let _idea_id = stw_seed_ten_runs(&pool, 120).await;
-
-    let temp = tempfile::tempdir().unwrap();
-    let temp_root = std::fs::canonicalize(temp.path()).unwrap();
-    let (work_queue, executor) = build_steward_acp_executor(&pool, &temp_root);
-    let artifact_base = temp_root.join("artifacts");
-    work_queue
-        .enqueue(
-            WorkItemKind::StewardAnalysis,
-            None,
-            None,
-            serde_json::json!({"reason": "manual", "artifact_base": artifact_base.to_string_lossy()}),
-        )
-        .await
-        .unwrap();
-
+    let pool = test_pool().await; let _idea_id = stw_seed_ten_runs(&pool, 120).await;
+    let temp = tempfile::tempdir().unwrap(); let temp_root = std::fs::canonicalize(temp.path()).unwrap();
+    let (work_queue, executor) = build_steward_acp_executor(&pool, &temp_root); let artifact_base = temp_root.join("artifacts");
+    work_queue.enqueue(WorkItemKind::StewardAnalysis,
+            None, None, serde_json::json!({"reason": "manual", "artifact_base": artifact_base.to_string_lossy()}),).await.unwrap();
     assert!(process_due_item(&executor).await.unwrap());
     let analyses = db::repos::steward::list_analyses(&pool, 10, None).await.unwrap();
     assert_eq!(analyses.len(), 1);
     let analysis = &analyses[0];
-    for id in [
-        &analysis.health_report_artifact_id,
-        &analysis.audit_report_artifact_id,
-        &analysis.agent_tuning_artifact_id,
+    for id in [&analysis.health_report_artifact_id,
+        &analysis.audit_report_artifact_id, &analysis.agent_tuning_artifact_id,
     ] {
         assert!(id.is_some(), "Steward ACP analysis status={} error={:?}", analysis.status, analysis.error_summary);
     }
@@ -406,70 +228,46 @@ async fn claim_steward_item(pool: &sqlx::PgPool) -> db::work_item::WorkItem {
             }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
-    })
-    .await
-    .expect("steward work should become claimable")
+    }).await.expect("steward work should become claimable")
 }
 
 #[tokio::test]
 async fn steward_trigger_tests_manual_command_enqueues_shared_work_item() {
-    let pool = test_pool().await;
-    let handler = make_command_handler(pool.clone());
-
-    let result = fixture_command(
-        &handler,
-        Command::RunStewardAnalysis(RunStewardAnalysisCmd {
-            reason: "manual".into(),
-            artifact_base: Some("/tmp/steward-artifacts".into()),
-        }),
-    )
-    .await
-    .unwrap();
-
-    assert!(matches!(
-        result.result,
+    let pool = test_pool().await; let handler = make_command_handler(pool.clone());
+    let result = fixture_command(&handler,
+        Command::RunStewardAnalysis(RunStewardAnalysisCmd { reason: "manual".into(),
+            artifact_base: Some("/tmp/steward-artifacts".into()), }),
+    ).await.unwrap();
+    assert!(matches!(result.result,
         engine::command_handler::CommandResult::StewardAnalysisQueued
     ));
     let item = claim_steward_item(&pool).await;
     assert_eq!(item.kind, db::work_item::WorkItemKind::StewardAnalysis);
     let payload: serde_json::Value = serde_json::from_str(&item.payload_json).unwrap();
-    assert_eq!(payload["reason"], "manual");
-    assert_eq!(payload["artifact_base"], "/tmp/steward-artifacts");
+    assert_eq!(payload["reason"], "manual"); assert_eq!(payload["artifact_base"], "/tmp/steward-artifacts");
 }
 
 #[tokio::test]
 async fn steward_trigger_tests_completed_run_consumes_config_change_pending_first() {
-    let pool = test_pool().await;
-    let idea_id = IdeaId::new();
+    let pool = test_pool().await; let idea_id = IdeaId::new();
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let temp = tempfile::tempdir().unwrap();
-    let (workflow_path, catalog_path) = stw_write_fixtures(temp.path());
+    let temp = tempfile::tempdir().unwrap(); let (workflow_path, catalog_path) = stw_write_fixtures(temp.path());
     let run_id = stw_write_and_seed_done_run(&pool, idea_id, &workflow_path, &catalog_path).await;
-    db::repos::steward::mark_config_change_pending(&pool, Some("config-hash"), Some("catalog-hash"))
-        .await
-        .unwrap();
-
+    db::repos::steward::mark_config_change_pending(&pool, Some("config-hash"), Some("catalog-hash")).await.unwrap();
     test_orchestrator(&pool).advance_run(run_id).await.unwrap();
     let item = claim_steward_item(&pool).await;
     assert_eq!(item.kind, WorkItemKind::StewardAnalysis);
     let payload: serde_json::Value = serde_json::from_str(&item.payload_json).unwrap();
     assert_eq!(payload["reason"], "config_change");
-    assert!(
-        db::repos::steward::take_config_change_pending(&pool).await.unwrap().is_none(),
-        "config-change pending flag must be consumed once"
-    );
+    assert!(db::repos::steward::take_config_change_pending(&pool).await.unwrap().is_none(),
+        "config-change pending flag must be consumed once");
 }
 
 #[tokio::test]
 async fn steward_trigger_tests_post_run_hook_honors_interval() {
-    let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    db::repos::steward::set_post_run_trigger_config(&pool, true, 2).await.unwrap();
-    let temp = tempfile::tempdir().unwrap();
-    let (workflow_path, catalog_path) = stw_write_fixtures(temp.path());
-    let orchestrator = test_orchestrator(&pool);
-
+    let pool = test_pool().await; let idea_id = IdeaId::new();
+    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap(); db::repos::steward::set_post_run_trigger_config(&pool, true, 2).await.unwrap();
+    let temp = tempfile::tempdir().unwrap(); let (workflow_path, catalog_path) = stw_write_fixtures(temp.path()); let orchestrator = test_orchestrator(&pool);
     for idx in 0..2 {
         let run_id = stw_write_and_seed_done_run(&pool, idea_id, &workflow_path, &catalog_path).await;
         orchestrator.advance_run(run_id).await.unwrap();
@@ -477,19 +275,15 @@ async fn steward_trigger_tests_post_run_hook_honors_interval() {
             for item in work_items::list_by_status(&pool, WorkItemStatus::Pending).await.unwrap() {
                 if item.kind == WorkItemKind::StewardAnalysis {
                     let payload: serde_json::Value = serde_json::from_str(&item.payload_json).unwrap();
-                    assert_ne!(
-                        payload["completed_run_id"],
+                    assert_ne!(payload["completed_run_id"],
                         run_id.to_string(),
-                        "first completed run must only increment post-run counter"
-                    );
+                        "first completed run must only increment post-run counter");
                 }
             }
-        } else {
-            let item = claim_steward_item(&pool).await;
+        } else { let item = claim_steward_item(&pool).await;
             assert_eq!(item.kind, WorkItemKind::StewardAnalysis);
             let payload: serde_json::Value = serde_json::from_str(&item.payload_json).unwrap();
-            assert_eq!(payload["reason"], "post_run_hook");
-            assert_eq!(payload["completed_run_id"], run_id.to_string());
+            assert_eq!(payload["reason"], "post_run_hook"); assert_eq!(payload["completed_run_id"], run_id.to_string());
         }
     }
 }

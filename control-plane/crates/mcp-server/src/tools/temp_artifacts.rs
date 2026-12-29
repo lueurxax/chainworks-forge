@@ -8,22 +8,15 @@ use chrono::Utc;
 use serde_json::json;
 
 use crate::protocol::McpTool;
-use crate::tools::scanner::{
-    assemble_scan_dto, scan_diagnostic_test_root, scan_multi_root, ScanPermitError, ScanRootTarget,
-};
-use domain::temp_artifact_inventory::{
-    validate_inventory_limit, validate_inventory_timeout_ms, validate_run_id,
+use crate::tools::scanner::{ assemble_scan_dto, scan_diagnostic_test_root, scan_multi_root, ScanPermitError, ScanRootTarget, };
+use domain::temp_artifact_inventory::{ validate_inventory_limit, validate_inventory_timeout_ms, validate_run_id,
     validate_test_root_override, InventoryErrorCode, InventoryMode, InventoryStatus, RootKind,
-    TempArtifactInventoryPayload, PATH_HASH_HEX_LEN, PATH_HASH_SHORT_MAX_LEN,
-    PATH_HASH_SHORT_MIN_LEN,
+    TempArtifactInventoryPayload, PATH_HASH_HEX_LEN, PATH_HASH_SHORT_MAX_LEN, PATH_HASH_SHORT_MIN_LEN,
 };
 
 /// Scope selector parsed from the request. Exactly one must be present for enabled modes.
 #[derive(Clone)]
-enum ScopeSelector {
-    RunId(String),
-    WorkspaceContext(PathBuf),
-}
+enum ScopeSelector { RunId(String), WorkspaceContext(PathBuf), }
 
 pub fn tool_specs() -> Vec<McpTool> {
     let t = |ty: &str| json!({ "type": ty });
@@ -38,20 +31,14 @@ pub fn tool_specs() -> Vec<McpTool> {
         m.insert("type".to_string(), json!("object"));
         m.insert("properties".to_string(), props);
         m.insert("required".to_string(), json!(req));
-        if closed {
-            m.insert("additionalProperties".to_string(), json!(false));
-        }
+        if closed { m.insert("additionalProperties".to_string(), json!(false)); }
         serde_json::Value::Object(m)
     };
     let mut input_schema = obj(
-        json!({
-            "run_id": s_desc("Run ID to scope the inventory preview."),
-            "workspace_context": {
-                "type": "object",
+        json!({ "run_id": s_desc("Run ID to scope the inventory preview."),
+            "workspace_context": { "type": "object",
                 "description": "Workspace-scoped inventory preview. Exactly one of run_id or workspace_context is required in enabled modes.",
-                "properties": {
-                    "workspace_root": s_desc("Absolute workspace root. Only known Chainworks-managed descendants are inventoried.")
-                },
+                "properties": { "workspace_root": s_desc("Absolute workspace root. Only known Chainworks-managed descendants are inventoried.") },
                 "required": ["workspace_root"],
                 "additionalProperties": false
             },
@@ -60,19 +47,11 @@ pub fn tool_specs() -> Vec<McpTool> {
             "include_dry_run": { "type": "boolean", "description": "Include advisory dry-run recommendation fields. Default true.", "default": true },
             "test_root_override": s_desc("Diagnostic test root override. Accepted only when diagnostic test-root mode is enabled and caller is authorized. Absolute path only; no traversal, no tilde, maximum 4096 UTF-8 bytes.")
         }),
-        &[],
-        true,
-    );
+        &[], true,);
     input_schema.as_object_mut().unwrap().remove("required");
-    input_schema.as_object_mut().unwrap().insert(
-        "oneOf".into(),
-        json!([
-            {"required": ["run_id"], "not": {"required": ["workspace_context"]}},
-            {"required": ["workspace_context"], "not": {"required": ["run_id"]}}
-        ]),
-    );
-    vec![McpTool {
-        name: "temp_artifacts.inventory.preview".to_string(),
+    input_schema.as_object_mut().unwrap().insert("oneOf".into(),
+        json!([{"required": ["run_id"], "not": {"required": ["workspace_context"]}}, {"required": ["workspace_context"], "not": {"required": ["run_id"]}}]),);
+    vec![McpTool { name: "temp_artifacts.inventory.preview".to_string(),
         description:
             "Read-only advisory temporary artifact inventory preview. Returns disabled readback \
              when CHAINWORKS_TEMP_ARTIFACT_INVENTORY_MODE=disabled (the default). Filesystem \
@@ -81,120 +60,68 @@ pub fn tool_specs() -> Vec<McpTool> {
                 .to_string(),
         input_schema,
         output_schema: Some(obj(
-            json!({
-                "schema_version": s(), "status": s(), "enabled_state": s(), "mode": s(),
+            json!({ "schema_version": s(), "status": s(), "enabled_state": s(), "mode": s(),
                 "disabled_reason_code": ns(), "generated_at": s(),
-                "limits_applied": obj(
-                    json!({ "limit": i(), "timeout_ms": i(), "scan_deadline_at": ns(), "queue_wait_ms": i() }),
-                    &["limit", "timeout_ms", "scan_deadline_at", "queue_wait_ms"],
-                    true,
-                ),
+                "limits_applied": obj(json!({ "limit": i(), "timeout_ms": i(), "scan_deadline_at": ns(), "queue_wait_ms": i() }),
+                    &["limit", "timeout_ms", "scan_deadline_at", "queue_wait_ms"], true,),
                 "summary": obj(
-                    json!({
-                        "artifact_tree_count": i(), "estimated_bytes": num_str(),
-                        "active_or_recent_count": i(), "terminal_candidate_count": i(),
-                        "orphan_candidate_count": i(), "legacy_unmanaged_count": i(),
+                    json!({ "artifact_tree_count": i(), "estimated_bytes": num_str(),
+                        "active_or_recent_count": i(), "terminal_candidate_count": i(), "orphan_candidate_count": i(), "legacy_unmanaged_count": i(),
                         "scan_error_count": i(), "dry_run_candidate_count": i(),
-                        "truncated": b(), "queue_wait_ms": i()
-                    }),
-                    &[
-                        "artifact_tree_count", "estimated_bytes", "active_or_recent_count",
+                        "truncated": b(), "queue_wait_ms": i()}),
+                    &["artifact_tree_count", "estimated_bytes", "active_or_recent_count",
                         "terminal_candidate_count", "orphan_candidate_count", "legacy_unmanaged_count",
-                        "scan_error_count", "dry_run_candidate_count", "truncated", "queue_wait_ms"
-                    ],
-                    false,
-                ),
-                "rows": {
-                    "type": "array",
+                        "scan_error_count", "dry_run_candidate_count", "truncated", "queue_wait_ms"],
+                    false,),
+                "rows": { "type": "array",
                     "items": obj(
-                        json!({
-                            "path_display": s(), "path_hash": s(), "path_hash_short": s(),
-                            "correlation_key": s(), "root_kind": s(), "artifact_kind": s(),
-                            "manifest_state": s(), "lifecycle_classification": s(),
-                            "dry_run_recommendation": ns(), "estimated_size_bytes": num_str(),
-                            "last_touched_at": ns(), "active_process_evidence": ns(),
+                        json!({ "path_display": s(), "path_hash": s(), "path_hash_short": s(),
+                            "correlation_key": s(), "root_kind": s(), "artifact_kind": s(), "manifest_state": s(), "lifecycle_classification": s(),
+                            "dry_run_recommendation": ns(), "estimated_size_bytes": num_str(), "last_touched_at": ns(), "active_process_evidence": ns(),
                             "owner": ns(), "owner_inference": ns(), "status_token": s(),
-                            "generated_at": s(), "partial_errors": { "type": "array", "items": s() }
-                        }),
-                        &[
-                            "path_display", "path_hash", "path_hash_short", "correlation_key",
+                            "generated_at": s(), "partial_errors": { "type": "array", "items": s() }}),
+                        &["path_display", "path_hash", "path_hash_short", "correlation_key",
                             "root_kind", "artifact_kind", "lifecycle_classification",
-                            "estimated_size_bytes", "status_token", "generated_at"
-                        ],
-                        false,
-                    )
+                            "estimated_size_bytes", "status_token", "generated_at"],
+                        false,)
                 },
-                "errors": {
-                    "type": "array",
-                    "items": obj(json!({ "code": s(), "message": s(), "root_kind": ns() }), &["code", "message"], false)
-                },
+                "errors": { "type": "array", "items": obj(json!({ "code": s(), "message": s(), "root_kind": ns() }), &["code", "message"], false) },
                 "dry_run": { "type": ["object", "null"] },
                 "mutation_guard": obj(
-                    json!({
-                        "status": s(), "checked_at": s(), "no_delete": b(),
-                        "no_prune": b(), "no_chmod": b(), "no_persist": b(), "no_retry": b()
-                    }),
-                    &["status", "checked_at", "no_delete", "no_prune", "no_chmod", "no_persist", "no_retry"],
-                    false,
-                )
-            }),
-            &[
-                "schema_version", "status", "enabled_state", "mode", "disabled_reason_code",
-                "generated_at", "limits_applied", "summary", "rows", "errors", "dry_run", "mutation_guard"
-            ],
+                    json!({ "status": s(), "checked_at": s(), "no_delete": b(), "no_prune": b(), "no_chmod": b(), "no_persist": b(), "no_retry": b() }),
+                    &["status", "checked_at", "no_delete", "no_prune", "no_chmod", "no_persist", "no_retry"], false,)}),
+            &["schema_version", "status", "enabled_state", "mode", "disabled_reason_code",
+                "generated_at", "limits_applied", "summary", "rows", "errors", "dry_run", "mutation_guard"],
             true,
         )),
     }]
 }
 
 /// Returns the current inventory mode from the daemon process-start environment.
-pub fn current_inventory_mode() -> InventoryMode {
-    domain::temp_artifact_inventory::current_inventory_mode()
-}
+pub fn current_inventory_mode() -> InventoryMode { domain::temp_artifact_inventory::current_inventory_mode() }
 
-fn serialize_payload(payload: TempArtifactInventoryPayload) -> serde_json::Value {
-    serde_json::to_value(payload).expect("canonical payload must serialize")
-}
+fn serialize_payload(payload: TempArtifactInventoryPayload) -> serde_json::Value { serde_json::to_value(payload).expect("canonical payload must serialize") }
 
 fn error_payload(code: InventoryErrorCode, include_dry_run: bool) -> serde_json::Value {
-    serialize_payload(TempArtifactInventoryPayload::error(
-        current_inventory_mode(),
-        code,
-        include_dry_run,
-        false,
-    ))
+    serialize_payload(TempArtifactInventoryPayload::error(current_inventory_mode(), code, include_dry_run, false,))
 }
 
 fn disabled_payload(include_dry_run: bool) -> serde_json::Value {
-    serialize_payload(TempArtifactInventoryPayload::disabled(
-        current_inventory_mode(),
-        include_dry_run,
-    ))
+    serialize_payload(TempArtifactInventoryPayload::disabled(current_inventory_mode(), include_dry_run,))
 }
 
 fn timeout_payload(include_dry_run: bool) -> serde_json::Value {
-    serialize_payload(TempArtifactInventoryPayload::timeout(
-        current_inventory_mode(),
-        include_dry_run,
-    ))
+    serialize_payload(TempArtifactInventoryPayload::timeout(current_inventory_mode(), include_dry_run,))
 }
 
 fn resource_exhausted_payload(include_dry_run: bool) -> serde_json::Value {
-    serialize_payload(TempArtifactInventoryPayload::resource_exhausted(
-        current_inventory_mode(),
-        include_dry_run,
-    ))
+    serialize_payload(TempArtifactInventoryPayload::resource_exhausted(current_inventory_mode(), include_dry_run,))
 }
 
 /// Returns the configured diagnostic test-root allowlist from the daemon environment.
 pub fn load_diagnostic_test_roots() -> Vec<PathBuf> {
-    std::env::var("CHAINWORKS_TEMP_ARTIFACT_DIAGNOSTIC_TEST_ROOTS")
-        .unwrap_or_default()
-        .split(':')
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .collect()
+    std::env::var("CHAINWORKS_TEMP_ARTIFACT_DIAGNOSTIC_TEST_ROOTS").unwrap_or_default().split(':').filter(|s| !s.is_empty()).map(PathBuf::from)
+        .filter(|p| p.is_absolute()).collect()
 }
 
 /// Resolves `override_path` to a canonical contained `PathBuf` within the *same*
@@ -202,17 +129,13 @@ pub fn load_diagnostic_test_roots() -> Vec<PathBuf> {
 fn resolve_contained_test_root(override_path: &str) -> Option<PathBuf> {
     let allowlist = load_diagnostic_test_roots();
     let override_pb = PathBuf::from(override_path);
-    let matched_root = allowlist
-        .iter()
-        .find(|root| override_pb.starts_with(root))?;
+    let matched_root = allowlist.iter().find(|root| override_pb.starts_with(root))?;
     match std::fs::canonicalize(&override_pb) {
         Ok(canonical) => {
-            let canonical_root =
-                std::fs::canonicalize(matched_root).unwrap_or_else(|_| matched_root.clone());
+            let canonical_root = std::fs::canonicalize(matched_root).unwrap_or_else(|_| matched_root.clone());
             canonical.starts_with(&canonical_root).then_some(canonical)
         }
-        Err(_) => Some(override_pb),
-    }
+        Err(_) => Some(override_pb), }
 }
 
 fn discover_run_scoped_roots(run_id: &str) -> Vec<ScanRootTarget> {
@@ -222,12 +145,7 @@ fn discover_run_scoped_roots(run_id: &str) -> Vec<ScanRootTarget> {
         if let Ok(canonical_runs_root) = std::fs::canonicalize(&runs_root) {
             if let Ok(canonical_run_dir) = std::fs::canonicalize(canonical_runs_root.join(run_id)) {
                 if canonical_run_dir.starts_with(&canonical_runs_root) && canonical_run_dir.is_dir()
-                {
-                    roots.push(ScanRootTarget {
-                        path: canonical_run_dir,
-                        root_kind: RootKind::RunMetaRoot,
-                    });
-                }
+                { roots.push(ScanRootTarget { path: canonical_run_dir, root_kind: RootKind::RunMetaRoot, }); }
             }
         }
         if meta_root.file_name().and_then(|n| n.to_str()) == Some(".chainworks") {
@@ -241,130 +159,64 @@ fn discover_run_scoped_roots(run_id: &str) -> Vec<ScanRootTarget> {
 }
 
 fn discover_workspace_scoped_roots(workspace_root: &Path) -> Vec<ScanRootTarget> {
-    let mut roots = canonicalize_managed_root(&workspace_root.join(".chainworks").join("runs"))
-        .filter(|c| c.starts_with(workspace_root))
-        .map(|path| {
-            vec![ScanRootTarget {
-                path,
-                root_kind: RootKind::RunMetaRoot,
-            }]
-        })
-        .unwrap_or_default();
+    let mut roots = canonicalize_managed_root(&workspace_root.join(".chainworks").join("runs")).filter(|c| c.starts_with(workspace_root))
+        .map(|path| { vec![ScanRootTarget { path, root_kind: RootKind::RunMetaRoot, }] }).unwrap_or_default();
     roots.extend(discover_workspace_common_roots(workspace_root));
     roots.extend(discover_managed_and_legacy_roots());
     roots
 }
 
 fn discover_workspace_common_roots(workspace_root: &Path) -> Vec<ScanRootTarget> {
-    [
-        (
-            workspace_root.join(".chainworks").join("cargo-target"),
-            RootKind::ControlPlaneCache,
-        ),
-        (
-            workspace_root.join(".forge-codex-acp"),
-            RootKind::ProviderHomeCopy,
-        ),
-        (
-            workspace_root.join(".chainworks").join("tmp"),
-            RootKind::LegacyChainworksTmp,
-        ),
-    ]
-    .into_iter()
-    .filter_map(|(path, root_kind)| {
-        canonicalize_managed_root(&path)
-            .filter(|c| c.starts_with(workspace_root))
-            .map(|canonical| ScanRootTarget {
-                path: canonical,
-                root_kind,
-            })
-    })
-    .collect()
+    [(workspace_root.join(".chainworks").join("cargo-target"), RootKind::ControlPlaneCache,),
+        (workspace_root.join(".forge-codex-acp"), RootKind::ProviderHomeCopy,),
+        (workspace_root.join(".chainworks").join("tmp"), RootKind::LegacyChainworksTmp,),
+    ].into_iter().filter_map(|(path, root_kind)| {
+        canonicalize_managed_root(&path).filter(|c| c.starts_with(workspace_root)).map(|canonical| ScanRootTarget { path: canonical, root_kind, })
+    }).collect()
 }
 
 fn discover_managed_and_legacy_roots() -> Vec<ScanRootTarget> {
     let candidates = [
+        (std::env::var_os("CHAINWORKS_TEMP_ARTIFACT_CONTROL_PLANE_CACHE_ROOT").map(PathBuf::from).or_else(|| Some(acp::adapters::chainworks_cache_root())),
+            RootKind::ControlPlaneCache,),
         (
-            std::env::var_os("CHAINWORKS_TEMP_ARTIFACT_CONTROL_PLANE_CACHE_ROOT")
-                .map(PathBuf::from)
-                .or_else(|| Some(acp::adapters::chainworks_cache_root())),
-            RootKind::ControlPlaneCache,
-        ),
-        (
-            std::env::var_os("CHAINWORKS_TEMP_ARTIFACT_PROVIDER_HOME_FALLBACK_ROOT")
-                .map(PathBuf::from)
+            std::env::var_os("CHAINWORKS_TEMP_ARTIFACT_PROVIDER_HOME_FALLBACK_ROOT").map(PathBuf::from)
                 .or_else(|| Some(std::env::temp_dir().join("forge-codex-acp"))),
-            RootKind::ProviderHomeCopy,
-        ),
+            RootKind::ProviderHomeCopy,),
         (
-            std::env::var_os("CHAINWORKS_TEMP_ARTIFACT_LEGACY_TMP_ROOT")
-                .map(PathBuf::from)
-                .or_else(|| {
-                    std::env::var_os("HOME")
-                        .map(|h| PathBuf::from(h).join(".chainworks").join("tmp"))
-                }),
-            RootKind::LegacyChainworksTmp,
-        ),
-    ];
-    candidates
-        .into_iter()
-        .filter_map(|(opt_path, root_kind)| {
-            opt_path
-                .as_deref()
-                .and_then(canonicalize_managed_root)
-                .map(|path| ScanRootTarget { path, root_kind })
-        })
+            std::env::var_os("CHAINWORKS_TEMP_ARTIFACT_LEGACY_TMP_ROOT").map(PathBuf::from)
+                .or_else(|| { std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".chainworks").join("tmp")) }),
+            RootKind::LegacyChainworksTmp,),];
+    candidates.into_iter()
+        .filter_map(|(opt_path, root_kind)| { opt_path.as_deref().and_then(canonicalize_managed_root).map(|path| ScanRootTarget { path, root_kind }) })
         .collect()
 }
 
-fn canonicalize_managed_root(path: &Path) -> Option<PathBuf> {
-    path.is_dir().then(|| std::fs::canonicalize(path).ok())?
-}
+fn canonicalize_managed_root(path: &Path) -> Option<PathBuf> { path.is_dir().then(|| std::fs::canonicalize(path).ok())? }
 
-pub async fn execute(
-    tool_name: &str,
-    params: serde_json::Value,
-    principal: &auth::Principal,
-) -> Result<serde_json::Value> {
+pub async fn execute(tool_name: &str, params: serde_json::Value, principal: &auth::Principal,) -> Result<serde_json::Value> {
     match tool_name {
-        "temp_artifacts.inventory.preview" => {
-            let dto = execute_inventory_preview(params, principal).await?;
-            Ok(record_and_enforce_lane_parity("mcp", &dto))
-        }
-        _ => Err(anyhow::anyhow!("Unknown temp_artifacts tool: {tool_name}")),
-    }
+        "temp_artifacts.inventory.preview" => { let dto = execute_inventory_preview(params, principal).await?; Ok(record_and_enforce_lane_parity("mcp", &dto)) }
+        _ => Err(anyhow::anyhow!("Unknown temp_artifacts tool: {tool_name}")), }
 }
 
 /// Returns the canonical P089 inventory DTO for the run-scoped MCP resource lane.
-pub async fn inventory_preview_for_run_resource(
-    run_id: &str,
-    principal: &auth::Principal,
-) -> Result<serde_json::Value> {
-    let dto = execute_inventory_preview(
-        json!({ "run_id": run_id, "include_dry_run": true }),
-        principal,
-    )
-    .await?;
+pub async fn inventory_preview_for_run_resource(run_id: &str, principal: &auth::Principal,) -> Result<serde_json::Value> {
+    let dto = execute_inventory_preview(json!({ "run_id": run_id, "include_dry_run": true }), principal,).await?;
     Ok(record_and_enforce_lane_parity("mcp", &dto))
 }
 
 /// Public entry point for GraphQL readback parity.
-pub async fn inventory_preview(
-    params: serde_json::Value,
-    principal: &auth::Principal,
-) -> Result<serde_json::Value> {
+pub async fn inventory_preview(params: serde_json::Value, principal: &auth::Principal,) -> Result<serde_json::Value> {
     let dto = execute_inventory_preview(params, principal).await?;
     Ok(record_and_enforce_lane_parity("graphql", &dto))
 }
 
 /// Same scan path as `inventory_preview`, without recording a lane-parity verdict
 /// (callers like `run_report` / `release_receipt` record their own lane verdict).
-pub(crate) async fn inventory_preview_raw(
-    params: serde_json::Value,
+pub(crate) async fn inventory_preview_raw(params: serde_json::Value,
     principal: &auth::Principal,
-) -> Result<serde_json::Value> {
-    execute_inventory_preview(params, principal).await
-}
+) -> Result<serde_json::Value> { execute_inventory_preview(params, principal).await }
 
 /// Adapts `inventory_preview` to `TempArtifactInventoryBackend` for GraphQL.
 pub struct McpTempArtifactInventoryBackend;
@@ -373,98 +225,57 @@ pub struct McpTempArtifactInventoryBackend;
 impl graphql_server::types::temp_artifact_inventory::TempArtifactInventoryBackend
     for McpTempArtifactInventoryBackend
 {
-    async fn inventory_preview(
-        &self,
-        params: serde_json::Value,
-        principal: &auth::Principal,
-    ) -> Result<serde_json::Value> {
-        inventory_preview(params, principal).await
-    }
+    async fn inventory_preview(&self,
+        params: serde_json::Value, principal: &auth::Principal,
+    ) -> Result<serde_json::Value> { inventory_preview(params, principal).await }
 }
 
 fn parse_optional_i32(params: &serde_json::Value, key: &str, default: i32) -> Result<i32, ()> {
-    match params.get(key) {
-        None | Some(serde_json::Value::Null) => Ok(default),
-        Some(v) => v.as_i64().and_then(|n| i32::try_from(n).ok()).ok_or(()),
-    }
+    match params.get(key) { None | Some(serde_json::Value::Null) => Ok(default), Some(v) => v.as_i64().and_then(|n| i32::try_from(n).ok()).ok_or(()), }
 }
 
-async fn execute_inventory_preview(
-    params: serde_json::Value,
-    principal: &auth::Principal,
-) -> Result<serde_json::Value> {
-    let include_dry_run = match params.get("include_dry_run") {
-        None | Some(serde_json::Value::Null) => true,
-        Some(serde_json::Value::Bool(b)) => *b,
-        Some(_) => return Ok(error_payload(InventoryErrorCode::Unknown, true)),
-    };
+async fn execute_inventory_preview(params: serde_json::Value, principal: &auth::Principal,) -> Result<serde_json::Value> {
+    let include_dry_run = match params.get("include_dry_run") { None | Some(serde_json::Value::Null) => true,
+        Some(serde_json::Value::Bool(b)) => *b, Some(_) => return Ok(error_payload(InventoryErrorCode::Unknown, true)), };
 
-    let Ok(limit) = parse_optional_i32(&params, "limit", 500) else {
-        return Ok(error_payload(InventoryErrorCode::Unknown, include_dry_run));
-    };
-    let Ok(timeout_ms) = parse_optional_i32(&params, "timeout_ms", 5000) else {
-        return Ok(error_payload(InventoryErrorCode::Unknown, include_dry_run));
-    };
+    let Ok(limit) = parse_optional_i32(&params, "limit", 500) else { return Ok(error_payload(InventoryErrorCode::Unknown, include_dry_run)); };
+    let Ok(timeout_ms) = parse_optional_i32(&params, "timeout_ms", 5000) else { return Ok(error_payload(InventoryErrorCode::Unknown, include_dry_run)); };
     if validate_inventory_limit(limit).is_err()
         || validate_inventory_timeout_ms(timeout_ms).is_err()
-    {
-        return Ok(error_payload(InventoryErrorCode::Unknown, include_dry_run));
-    }
+    { return Ok(error_payload(InventoryErrorCode::Unknown, include_dry_run)); }
 
-    let test_root_override_str: Option<String> = match params.get("test_root_override") {
-        None | Some(serde_json::Value::Null) => None,
-        Some(serde_json::Value::String(s)) => Some(s.clone()),
-        Some(_) => return Ok(error_payload(InventoryErrorCode::Unknown, include_dry_run)),
-    };
+    let test_root_override_str: Option<String> = match params.get("test_root_override") { None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(s)) => Some(s.clone()), Some(_) => return Ok(error_payload(InventoryErrorCode::Unknown, include_dry_run)), };
 
     // Disabled kill switch short-circuits before any filesystem, auth, or override check (SEC-P089-010).
     let mode = current_inventory_mode();
-    if mode == InventoryMode::Disabled {
-        return Ok(disabled_payload(include_dry_run));
-    }
+    if mode == InventoryMode::Disabled { return Ok(disabled_payload(include_dry_run)); }
 
     let request_started = Instant::now();
-    let scan_deadline_at =
-        (Utc::now() + chrono::Duration::milliseconds(timeout_ms as i64)).to_rfc3339();
+    let scan_deadline_at = (Utc::now() + chrono::Duration::milliseconds(timeout_ms as i64)).to_rfc3339();
     let deadline = request_started + Duration::from_millis(timeout_ms as u64);
     let caller_class = auth::derive_caller_class_for_mcp(principal);
 
     let test_root_override_validated = match test_root_override_str.as_deref() {
         Some(override_str) => {
             if validate_test_root_override(override_str).is_err()
-                || !matches!(
-                    caller_class,
-                    auth::CallerClass::Automation | auth::CallerClass::DeveloperBreakGlass
-                )
-            {
-                return Ok(error_payload(
-                    InventoryErrorCode::InvalidRootOverride,
-                    include_dry_run,
-                ));
-            }
+                || !matches!(caller_class, auth::CallerClass::Automation | auth::CallerClass::DeveloperBreakGlass)
+            { return Ok(error_payload(InventoryErrorCode::InvalidRootOverride, include_dry_run,)); }
             Some(override_str.to_string())
         }
-        None => None,
-    };
+        None => None, };
 
-    let Ok(scope_shape) = parse_scope_shape(&params) else {
-        return Ok(error_payload(InventoryErrorCode::Unknown, include_dry_run));
-    };
+    let Ok(scope_shape) = parse_scope_shape(&params) else { return Ok(error_payload(InventoryErrorCode::Unknown, include_dry_run)); };
 
-    let context_key = match &scope_shape {
-        ScopeShape::RunId(id) => format!("run:{id}"),
+    let context_key = match &scope_shape { ScopeShape::RunId(id) => format!("run:{id}"),
         ScopeShape::WorkspaceContext(raw_root) => {
-            let hash = domain::temp_artifact_inventory::compute_path_hash(
-                raw_root.as_bytes(),
-                RootKind::Unknown,
-            );
+            let hash = domain::temp_artifact_inventory::compute_path_hash(raw_root.as_bytes(), RootKind::Unknown,);
             format!("workspace:{}", &hash[..12])
         }
     };
 
     // Acquire permit BEFORE any canonicalize/is_dir filesystem work (SEC-P089-HIGH-001).
-    let permit = match crate::tools::scanner::ScanPermitGuard::try_acquire(&context_key) {
-        Ok(g) => g,
+    let permit = match crate::tools::scanner::ScanPermitGuard::try_acquire(&context_key) { Ok(g) => g,
         Err(ScanPermitError::ResourceExhausted) => {
             db::metrics::record_p089_scan_rejected("resource_exhausted", mode.as_str());
             return Ok(resource_exhausted_payload(include_dry_run));
@@ -476,39 +287,16 @@ async fn execute_inventory_preview(
     let remaining_before_resolve = deadline.saturating_duration_since(Instant::now());
     let mut resolve_handle = tokio::task::spawn_blocking(move || {
         let resolved = resolve_scope_and_override(scope_shape, test_root_override_validated);
-        (permit, resolved)
-    });
+        (permit, resolved)});
     let (permit, resolved) = tokio::select! {
-        joined = &mut resolve_handle => match joined {
-            Ok(pair) => pair,
-            Err(e) => return Err(anyhow::anyhow!("scope/override resolution task panicked: {e}")),
-        },
-        _ = tokio::time::sleep(remaining_before_resolve) => {
-            record_reclaim_on_finish(resolve_handle);
-            return Ok(timeout_payload(include_dry_run));
-        }
+        joined = &mut resolve_handle => match joined { Ok(pair) => pair,
+            Err(e) => return Err(anyhow::anyhow!("scope/override resolution task panicked: {e}")), },
+        _ = tokio::time::sleep(remaining_before_resolve) => { record_reclaim_on_finish(resolve_handle); return Ok(timeout_payload(include_dry_run)); }
     };
-    let (scope, test_root_override_path) = match resolved {
-        Ok(pair) => pair,
-        Err(code) => {
-            drop(permit);
-            return Ok(error_payload(code, include_dry_run));
-        }
-    };
+    let (scope, test_root_override_path) = match resolved { Ok(pair) => pair, Err(code) => { drop(permit); return Ok(error_payload(code, include_dry_run)); } };
 
-    run_hidden_readback_scan(
-        scope,
-        test_root_override_path,
-        limit,
-        include_dry_run,
-        request_started,
-        deadline,
-        scan_deadline_at,
-        timeout_ms,
-        permit,
-        queue_wait_ms,
-    )
-    .await
+    run_hidden_readback_scan(scope,
+        test_root_override_path, limit, include_dry_run, request_started, deadline, scan_deadline_at, timeout_ms, permit, queue_wait_ms,).await
 }
 
 fn record_reclaim_on_finish<T: Send + 'static>(handle: tokio::task::JoinHandle<T>) {
@@ -519,59 +307,38 @@ fn record_reclaim_on_finish<T: Send + 'static>(handle: tokio::task::JoinHandle<T
     });
 }
 
-enum ScopeShape {
-    RunId(String),
-    WorkspaceContext(String),
-}
+enum ScopeShape { RunId(String), WorkspaceContext(String), }
 
 fn parse_scope_shape(params: &serde_json::Value) -> Result<ScopeShape, ()> {
     let has_run_id = params.get("run_id").is_some_and(|v| !v.is_null());
-    let has_workspace = params
-        .get("workspace_context")
-        .is_some_and(|v| !v.is_null());
+    let has_workspace = params.get("workspace_context").is_some_and(|v| !v.is_null());
 
     match (has_run_id, has_workspace) {
         (true, false) => {
-            let id = params["run_id"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .ok_or(())?;
+            let id = params["run_id"].as_str().filter(|s| !s.is_empty()).ok_or(())?;
             validate_run_id(id)?;
             Ok(ScopeShape::RunId(id.to_string()))
         }
         (false, true) => {
-            let workspace_root = params["workspace_context"]
-                .as_object()
-                .filter(|obj| obj.len() == 1)
-                .and_then(|obj| obj.get("workspace_root"))
-                .and_then(serde_json::Value::as_str)
-                .ok_or(())?;
+            let workspace_root = params["workspace_context"].as_object().filter(|obj| obj.len() == 1).and_then(|obj| obj.get("workspace_root"))
+                .and_then(serde_json::Value::as_str).ok_or(())?;
             validate_test_root_override(workspace_root).map_err(|_| ())?;
             Ok(ScopeShape::WorkspaceContext(workspace_root.to_string()))
         }
-        _ => Err(()),
-    }
+        _ => Err(()), }
 }
 
-fn resolve_scope_and_override(
-    scope_shape: ScopeShape,
+fn resolve_scope_and_override(scope_shape: ScopeShape,
     test_root_override_validated: Option<String>,
 ) -> Result<(ScopeSelector, Option<PathBuf>), InventoryErrorCode> {
     let test_root_override_path = match test_root_override_validated {
-        Some(override_str) => match resolve_contained_test_root(&override_str) {
-            Some(p) => Some(p),
-            None => return Err(InventoryErrorCode::InvalidRootOverride),
-        },
-        None => None,
-    };
-    let scope = match scope_shape {
-        ScopeShape::RunId(id) => ScopeSelector::RunId(id),
+        Some(override_str) => match resolve_contained_test_root(&override_str) { Some(p) => Some(p),
+            None => return Err(InventoryErrorCode::InvalidRootOverride), },
+        None => None, };
+    let scope = match scope_shape { ScopeShape::RunId(id) => ScopeSelector::RunId(id),
         ScopeShape::WorkspaceContext(workspace_root) => {
-            let canonical =
-                std::fs::canonicalize(&workspace_root).map_err(|_| InventoryErrorCode::Unknown)?;
-            if !canonical.is_dir() {
-                return Err(InventoryErrorCode::Unknown);
-            }
+            let canonical = std::fs::canonicalize(&workspace_root).map_err(|_| InventoryErrorCode::Unknown)?;
+            if !canonical.is_dir() { return Err(InventoryErrorCode::Unknown); }
             ScopeSelector::WorkspaceContext(canonical)
         }
     };
@@ -579,64 +346,36 @@ fn resolve_scope_and_override(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn run_hidden_readback_scan(
-    scope: ScopeSelector,
-    test_root_override: Option<PathBuf>,
-    limit: i32,
-    include_dry_run: bool,
-    request_started: Instant,
-    deadline: Instant,
-    scan_deadline_at: String,
-    timeout_ms: i32,
-    permit: crate::tools::scanner::ScanPermitGuard,
-    queue_wait_ms: u64,
+async fn run_hidden_readback_scan(scope: ScopeSelector,
+    test_root_override: Option<PathBuf>, limit: i32, include_dry_run: bool, request_started: Instant, deadline: Instant, scan_deadline_at: String,
+    timeout_ms: i32, permit: crate::tools::scanner::ScanPermitGuard, queue_wait_ms: u64,
 ) -> Result<serde_json::Value> {
     let cancelled = Arc::new(AtomicBool::new(false));
 
-    struct AbortScanOnDrop {
-        cancelled: Arc<AtomicBool>,
-        armed: bool,
-    }
+    struct AbortScanOnDrop { cancelled: Arc<AtomicBool>, armed: bool, }
     impl Drop for AbortScanOnDrop {
-        fn drop(&mut self) {
-            if self.armed {
-                self.cancelled.store(true, Ordering::Release);
-                db::metrics::record_p089_cancel("transport_close", "cancelled");
-            }
-        }
+        fn drop(&mut self) { if self.armed { self.cancelled.store(true, Ordering::Release); db::metrics::record_p089_cancel("transport_close", "cancelled"); } }
     }
 
     let cancelled_clone = Arc::clone(&cancelled);
     let mut handle = tokio::task::spawn_blocking(move || {
         let result = if let Some(override_path) = test_root_override {
-            let target = ScanRootTarget {
-                path: override_path,
-                root_kind: RootKind::DiagnosticTestRoot,
-            };
+            let target = ScanRootTarget { path: override_path, root_kind: RootKind::DiagnosticTestRoot, };
             scan_diagnostic_test_root(&target, limit as usize, deadline, &cancelled_clone)
         } else {
-            let roots = match &scope {
-                ScopeSelector::RunId(run_id) => discover_run_scoped_roots(run_id),
-                ScopeSelector::WorkspaceContext(ws) => discover_workspace_scoped_roots(ws),
-            };
+            let roots = match &scope { ScopeSelector::RunId(run_id) => discover_run_scoped_roots(run_id),
+                ScopeSelector::WorkspaceContext(ws) => discover_workspace_scoped_roots(ws), };
             scan_multi_root(&roots, limit as usize, deadline, &cancelled_clone)
         };
-        (permit, result)
-    });
+        (permit, result)});
 
-    let mut abort_guard = AbortScanOnDrop {
-        cancelled: Arc::clone(&cancelled),
-        armed: true,
-    };
+    let mut abort_guard = AbortScanOnDrop { cancelled: Arc::clone(&cancelled), armed: true, };
     let remaining = deadline.saturating_duration_since(Instant::now());
     let mode = current_inventory_mode();
     let result = tokio::select! {
         joined = &mut handle => {
             abort_guard.armed = false;
-            match joined {
-                Ok((_permit, result)) => result,
-                Err(e) => return Err(anyhow::anyhow!("scan task panicked: {e}")),
-            }
+            match joined { Ok((_permit, result)) => result, Err(e) => return Err(anyhow::anyhow!("scan task panicked: {e}")), }
         }
         _ = tokio::time::sleep(remaining) => {
             abort_guard.cancelled.store(true, Ordering::Release);
@@ -648,123 +387,63 @@ async fn run_hidden_readback_scan(
         }
     };
 
-    let dto = assemble_scan_dto(
-        result,
-        include_dry_run,
-        limit,
-        timeout_ms,
-        queue_wait_ms,
-        Some(scan_deadline_at),
-        mode,
-    );
+    let dto = assemble_scan_dto(result, include_dry_run, limit, timeout_ms, queue_wait_ms, Some(scan_deadline_at), mode,);
     record_scan_metrics(&dto, mode, request_started.elapsed());
     Ok(dto)
 }
 
 fn record_scan_metrics(dto: &serde_json::Value, mode: InventoryMode, duration: Duration) {
-    fn field<'a>(v: &'a serde_json::Value, k: &str) -> &'a str {
-        v.get(k)
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("unknown")
-    }
+    fn field<'a>(v: &'a serde_json::Value, k: &str) -> &'a str { v.get(k).and_then(serde_json::Value::as_str).unwrap_or("unknown") }
     let status = field(dto, "status");
     let mut root_kinds = std::collections::BTreeSet::new();
-    for row in dto
-        .get("rows")
-        .and_then(serde_json::Value::as_array)
-        .into_iter()
-        .flatten()
+    for row in dto.get("rows").and_then(serde_json::Value::as_array).into_iter().flatten()
     {
         let rk = field(row, "root_kind");
         root_kinds.insert(rk);
-        let bytes = row
-            .get("estimated_size_bytes")
-            .and_then(serde_json::Value::as_str)
-            .and_then(|v| v.parse::<u64>().ok())
-            .unwrap_or(0);
-        db::metrics::record_p089_inventory_row(
-            rk,
-            field(row, "manifest_state"),
-            field(row, "lifecycle_classification"),
-            field(row, "artifact_kind"),
-            bytes,
-        );
-        if let Some(rec) = row
-            .get("dry_run_recommendation")
-            .and_then(serde_json::Value::as_str)
-        {
-            db::metrics::record_p089_dry_run_recommendation(rec);
-        }
+        let bytes = row.get("estimated_size_bytes").and_then(serde_json::Value::as_str).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        db::metrics::record_p089_inventory_row(rk, field(row, "manifest_state"), field(row, "lifecycle_classification"), field(row, "artifact_kind"), bytes,);
+        if let Some(rec) = row.get("dry_run_recommendation").and_then(serde_json::Value::as_str)
+        { db::metrics::record_p089_dry_run_recommendation(rec); }
     }
-    for error in dto
-        .get("errors")
-        .and_then(serde_json::Value::as_array)
-        .into_iter()
-        .flatten()
+    for error in dto.get("errors").and_then(serde_json::Value::as_array).into_iter().flatten()
     {
         let rk = field(error, "root_kind");
         root_kinds.insert(rk);
         db::metrics::record_p089_scan_error(field(error, "code"), rk, mode.as_str());
     }
-    if root_kinds.is_empty() {
-        root_kinds.insert("unknown");
-    }
+    if root_kinds.is_empty() { root_kinds.insert("unknown"); }
     let duration_ms = duration.as_millis().min(u64::MAX as u128) as u64;
-    for rk in root_kinds {
-        db::metrics::record_p089_inventory_scan(status, rk, mode.as_str(), duration_ms);
-    }
+    for rk in root_kinds { db::metrics::record_p089_inventory_scan(status, rk, mode.as_str(), duration_ms); }
     if status == InventoryStatus::Timeout.as_str() {
         db::metrics::record_p089_deadline_exceeded("enumeration", mode.as_str());
     } else if status == InventoryStatus::Cancelled.as_str() {
-        let source = if crate::tools::scanner::is_global_shutdown_requested() {
-            "daemon_shutdown"
-        } else {
-            "transport_close"
-        };
+        let source = if crate::tools::scanner::is_global_shutdown_requested() { "daemon_shutdown" } else { "transport_close" };
         db::metrics::record_p089_cancel(source, status);
     }
-    db::metrics::record_p089_mutation_guard(
-        dto.get("mutation_guard")
-            .map(|g| field(g, "status"))
-            .unwrap_or("unknown"),
-    );
+    db::metrics::record_p089_mutation_guard(dto.get("mutation_guard").map(|g| field(g, "status")).unwrap_or("unknown"),);
     db::metrics::record_p089_metric_health("pass");
 }
 
 /// Fail-closed check that every row's redaction/hash fields and every error's
 /// message are safe before leaving this process boundary.
 pub(crate) fn dto_redaction_is_safe(dto: &serde_json::Value) -> bool {
-    let Some(rows) = dto.get("rows").and_then(serde_json::Value::as_array) else {
-        return false;
-    };
-    let Some(errors) = dto.get("errors").and_then(serde_json::Value::as_array) else {
-        return false;
-    };
+    let Some(rows) = dto.get("rows").and_then(serde_json::Value::as_array) else { return false; };
+    let Some(errors) = dto.get("errors").and_then(serde_json::Value::as_array) else { return false; };
     rows.iter().all(is_row_redaction_safe)
-        && errors
-            .iter()
-            .all(|e| e.get("message").and_then(serde_json::Value::as_str) == Some("<redacted>"))
+        && errors.iter().all(|e| e.get("message").and_then(serde_json::Value::as_str) == Some("<redacted>"))
 }
 
 fn is_lowercase_hex_len(s: &str, min_len: usize, max_len: usize) -> bool {
     (min_len..=max_len).contains(&s.len())
-        && s.bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 fn is_row_redaction_safe(row: &serde_json::Value) -> bool {
     let field = |k: &str| row.get(k).and_then(serde_json::Value::as_str);
-    let (Some(display), Some(hash), Some(short), Some(corr)) = (
-        field("path_display"),
-        field("path_hash"),
-        field("path_hash_short"),
-        field("correlation_key"),
-    ) else {
-        return false;
-    };
-    let valid_display = display
-        .strip_prefix("<redacted:")
-        .and_then(|rest| rest.strip_suffix('>'))
+    let (Some(display), Some(hash), Some(short), Some(corr)) = (field("path_display"),
+        field("path_hash"), field("path_hash_short"), field("correlation_key"),
+    ) else { return false; };
+    let valid_display = display.strip_prefix("<redacted:").and_then(|rest| rest.strip_suffix('>'))
         .is_some_and(|h| is_lowercase_hex_len(h, PATH_HASH_SHORT_MIN_LEN, PATH_HASH_SHORT_MAX_LEN));
     valid_display
         && is_lowercase_hex_len(hash, PATH_HASH_HEX_LEN, PATH_HASH_HEX_LEN)
@@ -780,48 +459,26 @@ pub(crate) fn redaction_failure_error_payload(dto: &serde_json::Value) -> serde_
 
 /// Records `lane`'s parity verdict from the actual `dto` content and substitutes
 /// a safe `internal_error` payload on failure (fail-closed across all 4 lanes).
-pub(crate) fn record_and_enforce_lane_parity(
-    lane: &str,
-    dto: &serde_json::Value,
-) -> serde_json::Value {
+pub(crate) fn record_and_enforce_lane_parity(lane: &str, dto: &serde_json::Value,) -> serde_json::Value {
     let safe = dto_redaction_is_safe(dto);
     db::metrics::record_p089_readback_parity(lane, if safe { "pass" } else { "fail" });
-    if safe {
-        dto.clone()
-    } else {
-        db::metrics::record_p089_redaction_failure(lane);
-        redaction_failure_error_payload(dto)
-    }
+    if safe { dto.clone() } else { db::metrics::record_p089_redaction_failure(lane); redaction_failure_error_payload(dto) }
 }
 
 fn resolve_meta_root() -> Option<PathBuf> {
-    if let Ok(val) = std::env::var("CHAINWORKS_META_ROOT") {
-        let p = Path::new(&val);
-        if p.is_absolute() {
-            return Some(p.to_path_buf());
-        }
-    }
+    if let Ok(val) = std::env::var("CHAINWORKS_META_ROOT") { let p = Path::new(&val); if p.is_absolute() { return Some(p.to_path_buf()); } }
 
     // 2. $HOME/.chainworks
-    if let Some(home) = std::env::var("HOME").ok() {
-        let p = std::path::PathBuf::from(home).join(".chainworks");
-        if p.is_dir() {
-            return Some(p);
-        }
-    }
+    if let Some(home) = std::env::var("HOME").ok() { let p = std::path::PathBuf::from(home).join(".chainworks"); if p.is_dir() { return Some(p); } }
 
     None
 }
-
 
 #[cfg(test)]
 pub(crate) fn temp_artifact_inventory_env_test_lock() -> std::sync::MutexGuard<'static, ()> {
     use std::sync::{Mutex, OnceLock};
     static ENV_MUTEX: OnceLock<Mutex<()>> = OnceLock::new();
-    ENV_MUTEX
-        .get_or_init(|| Mutex::new(()))
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
+    ENV_MUTEX.get_or_init(|| Mutex::new(())).lock().unwrap_or_else(|e| e.into_inner())
 }
 
 #[cfg(test)]
@@ -833,9 +490,7 @@ mod tests {
     const OTHER_RUN_ID: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     const MISSING_RUN_ID: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
-    fn operator_principal() -> auth::Principal {
-        auth::Principal::new("test-operator", domain::PrincipalClass::Operator)
-    }
+    fn operator_principal() -> auth::Principal { auth::Principal::new("test-operator", domain::PrincipalClass::Operator) }
 
     fn automation_principal() -> auth::Principal {
         let mut p = auth::Principal::new("test-automation", domain::PrincipalClass::Operator);
@@ -843,59 +498,29 @@ mod tests {
         p
     }
 
-    struct ScopedEnv {
-        _lock: std::sync::MutexGuard<'static, ()>,
-        keys: Vec<&'static str>,
-        _temps: Vec<tempfile::TempDir>,
-    }
+    struct ScopedEnv { _lock: std::sync::MutexGuard<'static, ()>, keys: Vec<&'static str>, _temps: Vec<tempfile::TempDir>, }
 
     impl ScopedEnv {
-        fn new() -> Self {
-            Self {
-                _lock: temp_artifact_inventory_env_test_lock(),
-                keys: Vec::new(),
-                _temps: Vec::new(),
-            }
-        }
+        fn new() -> Self { Self { _lock: temp_artifact_inventory_env_test_lock(), keys: Vec::new(), _temps: Vec::new(), } }
 
-        fn disabled() -> Self {
-            let mut env = Self::new();
-            env.clear("CHAINWORKS_TEMP_ARTIFACT_INVENTORY_MODE");
-            env
-        }
+        fn disabled() -> Self { let mut env = Self::new(); env.clear("CHAINWORKS_TEMP_ARTIFACT_INVENTORY_MODE"); env }
 
-        fn hidden_readback() -> Self {
-            let mut env = Self::new();
-            env.set("CHAINWORKS_TEMP_ARTIFACT_INVENTORY_MODE", "hidden_readback");
-            env
-        }
+        fn hidden_readback() -> Self { let mut env = Self::new(); env.set("CHAINWORKS_TEMP_ARTIFACT_INVENTORY_MODE", "hidden_readback"); env }
 
         fn hidden_readback_meta(meta_root: &Path, isolate_managed: bool) -> Self {
             let mut env = Self::hidden_readback();
-            if isolate_managed {
-                env.isolate_managed_roots();
-            }
+            if isolate_managed { env.isolate_managed_roots(); }
             env.set("CHAINWORKS_META_ROOT", meta_root);
             env
         }
 
-        fn set(&mut self, key: &'static str, val: impl AsRef<std::ffi::OsStr>) -> &mut Self {
-            std::env::set_var(key, val);
-            self.keys.push(key);
-            self
-        }
+        fn set(&mut self, key: &'static str, val: impl AsRef<std::ffi::OsStr>) -> &mut Self { std::env::set_var(key, val); self.keys.push(key); self }
 
-        fn clear(&mut self, key: &'static str) -> &mut Self {
-            std::env::remove_var(key);
-            self.keys.push(key);
-            self
-        }
+        fn clear(&mut self, key: &'static str) -> &mut Self { std::env::remove_var(key); self.keys.push(key); self }
 
         fn isolate_managed_roots(&mut self) -> &mut Self {
-            for key in [
-                "CHAINWORKS_TEMP_ARTIFACT_CONTROL_PLANE_CACHE_ROOT",
-                "CHAINWORKS_TEMP_ARTIFACT_PROVIDER_HOME_FALLBACK_ROOT",
-                "CHAINWORKS_TEMP_ARTIFACT_LEGACY_TMP_ROOT",
+            for key in ["CHAINWORKS_TEMP_ARTIFACT_CONTROL_PLANE_CACHE_ROOT",
+                "CHAINWORKS_TEMP_ARTIFACT_PROVIDER_HOME_FALLBACK_ROOT", "CHAINWORKS_TEMP_ARTIFACT_LEGACY_TMP_ROOT",
             ] {
                 let dir = tempfile::TempDir::new().expect("isolated root");
                 std::env::set_var(key, dir.path());
@@ -908,20 +533,13 @@ mod tests {
 
     impl Drop for ScopedEnv {
         fn drop(&mut self) {
-            for key in &self.keys {
-                std::env::remove_var(key);
-            }
+            for key in &self.keys { std::env::remove_var(key); }
         }
     }
 
-    async fn run_preview(
-        params: serde_json::Value,
+    async fn run_preview(params: serde_json::Value,
         principal: &auth::Principal,
-    ) -> serde_json::Value {
-        execute_inventory_preview(params, principal)
-            .await
-            .expect("preview must not return Err")
-    }
+    ) -> serde_json::Value { execute_inventory_preview(params, principal).await.expect("preview must not return Err") }
 
     async fn preview_disabled(params: serde_json::Value) -> serde_json::Value {
         let _env = ScopedEnv::disabled();
@@ -930,22 +548,14 @@ mod tests {
 
     fn safe_test_dto() -> serde_json::Value {
         let h = "ab".repeat(32);
-        json!({
-            "status": "complete",
-            "dry_run": serde_json::Value::Null,
-            "errors": [],
-            "rows": [{
-                "path_display": "<redacted:abababababab>",
-                "path_hash": h,
-                "path_hash_short": "abababababab",
-                "correlation_key": h
-            }]
+        json!({ "status": "complete",
+            "dry_run": serde_json::Value::Null, "errors": [],
+            "rows": [{ "path_display": "<redacted:abababababab>", "path_hash": h, "path_hash_short": "abababababab", "correlation_key": h }]
         })
     }
 
     fn unsafe_test_dto() -> serde_json::Value {
-        json!({
-            "status": "complete",
+        json!({ "status": "complete",
             "dry_run": {"schema_version": "temp_artifact_dry_run_v1"},
             "rows": [{"path_display": "/Users/someone/not-redacted/path"}]
         })
@@ -953,11 +563,7 @@ mod tests {
 
     async fn preview_with(params: serde_json::Value, mode: &str, principal: &auth::Principal) -> serde_json::Value {
         let mut env = ScopedEnv::new();
-        if mode.is_empty() {
-            env.clear("CHAINWORKS_TEMP_ARTIFACT_INVENTORY_MODE");
-        } else {
-            env.set("CHAINWORKS_TEMP_ARTIFACT_INVENTORY_MODE", mode);
-        }
+        if mode.is_empty() { env.clear("CHAINWORKS_TEMP_ARTIFACT_INVENTORY_MODE"); } else { env.set("CHAINWORKS_TEMP_ARTIFACT_INVENTORY_MODE", mode); }
         run_preview(params, principal).await
     }
 
@@ -991,9 +597,7 @@ mod tests {
         r
     }
 
-    fn assert_unsafe_row(row: serde_json::Value) {
-        assert!(!dto_redaction_is_safe(&json!({ "status": "complete", "errors": [], "rows": [row] })));
-    }
+    fn assert_unsafe_row(row: serde_json::Value) { assert!(!dto_redaction_is_safe(&json!({ "status": "complete", "errors": [], "rows": [row] }))); }
 
     async fn assert_bad_run_id(run_id: &str) {
         let meta = tempfile::TempDir::new().unwrap();
@@ -1003,15 +607,7 @@ mod tests {
 
     fn assert_guard_flags(dto: &serde_json::Value, expected: bool) {
         let g = &dto["mutation_guard"];
-        for flag in [
-            "no_delete",
-            "no_prune",
-            "no_chmod",
-            "no_persist",
-            "no_retry",
-        ] {
-            assert_eq!(g[flag], expected, "mutation_guard.{flag}");
-        }
+        for flag in ["no_delete", "no_prune", "no_chmod", "no_persist", "no_retry",] { assert_eq!(g[flag], expected, "mutation_guard.{flag}"); }
     }
 
     // ── tool_specs, disabled mode & bounds tests ──────────────────────────────
@@ -1025,29 +621,12 @@ mod tests {
         assert_eq!(spec.input_schema["type"], "object");
         let one_of = spec.input_schema["oneOf"].as_array().expect("oneOf array");
         assert_eq!(one_of.len(), 2);
-        for req in [json!(["run_id"]), json!(["workspace_context"])] {
-            assert!(one_of.iter().any(|b| b["required"] == req));
-        }
+        for req in [json!(["run_id"]), json!(["workspace_context"])] { assert!(one_of.iter().any(|b| b["required"] == req)); }
         let output_schema = spec.output_schema.as_ref().expect("output_schema");
-        let required: Vec<&str> = output_schema["required"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|v| v.as_str())
-            .collect();
-        for field in [
-            "schema_version",
-            "status",
-            "enabled_state",
-            "generated_at",
-            "limits_applied",
-            "summary",
-            "rows",
-            "errors",
-            "mutation_guard",
-        ] {
-            assert!(required.contains(&field), "missing {field}");
-        }
+        let required: Vec<&str> = output_schema["required"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+        for field in ["schema_version",
+            "status", "enabled_state", "generated_at", "limits_applied", "summary", "rows", "errors", "mutation_guard",
+        ] { assert!(required.contains(&field), "missing {field}"); }
     }
 
     #[tokio::test]
@@ -1059,42 +638,21 @@ mod tests {
         assert!(r["rows"].as_array().unwrap().is_empty());
         assert!(r["errors"].as_array().unwrap().is_empty());
         assert_guard_flags(&r, true);
-        for f in ["limit", "timeout_ms", "queue_wait_ms"] {
-            assert!(r["limits_applied"].get(f).is_some(), "limits_applied.{f}");
-        }
-        for field in [
-            "artifact_tree_count",
-            "estimated_bytes",
-            "active_or_recent_count",
-            "terminal_candidate_count",
-            "orphan_candidate_count",
-            "legacy_unmanaged_count",
-            "scan_error_count",
-            "dry_run_candidate_count",
-            "truncated",
-            "queue_wait_ms",
-        ] {
-            assert!(r["summary"].get(field).is_some(), "summary.{field}");
-        }
+        for f in ["limit", "timeout_ms", "queue_wait_ms"] { assert!(r["limits_applied"].get(f).is_some(), "limits_applied.{f}"); }
+        for field in ["artifact_tree_count",
+            "estimated_bytes", "active_or_recent_count", "terminal_candidate_count", "orphan_candidate_count", "legacy_unmanaged_count", "scan_error_count",
+            "dry_run_candidate_count", "truncated", "queue_wait_ms",
+        ] { assert!(r["summary"].get(field).is_some(), "summary.{field}"); }
         assert_eq!(r["summary"]["estimated_bytes"], "0");
         assert!(preview_disabled(json!({"include_dry_run": false})).await["dry_run"].is_null());
         let with_dry = preview_disabled(json!({"include_dry_run": true})).await;
-        assert_eq!(
-            with_dry["dry_run"]["schema_version"],
-            "temp_artifact_dry_run_v1"
-        );
+        assert_eq!(with_dry["dry_run"]["schema_version"], "temp_artifact_dry_run_v1");
     }
 
     #[test]
     fn p089_current_inventory_mode_matrix() {
-        {
-            let _env = ScopedEnv::disabled();
-            assert_eq!(current_inventory_mode(), InventoryMode::Disabled);
-        }
-        {
-            let _env = ScopedEnv::hidden_readback();
-            assert_eq!(current_inventory_mode(), InventoryMode::HiddenReadback);
-        }
+        { let _env = ScopedEnv::disabled(); assert_eq!(current_inventory_mode(), InventoryMode::Disabled); }
+        { let _env = ScopedEnv::hidden_readback(); assert_eq!(current_inventory_mode(), InventoryMode::HiddenReadback); }
         let mut env = ScopedEnv::new();
         env.set("CHAINWORKS_TEMP_ARTIFACT_INVENTORY_MODE", "bogus_value");
         assert_eq!(current_inventory_mode(), InventoryMode::Disabled);
@@ -1106,13 +664,7 @@ mod tests {
         assert_eq!(high["status"], "error");
         assert_eq!(high["errors"][0]["code"], "unknown");
         assert!(high["errors"][0]["phase"].is_null());
-        for params in [
-            json!({"limit": -1}),
-            json!({"timeout_ms": 0}),
-            json!({"timeout_ms": 5001}),
-        ] {
-            assert_unknown_error(params).await;
-        }
+        for params in [json!({"limit": -1}), json!({"timeout_ms": 0}), json!({"timeout_ms": 5001}),] { assert_unknown_error(params).await; }
         let r = preview_disabled(json!({"limit": 999})).await;
         assert_eq!(r["status"], "error");
         assert_eq!(r["mutation_guard"]["status"], "skipped");
@@ -1122,34 +674,18 @@ mod tests {
     #[tokio::test]
     async fn p089_disabled_mode_ignores_overrides_and_accepts_valid_inputs() {
         let auto = automation_principal();
-        for path in [
-            "relative/path",
-            "/tmp/foo/../etc",
-            "/tmp/chainworks-test-disabled",
-        ] {
+        for path in ["relative/path", "/tmp/foo/../etc", "/tmp/chainworks-test-disabled",] {
             assert_disabled_state(json!({"test_root_override": path}), &auto).await;
         }
-        let (allowlist_dir, outside_dir) = (
-            tempfile::TempDir::new().unwrap(),
-            tempfile::TempDir::new().unwrap(),
-        );
+        let (allowlist_dir, outside_dir) = (tempfile::TempDir::new().unwrap(), tempfile::TempDir::new().unwrap(),);
         let mut env = ScopedEnv::disabled();
-        env.set(
-            "CHAINWORKS_TEMP_ARTIFACT_DIAGNOSTIC_TEST_ROOTS",
-            allowlist_dir.path(),
-        );
+        env.set("CHAINWORKS_TEMP_ARTIFACT_DIAGNOSTIC_TEST_ROOTS", allowlist_dir.path(),);
         for target in [allowlist_dir.path(), outside_dir.path()] {
-            let r = run_preview(
-                json!({"test_root_override": target.to_str().unwrap()}),
-                &auto,
-            )
-            .await;
+            let r = run_preview(json!({"test_root_override": target.to_str().unwrap()}), &auto,).await;
             assert_eq!(r["status"], "disabled");
         }
         drop(env);
-        let r =
-            preview_disabled(json!({"limit": 500, "timeout_ms": 5000, "include_dry_run": true}))
-                .await;
+        let r = preview_disabled(json!({"limit": 500, "timeout_ms": 5000, "include_dry_run": true})).await;
         assert_eq!(r["status"], "disabled");
     }
 
@@ -1162,51 +698,28 @@ mod tests {
             assert_eq!(result["status"], "error", "{lane}");
             assert_eq!(result["errors"][0]["code"], "internal_error", "{lane}");
             assert_eq!(result["rows"].as_array().map(Vec::len), Some(0), "{lane}");
-            if expect_dry_run {
-                assert!(!result["dry_run"].is_null());
-            }
+            if expect_dry_run { assert!(!result["dry_run"].is_null()); }
         }
         let safe_dto = safe_test_dto();
-        for lane in ["graphql", "release_receipt"] {
-            assert_eq!(record_and_enforce_lane_parity(lane, &safe_dto), safe_dto);
-        }
-        for bad in [
-            json!({"status": "complete"}),
-            json!({"status": "complete", "rows": "not-an-array"}),
-            json!({"status": "complete", "rows": null}),
-            json!({
-                "status": "error",
-                "errors": [{"code": "internal_error", "message": "/Users/someone/real/path failed"}],
-                "rows": []
-            }),
-        ] {
-            assert!(!dto_redaction_is_safe(&bad), "{bad}");
-        }
-        for row in [
-            json!({"path_display": "<redacted:abc123abc123> /Users/user/secret/path"}),
-            json!({"path_display": "<redacted:abc>"}),
-            json!({"path_display": "<redacted:not-hex-chars>"}),
-            json!({
-                "path_display": "<redacted:abababababab>", "path_hash": "not-a-real-hash",
-                "path_hash_short": "abababababab", "correlation_key": "not-a-real-hash"
-            }),
+        for lane in ["graphql", "release_receipt"] { assert_eq!(record_and_enforce_lane_parity(lane, &safe_dto), safe_dto); }
+        for bad in [json!({"status": "complete"}),
+            json!({"status": "complete", "rows": "not-an-array"}), json!({"status": "complete", "rows": null}),
+            json!({ "status": "error", "errors": [{"code": "internal_error", "message": "/Users/someone/real/path failed"}], "rows": [] }),
+        ] { assert!(!dto_redaction_is_safe(&bad), "{bad}"); }
+        for row in [json!({"path_display": "<redacted:abc123abc123> /Users/user/secret/path"}),
+            json!({"path_display": "<redacted:abc>"}), json!({"path_display": "<redacted:not-hex-chars>"}),
+            json!({ "path_display": "<redacted:abababababab>", "path_hash": "not-a-real-hash",
+                "path_hash_short": "abababababab", "correlation_key": "not-a-real-hash"}),
             json!({"path_display": "<redacted:abababababab>"}),
-            json!({
-                "path_display": "<redacted:abababababab>", "path_hash": "ab".repeat(32),
-                "path_hash_short": "abababababab", "correlation_key": "/Users/someone/leaked/path"
-            }),
-        ] {
-            assert_unsafe_row(row);
-        }
+            json!({ "path_display": "<redacted:abababababab>", "path_hash": "ab".repeat(32),
+                "path_hash_short": "abababababab", "correlation_key": "/Users/someone/leaked/path"}),
+        ] { assert_unsafe_row(row); }
         let full_hash = "a".repeat(64);
         for len in [12usize, 14, 16, 18, 20] {
             let short_hash = "a".repeat(len);
-            assert!(dto_redaction_is_safe(&json!({
-                "status": "complete", "errors": [],
-                "rows": [{
-                    "path_display": format!("<redacted:{short_hash}>"),
-                    "path_hash": full_hash,
-                    "path_hash_short": short_hash,
+            assert!(dto_redaction_is_safe(&json!({ "status": "complete", "errors": [],
+                "rows": [{ "path_display": format!("<redacted:{short_hash}>"),
+                    "path_hash": full_hash, "path_hash_short": short_hash,
                     "correlation_key": full_hash
                 }]
             })));
@@ -1218,10 +731,7 @@ mod tests {
         let dto = timeout_payload(true);
         assert_eq!(dto["status"], InventoryStatus::Timeout.as_str());
         assert_eq!(dto["rows"].as_array().map(Vec::len), Some(0));
-        assert_eq!(
-            dto["errors"][0]["code"],
-            InventoryErrorCode::DeadlineExceeded.as_str()
-        );
+        assert_eq!(dto["errors"][0]["code"], InventoryErrorCode::DeadlineExceeded.as_str());
     }
 
     // ── Enabled scan & containment tests ──────────────────────────────────────
@@ -1247,10 +757,7 @@ mod tests {
         assert_eq!(r["enabled_state"], "enabled");
         let rows = r["rows"].as_array().unwrap();
         assert_eq!(rows.len(), 1);
-        assert!(rows[0]["path_display"]
-            .as_str()
-            .unwrap()
-            .starts_with("<redacted:"));
+        assert!(rows[0]["path_display"].as_str().unwrap().starts_with("<redacted:"));
     }
 
     #[tokio::test]
@@ -1260,19 +767,12 @@ mod tests {
         let dir_path = dir.path().to_str().unwrap();
         let mut env = ScopedEnv::hidden_readback();
         env.set("CHAINWORKS_TEMP_ARTIFACT_DIAGNOSTIC_TEST_ROOTS", dir_path);
-        let r = run_preview(
-            json!({"run_id": TEST_RUN_ID, "test_root_override": dir_path}),
-            &automation_principal(),
-        )
-        .await;
+        let r = run_preview(json!({"run_id": TEST_RUN_ID, "test_root_override": dir_path}), &automation_principal(),).await;
         assert_eq!(r["status"], "complete");
         assert_eq!(r["enabled_state"], "enabled");
         let rows = r["rows"].as_array().unwrap();
         assert_eq!(rows.len(), 1);
-        assert!(rows[0]["path_display"]
-            .as_str()
-            .unwrap()
-            .starts_with("<redacted:"));
+        assert!(rows[0]["path_display"].as_str().unwrap().starts_with("<redacted:"));
         assert_eq!(rows[0]["path_hash"].as_str().unwrap().len(), 64);
         assert_eq!(rows[0]["correlation_key"], rows[0]["path_hash"]);
         assert_eq!(r["mutation_guard"]["no_delete"], true);
@@ -1281,37 +781,22 @@ mod tests {
 
     #[test]
     fn p089_resolve_contained_test_root_symlink_matrix() {
-        let (root_a, root_b) = (
-            tempfile::TempDir::new().unwrap(),
-            tempfile::TempDir::new().unwrap(),
-        );
-        let (target_in_a, target_in_b) = (
-            root_a.path().join("target"),
-            root_b.path().join("target"),
-        );
+        let (root_a, root_b) = (tempfile::TempDir::new().unwrap(), tempfile::TempDir::new().unwrap(),);
+        let (target_in_a, target_in_b) = (root_a.path().join("target"), root_b.path().join("target"),);
         std::fs::create_dir(&target_in_a).unwrap();
         std::fs::create_dir(&target_in_b).unwrap();
-        let (ok_link, esc_link) = (
-            root_a.path().join("link"),
-            root_a.path().join("escape-link"),
-        );
+        let (ok_link, esc_link) = (root_a.path().join("link"), root_a.path().join("escape-link"),);
         std::os::unix::fs::symlink(&target_in_a, &ok_link).unwrap();
         std::os::unix::fs::symlink(&target_in_b, &esc_link).unwrap();
         let mut env = ScopedEnv::new();
-        env.set(
-            "CHAINWORKS_TEMP_ARTIFACT_DIAGNOSTIC_TEST_ROOTS",
-            format!("{}:{}", root_a.path().display(), root_b.path().display()),
-        );
+        env.set("CHAINWORKS_TEMP_ARTIFACT_DIAGNOSTIC_TEST_ROOTS", format!("{}:{}", root_a.path().display(), root_b.path().display()),);
         assert!(resolve_contained_test_root(ok_link.to_str().unwrap()).is_some());
         assert!(resolve_contained_test_root(esc_link.to_str().unwrap()).is_none());
     }
 
     #[tokio::test]
     async fn p089_test_root_override_rejections() {
-        let (dir, other_dir) = (
-            tempfile::TempDir::new().unwrap(),
-            tempfile::TempDir::new().unwrap(),
-        );
+        let (dir, other_dir) = (tempfile::TempDir::new().unwrap(), tempfile::TempDir::new().unwrap(),);
         let (auto, op) = (automation_principal(), operator_principal());
         override_preview_error(other_dir.path().to_str().unwrap(), &auto, Some(dir.path())).await;
         override_preview_error(dir.path().to_str().unwrap(), &auto, None).await;
@@ -1326,32 +811,13 @@ mod tests {
         let meta = tempfile::TempDir::new().unwrap();
         {
             let _env = ScopedEnv::hidden_readback_meta(meta.path(), false);
-            for params in [
-                json!({}),
-                json!({"run_id": TEST_RUN_ID, "workspace_context": {}}),
-                json!({"workspace_context": {"workspace_root": "relative/not/absolute"}}),
-            ] {
-                assert_eq!(run_preview(params, &operator_principal()).await["status"], "error");
-            }
+            for params in [json!({}),
+                json!({"run_id": TEST_RUN_ID, "workspace_context": {}}), json!({"workspace_context": {"workspace_root": "relative/not/absolute"}}),
+            ] { assert_eq!(run_preview(params, &operator_principal()).await["status"], "error"); }
         }
-        for params in [
-            json!({"include_dry_run": "yes"}),
-            json!({"limit": "500"}),
-        ] {
-            assert_eq!(preview_disabled(params).await["status"], "error");
-        }
-        assert_eq!(
-            preview_with(
-                json!({"run_id": TEST_RUN_ID, "test_root_override": 42}),
-                "",
-                &automation_principal()
-            )
-            .await["status"],
-            "error"
-        );
-        for bad_id in ["/etc", "../../../etc", "foo/bar"] {
-            assert_bad_run_id(bad_id).await;
-        }
+        for params in [json!({"include_dry_run": "yes"}), json!({"limit": "500"}),] { assert_eq!(preview_disabled(params).await["status"], "error"); }
+        assert_eq!(preview_with(json!({"run_id": TEST_RUN_ID, "test_root_override": 42}), "", &automation_principal()).await["status"], "error");
+        for bad_id in ["/etc", "../../../etc", "foo/bar"] { assert_bad_run_id(bad_id).await; }
     }
 
     #[tokio::test]
@@ -1397,11 +863,7 @@ mod tests {
         let prior = std::env::var_os("DATABASE_URL");
         std::env::set_var("DATABASE_URL", "sqlite:///not-an-artifact-root/old.db");
         let observed = resolve_meta_root();
-        if let Some(value) = prior {
-            std::env::set_var("DATABASE_URL", value);
-        } else {
-            std::env::remove_var("DATABASE_URL");
-        }
+        if let Some(value) = prior { std::env::set_var("DATABASE_URL", value); } else { std::env::remove_var("DATABASE_URL"); }
         assert_eq!(observed, before);
     }
 
@@ -1413,40 +875,24 @@ mod tests {
         let run_root = workspace.path().join(".chainworks/runs").join(TEST_RUN_ID);
         std::fs::create_dir_all(&run_root).unwrap();
         std::fs::write(run_root.join("artifact.bin"), b"managed").unwrap();
-        std::fs::write(
-            workspace.path().join("unrelated-secret.txt"),
-            b"do not scan",
-        )
-        .unwrap();
+        std::fs::write(workspace.path().join("unrelated-secret.txt"), b"do not scan",).unwrap();
 
         let mut env = ScopedEnv::new();
-        env.isolate_managed_roots()
-            .set("CHAINWORKS_TEMP_ARTIFACT_INVENTORY_MODE", "hidden_readback");
-        let r = run_preview(
-            json!({"workspace_context": {"workspace_root": workspace.path().to_str().unwrap()}}),
-            &operator_principal(),
-        )
-        .await;
+        env.isolate_managed_roots().set("CHAINWORKS_TEMP_ARTIFACT_INVENTORY_MODE", "hidden_readback");
+        let r = run_preview(json!({"workspace_context": {"workspace_root": workspace.path().to_str().unwrap()}}), &operator_principal(),).await;
         assert_eq!(r["status"], "complete");
         let rows = r["rows"].as_array().unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["root_kind"], "run_meta_root");
-        assert!(rows.iter().all(|row| row["path_display"]
-            .as_str()
-            .is_some_and(|d| !d.contains("unrelated-secret"))));
+        assert!(rows.iter().all(|row| row["path_display"].as_str().is_some_and(|d| !d.contains("unrelated-secret"))));
     }
 
     #[tokio::test]
     async fn p089_workspace_context_requires_canonical_existing_directory() {
-        let missing =
-            std::env::temp_dir().join(format!("p089-missing-workspace-{}", uuid::Uuid::new_v4()));
+        let missing = std::env::temp_dir().join(format!("p089-missing-workspace-{}", uuid::Uuid::new_v4()));
         let mut env = ScopedEnv::new();
         env.set("CHAINWORKS_TEMP_ARTIFACT_INVENTORY_MODE", "hidden_readback");
-        let r = run_preview(
-            json!({"workspace_context": {"workspace_root": missing.to_str().unwrap()}}),
-            &operator_principal(),
-        )
-        .await;
+        let r = run_preview(json!({"workspace_context": {"workspace_root": missing.to_str().unwrap()}}), &operator_principal(),).await;
         assert_eq!(r["status"], "error");
     }
 
@@ -1460,20 +906,12 @@ mod tests {
         let mut env = ScopedEnv::new();
         env.set("CHAINWORKS_TEMP_ARTIFACT_INVENTORY_MODE", "hidden_readback");
         let raw_workspace_root = workspace.path().to_str().unwrap().to_string();
-        let hash = domain::temp_artifact_inventory::compute_path_hash(
-            raw_workspace_root.as_bytes(),
-            RootKind::Unknown,
-        );
+        let hash = domain::temp_artifact_inventory::compute_path_hash(raw_workspace_root.as_bytes(), RootKind::Unknown,);
         let context_key = format!("workspace:{}", &hash[..12]);
         let held: Vec<_> = (0..domain::temp_artifact_inventory::SCAN_CONTEXT_PERMIT_MAX)
-            .map(|_| crate::tools::scanner::ScanPermitGuard::try_acquire(&context_key).unwrap())
-            .collect();
+            .map(|_| crate::tools::scanner::ScanPermitGuard::try_acquire(&context_key).unwrap()).collect();
 
-        let r = run_preview(
-            json!({"workspace_context": {"workspace_root": raw_workspace_root}}),
-            &operator_principal(),
-        )
-        .await;
+        let r = run_preview(json!({"workspace_context": {"workspace_root": raw_workspace_root}}), &operator_principal(),).await;
         drop(held);
         assert_eq!(r["status"], "resource_exhausted");
     }
@@ -1486,53 +924,32 @@ mod tests {
         std::fs::write(run_dir.join("artifact1"), b"data").unwrap();
 
         let mut env = ScopedEnv::new();
-        env.isolate_managed_roots()
-            .set("CHAINWORKS_TEMP_ARTIFACT_INVENTORY_MODE", "hidden_readback")
-            .set("CHAINWORKS_META_ROOT", meta.path());
-        let r = run_preview(
-            json!({"run_id": TEST_RUN_ID, "include_dry_run": false}),
-            &operator_principal(),
-        )
-        .await;
+        env.isolate_managed_roots().set("CHAINWORKS_TEMP_ARTIFACT_INVENTORY_MODE", "hidden_readback").set("CHAINWORKS_META_ROOT", meta.path());
+        let r = run_preview(json!({"run_id": TEST_RUN_ID, "include_dry_run": false}), &operator_principal(),).await;
         assert_eq!(r["status"], "complete");
         assert!(r["dry_run"].is_null());
-        for row in r["rows"].as_array().unwrap() {
-            assert!(row["dry_run_recommendation"].is_null());
-        }
+        for row in r["rows"].as_array().unwrap() { assert!(row["dry_run_recommendation"].is_null()); }
     }
 
     #[test]
     fn p089_workspace_common_roots_include_provider_home_cache_and_legacy_tmp() {
         let workspace = tempfile::TempDir::new().unwrap();
-        for sub in [".chainworks/cargo-target", ".forge-codex-acp", ".chainworks/tmp"] {
-            std::fs::create_dir_all(workspace.path().join(sub)).unwrap();
-        }
-        let kinds: Vec<_> = discover_workspace_common_roots(&std::fs::canonicalize(workspace.path()).unwrap())
-            .into_iter().map(|r| r.root_kind).collect();
+        for sub in [".chainworks/cargo-target", ".forge-codex-acp", ".chainworks/tmp"] { std::fs::create_dir_all(workspace.path().join(sub)).unwrap(); }
+        let kinds: Vec<_> = discover_workspace_common_roots(&std::fs::canonicalize(workspace.path()).unwrap()).into_iter().map(|r| r.root_kind).collect();
         assert_eq!(kinds.len(), 3);
-        for k in [RootKind::ControlPlaneCache, RootKind::ProviderHomeCopy, RootKind::LegacyChainworksTmp] {
-            assert!(kinds.contains(&k));
-        }
+        for k in [RootKind::ControlPlaneCache, RootKind::ProviderHomeCopy, RootKind::LegacyChainworksTmp] { assert!(kinds.contains(&k)); }
     }
 
     #[tokio::test]
     async fn p089_managed_and_legacy_roots_are_scanned_by_default() {
-        let (meta, cache, provider, legacy) = (
-            tempfile::TempDir::new().unwrap(), tempfile::TempDir::new().unwrap(),
-            tempfile::TempDir::new().unwrap(), tempfile::TempDir::new().unwrap(),
-        );
-        for (dir, file, body) in [
-            (&cache, "cached.bin", b"cache" as &[u8]),
-            (&provider, "home.bin", b"home"),
-            (&legacy, "legacy.bin", b"legacy"),
-        ] {
+        let (meta, cache, provider, legacy) = (tempfile::TempDir::new().unwrap(), tempfile::TempDir::new().unwrap(),
+            tempfile::TempDir::new().unwrap(), tempfile::TempDir::new().unwrap(),);
+        for (dir, file, body) in [(&cache, "cached.bin", b"cache" as &[u8]), (&provider, "home.bin", b"home"), (&legacy, "legacy.bin", b"legacy"),] {
             std::fs::write(dir.path().join(file), body).unwrap();
         }
         let mut env = ScopedEnv::new();
-        env.set("CHAINWORKS_TEMP_ARTIFACT_INVENTORY_MODE", "hidden_readback")
-            .set("CHAINWORKS_META_ROOT", meta.path())
-            .set("CHAINWORKS_TEMP_ARTIFACT_CONTROL_PLANE_CACHE_ROOT", cache.path())
-            .set("CHAINWORKS_TEMP_ARTIFACT_PROVIDER_HOME_FALLBACK_ROOT", provider.path())
+        env.set("CHAINWORKS_TEMP_ARTIFACT_INVENTORY_MODE", "hidden_readback").set("CHAINWORKS_META_ROOT", meta.path())
+            .set("CHAINWORKS_TEMP_ARTIFACT_CONTROL_PLANE_CACHE_ROOT", cache.path()).set("CHAINWORKS_TEMP_ARTIFACT_PROVIDER_HOME_FALLBACK_ROOT", provider.path())
             .set("CHAINWORKS_TEMP_ARTIFACT_LEGACY_TMP_ROOT", legacy.path());
         let r = run_preview(json!({"run_id": TEST_RUN_ID}), &operator_principal()).await;
         assert_eq!(r["status"], "complete");
@@ -1540,9 +957,7 @@ mod tests {
         let rows = r["rows"].as_array().unwrap();
         assert_eq!(rows.len(), 3);
         let root_kinds: std::collections::BTreeSet<&str> = rows.iter().filter_map(|row| row["root_kind"].as_str()).collect();
-        for kind in ["control_plane_cache", "provider_home_copy", "legacy_chainworks_tmp"] {
-            assert!(root_kinds.contains(kind));
-        }
+        for kind in ["control_plane_cache", "provider_home_copy", "legacy_chainworks_tmp"] { assert!(root_kinds.contains(kind)); }
     }
 
     // ── mcp-result-schema.fixture.json conformance ────────────────────────────
@@ -1550,38 +965,23 @@ mod tests {
     fn matches_known_pattern(pattern: &str, value: &str) -> bool {
         match pattern {
             "^(0|[1-9][0-9]*)$" => domain::temp_artifact_inventory::ByteCountString::new(value).is_ok(),
-            "^[0-9a-f]{64}$" => is_lowercase_hex_len(value, 64, 64),
-            "^[0-9a-f]{12,20}$" => is_lowercase_hex_len(value, 12, 20),
-            other => panic!("unrecognized pattern {other:?}"),
-        }
+            "^[0-9a-f]{64}$" => is_lowercase_hex_len(value, 64, 64), "^[0-9a-f]{12,20}$" => is_lowercase_hex_len(value, 12, 20),
+            other => panic!("unrecognized pattern {other:?}"), }
     }
 
     fn validate_json_schema(schema: &serde_json::Value, instance: &serde_json::Value, path: &str, errors: &mut Vec<String>) {
-        if let Some(c) = schema.get("const").filter(|c| *c != instance) {
-            errors.push(format!("{path}: expected const {c}, got {instance}"));
-        }
+        if let Some(c) = schema.get("const").filter(|c| *c != instance) { errors.push(format!("{path}: expected const {c}, got {instance}")); }
         if let Some(arr) = schema.get("enum").and_then(|v| v.as_array()).filter(|a| !a.contains(instance)) {
             errors.push(format!("{path}: {instance} not in enum {arr:?}"));
         }
         if let Some(ty) = schema.get("type") {
-            let allowed: Vec<&str> = match ty {
-                serde_json::Value::String(s) => vec![s.as_str()],
-                serde_json::Value::Array(a) => a.iter().filter_map(|v| v.as_str()).collect(),
-                _ => vec![],
-            };
-            let ok = allowed.iter().any(|t| match *t {
-                "string" => instance.is_string(),
-                "integer" => instance.is_i64() || instance.is_u64(),
-                "number" => instance.is_number(),
-                "boolean" => instance.is_boolean(),
-                "object" => instance.is_object(),
-                "array" => instance.is_array(),
-                "null" => instance.is_null(),
-                other => panic!("unrecognized JSON Schema type {other:?}"),
-            });
-            if !allowed.is_empty() && !ok {
-                errors.push(format!("{path}: expected {allowed:?}, got {instance}"));
-            }
+            let allowed: Vec<&str> = match ty { serde_json::Value::String(s) => vec![s.as_str()],
+                serde_json::Value::Array(a) => a.iter().filter_map(|v| v.as_str()).collect(), _ => vec![], };
+            let ok = allowed.iter().any(|t| match *t { "string" => instance.is_string(),
+                "integer" => instance.is_i64() || instance.is_u64(), "number" => instance.is_number(), "boolean" => instance.is_boolean(),
+                "object" => instance.is_object(), "array" => instance.is_array(), "null" => instance.is_null(),
+                other => panic!("unrecognized JSON Schema type {other:?}"), });
+            if !allowed.is_empty() && !ok { errors.push(format!("{path}: expected {allowed:?}, got {instance}")); }
         }
         if let Some(s) = instance.as_str() {
             if let Some(pat) = schema.get("pattern").and_then(|v| v.as_str()).filter(|p| !matches_known_pattern(p, s)) {
@@ -1612,20 +1012,14 @@ mod tests {
             if let Some(max) = schema.get("maxItems").and_then(|v| v.as_u64()).filter(|m| (arr.len() as u64) > *m) {
                 errors.push(format!("{path}: array len > maxItems {max}"));
             }
-            for (i, item) in arr.iter().enumerate() {
-                validate_json_schema(items_schema, item, &format!("{path}[{i}]"), errors);
-            }
+            for (i, item) in arr.iter().enumerate() { validate_json_schema(items_schema, item, &format!("{path}[{i}]"), errors); }
         }
     }
 
     fn assert_validates_against_mcp_result_schema(instance: &serde_json::Value) {
         // boundary-no-op: waveac-ac1 relocate live contracts out of docs/evidence
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
-            "../../contracts/temp-inventory/mcp-result-schema.fixture.json",
-        );
-        let schema: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).expect("read fixture"))
-                .expect("valid JSON");
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../contracts/temp-inventory/mcp-result-schema.fixture.json",);
+        let schema: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("read fixture")).expect("valid JSON");
         let mut errors = Vec::new();
         validate_json_schema(&schema, instance, "$", &mut errors);
         assert!(errors.is_empty(), "schema errors:\n{}", errors.join("\n"));
@@ -1653,11 +1047,7 @@ mod tests {
         let dir_path = dir.path().to_str().unwrap();
         let mut env = ScopedEnv::hidden_readback();
         env.set("CHAINWORKS_TEMP_ARTIFACT_DIAGNOSTIC_TEST_ROOTS", dir_path);
-        let r = run_preview(
-            json!({"run_id": TEST_RUN_ID, "test_root_override": dir_path}),
-            &automation_principal(),
-        )
-        .await;
+        let r = run_preview(json!({"run_id": TEST_RUN_ID, "test_root_override": dir_path}), &automation_principal(),).await;
         assert_eq!(r["status"], "complete");
         assert_eq!(r["rows"].as_array().unwrap().len(), 1);
         assert!(r["dry_run"].is_object());

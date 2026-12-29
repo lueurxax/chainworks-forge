@@ -164,31 +164,35 @@ fn release_executor(pool: &sqlx::PgPool) -> (WorkQueue, BackgroundExecutor) {
     let events = event_bus::new_bus(16);
     let work_queue = WorkQueue::new(pool.clone());
     let orchestrator = Arc::new(Orchestrator::new(pool.clone(), events.clone(), work_queue.clone()));
-    let executor = BackgroundExecutor::new(
-        pool.clone(),
-        work_queue.clone(),
-        orchestrator,
-        Arc::new(acp::AcpRuntimeManager::new_with_adapters(vec![])),
-        events,
-    );
+    let executor = BackgroundExecutor::new(pool.clone(), work_queue.clone(), orchestrator, Arc::new(acp::AcpRuntimeManager::new_with_adapters(vec![])), events);
     (work_queue, executor)
 }
 
 struct ReleaseHarness {
-    pool: sqlx::PgPool,
-    _tmp: tempfile::TempDir,
-    repo_dir: String,
-    remote_dir: String,
-    run_id: RunId,
-    queue: WorkQueue,
-    executor: BackgroundExecutor,
+    pool: sqlx::PgPool, _tmp: tempfile::TempDir, repo_dir: String, remote_dir: String, run_id: RunId, queue: WorkQueue, executor: BackgroundExecutor,
 }
 
-async fn setup_release_run(
-    branch: &str,
-    run_target: Option<&str>,
-    cfg_override: Option<Option<(&str, &str)>>,
-) -> ReleaseHarness {
+// boundary-no-op: waveaj-aj1 test-only helper consolidation; no boundary contract change
+impl ReleaseHarness {
+    async fn stage_and_enqueue(&self, stage: &str, total_tasks: u64) -> StageExecutionId {
+        let id = add_stage(&self.pool, self.run_id, stage).await;
+        enqueue_release_agent(&self.queue, self.run_id, id, stage, total_tasks).await;
+        id
+    }
+    async fn artifacts(&self) -> Vec<domain::artifact::Artifact> { artifacts::list_by_run(&self.pool, self.run_id).await.unwrap() }
+}
+
+fn assert_artifact_suffixes(list: &[domain::artifact::Artifact], expected: &[(&str, &str)]) {
+    for (name, suffix) in expected { assert!(find_artifact(list, name).file_path.ends_with(suffix), "artifact {name} did not end with {suffix}"); }
+}
+fn assert_artifacts_absent(list: &[domain::artifact::Artifact], names: &[&str]) {
+    for name in names { assert!(!list.iter().any(|a| a.name == *name), "unexpected artifact {name}"); }
+}
+fn delivery_result(list: &[domain::artifact::Artifact]) -> ReleaseResultSummary {
+    read_receipt(&find_artifact(list, "delivery_receipt").file_path).release_result.expect("release result")
+}
+
+async fn setup_release_run(branch: &str, run_target: Option<&str>, cfg_override: Option<Option<(&str, &str)>>) -> ReleaseHarness {
     enable_release_side_effects();
     let pool = test_pool().await;
     let tmp = tempfile::tempdir().unwrap();
@@ -218,100 +222,64 @@ async fn add_stage(pool: &sqlx::PgPool, run_id: RunId, stage: &str) -> StageExec
     id
 }
 
-async fn enqueue_release_agent(
-    queue: &WorkQueue,
-    run_id: RunId,
-    execution: StageExecutionId,
-    stage: &str,
-    total_tasks: u64,
-) {
-    queue
-        .enqueue(
-            db::work_item::WorkItemKind::InvokeAgent,
-            Some(run_id),
-            Some(stage.into()),
-            serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": stage,
-                "stage_execution_id": execution.to_string(),
-                "agent_id": stage,
-                "provider": "claude",
-                "model": "test",
-                "effort": "low",
-                "session_reuse_scope": null,
-                "total_tasks": total_tasks,
-            }),
-        )
-        .await
-        .unwrap();
+async fn enqueue_release_agent(queue: &WorkQueue, run_id: RunId, execution: StageExecutionId, stage: &str, total_tasks: u64) {
+    queue.enqueue(db::work_item::WorkItemKind::InvokeAgent, Some(run_id), Some(stage.into()), serde_json::json!({
+        "run_id": run_id.to_string(), "stage_id": stage, "stage_execution_id": execution.to_string(),
+        "agent_id": stage, "provider": "claude", "model": "test", "effort": "low",
+        "session_reuse_scope": null, "total_tasks": total_tasks,
+    })).await.unwrap();
 }
 
-async fn persist_json_artifact<T: serde::Serialize>(
-    pool: &sqlx::PgPool,
-    run_id: RunId,
-    stage_id: &str,
-    agent_id: &str,
-    artifact_root: &Path,
-    name: &str,
-    value: &T,
-) {
+async fn persist_json_artifact<T: serde::Serialize>(pool: &sqlx::PgPool, run_id: RunId, stage_id: &str, artifact_root: &Path, name: &str, value: &T) {
     let file_path = artifact_root.join(format!("{name}.json"));
     std::fs::create_dir_all(artifact_root).unwrap();
     std::fs::write(&file_path, serde_json::to_string_pretty(value).unwrap()).unwrap();
-    artifacts::insert(
-        pool,
-        &domain::artifact::Artifact {
-            stage_id: stage_id.into(),
-            agent_id: agent_id.into(),
-            name: name.into(),
-            contract_id: name.into(),
-            file_path: file_path.to_string_lossy().into_owned(),
-            provider: "system".into(),
-            ..crate::test_records::test_artifact(run_id)
-        },
-    )
-    .await
-    .unwrap();
+    artifacts::insert(pool, &domain::artifact::Artifact {
+        stage_id: stage_id.into(), agent_id: stage_id.into(), name: name.into(), contract_id: name.into(),
+        file_path: file_path.to_string_lossy().into_owned(), provider: "system".into(),
+        ..crate::test_records::test_artifact(run_id)
+    }).await.unwrap();
 }
 
-fn find_artifact<'a>(
-    list: &'a [domain::artifact::Artifact],
-    name: &str,
-) -> &'a domain::artifact::Artifact {
+struct VersionedFixture {
+    repo: String, remote: String, artifact_root: std::path::PathBuf, idea: Idea, run_id: RunId, stage: StageExecution, run: Run,
+}
+
+fn setup_versioned_release(temp: &Path) -> VersionedFixture {
+    enable_release_side_effects();
+    let (repo, remote) = init_release_repo(temp);
+    versioned_release_pairs::install_build_fixture(&repo);
+    let (idea, run_id) = (make_idea(IdeaId::new()), RunId::new());
+    let stage = make_stage(StageExecutionId::new(), run_id, "state_11_manual_release");
+    let artifact_root = temp.join("artifacts");
+    std::fs::create_dir(&artifact_root).unwrap();
+    let mut run = make_run(run_id, idea.id, &repo, artifact_root.to_str().unwrap());
+    configure_release_plan_paths(&mut run);
+    VersionedFixture { repo, remote, artifact_root, idea, run_id, stage, run }
+}
+
+fn find_artifact<'a>(list: &'a [domain::artifact::Artifact], name: &str) -> &'a domain::artifact::Artifact {
     list.iter().rev().find(|a| a.name == name).unwrap_or_else(|| panic!("missing artifact {name}"))
 }
 
-fn read_receipt(path: &str) -> DeliveryReceipt {
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
-}
+fn read_receipt(path: &str) -> DeliveryReceipt { serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap() }
 
 fn sample_manifest(files_changed: usize, insertions: usize, deletions: usize) -> ReleaseManifest {
     ReleaseManifest {
-        commit_sha: "abc123".into(),
-        branch: "release/test".into(),
-        remote: "origin".into(),
-        commit_message: "release commit".into(),
-        files_changed,
-        insertions,
-        deletions,
-        timestamp: Utc::now(),
+        commit_sha: "abc123".into(), branch: "release/test".into(), remote: "origin".into(),
+        commit_message: "release commit".into(), files_changed, insertions, deletions, timestamp: Utc::now(),
     }
 }
 
 fn sample_git_receipt() -> GitPushReceipt {
     GitPushReceipt {
-        commit_sha: "abc123".into(),
-        branch: "release/test".into(),
-        remote: "origin".into(),
-        status: "success".into(),
-        failure_reason: None,
-        timestamp: Utc::now(),
+        commit_sha: "abc123".into(), branch: "release/test".into(), remote: "origin".into(),
+        status: "success".into(), failure_reason: None, timestamp: Utc::now(),
     }
 }
 
 fn set_delivery_target(run: &mut Run, target: String) {
-    let mut cfg: DeliveryConfiguration =
-        serde_json::from_str(run.delivery_configuration_json.as_ref().unwrap()).unwrap();
+    let mut cfg: DeliveryConfiguration = serde_json::from_str(run.delivery_configuration_json.as_ref().unwrap()).unwrap();
     cfg.release_target_id = Some(target);
     run.delivery_configuration_json = Some(serde_json::to_string(&cfg).unwrap());
 }
@@ -373,20 +341,18 @@ async fn background_executor_routes_release_agents_natively() {
     enqueue_release_agent(&h.queue, h.run_id, stage, "build_archive_and_push_connect", 2).await;
 
     assert!(process_due_item(&h.executor).await.unwrap());
-    let after_git = artifacts::list_by_run(&h.pool, h.run_id).await.unwrap();
-    assert!(find_artifact(&after_git, "release_manifest").file_path.ends_with(".chainworks/release/manifest.json"));
-    assert!(find_artifact(&after_git, "git_push_receipt").file_path.ends_with(".chainworks/release/git-push.json"));
-    assert!(!after_git.iter().any(|a| a.name == "delivery_receipt"));
+    let after_git = h.artifacts().await;
+    assert_artifact_suffixes(&after_git, &[("release_manifest", ".chainworks/release/manifest.json"), ("git_push_receipt", ".chainworks/release/git-push.json")]);
+    assert_artifacts_absent(&after_git, &["delivery_receipt"]);
 
-    for _ in 0..3 {
-        assert!(process_due_item(&h.executor).await.unwrap());
-    }
-    let final_artifacts = artifacts::list_by_run(&h.pool, h.run_id).await.unwrap();
-    assert!(find_artifact(&final_artifacts, "release_bundle_manifest").file_path.ends_with(".chainworks/release/bundle.json"));
-    assert!(find_artifact(&final_artifacts, "connect_upload_receipt").file_path.ends_with(".chainworks/release/connect-upload.json"));
-    let delivery = find_artifact(&final_artifacts, "delivery_receipt");
-    assert_eq!(delivery.format, ArtifactFormat::Json);
-    assert!(delivery.file_path.ends_with(".chainworks/release/delivery-receipt.json"));
+    for _ in 0..3 { assert!(process_due_item(&h.executor).await.unwrap()); }
+    let final_artifacts = h.artifacts().await;
+    assert_artifact_suffixes(&final_artifacts, &[
+        ("release_bundle_manifest", ".chainworks/release/bundle.json"),
+        ("connect_upload_receipt", ".chainworks/release/connect-upload.json"),
+        ("delivery_receipt", ".chainworks/release/delivery-receipt.json"),
+    ]);
+    assert_eq!(find_artifact(&final_artifacts, "delivery_receipt").format, ArtifactFormat::Json);
 }
 
 #[tokio::test]
@@ -403,35 +369,23 @@ async fn versioned_release_receipts(review_context_v1: bool) {
     use db::repos::workflow_outputs;
     use std::os::unix::fs::PermissionsExt;
 
-    enable_release_side_effects();
     let pool = test_pool().await;
     let temp = tempfile::tempdir().unwrap();
-    let (repo, remote) = init_release_repo(temp.path());
-    versioned_release_pairs::install_build_fixture(&repo);
+    let f = setup_versioned_release(temp.path());
+    let (repo, remote, artifact_root, idea, run_id) =
+        (f.repo, f.remote, f.artifact_root, f.idea, f.run_id);
     let hook = Path::new(&remote).join("hooks/post-receive");
     std::fs::write(&hook, "#!/bin/sh\ncat >> p117-received-updates\n").unwrap();
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let (idea, run_id, stage) = (make_idea(IdeaId::new()), RunId::new(), StageExecutionId::new());
-    let artifact_root = temp.path().join("artifacts");
-    std::fs::create_dir(&artifact_root).unwrap();
-    let mut run = make_run(run_id, idea.id, &repo, artifact_root.to_str().unwrap());
-    configure_release_plan_paths(&mut run);
     let delivery_generation = versioned_release_pairs::publish(
-        &pool, run, &make_stage(stage, run_id, "state_11_manual_release"), &idea, review_context_v1,
+        &pool, f.run, &f.stage, &idea, review_context_v1,
     ).await;
     let hash = git_output(Path::new(&remote), &["rev-parse", "refs/heads/release/test"]).trim().to_owned();
     let updates = std::fs::read_to_string(Path::new(&remote).join("p117-received-updates")).unwrap();
     assert!(updates.lines().count() == 1 && updates.contains(&hash));
-    for (name, generation) in [
-        ("release_manifest", 1),
-        ("git_push_receipt", 1),
-        ("release_bundle_manifest", 2),
-        ("connect_upload_receipt", 2),
-        ("delivery_receipt", delivery_generation),
-    ] {
+    for (name, generation) in [("release_manifest", 1), ("git_push_receipt", 1), ("release_bundle_manifest", 2), ("connect_upload_receipt", 2), ("delivery_receipt", delivery_generation)] {
         let record = workflow_outputs::read_at(&pool, run_id, name, delivery_generation).await.unwrap().unwrap();
-        assert_eq!(record.generation, generation);
-        assert_eq!(record.sha256, db::evidence_spool::sha256_hex(record.content.as_bytes()));
+        assert_eq!((record.generation, record.sha256.as_str()), (generation, db::evidence_spool::sha256_hex(record.content.as_bytes()).as_str()));
         if name == "delivery_receipt" {
             let body: serde_json::Value = serde_json::from_str(&record.content).unwrap();
             assert_eq!(body["release_result"]["commit_sha"], hash);
@@ -440,42 +394,19 @@ async fn versioned_release_receipts(review_context_v1: bool) {
             if review_context_v1 {
                 assert!(record.agent_execution_id.is_none());
                 assert_eq!(body["review_context"], db::repos::review_context::readback_json(&pool, run_id).await.unwrap());
-                let source = domain::review_context::SourceReference {
-                    run_id,
-                    name: name.into(),
-                    producing_generation: generation,
-                    source_sha256: record.sha256,
-                };
-                db::repos::review_source_access::authorize(
-                    &pool,
-                    &db::repos::review_source_access::Recipient::Principal {
-                        run_id,
-                        principal_id: "native-receipt-reader".into(),
-                    },
-                    &[source],
-                )
-                .await
-                .unwrap();
+                let source = domain::review_context::SourceReference { run_id, name: name.into(), producing_generation: generation, source_sha256: record.sha256 };
+                let recipient = db::repos::review_source_access::Recipient::Principal { run_id, principal_id: "native-receipt-reader".into() };
+                db::repos::review_source_access::authorize(&pool, &recipient, &[source]).await.unwrap();
             }
         }
     }
-    let states: Vec<(String, Option<String>)> = sqlx::query_as(
-        "SELECT status, evidence_root FROM side_effects WHERE run_id = $1 ORDER BY created_at",
-    )
-    .bind(run_id.to_string())
-    .fetch_all(&pool)
-    .await
-    .unwrap();
+    let states: Vec<(String, Option<String>)> = sqlx::query_as("SELECT status, evidence_root FROM side_effects WHERE run_id = $1 ORDER BY created_at")
+        .bind(run_id.to_string()).fetch_all(&pool).await.unwrap();
     assert_eq!(states, vec![("settled".into(), None); 4]);
     let indexed_receipts: Vec<String> = sqlx::query_scalar(
         "SELECT a.name FROM side_effect_settlements s JOIN artifacts a ON a.id=s.receipt_artifact_id
-         JOIN side_effects e ON e.id=s.side_effect_id AND e.run_id=a.run_id
-         WHERE a.run_id=$1 ORDER BY a.name",
-    )
-    .bind(run_id.to_string())
-    .fetch_all(&pool)
-    .await
-    .unwrap();
+         JOIN side_effects e ON e.id=s.side_effect_id AND e.run_id=a.run_id WHERE a.run_id=$1 ORDER BY a.name",
+    ).bind(run_id.to_string()).fetch_all(&pool).await.unwrap();
     assert_eq!(indexed_receipts, ["connect_upload_receipt", "git_push_receipt"]);
     let watchdog = engine::side_effects::DurableEffectCoordinator::new(pool.clone(), "test-watchdog".into());
     assert_eq!(watchdog.watchdog_pass().await.unwrap(), 0);
@@ -513,46 +444,29 @@ async fn unsupported_target_before_git(split_stages: bool) {
     configure_release_plan_paths(&mut run);
     if split_stages {
         // Put the second task in a separate reachable stage in the frozen plan.
-        let mut definition: serde_yaml::Value = serde_yaml::from_str(
-            &std::fs::read_to_string(run.workflow_yaml_path.as_deref().unwrap()).unwrap(),
-        )
-        .unwrap();
+        let mut definition: serde_yaml::Value = serde_yaml::from_str(&std::fs::read_to_string(run.workflow_yaml_path.as_deref().unwrap()).unwrap()).unwrap();
         let states = definition["states"].as_mapping_mut().unwrap();
         let git = states.get_mut("state_11_manual_release").unwrap();
         let connect = git["run_after_approval"]["sequence"].as_sequence_mut().unwrap().pop().unwrap();
         let prior = git["transitions"].clone();
         git["transitions"][0]["to"] = "connect_after_git".into();
-        states.insert(
-            "connect_after_git".into(),
-            serde_yaml::to_value(serde_json::json!({
-                "label": "Connect", "owner": "build_archive_and_push_connect",
-                "run":{"sequence":[connect]}, "transitions":prior
-            }))
-            .unwrap(),
-        );
+        states.insert("connect_after_git".into(), serde_yaml::to_value(serde_json::json!({
+            "label": "Connect", "owner": "build_archive_and_push_connect", "run": {"sequence": [connect]}, "transitions": prior
+        })).unwrap());
         let split = temp.path().join("split.yaml");
         std::fs::write(&split, serde_yaml::to_string(&definition).unwrap()).unwrap();
         run.workflow_yaml_path = Some(split.to_str().unwrap().into());
     }
     let admission = test_pool().await;
     ideas::insert(&admission, &idea).await.unwrap();
-    let handler = engine::command_handler::CommandHandler::new(
-        admission.clone(),
-        event_bus::new_bus(8),
-        WorkQueue::new(admission.clone()),
-    );
+    let handler = engine::command_handler::CommandHandler::new(admission.clone(), event_bus::new_bus(8), WorkQueue::new(admission.clone()));
     let command = domain::commands::Command::StartRun(domain::commands::StartRunCmd {
-        idea_id: idea.id,
-        workflow_id: run.workflow_id.clone(),
-        workflow_title: run.workflow_title.clone(),
-        workspace_root: repo.clone(),
-        artifact_root: run.artifact_root.clone(),
+        idea_id: idea.id, workflow_id: run.workflow_id.clone(), workflow_title: run.workflow_title.clone(),
+        workspace_root: repo.clone(), artifact_root: run.artifact_root.clone(),
         workflow_yaml_path: run.workflow_yaml_path.clone().unwrap(),
         agent_catalog_yaml_path: run.agent_catalog_yaml_path.clone().unwrap(),
         delivery_configuration_json: run.delivery_configuration_json.clone(),
-        review_routing_json: None,
-        rollout_contract_preflight_policy_json: None,
-        closeout_readiness_mode: None,
+        review_routing_json: None, rollout_contract_preflight_policy_json: None, closeout_readiness_mode: None,
     });
     let outcome = Box::pin(handler.handle(command, domain::commands::CallerContext::test_fixture())).await.unwrap();
     let engine::command_handler::CommandResult::StartRunBlockedByDeliveryPreflight(blocked) = outcome.result else {
@@ -560,31 +474,23 @@ async fn unsupported_target_before_git(split_stages: bool) {
     };
     assert!(blocked.delivery_preflight.checks.iter().any(|c| c.id == "verified_connect_receiver" && !c.passed));
     assert!(blocked.delivery_preflight.checks.iter().all(|c| c.passed || c.id == "verified_connect_receiver"));
-    let counts: (i64, i64) = sqlx::query_as("SELECT (SELECT count(*) FROM runs), (SELECT count(*) FROM work_items)")
-        .fetch_one(&admission)
-        .await
-        .unwrap();
+    let counts: (i64, i64) = sqlx::query_as("SELECT (SELECT count(*) FROM runs), (SELECT count(*) FROM work_items)").fetch_one(&admission).await.unwrap();
     assert_eq!(counts, (0, 0));
     // Dispatch protects previously admitted snapshots with the same split.
     let executor = versioned_release_pairs::start(&pool, run, &make_stage(stage, id, "state_11_manual_release"), &idea, false).await;
     let err = process_until_publish_failure(&executor).await;
     assert!(err.to_string().contains("verified_receiver_unavailable"), "{err:#}");
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM side_effects WHERE run_id=$1")
-        .bind(id.to_string())
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM side_effects WHERE run_id=$1").bind(id.to_string()).fetch_one(&pool).await.unwrap();
     assert_eq!(count, 0);
     assert!(!Path::new(&remote).join("refs/heads/release/test").exists());
 }
 
 #[tokio::test]
 async fn versioned_connect_builds_the_pushed_revision_after_the_checkout_changes() {
-    enable_release_side_effects();
     let temp = tempfile::tempdir().unwrap();
     let pool = test_pool().await;
-    let (repo, remote) = init_release_repo(temp.path());
-    versioned_release_pairs::install_build_fixture(&repo);
+    let mut f = setup_versioned_release(temp.path());
+    let (repo, remote, id) = (f.repo, f.remote, f.run_id);
     let project = Path::new(&repo).join("Fixture.xcodeproj/project.pbxproj");
     let definition = std::fs::read_to_string(&project)
         .unwrap()
@@ -614,14 +520,10 @@ cd "$SRCROOT/Sources"
     let source = Path::new(&repo).join("Sources/main.c");
     let module = |marker: &str| format!("#include <stdio.h>\nint main(void) {{ puts(\"{marker}\"); return 0; }}\n");
     std::fs::write(&source, module("P117_ACCEPTED_REVISION")).unwrap();
-    let (idea, id) = (make_idea(IdeaId::new()), RunId::new());
-    let stage = make_stage(StageExecutionId::new(), id, "state_11_manual_release");
-    let mut run = make_run(id, idea.id, &repo, temp.path().to_str().unwrap());
-    configure_release_plan_paths(&mut run);
     let storage = temp.path().join("receiver");
     let receiver = versioned_release_pairs::p117_receiver::Receiver::start(&storage, false);
-    set_delivery_target(&mut run, receiver.target.clone());
-    let executor = versioned_release_pairs::start(&pool, run, &stage, &idea, false).await;
+    set_delivery_target(&mut f.run, receiver.target.clone());
+    let executor = versioned_release_pairs::start(&pool, f.run, &f.stage, &f.idea, false).await;
     versioned_release_pairs::drive_to_generation(&pool, id, &executor, 1).await;
     assert_eq!(git_output(Path::new(&remote), &["show", "refs/heads/release/test:Sources/main.c"]), module("P117_ACCEPTED_REVISION"));
     std::fs::write(&source, module("P117_UPDATED_HEAD")).unwrap();
@@ -665,21 +567,15 @@ async fn verify_connect_lost_acknowledgement(interim: bool) {
     use db::repos::{side_effects, work_items, workflow_outputs};
     use engine::release::connect_recovery;
 
-    enable_release_side_effects();
     let temp = tempfile::tempdir().unwrap();
     let db_url = format!("{}", temp.path().join("run.db").display());
     let pool = open_pool(&db_url).await;
-    let (repo, _) = init_release_repo(temp.path());
-    versioned_release_pairs::install_build_fixture(&repo);
-    let (idea, run_id, stage) = (make_idea(IdeaId::new()), RunId::new(), StageExecutionId::new());
-    let artifact_root = temp.path().join("artifacts");
-    std::fs::create_dir(&artifact_root).unwrap();
-    let mut run = make_run(run_id, idea.id, &repo, artifact_root.to_str().unwrap());
-    configure_release_plan_paths(&mut run);
+    let mut f = setup_versioned_release(temp.path());
+    let (run_id, stage) = (f.run_id, f.stage.id);
     let storage = temp.path().join("receiver");
     let receiver = versioned_release_pairs::p117_receiver::Receiver::start(&storage, true);
-    set_delivery_target(&mut run, receiver.target.clone());
-    let executor = versioned_release_pairs::start(&pool, run, &make_stage(stage, run_id, "state_11_manual_release"), &idea, false).await;
+    set_delivery_target(&mut f.run, receiver.target.clone());
+    let executor = versioned_release_pairs::start(&pool, f.run, &f.stage, &f.idea, false).await;
     tokio::time::timeout(std::time::Duration::from_secs(60), async {
         loop {
             let _ = Box::pin(executor.process_next_item()).await.unwrap();
@@ -788,10 +684,9 @@ async fn verify_connect_lost_acknowledgement(interim: bool) {
 #[tokio::test]
 async fn background_executor_release_uses_provisioned_run_branch_over_stale_delivery_config() {
     let h = setup_release_run("release/actual", Some("release/actual"), Some(Some(("release/stale-from-start", "sandbox")))).await;
-    let stage = add_stage(&h.pool, h.run_id, "commit_and_push_to_github").await;
-    enqueue_release_agent(&h.queue, h.run_id, stage, "commit_and_push_to_github", 1).await;
+    h.stage_and_enqueue("commit_and_push_to_github", 1).await;
     assert!(process_due_item(&h.executor).await.unwrap());
-    let persisted = artifacts::list_by_run(&h.pool, h.run_id).await.unwrap();
+    let persisted = h.artifacts().await;
     let receipt: GitPushReceipt = serde_json::from_str(&std::fs::read_to_string(&find_artifact(&persisted, "git_push_receipt").file_path).unwrap()).unwrap();
     assert_eq!(receipt.branch, "release/actual");
     assert_eq!(git_output(Path::new(&h.remote_dir), &["rev-parse", "refs/heads/release/actual"]).trim(), receipt.commit_sha);
@@ -801,28 +696,24 @@ async fn background_executor_release_uses_provisioned_run_branch_over_stale_deli
 async fn background_executor_persists_delivery_receipt_on_git_and_publish_failures() {
     // Git failure: main push target rejected before manifest/push receipts are written.
     let h = setup_release_run("main", Some("main"), Some(Some(("main", "sandbox")))).await;
-    let stage = add_stage(&h.pool, h.run_id, "commit_and_push_to_github").await;
-    enqueue_release_agent(&h.queue, h.run_id, stage, "commit_and_push_to_github", 1).await;
+    h.stage_and_enqueue("commit_and_push_to_github", 1).await;
     let err = process_due_item(&h.executor).await.expect_err("git step should fail");
     assert!(err.to_string().contains("push target 'main' is not allowed"));
-    let persisted = artifacts::list_by_run(&h.pool, h.run_id).await.unwrap();
-    assert!(!persisted.iter().any(|a| a.name == "release_manifest" || a.name == "git_push_receipt"));
-    let delivery = find_artifact(&persisted, "delivery_receipt");
-    assert!(delivery.file_path.ends_with(".chainworks/release/delivery-receipt.json"));
-    let res = read_receipt(&delivery.file_path).release_result.expect("release result");
+    let persisted = h.artifacts().await;
+    assert_artifacts_absent(&persisted, &["release_manifest", "git_push_receipt"]);
+    assert_artifact_suffixes(&persisted, &[("delivery_receipt", ".chainworks/release/delivery-receipt.json")]);
+    let res = delivery_result(&persisted);
     assert!(!res.succeeded && res.failure_stage.as_deref() == Some("git_commit") && res.commit_sha.is_none());
 
     // Publish failure: git succeeds, unsupported production release mode fails build_archive.
     let h = setup_release_run("release/test", None, Some(Some(("release/test", "production")))).await;
-    let git_stage = add_stage(&h.pool, h.run_id, "commit_and_push_to_github").await;
-    let pub_stage = add_stage(&h.pool, h.run_id, "build_archive_and_push_connect").await;
-    enqueue_release_agent(&h.queue, h.run_id, git_stage, "commit_and_push_to_github", 1).await;
-    enqueue_release_agent(&h.queue, h.run_id, pub_stage, "build_archive_and_push_connect", 1).await;
+    h.stage_and_enqueue("commit_and_push_to_github", 1).await;
+    h.stage_and_enqueue("build_archive_and_push_connect", 1).await;
     assert!(process_until_publish_failure(&h.executor).await.to_string().contains("unsupported release mode"));
-    let persisted = artifacts::list_by_run(&h.pool, h.run_id).await.unwrap();
+    let persisted = h.artifacts().await;
     assert!(persisted.iter().any(|a| a.name == "release_manifest") && persisted.iter().any(|a| a.name == "git_push_receipt"));
-    assert!(!persisted.iter().any(|a| a.name == "release_bundle_manifest" || a.name == "connect_upload_receipt"));
-    let res = read_receipt(&find_artifact(&persisted, "delivery_receipt").file_path).release_result.expect("release result");
+    assert_artifacts_absent(&persisted, &["release_bundle_manifest", "connect_upload_receipt"]);
+    let res = delivery_result(&persisted);
     assert!(!res.succeeded && res.failure_stage.as_deref() == Some("build_archive") && res.branch.as_deref() == Some("release/test") && res.commit_sha.is_some());
 }
 
@@ -841,42 +732,28 @@ async fn advance_run_backfills_delivery_receipt_only_with_release_lineage() {
         run.current_state = Some("state_12_finalization".into());
         runs::insert(&pool, &run).await.unwrap();
         if with_lineage {
-            persist_json_artifact(&pool, run_id, "commit_and_push_to_github", "commit_and_push_to_github", &artifact_root, "release_manifest", &sample_manifest(2, 10, 1)).await;
-            persist_json_artifact(&pool, run_id, "commit_and_push_to_github", "commit_and_push_to_github", &artifact_root, "git_push_receipt", &sample_git_receipt()).await;
-            persist_json_artifact(
-                &pool, run_id, "build_archive_and_push_connect", "build_archive_and_push_connect", &artifact_root, "release_bundle_manifest",
-                &ReleaseBundleManifest {
-                    bundle_identifier: "com.chainworks.forge.sandbox".into(),
-                    bundle_version: "1.0.0".into(),
-                    build_number: "abc123".into(),
-                    archive_path: Some(artifact_root.join("app.xcarchive").to_string_lossy().into_owned()),
-                    checksum_sha256: "deadbeef".into(),
-                    size_bytes: 12345,
-                    timestamp: Utc::now(),
-                },
-            ).await;
-            persist_json_artifact(
-                &pool, run_id, "build_archive_and_push_connect", "build_archive_and_push_connect", &artifact_root, "connect_upload_receipt",
-                &ConnectUploadReceipt {
-                    artifact_id: "artifact-123".into(),
-                    destination: "sandbox://sandbox-target".into(),
-                    release_target_id: "sandbox-target".into(),
-                    release_mode: "sandbox".into(),
-                    status: "success".into(),
-                    failure_reason: None,
-                    timestamp: Utc::now(),
-                },
-            ).await;
+            persist_json_artifact(&pool, run_id, "commit_and_push_to_github", &artifact_root, "release_manifest", &sample_manifest(2, 10, 1)).await;
+            persist_json_artifact(&pool, run_id, "commit_and_push_to_github", &artifact_root, "git_push_receipt", &sample_git_receipt()).await;
+            persist_json_artifact(&pool, run_id, "build_archive_and_push_connect", &artifact_root, "release_bundle_manifest", &ReleaseBundleManifest {
+                bundle_identifier: "com.chainworks.forge.sandbox".into(), bundle_version: "1.0.0".into(), build_number: "abc123".into(),
+                archive_path: Some(artifact_root.join("app.xcarchive").to_string_lossy().into_owned()),
+                checksum_sha256: "deadbeef".into(), size_bytes: 12345, timestamp: Utc::now(),
+            }).await;
+            persist_json_artifact(&pool, run_id, "build_archive_and_push_connect", &artifact_root, "connect_upload_receipt", &ConnectUploadReceipt {
+                artifact_id: "artifact-123".into(), destination: "sandbox://sandbox-target".into(),
+                release_target_id: "sandbox-target".into(), release_mode: "sandbox".into(),
+                status: "success".into(), failure_reason: None, timestamp: Utc::now(),
+            }).await;
         }
         let (work_queue, executor) = release_executor(&pool);
         work_queue.enqueue(db::work_item::WorkItemKind::AdvanceRun, Some(run_id), None, serde_json::json!({ "run_id": run_id.to_string() })).await.unwrap();
         assert!(process_due_item(&executor).await.unwrap());
         let final_artifacts = artifacts::list_by_run(&pool, run_id).await.unwrap();
         if with_lineage {
-            let res = read_receipt(&find_artifact(&final_artifacts, "delivery_receipt").file_path).release_result.unwrap();
+            let res = delivery_result(&final_artifacts);
             assert!(res.succeeded && res.commit_sha.as_deref() == Some("abc123"));
         } else {
-            assert!(!final_artifacts.iter().any(|a| a.name == "delivery_receipt"));
+            assert_artifacts_absent(&final_artifacts, &["delivery_receipt"]);
         }
     }
 }
@@ -884,22 +761,19 @@ async fn advance_run_backfills_delivery_receipt_only_with_release_lineage() {
 #[tokio::test]
 async fn background_executor_fails_closed_without_delivery_config_and_preserves_existing_receipt() {
     let h = setup_release_run("release/test", None, Some(None)).await;
-    let stage = add_stage(&h.pool, h.run_id, "commit_and_push_to_github").await;
-    enqueue_release_agent(&h.queue, h.run_id, stage, "commit_and_push_to_github", 1).await;
+    let stage = h.stage_and_enqueue("commit_and_push_to_github", 1).await;
     let err = process_due_item(&h.executor).await.expect_err("missing delivery config must fail closed");
     assert!(err.to_string().contains("Release agent requires delivery_configuration_json"));
-    let persisted = artifacts::list_by_run(&h.pool, h.run_id).await.unwrap();
-    assert!(!persisted.iter().any(|a| matches!(a.name.as_str(), "delivery_receipt" | "release_manifest" | "git_push_receipt")));
+    let persisted = h.artifacts().await;
+    assert_artifacts_absent(&persisted, &["delivery_receipt", "release_manifest", "git_push_receipt"]);
     let executions = agent_executions::find_by_stage(&h.pool, stage).await.unwrap();
     let execution = executions.iter().find(|e| e.agent_id == "commit_and_push_to_github").expect("release invoke should create agent execution truth");
     assert!(execution.status == AgentStatus::Failed && execution.completed_at.is_some());
 
     // Preexisting delivery receipt must not be overwritten when publish fails.
     let h = setup_release_run("release/test", None, Some(Some(("release/test", "production")))).await;
-    let git_stage = add_stage(&h.pool, h.run_id, "commit_and_push_to_github").await;
-    let pub_stage = add_stage(&h.pool, h.run_id, "build_archive_and_push_connect").await;
-    enqueue_release_agent(&h.queue, h.run_id, git_stage, "commit_and_push_to_github", 1).await;
-    enqueue_release_agent(&h.queue, h.run_id, pub_stage, "build_archive_and_push_connect", 1).await;
+    h.stage_and_enqueue("commit_and_push_to_github", 1).await;
+    h.stage_and_enqueue("build_archive_and_push_connect", 1).await;
     assert!(process_due_item(&h.executor).await.unwrap());
     let receipt_path = Path::new(&h.repo_dir).join(".chainworks/release/delivery-receipt.json");
     std::fs::create_dir_all(receipt_path.parent().unwrap()).unwrap();
@@ -928,22 +802,14 @@ async fn background_executor_fails_closed_without_delivery_config_and_preserves_
     };
     let sentinel_json = serde_json::to_string_pretty(&sentinel_receipt).unwrap();
     std::fs::write(&receipt_path, &sentinel_json).unwrap();
-    artifacts::insert(
-        &h.pool,
-        &domain::artifact::Artifact {
-            stage_id: "state_11_manual_release".into(),
-            agent_id: "system_delivery".into(),
-            name: "delivery_receipt".into(),
-            contract_id: "delivery_receipt".into(),
-            file_path: receipt_path.to_string_lossy().into_owned(),
-            provider: "system".into(),
-            ..crate::test_records::test_artifact(h.run_id)
-        },
-    )
-    .await
-    .unwrap();
+    artifacts::insert(&h.pool, &domain::artifact::Artifact {
+        stage_id: "state_11_manual_release".into(), agent_id: "system_delivery".into(),
+        name: "delivery_receipt".into(), contract_id: "delivery_receipt".into(),
+        file_path: receipt_path.to_string_lossy().into_owned(), provider: "system".into(),
+        ..crate::test_records::test_artifact(h.run_id)
+    }).await.unwrap();
     assert!(process_until_publish_failure(&h.executor).await.to_string().contains("unsupported release mode"));
-    let persisted = artifacts::list_by_run(&h.pool, h.run_id).await.unwrap();
+    let persisted = h.artifacts().await;
     assert_eq!(persisted.iter().filter(|a| a.name == "delivery_receipt").count(), 1);
     assert_eq!(std::fs::read_to_string(&receipt_path).unwrap(), sentinel_json);
 }
@@ -970,22 +836,15 @@ async fn versioned_settled_archive_is_available_for_first_upload_after_restart()
         );
         return Ok(());
     };
-    enable_release_side_effects();
     let temp = tempfile::tempdir_in(&parent)?;
     let url = format!("{}", temp.path().join("release.db").display());
     let pool = open_pool(&url).await;
-    let (repo, _) = init_release_repo(temp.path());
-    versioned_release_pairs::install_build_fixture(&repo);
-    let (id, idea) = (RunId::new(), make_idea(IdeaId::new()));
-    let stage = make_stage(StageExecutionId::new(), id, "state_11_manual_release");
-    let artifacts = temp.path().join("run-artifacts");
-    std::fs::create_dir(&artifacts)?;
-    let mut run = make_run(id, idea.id, &repo, artifacts.to_str().unwrap());
-    configure_release_plan_paths(&mut run);
+    let mut f = setup_versioned_release(temp.path());
+    let (id, artifacts, stage_id) = (f.run_id, f.artifact_root, f.stage.stage_id.clone());
     let unused_port = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
-    set_delivery_target(&mut run, format!("http://127.0.0.1:{unused_port}/upload"));
-    let mut cfg: DeliveryConfiguration = serde_json::from_str(run.delivery_configuration_json.as_ref().unwrap())?;
-    let executor = versioned_release_pairs::start(&pool, run, &stage, &idea, false).await;
+    set_delivery_target(&mut f.run, format!("http://127.0.0.1:{unused_port}/upload"));
+    let mut cfg: DeliveryConfiguration = serde_json::from_str(f.run.delivery_configuration_json.as_ref().unwrap())?;
+    let executor = versioned_release_pairs::start(&pool, f.run, &f.stage, &f.idea, false).await;
     let error = process_until_publish_failure(&executor).await;
     assert!(format!("{error:#}").contains("connect receiver unavailable"), "{error:#}");
     let archive: String = sqlx::query_scalar("SELECT forge.field(forge.field(observed_evidence_summary_json,'$.content'),'$.archive_path')
@@ -1005,8 +864,8 @@ async fn versioned_settled_archive_is_available_for_first_upload_after_restart()
     let receiver = versioned_release_pairs::p117_receiver::Receiver::start(&storage, false);
     cfg.release_target_id = Some(receiver.target.clone());
     sqlx::query("UPDATE runs SET status='running',current_state=$1,delivery_configuration_json=$2 WHERE id=$3")
-        .bind(&stage.stage_id).bind(serde_json::to_string(&cfg)?).bind(id.to_string()).execute(&pool).await?;
-    let retry = make_stage(StageExecutionId::new(), id, &stage.stage_id);
+        .bind(&stage_id).bind(serde_json::to_string(&cfg)?).bind(id.to_string()).execute(&pool).await?;
+    let retry = make_stage(StageExecutionId::new(), id, &stage_id);
     stages::insert(&pool, &retry).await?;
     let key = "restart-before-first-post".to_string();
     WorkQueue::new(pool.clone()).enqueue_with_id(

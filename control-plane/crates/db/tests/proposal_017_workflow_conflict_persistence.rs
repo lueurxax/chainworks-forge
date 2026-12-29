@@ -390,7 +390,7 @@ async fn p017_conflict_insert_rejects_invalid_redaction_tier() {
         .expect_err("invalid redaction tier should fail schema validation");
 
     let error_chain = format!("{error:#}");
-    assert!(error_chain.contains("CHECK constraint failed"), "unexpected error: {error_chain}");
+    assert!(error_chain.contains("workflow_conflicts check 2"), "unexpected error: {error_chain}");
 }
 
 #[tokio::test]

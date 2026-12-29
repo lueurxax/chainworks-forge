@@ -173,8 +173,9 @@ impl RecoveryRun {
            (id, run_id, stage_id, label, status, iteration, attempt_number,
             started_at, owner_agent, provider, model, stage_type,
             recovery_snapshot_json)
-           VALUES ($1, $2, 'implement', 'impl', $5, 1, 1,
-                   $3, 'agent-1', 'provider-1', 'model-1', 'standard', $4)"#,
+           SELECT $1, $2, 'implement', 'impl', $5, 1, 1,
+                  $3, 'agent-1', 'provider-1', 'model-1', 'standard', $4
+           WHERE NOT EXISTS (SELECT 1 FROM stage_executions WHERE id = $1)"#,
         )
         .bind(stage).bind(self.id.to_string()).bind(self.now.to_rfc3339()).bind(snapshot).bind(status)
         .execute(&self.pool).await

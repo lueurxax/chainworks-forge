@@ -1,3 +1,4 @@
+// boundary-no-op: waveaj-aj2 test-only consolidation and SQLite->PG drift cleanup; APIs and boundaries unchanged.
 #[path = "p039_fixture/repository.rs"]
 #[allow(dead_code)]
 mod repository;
@@ -14,13 +15,8 @@ use engine::run_carry_forward::{
 };
 use sqlx::PgPool;
 use std::{
-    collections::BTreeMap,
-    fs,
-    path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Condvar, Mutex,
-    },
+    collections::BTreeMap, fs, path::{Path, PathBuf},
+    sync::{atomic::{AtomicBool, Ordering}, Arc, Condvar, Mutex},
     time::Duration,
 };
 use tokio::sync::Notify;
@@ -60,12 +56,17 @@ impl Fixture {
         git(self.preview.source(), &["branch", "--list", &branch])
     }
 
+    async fn insert_idea_run(&self, idea: &str, run: &str, title: &str, body: &str, status: &str, wf_id: &str, wf_title: &str, root: &str, meta: &str, at: &str) -> Result<()> {
+        sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES ($1,$2,$3,$4)")
+            .bind(idea).bind(title).bind(body).bind(at).execute(&self.pool).await?;
+        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)")
+            .bind(run).bind(idea).bind(status).bind(wf_id).bind(wf_title).bind(root).bind(meta).bind(at).execute(&self.pool).await?;
+        Ok(())
+    }
+
     async fn reserve(&self) -> Result<Continuation> {
         let (idea, source) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
-        sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES (?,'Worker','Body','2026-09-20')")
-            .bind(&idea).execute(&self.pool).await?;
-        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES (?,?,'blocked','workflow','Workflow','/fixture','/meta','2026-09-20')")
-            .bind(&source).bind(&idea).execute(&self.pool).await?;
+        self.insert_idea_run(&idea, &source, "Worker", "Body", "blocked", "workflow", "Workflow", "/fixture", "/meta", "2026-09-20").await?;
         continuations::reserve(&self.pool, &Reservation {
             source_run_id: source,
             caller_fingerprint: "worker-test".into(),
@@ -80,12 +81,7 @@ impl Fixture {
     }
 
     fn job(&self, op: &Continuation) -> PreparationJob {
-        PreparationJob::new(
-            Uuid::parse_str(&op.operation_id).unwrap(),
-            self.preview.clone(),
-            self.root.path().to_path_buf(),
-            Arc::new(FixtureFinalizer),
-        )
+        PreparationJob::new(Uuid::parse_str(&op.operation_id).unwrap(), self.preview.clone(), self.root.path().to_path_buf(), Arc::new(FixtureFinalizer))
     }
 
     async fn pause_preparation(&self, op: &Continuation, checkpoint: &'static str) -> (PreparationLane, Arc<Pause>, PreparationTicket) {
@@ -101,11 +97,11 @@ impl Fixture {
     }
 
     async fn step_status(&self, op: &Continuation, step_key: &str) -> String {
-        pg_test_support::scalar!(&self.pool, "SELECT status FROM run_continuation_steps WHERE operation_id=? AND step_key=?", &op.operation_id, step_key)
+        pg_test_support::scalar!(&self.pool, "SELECT status FROM run_continuation_steps WHERE operation_id=$1 AND step_key=$2", &op.operation_id, step_key)
     }
 
     async fn work_row(&self, op: &Continuation) -> (String, i64) {
-        sqlx::query_as("SELECT status,attempt_count FROM work_items WHERE kind='prepare_run_continuation' AND json_extract(payload_json,'$.operation_id')=?")
+        sqlx::query_as("SELECT status,attempt_count FROM work_items WHERE kind='prepare_run_continuation' AND forge.field(payload_json,'$.operation_id')=$1")
             .bind(&op.operation_id).fetch_one(&self.pool).await.unwrap()
     }
 
@@ -118,22 +114,10 @@ impl Fixture {
         continuations::begin_abort(&self.pool, &op.operation_id, v).await.unwrap();
     }
 
-    async fn run_custom_finalizer(
-        &self,
-        op: &Continuation,
-        finalizer: Arc<dyn PreparationFinalizer>,
-        observer: Option<Arc<dyn PreparationObserver>>,
-    ) -> Result<Continuation> {
+    async fn run_custom_finalizer(&self, op: &Continuation, finalizer: Arc<dyn PreparationFinalizer>, observer: Option<Arc<dyn PreparationObserver>>) -> Result<Continuation> {
         let lane = PreparationLane::new(self.pool.clone());
-        let mut job = PreparationJob::new(
-            Uuid::parse_str(&op.operation_id).unwrap(),
-            self.preview.clone(),
-            self.root.path().to_path_buf(),
-            finalizer,
-        );
-        if let Some(obs) = observer {
-            job = job.with_observer(obs);
-        }
+        let mut job = PreparationJob::new(Uuid::parse_str(&op.operation_id).unwrap(), self.preview.clone(), self.root.path().to_path_buf(), finalizer);
+        if let Some(obs) = observer { job = job.with_observer(obs); }
         let result = lane.try_submit(job).unwrap().wait().await;
         lane.shutdown().await.unwrap();
         result
@@ -145,12 +129,11 @@ impl Fixture {
 
     async fn expired_reservation(&self) -> Continuation {
         let (idea, source, id) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
-        pg_test_support::execute!(&self.pool, "INSERT INTO ideas(id,title,body,created_at) VALUES (?,'Expired','Body','2020-01-01')", &idea);
-        pg_test_support::execute!(&self.pool, "INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES (?,?,'blocked','workflow','Workflow','/fixture','/meta','2020-01-01')", &source, &idea);
-        pg_test_support::execute!(&self.pool, "INSERT INTO command_journal(id,command_type,payload_json,created_at) VALUES (?,'ContinueBlocked','{}','2020-01-01')", &id);
-        pg_test_support::execute!(&self.pool, "INSERT INTO run_continuations(operation_id,source_run_id,idea_id,reserved_successor_run_id,caller_fingerprint,caller_request_id,intent_sha256,profile,plan_ref,plan_sha256,target_ref,source_witness_sha256,journal_id,created_at,updated_at,deadline_at) VALUES (?,?,?,?,'fixture',?,?,'implementation_restart_v1','plan',?,'target',?,?,'2020-01-01T00:00:00Z','2020-01-01T00:00:00Z','2020-01-01T00:15:00Z')", &id, &source, &idea, Uuid::new_v4().to_string(), &id, "a".repeat(64), "b".repeat(64), "c".repeat(64), &id);
-        pg_test_support::execute!(&self.pool, "INSERT INTO run_execution_fences(source_run_id,operation_id,generation,disposition,created_at) VALUES (?,?,1,'reserved','2020-01-01T00:00:00Z')", &source, &id);
-        pg_test_support::execute!(&self.pool, "INSERT INTO work_items(id,kind,payload_json,created_at,scheduled_at) VALUES (?,'prepare_run_continuation',?,'2020-01-01T00:00:00Z','2020-01-01T00:00:00Z')", Uuid::new_v4().to_string(), serde_json::json!({"operation_id": id, "generation": 1}).to_string());
+        self.insert_idea_run(&idea, &source, "Expired", "Body", "blocked", "workflow", "Workflow", "/fixture", "/meta", "2020-01-01").await.unwrap();
+        pg_test_support::execute!(&self.pool, "INSERT INTO command_journal(id,command_type,payload_json,created_at) VALUES ($1,'ContinueBlocked','{}','2020-01-01')", &id);
+        pg_test_support::execute!(&self.pool, "INSERT INTO run_continuations(operation_id,source_run_id,idea_id,reserved_successor_run_id,caller_fingerprint,caller_request_id,intent_sha256,profile,plan_ref,plan_sha256,target_ref,source_witness_sha256,journal_id,created_at,updated_at,deadline_at) VALUES ($1,$2,$3,$4,'fixture',$5,$6,'implementation_restart_v1','plan',$7,'target',$8,$9,'2020-01-01T00:00:00Z','2020-01-01T00:00:00Z','2020-01-01T00:15:00Z')", &id, &source, &idea, Uuid::new_v4().to_string(), &id, "a".repeat(64), "b".repeat(64), "c".repeat(64), &id);
+        pg_test_support::execute!(&self.pool, "INSERT INTO run_execution_fences(source_run_id,operation_id,generation,disposition,created_at) VALUES ($1,$2,1,'reserved','2020-01-01T00:00:00Z')", &source, &id);
+        pg_test_support::execute!(&self.pool, "INSERT INTO work_items(id,kind,payload_json,created_at,scheduled_at) VALUES ($1,'prepare_run_continuation',$2,'2020-01-01T00:00:00Z','2020-01-01T00:00:00Z')", Uuid::new_v4().to_string(), serde_json::json!({"operation_id": id, "generation": 1}).to_string());
         continuations::find(&self.pool, &id).await.unwrap().unwrap()
     }
 }
@@ -172,31 +155,15 @@ impl PreparationFinalizer for FixtureFinalizer {
             "compiled_target": {"path": "target.json", "sha256": ContentDigest::of(br#"{"entry":"fresh_review"}"#)},
         }))?;
         context.publish_file(&workspace.operation_root, "complete-manifest.json", &bytes).await?;
-        Ok(PreparedManifest {
-            manifest_ref: workspace.operation_root.join("complete-manifest.json"),
-            manifest_sha256: ContentDigest::of(&bytes),
-        })
+        Ok(PreparedManifest { manifest_ref: workspace.operation_root.join("complete-manifest.json"), manifest_sha256: ContentDigest::of(&bytes) })
     }
 }
 
-struct Pause {
-    label: &'static str,
-    reached: Notify,
-    released: Mutex<bool>,
-    release: Condvar,
-}
-
+struct Pause { label: &'static str, reached: Notify, released: Mutex<bool>, release: Condvar }
 impl Pause {
-    fn at(label: &'static str) -> Arc<Self> {
-        Arc::new(Self { label, reached: Notify::new(), released: Mutex::new(false), release: Condvar::new() })
-    }
-    async fn reached(&self) {
-        tokio::time::timeout(Duration::from_secs(10), self.reached.notified()).await.expect("worker reached barrier");
-    }
-    fn resume(&self) {
-        *self.released.lock().unwrap() = true;
-        self.release.notify_all();
-    }
+    fn at(label: &'static str) -> Arc<Self> { Arc::new(Self { label, reached: Notify::new(), released: Mutex::new(false), release: Condvar::new() }) }
+    async fn reached(&self) { tokio::time::timeout(Duration::from_secs(10), self.reached.notified()).await.expect("worker reached barrier"); }
+    fn resume(&self) { *self.released.lock().unwrap() = true; self.release.notify_all(); }
 }
 
 #[async_trait]
@@ -211,19 +178,13 @@ impl PreparationObserver for Pause {
     }
 }
 
-struct CrashCheckpoint {
-    pool: PgPool,
-    operation: String,
-    label: &'static str,
-    step: &'static str,
-    reached: AtomicBool,
-}
+struct CrashCheckpoint { pool: PgPool, operation: String, label: &'static str, step: &'static str, reached: AtomicBool }
 
 #[async_trait]
 impl PreparationObserver for CrashCheckpoint {
     async fn before_effect(&self, label: &str) -> Result<()> {
         if label == self.label {
-            let (status, intent, destination): (String, String, String) = sqlx::query_as("SELECT status,intent_json,destination_identity FROM run_continuation_steps WHERE operation_id=? AND step_key=?")
+            let (status, intent, destination): (String, String, String) = sqlx::query_as("SELECT status,intent_json,destination_identity FROM run_continuation_steps WHERE operation_id=$1 AND step_key=$2")
                 .bind(&self.operation).bind(self.step).fetch_one(&self.pool).await?;
             assert_eq!(status, "dispatching", "intent must precede {label}");
             assert!(serde_json::from_str::<serde_json::Value>(&intent)?.is_object() && !destination.is_empty());
@@ -307,8 +268,8 @@ async fn every_git_copy_and_manifest_boundary_retains_evidence_and_never_replays
         restart.shutdown().await.unwrap();
         assert_eq!(retained_files(&root), evidence, "{label}");
         assert_eq!(f.branch_pin(&op), pin);
-        assert_eq!(pg_test_support::scalar!(String; &reopened, "SELECT status FROM run_continuation_steps WHERE operation_id=? AND step_key=?", &op.operation_id, step), "unknown");
-        assert_eq!(pg_test_support::scalar!(i64; &reopened, "SELECT attempt_count FROM work_items WHERE kind='prepare_run_continuation' AND json_extract(payload_json,'$.operation_id')=?", &op.operation_id), 1);
+        assert_eq!(pg_test_support::scalar!(String; &reopened, "SELECT status FROM run_continuation_steps WHERE operation_id=$1 AND step_key=$2", &op.operation_id, step), "unknown");
+        assert_eq!(pg_test_support::scalar!(i64; &reopened, "SELECT attempt_count FROM work_items WHERE kind='prepare_run_continuation' AND forge.field(payload_json,'$.operation_id')=$1", &op.operation_id), 1);
         assert!(continuations::check_source_guard(&reopened, &op.source_run_id).await.is_err());
         reopened.close().await;
     }
@@ -452,7 +413,7 @@ async fn assert_durably_held_unstarted(f: &Fixture, op: &Continuation) {
     assert!(!f.op_dir(op).exists());
     f.assert_source_guarded(op).await;
     assert_eq!(f.work_row(op).await, ("cancelled".into(), 0));
-    assert_eq!(pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM run_continuation_steps WHERE operation_id=?", &op.operation_id), 0);
+    assert_eq!(pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM run_continuation_steps WHERE operation_id=$1", &op.operation_id), 0);
 }
 
 #[tokio::test]
@@ -462,27 +423,18 @@ async fn queued_jobs_after_unknown_owner_are_durably_held_without_effects() {
     let queued = [f.reserve().await.unwrap(), f.reserve().await.unwrap(), f.reserve().await.unwrap()];
     let lane = PreparationLane::new(f.pool.clone());
     let pause = Pause::at("copy:archive:code.txt");
-    let job = PreparationJob::new(
-        Uuid::parse_str(&first.operation_id).unwrap(),
-        f.preview.clone(),
-        f.root.path().to_path_buf(),
-        Arc::new(UnknownFinalizer),
-    ).with_observer(pause.clone());
+    let job = PreparationJob::new(Uuid::parse_str(&first.operation_id).unwrap(), f.preview.clone(), f.root.path().to_path_buf(), Arc::new(UnknownFinalizer)).with_observer(pause.clone());
     let first_ticket = lane.try_submit(job).unwrap();
     pause.reached().await;
     let tickets: Vec<_> = queued.iter().map(|op| lane.try_submit(f.job(op)).unwrap()).collect();
     pause.resume();
     assert!(first_ticket.wait().await.is_err());
-    for ticket in tickets {
-        assert!(ticket.wait().await.is_err());
-    }
+    for ticket in tickets { assert!(ticket.wait().await.is_err()); }
     lane.shutdown().await.unwrap();
     let owner = f.read(&first).await;
     assert_eq!(owner.phase, "needs_reconciliation");
     assert!(owner.worker_claimed);
-    for op in &queued {
-        assert_durably_held_unstarted(&f, op).await;
-    }
+    for op in &queued { assert_durably_held_unstarted(&f, op).await; }
 }
 
 #[tokio::test]
@@ -543,9 +495,8 @@ async fn paused_copy_is_off_executor_and_capacity_is_one_active_plus_three_queue
     assert_eq!(pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM run_continuations WHERE worker_claimed=1"), 1);
     let (idea, run, stage, normal_root) = (Uuid::new_v4().to_string(), domain::ids::RunId::new(), Uuid::new_v4().to_string(), f.root.path().join("ordinary"));
     fs::create_dir(&normal_root).unwrap();
-    pg_test_support::execute!(&f.pool, "INSERT INTO ideas(id,title,body,created_at) VALUES (?,'Ordinary','Independent idea','2026-09-20T00:00:00Z')", &idea);
-    pg_test_support::execute!(&f.pool, "INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES (?,?,'pending','flat','Ordinary',?,?,'2026-09-20T00:00:00Z')", run.to_string(), idea, normal_root.to_str().unwrap(), normal_root.join("meta").to_str().unwrap());
-    pg_test_support::execute!(&f.pool, "INSERT INTO stage_executions(id,run_id,stage_id,label,status,iteration,attempt_number,started_at,provider,owner_agent) VALUES (?,?,'prepare','Prepare','pending',0,1,'2026-09-20T00:00:00Z','codex','fixture')", &stage, run.to_string());
+    f.insert_idea_run(&idea, &run.to_string(), "Ordinary", "Independent idea", "pending", "flat", "Ordinary", normal_root.to_str().unwrap(), normal_root.join("meta").to_str().unwrap(), "2026-09-20T00:00:00Z").await.unwrap();
+    pg_test_support::execute!(&f.pool, "INSERT INTO stage_executions(id,run_id,stage_id,label,status,iteration,attempt_number,started_at,provider,owner_agent) VALUES ($1,$2,'prepare','Prepare','pending',0,1,'2026-09-20T00:00:00Z','codex','fixture')", &stage, run.to_string());
     let (events, queue, due) = (engine::event_bus::new_bus(16), engine::work_queue::WorkQueue::new(f.pool.clone()), chrono::Utc::now() - chrono::Duration::seconds(5));
     db::repos::work_items::enqueue(&f.pool, &db::work_item::WorkItem {
         id: "ordinary".into(), kind: db::work_item::WorkItemKind::AdvanceRun,
@@ -557,14 +508,12 @@ async fn paused_copy_is_off_executor_and_capacity_is_one_active_plus_three_queue
     assert!(tokio::time::timeout(Duration::from_secs(5), executor.process_next_item()).await.unwrap().unwrap());
     assert_eq!(pg_test_support::scalar!(String; &f.pool, "SELECT status FROM work_items WHERE id='ordinary'"), "completed");
     assert_eq!(db::repos::runs::find_by_id(&f.pool, run).await.unwrap().unwrap().status, domain::run::RunStatus::Running);
-    assert_eq!(pg_test_support::scalar!(String; &f.pool, "SELECT status FROM stage_executions WHERE id=?", &stage), "running");
-    assert_eq!(pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent' AND status='pending'", run.to_string()), 1);
+    assert_eq!(pg_test_support::scalar!(String; &f.pool, "SELECT status FROM stage_executions WHERE id=$1", &stage), "running");
+    assert_eq!(pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE run_id=$1 AND kind='invoke_agent' AND status='pending'", run.to_string()), 1);
     assert_eq!(pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM provider_sessions"), 0);
     assert!(!*pause.released.lock().unwrap());
     pause.resume();
-    for ticket in tickets {
-        assert_eq!(ticket.wait().await.unwrap().phase, "prepared");
-    }
+    for ticket in tickets { assert_eq!(ticket.wait().await.unwrap().phase, "prepared"); }
     lane.shutdown().await.unwrap();
     let prepared = f.read(&first).await;
     assert!(!prepared.worker_claimed);
@@ -622,7 +571,7 @@ async fn intent_is_durable_before_git_and_restart_never_repeats_unknown_effects(
     let (op, queued) = (f.reserve().await.unwrap(), f.reserve().await.unwrap());
     let (lane, pause, ticket) = f.pause_preparation(&op, "git:worktree_add").await;
     let queued_ticket = lane.try_submit(f.job(&queued)).unwrap();
-    let step: (String, String) = sqlx::query_as("SELECT status,intent_json FROM run_continuation_steps WHERE operation_id=? AND step_key='git_worktree'")
+    let step: (String, String) = sqlx::query_as("SELECT status,intent_json FROM run_continuation_steps WHERE operation_id=$1 AND step_key='git_worktree'")
         .bind(&op.operation_id).fetch_one(&f.pool).await.unwrap();
     assert_eq!(step.0, "dispatching");
     assert!(step.1.contains(f.preview.head()));

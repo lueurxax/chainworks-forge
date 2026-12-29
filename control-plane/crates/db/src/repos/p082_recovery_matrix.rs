@@ -823,11 +823,15 @@ pub async fn readbacks_for_run(
            FROM session_events se
            INNER JOIN session_lineages sl ON sl.id = se.lineage_id
            WHERE sl.run_id = $1
-             AND se.details_json IS NOT NULL
-             AND LENGTH(se.details_json) <= $2
-             AND CASE WHEN forge.valid_json(se.details_json)
-                      THEN forge.field(se.details_json,'$.p082_recovery_matrix_readback.scenario_id')
-                 END IN ('P082-R04', 'P082-R17')
+             AND (
+               CASE
+                 WHEN se.details_json IS NOT NULL
+                   AND LENGTH(se.details_json) <= $2
+                   AND forge.valid_json(se.details_json)
+                 THEN forge.field(se.details_json,'$.p082_recovery_matrix_readback.scenario_id')
+                 ELSE NULL
+               END
+             ) IN ('P082-R04', 'P082-R17')
            ORDER BY se.recorded_at ASC
            LIMIT $3"#,
         &readbacks,
