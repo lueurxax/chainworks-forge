@@ -272,6 +272,10 @@ The manifest is written last. The `StartupRepair` work item verifies the manifes
 - Operators use MCP `effects.list`, `effects.inspect`, `effects.reconcile`, `effects.mark_conflict`, `effects.mark_unrecoverable`, and `effects.clear_after_manual_verification` to review and disposition unresolved effects.
 - `effects.reconcile` performs bounded readback and writes a reconciliation report. It does not perform another external mutation.
 - `effects.clear_after_manual_verification` and `side_effects.force_reconcile` accept the decision `not_performed` for a versioned `git_commit` or `build_archive`. It is the only decision that lets [a stage retry](release-gate.md#retrying-a-versioned-commit-or-archive) perform the step again.
+- Both tools mark the effect `reconciled`, so they refuse the decisions `conflict` and `unrecoverable`. `effects.mark_conflict` and `effects.mark_unrecoverable` record those.
+- `effects.mark_conflict` and `effects.mark_unrecoverable` do not resolve an effect: it keeps blocking its run until a later decision resolves it. `side_effect_settlements` holds one row per effect, which shows the latest decision. Before a later decision takes that row, Forge copies the old one in full to `command_journal` as a completed `SideEffectSettlementReplaced` entry. Its ID is `replaced-settlement:<disposition ID>`. Repeating the replaced decision afterwards is refused.
+- An effect that the executor settled, but whose evidence failed later, can be decided in the same way. Its entry uses the settlement ID, because the executor's row has no disposition ID. `not_performed` is refused for it, because the ledger already shows that the step was performed. A versioned push or upload in this state can be marked, but not cleared.
+- A refused decision or retry returns [the effect and the next tool](mcp-northbound-control-plane-server.md#side-effect-refusals) to the operator.
 - GraphQL, MCP run/report readback, release receipts, and SwiftUI expose read-only side-effect summaries, unresolved counts, evidence pointers, and the recommended MCP next action. Governed SwiftUI does not expose side-effect mutation controls.
 
 ### Wired operations
@@ -659,7 +663,7 @@ The database schema is evolved through migrations located at `control-plane/crat
 | `run_knowledge_capsule_attachments` | P064: Links between matching capsules and an active run |
 | `side_effects` | Durable record of irreversible side-effect intent and lifecycle state |
 | `side_effect_attempts` | Individual attempt records for side effects |
-| `side_effect_settlements` | Authoritative settlement/reconciliation records |
+| `side_effect_settlements` | Latest settlement or operator decision of each side effect |
 | `retry_operator_instruction_bindings` | P065: Durable parent bindings for operator-guided retries (ARCH-065) |
 | `retry_operator_instruction_deliveries` | P065: Per-work-item delivery records for retry instructions (ARCH-065) |
 | `evidence_spool_refs` | Compact metadata pointers to high-volume evidence files |
@@ -835,7 +839,7 @@ The command handler at `crates/engine/src/command_handler.rs` processes the doma
 | `P083RollbackExecution` | Moves enforcement mode to an explicit permissive or disabled target and writes rollback audit/idempotency rows. |
 | `P083SetEnforcementMode` | Changes the enforcement mode with transition journal, audit, and command-idempotency rows. |
 | `RetryRun` | Re-queues an `AdvanceRun` work item for a stalled or failed run through command idempotency. |
-| `ForceReconcileSideEffect` | Force-reconciles a side effect to reconciled status with the operator decision through command idempotency. The settlement source is `mcp_operator` and its disposition ID is the request ID. A versioned `git_push` or `connect_upload` is refused, because `effects.clear_after_manual_verification` must verify its receiver. The decision `not_performed` also releases the idempotency key of a versioned `git_commit` or `build_archive`. |
+| `ForceReconcileSideEffect` | Force-reconciles a side effect to reconciled status with the operator decision through command idempotency. The settlement source is `mcp_operator` and its disposition ID is the request ID. A versioned `git_push` or `connect_upload` is refused, because `effects.clear_after_manual_verification` must verify its receiver. The decisions `conflict` and `unrecoverable` are refused, because they do not resolve the effect. `effects.mark_conflict` and `effects.mark_unrecoverable` record them. The decision `not_performed` also releases the idempotency key of a versioned `git_commit` or `build_archive`. |
 
 ## Recovery service
 

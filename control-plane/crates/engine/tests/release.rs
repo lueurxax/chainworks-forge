@@ -650,6 +650,16 @@ cd "$SRCROOT/Sources"
 
 #[tokio::test]
 async fn versioned_connect_lost_acknowledgement_holds_without_another_upload() {
+    verify_connect_lost_acknowledgement(false).await;
+}
+
+#[tokio::test]
+#[ignore = "needs the versioned release fixtures and PostgreSQL gate fixes of P117"]
+async fn versioned_connect_recovery_replaces_an_interim_decision() {
+    verify_connect_lost_acknowledgement(true).await;
+}
+
+async fn verify_connect_lost_acknowledgement(interim: bool) {
     use db::repos::{side_effects, work_items, workflow_outputs};
     use engine::release::connect_recovery;
 
@@ -735,6 +745,13 @@ async fn versioned_connect_lost_acknowledgement_holds_without_another_upload() {
     tx.rollback().await.unwrap();
     assert_eq!(workflow_outputs::current_generation(&pool, run_id).await.unwrap(), head);
     std::fs::write(&stored, bytes).unwrap();
+    if interim {
+        for status in [domain::side_effect::SideEffectStatus::Conflict, domain::side_effect::SideEffectStatus::Unrecoverable] {
+            let disposition = uuid::Uuid::new_v4().to_string();
+            let applied = side_effects::apply_operator_disposition(&pool, &id, status, "mcp_operator", &disposition, "{}", "interim", "test", Utc::now()).await.unwrap();
+            assert_eq!(applied, side_effects::DispositionOutcome::Applied);
+        }
+    }
     let check = connect_recovery::observe(&pool, &effect).await;
     assert_eq!(check.report["status"], "verified");
     let decision = serde_json::json!({"decision":"manual_verified","effect_id":id,"verified_upload_id":check.report["upload_id"]}).to_string();

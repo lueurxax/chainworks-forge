@@ -918,18 +918,14 @@ pub async fn apply_operator_disposition_tx(
         }
     }
 
-    let existing_for_effect: Option<String> = sqlx::query_scalar(
-        r#"SELECT disposition_id FROM side_effect_settlements WHERE side_effect_id = $1"#,
-    )
-    .bind(effect_id.as_ref())
-    .fetch_optional(&mut **tx)
-    .await
-    .context("apply_operator_disposition_tx: check existing settlement")?;
-
-    if let Some(existing_disp) = existing_for_effect {
-        if existing_disp == disposition_id {
-            return Ok(DispositionOutcome::AlreadyApplied);
-        }
+    // A late replay of a decision that a newer one replaced must not come back.
+    let was_replaced: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM command_journal WHERE id = $1)")
+            .bind(replaced_settlement_journal_id(disposition_id))
+            .fetch_one(&mut **tx)
+            .await
+            .context("apply_operator_disposition_tx: check replaced decisions")?;
+    if was_replaced {
         return Ok(DispositionOutcome::NotApplicable);
     }
 
@@ -940,7 +936,6 @@ pub async fn apply_operator_disposition_tx(
         .decision_frees_key(&new_status, decision_json)
         .map_err(anyhow::Error::msg)?;
 
-    let settlement_id = SideEffectSettlementId::new();
     let new_status_str = new_status.to_string();
 
     // The row keeps its history under a retired key, and a later attempt of the
@@ -967,30 +962,93 @@ pub async fn apply_operator_disposition_tx(
         return Ok(DispositionOutcome::NotApplicable);
     }
 
-    sqlx::query(
+    // The effect was unresolved, so a settlement it already has is not final: an
+    // operator marked it conflict or unrecoverable, or its evidence failed later.
+    let replaced = journal_replaced_settlement_tx(tx, &effect.id, disposition_id, applied_by, now).await?;
+    let record = if replaced.is_some() {
+        // The receipt and the attempt still describe what the executor recorded.
+        r#"UPDATE side_effect_settlements
+           SET settlement_status = $3, settlement_source = $4, applied_at = $5, applied_by = $6,
+               disposition_id = $7, decision_json = $8, decision_json_hash = $9
+           WHERE id = $1 AND side_effect_id = $2"#
+    } else {
         r#"INSERT INTO side_effect_settlements
                (id, side_effect_id, settlement_status, settlement_source,
                 applied_at, applied_by, disposition_id, decision_json, decision_json_hash)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"#,
-    )
-    .bind(settlement_id.as_ref())
-    .bind(effect_id.as_ref())
-    .bind(&new_status_str)
-    .bind(settlement_source)
-    .bind(now.to_rfc3339())
-    .bind(applied_by)
-    .bind(disposition_id)
-    .bind(decision_json)
-    .bind(decision_json_hash)
-    .execute(&mut **tx)
-    .await
-    .context("apply_operator_disposition_tx: insert settlement")?;
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"#
+    };
+    sqlx::query(record)
+        .bind(replaced.unwrap_or_else(|| SideEffectSettlementId::new().to_string()))
+        .bind(effect_id.as_ref())
+        .bind(&new_status_str)
+        .bind(settlement_source)
+        .bind(now.to_rfc3339())
+        .bind(applied_by)
+        .bind(disposition_id)
+        .bind(decision_json)
+        .bind(decision_json_hash)
+        .execute(&mut **tx)
+        .await
+        .context("apply_operator_disposition_tx: record settlement")?;
 
     Ok(DispositionOutcome::Applied)
 }
 
+/// One journal entry per replaced decision, found by the decision it replaced.
+fn replaced_settlement_journal_id(decision: &str) -> String {
+    format!("replaced-settlement:{decision}")
+}
+
+/// The ledger keeps one settlement per effect. Before a newer decision takes its
+/// place, copy the whole row to the command journal. Returns the row's ID, if any.
+async fn journal_replaced_settlement_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    effect_id: &SideEffectId,
+    replaced_by: &str,
+    applied_by: &str,
+    now: DateTime<Utc>,
+) -> Result<Option<String>> {
+    let row: Option<String> = sqlx::query_scalar(
+        "SELECT to_jsonb(s)::text FROM side_effect_settlements s WHERE side_effect_id = $1",
+    )
+    .bind(effect_id.as_ref())
+    .fetch_optional(&mut **tx)
+    .await
+    .context("read replaced settlement")?;
+    let Some(row) = row else { return Ok(None) };
+    let settlement: serde_json::Value = serde_json::from_str(&row)?;
+    let id = settlement["id"].as_str().context("replaced settlement has no ID")?.to_owned();
+    // An executor's settlement carries no decision ID.
+    let journal_id = replaced_settlement_journal_id(settlement["disposition_id"].as_str().unwrap_or(&id));
+    let payload = serde_json::json!({
+        "effect_id": effect_id.as_ref(),
+        "replaced_by_disposition_id": replaced_by,
+        "settlement": settlement,
+    });
+    super::command_journal::record_tx(
+        tx,
+        &journal_id,
+        "SideEffectSettlementReplaced",
+        &payload.to_string(),
+        None,
+        now,
+        None,
+        Some(applied_by),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .await?;
+    super::command_journal::complete_entry_tx(tx, &journal_id, now).await?;
+    Ok(Some(id))
+}
+
 /// Apply an operator disposition to a needs_reconciliation/conflict/unrecoverable effect.
 /// Enforces disposition_id idempotency: same id + same payload → idempotent success.
+/// A new decision on an effect that is still unresolved replaces the earlier one.
 pub async fn apply_operator_disposition(
     pool: &PgPool,
     effect_id: &SideEffectId,

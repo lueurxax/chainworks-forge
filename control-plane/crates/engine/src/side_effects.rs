@@ -17,7 +17,7 @@ use db::repos::side_effects::{
 use domain::ids::{AgentExecutionId, RunId, StageExecutionId};
 use domain::side_effect::{
     EffectKind, PrepareEffectIntent, ReconciliationBlockReason,
-    RequiresEffectReconciliationEnvelope, SideEffect, SideEffectAttemptId, SideEffectId,
+    EffectRefusal, RequiresEffectReconciliationEnvelope, SideEffect, SideEffectAttemptId, SideEffectId,
     SideEffectStatus,
 };
 
@@ -970,6 +970,7 @@ where
         return Ok(());
     }
 
+    let first_effect = unresolved[0].id.clone();
     let effect_ids: Vec<String> = unresolved.iter().map(|e| e.id.to_string()).collect();
     let (reason, effect_status_label) = classify_unresolved_effect_meta(&unresolved);
     let envelope = RequiresEffectReconciliationEnvelope::new(
@@ -994,10 +995,11 @@ where
         "requires_effect_reconciliation_denied: unresolved effects block operation"
     );
 
-    Err(anyhow!(
+    let detail = format!(
         "requires_effect_reconciliation: {}",
         serde_json::to_string(&envelope).unwrap_or_default()
-    ))
+    );
+    Err(EffectRefusal::unresolved(&first_effect, detail).into())
 }
 
 /// Run-level ledger preflight for scheduler advancement, startup recovery, and CancelRun.

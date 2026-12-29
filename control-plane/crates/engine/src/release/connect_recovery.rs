@@ -376,9 +376,10 @@ pub async fn clear_tx(
             && decision["verified_upload_id"] == upload.artifact_id,
         "decision must bind the verified receiver upload"
     );
-    let eligible=sqlx::query("UPDATE side_effects SET status='needs_reconciliation' WHERE id=$1 AND (status='needs_reconciliation' OR
+    // An operator's conflict or unrecoverable is not final and is replaced below.
+    let eligible=sqlx::query("UPDATE side_effects SET status='needs_reconciliation' WHERE id=$1 AND (status IN ('needs_reconciliation','conflict','unrecoverable') OR
         (status IN ('executing','externally_observed') AND (lease_expires_at::timestamptz)<=($2::timestamptz)))
-        AND external_write_attempted=1 AND settlement_txn_id IS NULL AND NOT EXISTS(SELECT 1 FROM side_effect_settlements WHERE side_effect_id=$3)")
+        AND external_write_attempted=1 AND settlement_txn_id IS NULL AND NOT EXISTS(SELECT 1 FROM side_effect_settlements WHERE side_effect_id=$3 AND settlement_status NOT IN ('conflict','unrecoverable'))")
         .bind(id.as_ref()).bind(Utc::now().to_rfc3339()).bind(id.as_ref()).execute(&mut ***tx).await?.rows_affected();
     ensure!(eligible == 1, "upload is still owned or already disposed");
     let content = serde_json::to_string_pretty(upload)?;

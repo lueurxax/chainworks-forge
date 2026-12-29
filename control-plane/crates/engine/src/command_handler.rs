@@ -1999,7 +1999,7 @@ async fn versioned_release_retry_refusal(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     stage: &StageExecution,
 ) -> Result<Option<anyhow::Error>> {
-    use domain::side_effect::DECISION_NOT_PERFORMED;
+    use domain::side_effect::{EffectRefusal, DECISION_NOT_PERFORMED};
     let blocking = side_effects_repo::list_blocking_release_retry_tx(
         tx,
         &stage.run_id.to_string(),
@@ -2007,17 +2007,20 @@ async fn versioned_release_retry_refusal(
     )
     .await?;
     Ok(blocking.first().map(|effect| {
-        let reason = if effect.status.is_unresolved() {
-            format!("is {} and must be reconciled first", effect.status)
-        } else {
-            format!("was resolved without the decision {DECISION_NOT_PERFORMED}, so it must not run again")
+        let detail = |reason: String| {
+            format!(
+                "requires_effect_reconciliation: stage {} cannot be retried: {} {} {reason}",
+                stage.stage_id, effect.effect_kind, effect.id
+            )
         };
-        anyhow!(
-            "requires_effect_reconciliation: stage {} cannot be retried: {} {} {reason}",
-            stage.stage_id,
-            effect.effect_kind,
-            effect.id
-        )
+        if effect.status.is_unresolved() {
+            let reason = format!("is {} and must be reconciled first", effect.status);
+            EffectRefusal::unresolved(&effect.id, detail(reason))
+        } else {
+            let reason = format!("was resolved without the decision {DECISION_NOT_PERFORMED}, so it must not run again");
+            EffectRefusal::must_not_run_again(&effect.id, detail(reason))
+        }
+        .into()
     }))
 }
 
@@ -7259,11 +7262,11 @@ impl CommandHandler {
                     .is_none_or(|effect_execution_id| effect_execution_id == &agent_execution_id)
             })
             .collect::<Vec<_>>();
-        if !unresolved_target_effects.is_empty() {
+        if let Some(effect) = unresolved_target_effects.first() {
             let summary = "requires_effect_reconciliation: Retry blocked: unresolved side-effect ledger entries exist.";
             self.record_retry_side_effect_rejection(journal, summary, journal_id)
                 .await?;
-            anyhow::bail!("{summary}");
+            return Err(domain::side_effect::EffectRefusal::unresolved(&effect.id, summary).into());
         }
         let has_release_post_approval_tasks = match retry_state_has_release_post_approval_tasks(
             &run,
@@ -7287,11 +7290,11 @@ impl CommandHandler {
         ) {
             // The new attempt needs its own approval, which one agent cannot request.
             let error = if run.uses_versioned_outputs() {
-                anyhow!(
+                domain::side_effect::EffectRefusal::retry_whole_stage(format!(
                     "requires_effect_reconciliation: agent {} belongs to release stage {}; retry the whole stage",
-                    target_exec.agent_id,
-                    old_stage.stage_id
-                )
+                    target_exec.agent_id, old_stage.stage_id
+                ))
+                .into()
             } else {
                 requires_effect_reconciliation_error(&old_stage)
             };
@@ -8781,6 +8784,7 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
         journal: &CommandJournalEntry,
         caller: &CallerContext,
     ) -> Result<CommandResult> {
+        use domain::side_effect::EffectRefusal;
         validate_caller_request_id(&c.request_id)?;
         let principal_id = &caller.principal_id;
 
@@ -8894,11 +8898,15 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
             return Err(error);
         }
         if !effect.status.is_unresolved() {
-            let error = anyhow!(
-                "EFFECT_NOT_RECONCILABLE: side effect {} is already in terminal status '{}'",
-                c.effect_id,
-                effect.status
-            );
+            let error: anyhow::Error = EffectRefusal::not_applicable(
+                &effect_id,
+                domain::side_effect::MCP_ERROR_INVALID_STATUS_TRANSITION,
+                format!(
+                    "EFFECT_NOT_RECONCILABLE: side effect {} is already in terminal status '{}'",
+                    c.effect_id, effect.status
+                ),
+            )
+            .into();
             fail_lease_journal_and_commit_tx(
                 tx, principal_id, &c.request_id, active_gen, "effect_terminal",
                 &journal.id, &error.to_string(), "command.ForceReconcileSideEffect", tx_started,
@@ -8906,11 +8914,15 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
             return Err(error);
         }
 
-        if let Err(reason) = effect.decision_frees_key(
-            &domain::side_effect::SideEffectStatus::Reconciled,
-            &c.decision_json,
-        ) {
-            let error = anyhow!("EFFECT_NOT_RECONCILABLE: {reason}");
+        let refused = domain::side_effect::unresolving_decision(&c.decision_json).or_else(|| {
+            effect
+                .decision_frees_key(&domain::side_effect::SideEffectStatus::Reconciled, &c.decision_json)
+                .err()
+                .map(|reason| ("effects.clear_after_manual_verification", reason))
+        });
+        if let Some((tool, reason)) = refused {
+            let error: anyhow::Error =
+                EffectRefusal::invalid_decision(&effect_id, tool, format!("EFFECT_NOT_RECONCILABLE: {reason}")).into();
             fail_lease_journal_and_commit_tx(
                 tx, principal_id, &c.request_id, active_gen, "effect_not_reconcilable",
                 &journal.id, &error.to_string(), "command.ForceReconcileSideEffect", tx_started,
@@ -8936,10 +8948,15 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
             db::repos::side_effects::DispositionOutcome::Applied
             | db::repos::side_effects::DispositionOutcome::AlreadyApplied => {}
             db::repos::side_effects::DispositionOutcome::PayloadMismatch => {
-                let error = anyhow!(
-                    "DISPOSITION_PAYLOAD_MISMATCH: request_id {} already used for effect {} with different decision_json",
-                    c.request_id, c.effect_id
-                );
+                let error: anyhow::Error = EffectRefusal::not_applicable(
+                    &effect_id,
+                    domain::side_effect::MCP_ERROR_DISPOSITION_PAYLOAD_MISMATCH,
+                    format!(
+                        "DISPOSITION_PAYLOAD_MISMATCH: request_id {} already used for effect {} with different decision_json",
+                        c.request_id, c.effect_id
+                    ),
+                )
+                .into();
                 fail_lease_journal_and_commit_tx(
                     tx, principal_id, &c.request_id, active_gen, "disposition_payload_mismatch",
                     &journal.id, &error.to_string(), "command.ForceReconcileSideEffect", tx_started,
@@ -8947,10 +8964,15 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
                 return Err(error);
             }
             db::repos::side_effects::DispositionOutcome::NotApplicable => {
-                let error = anyhow!(
-                    "EFFECT_NOT_RECONCILABLE: side effect {} is not in a reconcilable state",
-                    c.effect_id
-                );
+                let error: anyhow::Error = EffectRefusal::not_applicable(
+                    &effect_id,
+                    domain::side_effect::MCP_ERROR_INVALID_STATUS_TRANSITION,
+                    format!(
+                        "EFFECT_NOT_RECONCILABLE: side effect {} is not in a reconcilable state",
+                        c.effect_id
+                    ),
+                )
+                .into();
                 fail_lease_journal_and_commit_tx(
                     tx, principal_id, &c.request_id, active_gen, "effect_not_reconcilable",
                     &journal.id, &error.to_string(), "command.ForceReconcileSideEffect", tx_started,

@@ -159,6 +159,7 @@ Extensions use **camelCase**: `reasonCode`, `rowId`, `callerClass`, `requestId`,
 - **Unknown tools**: JSON-RPC `-32601` (method not found).
 - **Known but denied tools**: JSON-RPC `-32004` with `data.reason_code`, `caller_class`, `row_id`, `request_id`, `boundary_policy_version`.
 - **Internal dispatch errors**: JSON-RPC `-32603` with `message = "INTERNAL"` and `data = { code: "INTERNAL", request_id }`. The underlying error is logged server-side and not echoed to the client.
+- **Side-effect refusals**: JSON-RPC `-32009` with [the effect and the next tool](mcp-northbound-control-plane-server.md#side-effect-refusals). The error text is logged server-side only.
 - `tools/list` omits denied tools; decision rows never append `command_journal`.
 - `initialize` exposes `boundary_policy` capability after Phase 4 shadow: `{matrix_id, schema_version, capability_schema_version: 1, mode, denied_known_tool_code: -32004, field_casing: "snake_case"}`.
 
@@ -262,9 +263,9 @@ An interrupted response after commit requires journal readback on retry.
 
 Allowed MCP state-changing calls use a single-transaction command write-unit contract:
 
-1. Before dispatch, the MCP server looks up `mcp_command_idempotency` by key. If a row exists with the same canonical request hash, the cached result is replayed. A pending sentinel younger than 30 s returns `IDEMPOTENCY_IN_FLIGHT`; an older pending sentinel triggers committed-unack recovery against `command_journal`. A hash mismatch returns `IDEMPOTENCY_CONFLICT`.
+1. Before dispatch, the MCP server looks up `mcp_command_idempotency` by key. If a row exists with the same canonical request hash, the cached result is replayed, and a stored refusal is returned as the same error. A pending sentinel younger than 30 s returns `IDEMPOTENCY_IN_FLIGHT`; an older pending sentinel triggers committed-unack recovery against `command_journal`. A hash mismatch returns `IDEMPOTENCY_CONFLICT`.
 2. The command write unit opens an admitted PostgreSQL transaction and inserts the pending sentinel via `mcp_command_idempotency::insert_pending_tx`. The same transaction stamps `idempotency_key`, request hash, caller class, BoundaryPolicy row id, and request id into `command_journal`, writes any durable domain rows owned by that command unit, and appends required audit rows.
-3. After the transaction commits, the MCP server updates the sentinel with the result JSON and committed `command_journal_id`. Rollback before commit removes the sentinel along with the rest of the write unit.
+3. After the transaction commits, the MCP server updates the sentinel with the result JSON and committed `command_journal_id`. Rollback before commit removes the sentinel along with the rest of the write unit. A decision that the side-effect ledger refuses inside the write unit of an `effects.*` tool commits its journal entry as `failed` and replaces the sentinel with the refusal in the same transaction.
 4. Committed-unack recovery checks `command_journal` for the same idempotency key. A committed journal row returns a recovery response and updates the sentinel; no command is re-executed. If no committed journal row exists, the retry fails closed with `SQLITE_CONTENTION_RETRY_EXHAUSTED` or `IDEMPOTENCY_COMMITTED_UNACK` instead of guessing.
 
 Post-commit projection rebuild may run after commit and is not part of the same write-unit guarantee. Acknowledgement of normal success occurs only after the command handler has committed and returned the journal-linked result.
