@@ -1,3 +1,4 @@
+// boundary-no-op: formatting-only token-invariant compaction (Wave AP2)
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -21,31 +22,18 @@ mod p039_tests;
 /// token, transport, and surface policy. Not stored in principal table.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum CallerClass {
-    UiOperator,
-    AgentOperator,
-    Automation,
-    Observer,
-    DeveloperBreakGlass,
-}
+pub enum CallerClass { UiOperator, AgentOperator, Automation, Observer, DeveloperBreakGlass,}
 
 impl CallerClass {
     pub fn as_str(&self) -> &'static str {
         match self {
-            CallerClass::UiOperator => "ui_operator",
-            CallerClass::AgentOperator => "agent_operator",
-            CallerClass::Automation => "automation",
-            CallerClass::Observer => "observer",
-            CallerClass::DeveloperBreakGlass => "developer_break_glass",
+            CallerClass::UiOperator => "ui_operator", CallerClass::AgentOperator => "agent_operator",
+            CallerClass::Automation => "automation", CallerClass::Observer => "observer", CallerClass::DeveloperBreakGlass => "developer_break_glass",
         }
     }
 }
 
-impl std::fmt::Display for CallerClass {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
+impl std::fmt::Display for CallerClass { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(self.as_str()) } }
 
 /// P081 Phase 2: Request-scoped caller context derived at auth resolution time.
 /// transport is a string matching the boundary matrix transport enum values.
@@ -70,9 +58,7 @@ pub struct CallerContext {
 /// - Operator principal → ui_operator (GraphQL surface is the governed UI boundary)
 /// - Agent principal → agent_operator
 pub fn derive_caller_class(principal: &Principal) -> CallerClass {
-    if let Some(ref cc) = principal.caller_class_override {
-        return cc.clone();
-    }
+    if let Some(ref cc) = principal.caller_class_override { return cc.clone(); }
     derive_caller_class_from_principal_class(&principal.class)
 }
 
@@ -81,8 +67,7 @@ pub fn derive_caller_class(principal: &Principal) -> CallerClass {
 /// a full Principal object. Operator principals on GraphQL are ui_operator.
 pub fn derive_caller_class_from_principal_class(class: &PrincipalClass) -> CallerClass {
     match class {
-        PrincipalClass::Operator => CallerClass::UiOperator,
-        PrincipalClass::Agent => CallerClass::AgentOperator,
+        PrincipalClass::Operator => CallerClass::UiOperator, PrincipalClass::Agent => CallerClass::AgentOperator,
         PrincipalClass::Observer => CallerClass::Observer,
         // read_only_operator: treated as Observer for routing; capability matrix controls access.
         PrincipalClass::ReadOnlyOperator => CallerClass::Observer,
@@ -95,9 +80,7 @@ pub fn derive_caller_class_from_principal_class(class: &PrincipalClass) -> Calle
 /// principals reach their matrix rows. Operator principals on MCP are classified
 /// as agent_operator; ui_operator is reserved for the Swift UI connecting via GraphQL.
 pub fn derive_caller_class_for_mcp(principal: &Principal) -> CallerClass {
-    if let Some(ref cc) = principal.caller_class_override {
-        return cc.clone();
-    }
+    if let Some(ref cc) = principal.caller_class_override { return cc.clone(); }
     match &principal.class {
         PrincipalClass::Operator | PrincipalClass::Agent => CallerClass::AgentOperator,
         PrincipalClass::Observer | PrincipalClass::ReadOnlyOperator => CallerClass::Observer,
@@ -106,9 +89,7 @@ pub fn derive_caller_class_for_mcp(principal: &Principal) -> CallerClass {
 
 /// Validate that a raw token (without "Bearer " prefix) meets the P081 length
 /// and character-set requirements. Used by MCP stdio where no HTTP header is present.
-pub fn validate_raw_token(token: &str) -> bool {
-    token.len() >= 32 && token.len() <= 4096 && token.bytes().all(|b| (0x21..=0x7e).contains(&b))
-}
+pub fn validate_raw_token(token: &str) -> bool { token.len() >= 32 && token.len() <= 4096 && token.bytes().all(|b| (0x21..=0x7e).contains(&b)) }
 
 /// P080 Phase 1: Check whether a principal is authorized to access a specific run_id.
 ///
@@ -122,26 +103,17 @@ pub fn validate_raw_token(token: &str) -> bool {
 ///
 /// For Operator/Observer principals: always `Ok(())` (no run-level restriction).
 pub fn check_p080_run_scope(
-    principal: &Principal,
-    filter_run_id: Option<&str>,
+    principal: &Principal, filter_run_id: Option<&str>,
 ) -> Result<(), &'static str> {
-    let restricted = matches!(
-        principal.class,
-        PrincipalClass::Agent | PrincipalClass::ReadOnlyOperator
-    );
-    if !restricted {
-        return Ok(());
-    }
+    let restricted = matches!(principal.class, PrincipalClass::Agent|PrincipalClass::ReadOnlyOperator);
+    if!restricted { return Ok(()); }
     if let Some(scope) = principal.run_scope.as_ref() {
         if scope.is_empty() {
             // Empty scope list → fail closed: no run is accessible.
-            return Err(
-                "auth_scope_violation: principal run_scope is empty; no run_id is authorized",
-            );
+            return Err("auth_scope_violation: principal run_scope is empty; no run_id is authorized",);
         }
         match filter_run_id {
-            Some(id) if scope.iter().any(|s| s == id) => Ok(()),
-            _ => Err("auth_scope_violation: filter.run_id is not in the principal's authorized run_scope"),
+            Some(id) if scope.iter().any(|s|s == id) => Ok(()), _ => Err("auth_scope_violation: filter.run_id is not in the principal's authorized run_scope"),
         }
     } else {
         // Fail-closed: restricted principal with no run_scope cannot access any run's P080 data.
@@ -179,14 +151,8 @@ impl Principal {
         let tool_capabilities = default_tool_capabilities(&class);
         let resource_capabilities = default_resource_capabilities(&class);
         Self {
-            id: id.into(),
-            class,
-            tool_capabilities,
-            resource_capabilities,
-            caller_class_override: None,
-            has_explicit_surface_policies: false,
-            graphql_policy: None,
-            run_scope: None,
+            id: id.into(), class, tool_capabilities, resource_capabilities,
+            caller_class_override: None, has_explicit_surface_policies: false, graphql_policy: None, run_scope: None,
         }
     }
 
@@ -200,12 +166,8 @@ impl Principal {
             // surface_policies present: the mcp stanza controls tool access.
             // No mcp stanza means zero MCP tools and zero MCP resources (fail-closed).
             if let Some(mcp) = policies.mcp.as_ref() {
-                principal.tool_capabilities = mcp
-                    .allowed_tools
-                    .iter()
-                    .filter_map(|tool| capability_tool_id_for_name(tool))
-                    .filter(|id| tool_allowed_for_class(&principal.class, *id))
-                    .collect();
+                principal.tool_capabilities = mcp.allowed_tools.iter().filter_map(|tool|capability_tool_id_for_name(tool))
+                    .filter(|id|tool_allowed_for_class(&principal.class, * id)).collect();
                 // SEC-HIGH-001: whenever an mcp stanza is present in surface_policies,
                 // always zero resource_capabilities regardless of how many tools are
                 // granted. Resources are NOT inherited from class defaults; they must be
@@ -243,9 +205,7 @@ pub enum AuthError {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PrincipalEntry {
-    token: String,
-    id: String,
-    class: PrincipalClass,
+    token: String, id: String, class: PrincipalClass,
     /// P072 v2: Per-principal surface policies. Required for app-owned
     /// GraphQL principals in schema_version 2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -310,191 +270,101 @@ pub struct McpPolicy {
 #[serde(deny_unknown_fields)]
 struct PrincipalTableFile {
     #[serde(default)]
-    schema_version: Option<u32>,
-    principals: Vec<PrincipalEntry>,
+    schema_version: Option<u32>, principals: Vec<PrincipalEntry>,
 }
 
 /// Maximum supported schema version for principal table files.
 const MAX_PRINCIPAL_TABLE_SCHEMA_VERSION: u32 = 3;
 
 #[derive(Clone, Debug)]
-pub struct PrincipalTable {
-    entries: Vec<PrincipalEntry>,
-}
+pub struct PrincipalTable { entries: Vec<PrincipalEntry>,}
 
 #[derive(Clone, Debug)]
-pub struct LivePrincipalSource {
-    table: Arc<RwLock<PrincipalTable>>,
-}
+pub struct LivePrincipalSource { table: Arc<RwLock<PrincipalTable >>,}
 
 pub type LivePrincipalTable = LivePrincipalSource;
 
 impl LivePrincipalSource {
-    pub fn new(table: PrincipalTable) -> Self {
-        Self {
-            table: Arc::new(RwLock::new(table)),
-        }
-    }
+    pub fn new(table: PrincipalTable) -> Self { Self { table: Arc::new(RwLock::new(table)),} }
 
-    pub fn replace(&self, table: PrincipalTable) {
-        if let Ok(mut guard) = self.table.write() {
-            *guard = table;
-        }
-    }
+    pub fn replace(&self, table: PrincipalTable) { if let Ok(mut guard) = self.table.write() { * guard = table; } }
 
-    pub fn update(&self, table: PrincipalTable) {
-        self.replace(table);
-    }
+    pub fn update(&self, table: PrincipalTable) { self.replace(table); }
 
-    pub fn mark_unavailable(&self) {
-        self.replace(PrincipalTable { entries: vec![] });
-    }
+    pub fn mark_unavailable(&self) { self.replace(PrincipalTable { entries: vec![] }); }
 
     pub fn resolve_bearer(&self, token: &str) -> Result<Principal, AuthError> {
-        self.table
-            .read()
-            .map_err(|_| AuthError::TableLoadFailed("principal table lock poisoned".into()))
-            .and_then(|guard| resolve_bearer(token, &guard))
+        self.table.read().map_err(|_|AuthError::TableLoadFailed("principal table lock poisoned".into())).and_then(|guard|resolve_bearer(token, &guard))
     }
 
     /// Revalidate an existing stdio/session principal against the live table without
     /// retaining the raw bearer. A missing, disabled, expired, or token-changed entry
     /// fails closed; a re-scoped entry returns the current Principal.
     pub fn resolve_principal_by_id_and_token_fingerprint(
-        &self,
-        principal_id: &str,
-        expected_token_fingerprint: &str,
+        &self, principal_id: &str, expected_token_fingerprint: &str,
     ) -> Result<Principal, AuthError> {
         let now_ms = chrono::Utc::now().timestamp_millis();
-        self.table
-            .read()
-            .map_err(|_| AuthError::TableLoadFailed("principal table lock poisoned".into()))
-            .and_then(|guard| {
-                guard
-                    .entries
-                    .iter()
-                    .find(|entry| {
+        self.table.read().map_err(|_|AuthError::TableLoadFailed("principal table lock poisoned".into())).and_then(|guard| {
+                guard.entries.iter().find(|entry| {
                         entry.id == principal_id
                             && is_entry_valid_at(entry, now_ms)
                             && token_fingerprint(&entry.token) == expected_token_fingerprint
-                    })
-                    .map(Principal::from_entry)
-                    .ok_or(AuthError::UnknownToken)
+                    }).map(Principal::from_entry).ok_or(AuthError::UnknownToken)
             })
     }
 }
 
 fn graphql_policy(
-    allow_queries: bool,
-    allow_subscriptions: bool,
-    allowed_mutations: Vec<String>,
-) -> GraphqlPolicy {
-    GraphqlPolicy {
-        allow_queries,
-        allow_subscriptions,
-        allowed_mutations,
-    }
-}
+    allow_queries: bool, allow_subscriptions: bool, allowed_mutations: Vec<String>,
+) -> GraphqlPolicy { GraphqlPolicy { allow_queries, allow_subscriptions, allowed_mutations,} }
 
 impl PrincipalTable {
-    fn single(entry: PrincipalEntry) -> Self {
-        Self {
-            entries: vec![entry],
-        }
-    }
+    fn single(entry: PrincipalEntry) -> Self { Self { entries: vec![entry],} }
 
     /// Test/fixture stand-in: single operator principal with a known token.
     /// Plain pub fn (not cfg(test)) because integration tests in other crates
     /// need to construct a table without touching the filesystem.
     pub fn test_fixture() -> Self {
         Self::single(PrincipalEntry {
-            token: "test-token-xxxxxxxxxxxxxxxxxxxxx".into(),
-            id: "test-operator".into(),
-            class: PrincipalClass::Operator,
-            surface_policies: Some(SurfacePolicies {
-                graphql: Some(graphql_policy(true, true, approval_mutations())),
-                mcp: None,
-            }),
-            ..Default::default()
+            token: "test-token-xxxxxxxxxxxxxxxxxxxxx".into(), id: "test-operator".into(), class: PrincipalClass::Operator,
+            surface_policies: Some(SurfacePolicies { graphql: Some(graphql_policy(true, true, approval_mutations())), mcp: None,}),..Default::default()
         })
     }
 
-    pub fn test_fixture_with_id(id: impl Into<String>) -> Self {
-        let mut table = Self::test_fixture();
-        table.entries[0].id = id.into();
-        table
-    }
+    pub fn test_fixture_with_id(id: impl Into<String>) -> Self { let mut table = Self::test_fixture(); table.entries[0].id = id.into(); table }
 
-    pub fn test_fixture_with_token(token: impl Into<String>) -> Self {
-        let mut table = Self::test_fixture();
-        table.entries[0].token = token.into();
-        table
-    }
+    pub fn test_fixture_with_token(token: impl Into<String>) -> Self { let mut table = Self::test_fixture(); table.entries[0].token = token.into(); table }
 
     pub fn test_fixture_with_class(
-        token: impl Into<String>,
-        id: impl Into<String>,
-        class: PrincipalClass,
-    ) -> Self {
-        Self::single(PrincipalEntry {
-            token: token.into(),
-            id: id.into(),
-            class,
-            ..Default::default()
-        })
-    }
+        token: impl Into<String>, id: impl Into<String>, class: PrincipalClass,
+    ) -> Self { Self::single(PrincipalEntry { token: token.into(), id: id.into(), class,..Default::default() }) }
 
     pub fn test_fixture_graphql_query_only(
-        token: impl Into<String>,
-        id: impl Into<String>,
+        token: impl Into<String>, id: impl Into<String>,
     ) -> Self {
         Self::single(PrincipalEntry {
-            token: token.into(),
-            id: id.into(),
-            class: PrincipalClass::Operator,
-            surface_policies: Some(SurfacePolicies {
-                graphql: Some(graphql_policy(true, true, vec![])),
-                mcp: None,
-            }),
+            token: token.into(), id: id.into(),
+            class: PrincipalClass::Operator, surface_policies: Some(SurfacePolicies { graphql: Some(graphql_policy(true, true, vec![])), mcp: None,}),
             ..Default::default()
         })
     }
 
     pub fn test_fixture_disabled_token(token: impl Into<String>, id: impl Into<String>) -> Self {
-        Self::single(PrincipalEntry {
-            token: token.into(),
-            id: id.into(),
-            class: PrincipalClass::Operator,
-            disabled: Some(true),
-            ..Default::default()
-        })
+        Self::single(PrincipalEntry { token: token.into(), id: id.into(), class: PrincipalClass::Operator, disabled: Some(true),..Default::default() })
     }
 
     /// Observer-class fixture for cross-crate tests that need a non-operator token.
     /// Token length meets the 32-byte minimum required by extract_bearer_token.
-    pub fn test_fixture_observer() -> Self {
-        Self::test_fixture_with_class(
-            "observer-token-xxxxxxxxxxxxxxxxxx",
-            "test-observer",
-            PrincipalClass::Observer,
-        )
-    }
+    pub fn test_fixture_observer() -> Self { Self::test_fixture_with_class("observer-token-xxxxxxxxxxxxxxxxxx", "test-observer", PrincipalClass::Observer,) }
 
     /// P080: ReadOnlyOperator fixture with P080DiagnosticsGet capability and graphql
     /// subscription policy. Used by cross-crate tests for auth_ok_for_p080_subscription.
     pub fn test_fixture_p080_read_only_operator() -> Self {
         Self::single(PrincipalEntry {
-            token: "p080-ro-token-xxxxxxxxxxxxxxxxxxxxxxx".into(),
-            id: "test-p080-read-only-operator".into(),
-            class: PrincipalClass::ReadOnlyOperator,
+            token: "p080-ro-token-xxxxxxxxxxxxxxxxxxxxxxx".into(), id: "test-p080-read-only-operator".into(), class: PrincipalClass::ReadOnlyOperator,
             surface_policies: Some(SurfacePolicies {
                 graphql: Some(graphql_policy(true, true, vec![])),
-                mcp: Some(McpPolicy {
-                    allowed_tools: vec![
-                        "p080.diagnostics.get.v1".into(),
-                        "p080.reconcile.request.v1".into(),
-                    ],
-                }),
+                mcp: Some(McpPolicy { allowed_tools: vec!["p080.diagnostics.get.v1".into(), "p080.reconcile.request.v1".into(),],}),
             }),
             ..Default::default()
         })
@@ -509,9 +379,7 @@ impl PrincipalTable {
     }
 
     /// Read existing principals without ever creating a table or parent directory.
-    pub fn load_existing(path: &Path) -> Result<Self, AuthError> {
-        Self::load(path, false)
-    }
+    pub fn load_existing(path: &Path) -> Result<Self, AuthError> { Self::load(path, false) }
 
     /// Load from a JSON file. If the file does not exist, bootstrap a default
     /// operator-class principal, write it to disk, and return the table.
@@ -520,18 +388,13 @@ impl PrincipalTable {
     /// redirect auth to a file resolved against an unpredictable working directory.
     /// Callers in packaged mode should additionally verify canonical containment
     /// against the expected auth root before calling this function.
-    pub fn load_or_bootstrap(path: &Path) -> Result<Self, AuthError> {
-        Self::load(path, true)
-    }
+    pub fn load_or_bootstrap(path: &Path) -> Result<Self, AuthError> { Self::load(path, true) }
 
     fn load(path: &Path, allow_bootstrap: bool) -> Result<Self, AuthError> {
         // Reject relative paths unconditionally: principals.json must be an absolute path
         // so the file cannot be redirected by controlling the process working directory.
         if path.is_relative() {
-            return Err(AuthError::TableLoadFailed(format!(
-                "principals.json path must be absolute; got relative path: {}",
-                path.display()
-            )));
+            return Err(AuthError::TableLoadFailed(format!("principals.json path must be absolute; got relative path: {}", path.display())));
         }
         if path.exists() {
             // SEC-001: Explicit symlink/mode checks first so error messages are clear,
@@ -541,43 +404,27 @@ impl PrincipalTable {
             let content = {
                 use std::io::Read;
                 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-                let meta = std::fs::symlink_metadata(path).map_err(|e| {
-                    AuthError::TableLoadFailed(format!("stat {}: {e}", path.display()))
-                })?;
+                let meta = std::fs::symlink_metadata(path).map_err(|e| { AuthError::TableLoadFailed(format!("stat {}: {e}", path.display())) })?;
                 if meta.file_type().is_symlink() {
-                    return Err(AuthError::TableLoadFailed(format!(
-                        "principals.json must not be a symlink: {}",
-                        path.display()
-                    )));
+                    return Err(AuthError::TableLoadFailed(format!("principals.json must not be a symlink: {}", path.display())));
                 }
                 if meta.nlink() != 1 {
-                    return Err(AuthError::TableLoadFailed(format!(
-                        "principals.json must not be hard-linked (nlink={}): {}",
-                        meta.nlink(),
-                        path.display()
-                    )));
+                    return Err(AuthError::TableLoadFailed(format!("principals.json must not be hard-linked (nlink={}): {}", meta.nlink(), path.display())));
                 }
                 if let Some(parent) = path.parent() {
                     let parent_meta = std::fs::symlink_metadata(parent).map_err(|e| {
-                        AuthError::TableLoadFailed(format!(
-                            "stat auth dir {}: {e}",
-                            parent.display()
-                        ))
+                        AuthError::TableLoadFailed(format!("stat auth dir {}: {e}", parent.display()))
                     })?;
                     let parent_mode = parent_meta.mode() & 0o777;
                     if parent_mode != 0o700 {
                         return Err(AuthError::TableLoadFailed(format!(
-                            "principals.json parent directory must have mode 0700, found 0{parent_mode:o}: {}",
-                            parent.display()
+                            "principals.json parent directory must have mode 0700, found 0{parent_mode:o}: {}", parent.display()
                         )));
                     }
                 }
                 let mode = meta.mode() & 0o777;
                 if mode != 0o600 {
-                    return Err(AuthError::TableLoadFailed(format!(
-                        "principals.json must have mode 0600, found 0{mode:o}: {}",
-                        path.display()
-                    )));
+                    return Err(AuthError::TableLoadFailed(format!("principals.json must have mode 0600, found 0{mode:o}: {}", path.display())));
                 }
                 // O_NOFOLLOW: if a symlink was swapped in between the metadata check
                 // above and this open, ELOOP fails the open and the read never happens.
@@ -586,25 +433,15 @@ impl PrincipalTable {
                 const O_NOFOLLOW: i32 = 0x100;
                 #[cfg(not(target_os = "macos"))]
                 const O_NOFOLLOW: i32 = 0x20000;
-                let mut f = std::fs::OpenOptions::new()
-                    .read(true)
-                    .custom_flags(O_NOFOLLOW)
-                    .open(path)
-                    .map_err(|e| {
-                        AuthError::TableLoadFailed(format!(
-                            "principals.json must not be a symlink (race detected at open): {}: {e}",
-                            path.display()
-                        ))
+                let mut f = std::fs::OpenOptions::new().read(true).custom_flags(O_NOFOLLOW).open(path).map_err(|e| {
+                        AuthError::TableLoadFailed(format!("principals.json must not be a symlink (race detected at open): {}: {e}", path.display()))
                     })?;
                 let mut s = String::new();
-                f.read_to_string(&mut s).map_err(|e| {
-                    AuthError::TableLoadFailed(format!("read {}: {e}", path.display()))
-                })?;
+                f.read_to_string(&mut s).map_err(|e| { AuthError::TableLoadFailed(format!("read {}: {e}", path.display())) })?;
                 s
             };
             #[cfg(not(unix))]
-            let content = std::fs::read_to_string(path)
-                .map_err(|e| AuthError::TableLoadFailed(format!("read {}: {e}", path.display())))?;
+            let content = std::fs::read_to_string(path).map_err(|e|AuthError::TableLoadFailed(format!("read {}: {e}", path.display())))?;
             let file: PrincipalTableFile = serde_json::from_str(&content).map_err(|e| {
                 AuthError::TableLoadFailed(format!("parse {}: {e}", path.display()))
             })?;
@@ -615,100 +452,55 @@ impl PrincipalTable {
             let effective_version = file.schema_version.unwrap_or(1);
             if effective_version == 0 || effective_version > MAX_PRINCIPAL_TABLE_SCHEMA_VERSION {
                 return Err(AuthError::TableLoadFailed(format!(
-                    "unsupported schema_version {} in {}: accepted versions are 1..={} (got {})",
-                    effective_version,
-                    path.display(),
-                    MAX_PRINCIPAL_TABLE_SCHEMA_VERSION,
-                    effective_version
+                    "unsupported schema_version {} in {}: accepted versions are 1..={} (got {})", effective_version,
+                    path.display(), MAX_PRINCIPAL_TABLE_SCHEMA_VERSION, effective_version
                 )));
             }
-            if file.principals.is_empty() {
-                return Err(AuthError::TableLoadFailed(
-                    "principal table contains zero entries".into(),
-                ));
-            }
+            if file.principals.is_empty() { return Err(AuthError::TableLoadFailed("principal table contains zero entries".into(),)); }
             let principals = normalize_principal_entries(Some(effective_version), file.principals)?;
             // SEC-M-001: validate uniqueness unconditionally for ALL schema versions to prevent
             // order-dependent class resolution in resolve_bearer (last-match-wins with non-short-
             // circuit scan). This check is independent of schema_version.
             validate_no_duplicates(&principals)?;
-            if effective_version >= 2 {
-                validate_v2_principals(&principals)?;
-            }
+            if effective_version >= 2 { validate_v2_principals(&principals)?; }
             // SEC-H-002: schema_version 3 must provide explicit surface_policies for every
             // principal. Entries without surface_policies would fall back to class-default
             // MCP capabilities, bypassing the boundary-aware explicit surface policy model.
-            if effective_version >= 3 {
-                validate_v3_principals(&principals)?;
-            }
-            Ok(PrincipalTable {
-                entries: principals,
-            })
+            if effective_version >= 3 { validate_v3_principals(&principals)?; }
+            Ok(PrincipalTable { entries: principals,})
         } else {
-            if !allow_bootstrap {
-                return Err(AuthError::TableLoadFailed(
-                    "existing principal table required".into(),
-                ));
-            }
+            if!allow_bootstrap { return Err(AuthError::TableLoadFailed("existing principal table required".into(),)); }
             // Bootstrap a default operator token; boundary-aware writers emit schema_version 3.
             // SEC-M-002: use cryptographically random 256-bit token rather than UUID (which has
             // fixed bits and structured format unsuitable for bearer credentials).
             let token = generate_bootstrap_token();
             let entry = default_operator_entry(token.clone());
-            let file = PrincipalTableFile {
-                schema_version: Some(3),
-                principals: vec![entry.clone()],
-            };
+            let file = PrincipalTableFile { schema_version: Some(3), principals: vec![entry.clone()],};
             if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| {
-                    AuthError::TableLoadFailed(format!("create dir {}: {e}", parent.display()))
-                })?;
+                std::fs::create_dir_all(parent).map_err(|e| { AuthError::TableLoadFailed(format!("create dir {}: {e}", parent.display())) })?;
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
                     std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
-                        .map_err(|e| {
-                            AuthError::TableLoadFailed(format!(
-                                "chmod auth dir {} to 0700: {e}",
-                                parent.display()
-                            ))
-                        })?;
+                        .map_err(|e| { AuthError::TableLoadFailed(format!("chmod auth dir {} to 0700: {e}", parent.display())) })?;
                 }
             }
-            let json = serde_json::to_string_pretty(&file)
-                .map_err(|e| AuthError::TableLoadFailed(format!("serialize: {e}")))?;
+            let json = serde_json::to_string_pretty(&file).map_err(|e|AuthError::TableLoadFailed(format!("serialize: {e}")))?;
             #[cfg(unix)]
             {
                 use std::io::Write;
                 use std::os::unix::fs::OpenOptionsExt;
                 // O_CREAT|O_EXCL: TOCTOU-safe; fails if a symlink was placed between
                 // the path.exists() check and here.
-                let mut file = std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .mode(0o600)
-                    .open(path)
-                    .map_err(|e| {
-                        AuthError::TableLoadFailed(format!("create {}: {e}", path.display()))
-                    })?;
-                file.write_all(json.as_bytes()).map_err(|e| {
-                    AuthError::TableLoadFailed(format!("write {}: {e}", path.display()))
-                })?;
+                let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)
+                    .map_err(|e| { AuthError::TableLoadFailed(format!("create {}: {e}", path.display())) })?;
+                file.write_all(json.as_bytes()).map_err(|e| { AuthError::TableLoadFailed(format!("write {}: {e}", path.display())) })?;
             }
             #[cfg(not(unix))]
-            {
-                std::fs::write(path, &json).map_err(|e| {
-                    AuthError::TableLoadFailed(format!("write {}: {e}", path.display()))
-                })?;
-            }
+            { std::fs::write(path, &json).map_err(|e| { AuthError::TableLoadFailed(format!("write {}: {e}", path.display())) })?; }
             // Token is written to file only; never emitted to logs or diagnostics.
-            tracing::info!(
-                path = %path.display(),
-                "Auto-bootstrapped default operator principal (token written to file, not logged)"
-            );
-            Ok(PrincipalTable {
-                entries: vec![entry],
-            })
+            tracing::info!(path = % path.display(), "Auto-bootstrapped default operator principal (token written to file, not logged)");
+            Ok(PrincipalTable { entries: vec![entry],})
         }
     }
 }
@@ -716,15 +508,8 @@ impl PrincipalTable {
 impl Default for PrincipalEntry {
     fn default() -> Self {
         PrincipalEntry {
-            token: String::new(),
-            id: String::new(),
-            class: PrincipalClass::Operator,
-            surface_policies: None,
-            expires_at_ms: None,
-            not_before_ms: None,
-            disabled: None,
-            caller_class_override: None,
-            run_scope: None,
+            token: String::new(), id: String::new(), class: PrincipalClass::Operator, surface_policies: None,
+            expires_at_ms: None, not_before_ms: None, disabled: None, caller_class_override: None, run_scope: None,
         }
     }
 }
@@ -736,8 +521,7 @@ fn generate_bootstrap_token() -> String {
     use rand::{rngs::SysRng, TryRng};
     let mut bytes = [0u8; 32];
     let mut rng = SysRng;
-    rng.try_fill_bytes(&mut bytes)
-        .expect("operating-system random source must be available for bootstrap tokens");
+    rng.try_fill_bytes(&mut bytes).expect("operating-system random source must be available for bootstrap tokens");
     base64_url_no_pad(&bytes)
 }
 
@@ -745,19 +529,11 @@ fn base64_url_no_pad(bytes: &[u8]) -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut out = String::with_capacity((bytes.len() * 4).div_ceil(3));
     for chunk in bytes.chunks(3) {
-        let (b0, b1, b2) = (
-            chunk[0] as usize,
-            *chunk.get(1).unwrap_or(&0) as usize,
-            *chunk.get(2).unwrap_or(&0) as usize,
-        );
+        let (b0, b1, b2) = (chunk[0] as usize, * chunk.get(1).unwrap_or(&0) as usize, * chunk.get(2).unwrap_or(&0) as usize,);
         out.push(ALPHABET[b0 >> 2] as char);
         out.push(ALPHABET[((b0 & 3) << 4) | (b1 >> 4)] as char);
-        if chunk.len() > 1 {
-            out.push(ALPHABET[((b1 & 0xf) << 2) | (b2 >> 6)] as char);
-        }
-        if chunk.len() > 2 {
-            out.push(ALPHABET[b2 & 0x3f] as char);
-        }
+        if chunk.len()>1 { out.push(ALPHABET[((b1& 0xf) << 2) | (b2 >> 6)] as char); }
+        if chunk.len()>2 { out.push(ALPHABET[b2& 0x3f] as char); }
     }
     out
 }
@@ -767,47 +543,24 @@ fn default_operator_entry(token: String) -> PrincipalEntry {
     // P083 lifecycle commands (providerSessionShutdown, p083MarkProviderSessionProcessAbsent,
     // p083RollbackExecution, p083SetEnforcementMode) require an explicitly-configured principal.
     PrincipalEntry {
-        token,
-        id: "default-operator".into(),
-        class: PrincipalClass::Operator,
+        token, id: "default-operator".into(), class: PrincipalClass::Operator,
         surface_policies: Some(SurfacePolicies {
-            graphql: Some(GraphqlPolicy {
-                allow_queries: true,
-                allow_subscriptions: true,
-                allowed_mutations: approval_mutations(),
-            }),
-            mcp: Some(McpPolicy {
-                allowed_tools: vec![],
-            }),
+            graphql: Some(GraphqlPolicy { allow_queries: true, allow_subscriptions: true, allowed_mutations: approval_mutations(),}),
+            mcp: Some(McpPolicy { allowed_tools: vec![],}),
         }),
         ..Default::default()
     }
 }
 
-fn approval_mutations() -> Vec<String> {
-    vec!["approveApproval".into(), "rejectApproval".into()]
-}
+fn approval_mutations() -> Vec<String> { vec!["approveApproval".into(), "rejectApproval".into()] }
 
 fn p083_lifecycle_mutations() -> Vec<String> {
-    vec![
-        "providerSessionShutdown".into(),
-        "p083MarkProviderSessionProcessAbsent".into(),
-        "p083RollbackExecution".into(),
-        "p083SetEnforcementMode".into(),
-    ]
+    vec!["providerSessionShutdown".into(), "p083MarkProviderSessionProcessAbsent".into(), "p083RollbackExecution".into(), "p083SetEnforcementMode".into(),]
 }
 
-fn operator_full_mutations() -> Vec<String> {
-    let mut m = approval_mutations();
-    m.extend(p083_lifecycle_mutations());
-    m
-}
+fn operator_full_mutations() -> Vec<String> { let mut m = approval_mutations(); m.extend(p083_lifecycle_mutations()); m }
 
-fn is_exact_approval_mutation_set(mutations: &[String]) -> bool {
-    let mut sorted = mutations.to_vec();
-    sorted.sort();
-    sorted == approval_mutations()
-}
+fn is_exact_approval_mutation_set(mutations: &[String]) -> bool { let mut sorted = mutations.to_vec(); sorted.sort(); sorted == approval_mutations() }
 
 fn is_full_operator_mutation_set(mutations: &[String]) -> bool {
     let mut sorted = mutations.to_vec();
@@ -818,23 +571,18 @@ fn is_full_operator_mutation_set(mutations: &[String]) -> bool {
 }
 
 fn normalize_principal_entries(
-    schema_version: Option<u32>,
-    mut entries: Vec<PrincipalEntry>,
+    schema_version: Option<u32>, mut entries: Vec<PrincipalEntry>,
 ) -> Result<Vec<PrincipalEntry>, AuthError> {
     // v2 and v3 tables are already fully specified; no defaulting is applied.
     // v3 explicitly requires surface_policies on every entry (validated separately),
     // so injecting defaults here would bypass that fail-closed check.
-    if schema_version == Some(2) || schema_version == Some(3) {
-        return Ok(entries);
-    }
+    if schema_version == Some(2) || schema_version == Some(3) { return Ok(entries); }
 
     for entry in &mut entries {
         if entry.id == "default-operator"
             && entry.class == PrincipalClass::Operator
             && entry.surface_policies.is_none()
-        {
-            entry.surface_policies = default_operator_entry(entry.token.clone()).surface_policies;
-        }
+        { entry.surface_policies = default_operator_entry(entry.token.clone()).surface_policies; }
     }
     Ok(entries)
 }
@@ -864,9 +612,7 @@ pub fn resolve_bearer(token: &str, table: &PrincipalTable) -> Result<Principal, 
     let mut found: Option<Principal> = None;
     for entry in &table.entries {
         let stored_hash = Sha256::digest(entry.token.as_bytes());
-        if bool::from(stored_hash.ct_eq(&candidate_hash)) && is_entry_valid_at(entry, now_ms) {
-            found = Some(Principal::from_entry(entry));
-        }
+        if bool::from(stored_hash.ct_eq(&candidate_hash)) && is_entry_valid_at(entry, now_ms) { found = Some(Principal::from_entry(entry)); }
     }
     found.ok_or(AuthError::UnknownToken)
 }
@@ -879,39 +625,23 @@ pub fn token_fingerprint(token: &str) -> String {
     let digest = Sha256::digest(token.as_bytes());
     let mut out = String::with_capacity("sha256:".len() + digest.len() * 2);
     out.push_str("sha256:");
-    for byte in digest {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{byte:02x}");
-    }
+    for byte in digest { use std::fmt::Write as _; let _ = write!(&mut out, "{byte:02x}"); }
     out
 }
 
 pub fn principal_token_fingerprint_by_id(
-    table: &PrincipalTable,
-    principal_id: &str,
-) -> Option<String> {
-    table
-        .entries
-        .iter()
-        .find(|entry| entry.id == principal_id)
-        .map(|entry| token_fingerprint(&entry.token))
-}
+    table: &PrincipalTable, principal_id: &str,
+) -> Option<String> { table.entries.iter().find(|entry|entry.id == principal_id).map(|entry|token_fingerprint(&entry.token)) }
 
 /// Extract bearer token from an Authorization header value.
 /// Strict grammar: exactly "Bearer <token>" with one SP; no surrounding whitespace.
 /// SEC-P081: token length 32..4096 bytes, visible ASCII (0x21-0x7e) only.
 pub fn extract_bearer_token(header_value: &str) -> Result<&str, AuthError> {
-    let token = header_value
-        .strip_prefix("Bearer ")
-        .ok_or(AuthError::MalformedHeader)?;
+    let token = header_value.strip_prefix("Bearer ").ok_or(AuthError::MalformedHeader)?;
     // SEC-P081: length must be 32..=4096 bytes.
-    if token.len() < 32 || token.len() > 4096 {
-        return Err(AuthError::MalformedHeader);
-    }
+    if token.len()<32 || token.len()>4096 { return Err(AuthError::MalformedHeader); }
     // SEC-P081: all bytes must be visible ASCII (0x21-0x7e, no CTL, no space, no DEL).
-    if !token.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
-        return Err(AuthError::MalformedHeader);
-    }
+    if!token.bytes().all(|b| (0x21..=0x7e).contains(&b)) { return Err(AuthError::MalformedHeader); }
     Ok(token)
 }
 
@@ -924,17 +654,8 @@ fn validate_no_duplicates(entries: &[PrincipalEntry]) -> Result<(), AuthError> {
     use std::collections::HashSet;
     let (mut ids, mut tokens) = (HashSet::new(), HashSet::new());
     for entry in entries {
-        if !ids.insert(&entry.id) {
-            return Err(AuthError::TableLoadFailed(format!(
-                "duplicate principal id: {}",
-                entry.id
-            )));
-        }
-        if !tokens.insert(&entry.token) {
-            return Err(AuthError::TableLoadFailed(
-                "duplicate token in principal table".into(),
-            ));
-        }
+        if!ids.insert(&entry.id) { return Err(AuthError::TableLoadFailed(format!("duplicate principal id: {}", entry.id))); }
+        if!tokens.insert(&entry.token) { return Err(AuthError::TableLoadFailed("duplicate token in principal table".into(),)); }
     }
     Ok(())
 }
@@ -950,10 +671,7 @@ fn validate_v2_principals(entries: &[PrincipalEntry]) -> Result<(), AuthError> {
             if let Some(ref graphql) = policies.graphql {
                 for mutation in &graphql.allowed_mutations {
                     if !known_mutations.contains(mutation) {
-                        return Err(AuthError::TableLoadFailed(format!(
-                            "unknown mutation '{}' in surface_policies for principal '{}'",
-                            mutation, entry.id
-                        )));
+                        return Err(AuthError::TableLoadFailed(format!("unknown mutation '{}' in surface_policies for principal '{}'", mutation, entry.id)));
                     }
                 }
             }
@@ -961,10 +679,7 @@ fn validate_v2_principals(entries: &[PrincipalEntry]) -> Result<(), AuthError> {
             if let Some(ref mcp) = policies.mcp {
                 for tool in &mcp.allowed_tools {
                     if capability_tool_id_for_name(tool).is_none() {
-                        return Err(AuthError::TableLoadFailed(format!(
-                            "unknown MCP tool '{}' in surface_policies for principal '{}'",
-                            tool, entry.id
-                        )));
+                        return Err(AuthError::TableLoadFailed(format!("unknown MCP tool '{}' in surface_policies for principal '{}'", tool, entry.id)));
                     }
                 }
             }
@@ -972,22 +687,14 @@ fn validate_v2_principals(entries: &[PrincipalEntry]) -> Result<(), AuthError> {
         if matches!(entry.id.as_str(), "default-operator" | "ui_operator") {
             let id = &entry.id;
             let policies = entry.surface_policies.as_ref().ok_or_else(|| {
-                AuthError::TableLoadFailed(format!(
-                    "{id} must have surface_policies in schema_version 2"
-                ))
+                AuthError::TableLoadFailed(format!("{id} must have surface_policies in schema_version 2"))
             })?;
-            let graphql = policies.graphql.as_ref().ok_or_else(|| {
-                AuthError::TableLoadFailed(format!("{id} must have graphql surface_policies"))
-            })?;
+            let graphql = policies.graphql.as_ref().ok_or_else(|| { AuthError::TableLoadFailed(format!("{id} must have graphql surface_policies")) })?;
             if id == "ui_operator" && !is_exact_approval_mutation_set(&graphql.allowed_mutations) {
-                return Err(AuthError::TableLoadFailed(
-                    "ui_operator must allow exactly approveApproval and rejectApproval".into(),
-                ));
+                return Err(AuthError::TableLoadFailed("ui_operator must allow exactly approveApproval and rejectApproval".into(),));
             }
             if !graphql.allow_queries || !graphql.allow_subscriptions {
-                return Err(AuthError::TableLoadFailed(format!(
-                    "{id} must allow GraphQL queries and subscriptions"
-                )));
+                return Err(AuthError::TableLoadFailed(format!("{id} must allow GraphQL queries and subscriptions")));
             }
             if id == "default-operator"
                 && !is_exact_approval_mutation_set(&graphql.allowed_mutations)
@@ -998,15 +705,8 @@ fn validate_v2_principals(entries: &[PrincipalEntry]) -> Result<(), AuthError> {
                 ));
             }
             if id == "ui_operator"
-                && policies
-                    .mcp
-                    .as_ref()
-                    .is_some_and(|mcp| !mcp.allowed_tools.is_empty())
-            {
-                return Err(AuthError::TableLoadFailed(
-                    "ui_operator must not allow MCP tools".into(),
-                ));
-            }
+                && policies.mcp.as_ref().is_some_and(|mcp|!mcp.allowed_tools.is_empty())
+            { return Err(AuthError::TableLoadFailed("ui_operator must not allow MCP tools".into(),)); }
         }
     }
     Ok(())
@@ -1059,88 +759,46 @@ fn base32_encode_truncated(bytes: &[u8], len: usize) -> String {
         while bit_count >= 5 {
             bit_count -= 5;
             out.push(ALPHA[((bits >> bit_count) & 0x1F) as usize] as char);
-            if out.len() == len {
-                return out;
-            }
+            if out.len() == len { return out; }
         }
     }
-    if out.len() < len && bit_count > 0 {
-        out.push(ALPHA[((bits << (5 - bit_count)) & 0x1F) as usize] as char);
-    }
+    if out.len()<len && bit_count>0 { out.push(ALPHA[((bits << (5 - bit_count)) & 0x1F) as usize] as char); }
     out
 }
 
 /// P081 Phase 2: Resolve the CallerClass for a bearer token.
 /// Returns None if the token is not found or the entry is expired/disabled.
 pub fn resolve_caller_class_for_token(table: &PrincipalTable, token: &str) -> Option<CallerClass> {
-    resolve_bearer(token, table)
-        .ok()
-        .map(|p| derive_caller_class(&p))
+    resolve_bearer(token, table).ok().map(|p|derive_caller_class(&p))
 }
 
 /// P072: Look up a principal by exact id.
-pub fn find_principal_by_id(table: &PrincipalTable, id: &str) -> Option<Principal> {
-    table
-        .entries
-        .iter()
-        .find(|e| e.id == id)
-        .map(Principal::from_entry)
-}
+pub fn find_principal_by_id(table: &PrincipalTable, id: &str) -> Option<Principal> { table.entries.iter().find(|e|e.id == id).map(Principal::from_entry) }
 
 fn entry_graphql_policy<'a>(
-    table: &'a PrincipalTable,
-    principal_id: &str,
-) -> Option<&'a GraphqlPolicy> {
-    table
-        .entries
-        .iter()
-        .find(|e| e.id == principal_id)?
-        .surface_policies
-        .as_ref()?
-        .graphql
-        .as_ref()
-}
+    table: &'a PrincipalTable, principal_id: &str,
+) -> Option<&'a GraphqlPolicy> { table.entries.iter().find(|e|e.id == principal_id)?.surface_policies.as_ref()?.graphql.as_ref() }
 
 fn check_principal_graphql_policy(
-    principal: &Principal,
-    check: impl FnOnce(&GraphqlPolicy) -> bool,
-) -> Option<bool> {
-    principal
-        .has_explicit_surface_policies
-        .then(|| principal.graphql_policy.as_ref().is_some_and(check))
-}
+    principal: &Principal, check: impl FnOnce(&GraphqlPolicy) -> bool,
+) -> Option<bool> { principal.has_explicit_surface_policies.then(|| principal.graphql_policy.as_ref().is_some_and(check)) }
 
 /// P072: Check if a mutation is allowed for a principal based on v2 surface_policies.
 /// Returns None if the principal has no surface_policies (v1 behavior applies).
 pub fn is_mutation_allowed_by_principal_surface_policy(
-    principal: &Principal,
-    mutation_name: &str,
-) -> Option<bool> {
-    check_principal_graphql_policy(principal, |g| {
-        g.allowed_mutations.iter().any(|m| m == mutation_name)
-    })
-}
+    principal: &Principal, mutation_name: &str,
+) -> Option<bool> { check_principal_graphql_policy(principal, |g| { g.allowed_mutations.iter().any(|m|m == mutation_name) }) }
 
 pub fn is_mutation_allowed_by_surface_policy(
-    table: &PrincipalTable,
-    principal_id: &str,
-    mutation_name: &str,
-) -> Option<bool> {
-    entry_graphql_policy(table, principal_id)
-        .map(|g| g.allowed_mutations.iter().any(|m| m == mutation_name))
-}
+    table: &PrincipalTable, principal_id: &str, mutation_name: &str,
+) -> Option<bool> { entry_graphql_policy(table, principal_id).map(|g|g.allowed_mutations.iter().any(|m|m == mutation_name)) }
 
 /// P072: Check if GraphQL queries are allowed for a principal based on v2 surface_policies.
-pub fn is_query_allowed_by_principal_surface_policy(principal: &Principal) -> Option<bool> {
-    check_principal_graphql_policy(principal, |g| g.allow_queries)
-}
+pub fn is_query_allowed_by_principal_surface_policy(principal: &Principal) -> Option<bool> { check_principal_graphql_policy(principal, |g|g.allow_queries) }
 
 pub fn is_query_allowed_by_surface_policy(
-    table: &PrincipalTable,
-    principal_id: &str,
-) -> Option<bool> {
-    entry_graphql_policy(table, principal_id).map(|g| g.allow_queries)
-}
+    table: &PrincipalTable, principal_id: &str,
+) -> Option<bool> { entry_graphql_policy(table, principal_id).map(|g|g.allow_queries) }
 
 /// P072: Check if GraphQL subscriptions are allowed for a principal based on v2 surface_policies.
 pub fn is_subscription_allowed_by_principal_surface_policy(principal: &Principal) -> Option<bool> {
@@ -1148,34 +806,20 @@ pub fn is_subscription_allowed_by_principal_surface_policy(principal: &Principal
 }
 
 pub fn is_subscription_allowed_by_surface_policy(
-    table: &PrincipalTable,
-    principal_id: &str,
-) -> Option<bool> {
-    entry_graphql_policy(table, principal_id).map(|g| g.allow_subscriptions)
-}
+    table: &PrincipalTable, principal_id: &str,
+) -> Option<bool> { entry_graphql_policy(table, principal_id).map(|g|g.allow_subscriptions) }
 
 // ── Capability filtering ────────────────────────────────────────────────
 
 /// Dedicated Xcode administration boundary; a class label alone is insufficient.
 pub fn require_xcode_operator(
-    principal: &Principal,
-    capability: CapabilityToolId,
-    run_id: Option<uuid::Uuid>,
+    principal: &Principal, capability: CapabilityToolId, run_id: Option<uuid::Uuid>,
 ) -> Result<(), &'static str> {
     if principal.class != PrincipalClass::Operator
-        || !matches!(
-            capability,
-            CapabilityToolId::XcodeEffectsDiagnostics
-                | CapabilityToolId::XcodeEffectsReconcile
-                | CapabilityToolId::XcodeProjectTrust
-        )
+        || !matches!(capability, CapabilityToolId::XcodeEffectsDiagnostics|CapabilityToolId::XcodeEffectsReconcile|CapabilityToolId::XcodeProjectTrust)
         || !principal.tool_capabilities.contains(&capability)
-    {
-        return Err("xcode_operator_required");
-    }
-    if run_id.is_some_and(|id| id.is_nil()) {
-        return Err("xcode_operator_run_scope_required");
-    }
+    { return Err("xcode_operator_required"); }
+    if run_id.is_some_and(|id|id.is_nil()) { return Err("xcode_operator_run_scope_required"); }
     let unrestricted = !principal.has_explicit_surface_policies
         && principal.graphql_policy.is_none()
         && principal.caller_class_override.is_none()
@@ -1183,38 +827,17 @@ pub fn require_xcode_operator(
         && principal.tool_capabilities == default_tool_capabilities(&PrincipalClass::Operator)
         && principal.resource_capabilities
             == default_resource_capabilities(&PrincipalClass::Operator);
-    if unrestricted {
-        return Ok(());
-    }
-    if !principal.has_explicit_surface_policies {
-        return Err("xcode_operator_explicit_capability_required");
-    }
+    if unrestricted { return Ok(()); }
+    if!principal.has_explicit_surface_policies { return Err("xcode_operator_explicit_capability_required"); }
     let explicitly_global = principal.run_scope.is_none()
-        && principal
-            .tool_capabilities
-            .contains(&CapabilityToolId::XcodeGlobalAdmin);
+        && principal.tool_capabilities.contains(&CapabilityToolId::XcodeGlobalAdmin);
     // Trust records are shared by every run using the same root/project. A
     // run-scoped caller must never mutate them, even for its own valid run.
-    if capability == CapabilityToolId::XcodeProjectTrust {
-        return if explicitly_global {
-            Ok(())
-        } else {
-            Err("xcode_operator_global_scope_required")
-        };
-    }
-    let run = run_id
-        .ok_or("xcode_operator_run_scope_required")?
-        .to_string();
+    if capability == CapabilityToolId::XcodeProjectTrust { return if explicitly_global { Ok(()) } else { Err("xcode_operator_global_scope_required") }; }
+    let run = run_id.ok_or("xcode_operator_run_scope_required")?.to_string();
     if explicitly_global
-        || principal
-            .run_scope
-            .as_ref()
-            .is_some_and(|scope| scope.contains(&run))
-    {
-        Ok(())
-    } else {
-        Err("xcode_operator_run_scope_required")
-    }
+        || principal.run_scope.as_ref().is_some_and(|scope|scope.contains(&run))
+    { Ok(()) } else { Err("xcode_operator_run_scope_required") }
 }
 
 #[cfg(test)]
@@ -1228,8 +851,7 @@ mod xcode_operator_tests {
         let path = dir.path().join("principals.json");
         let token = "fixture-xcode-global-operator-token";
         let record = serde_json::json!({"schema_version": 3, "principals": [{
-            "id": "explicit-xcode-operator", "class": "operator", "token": token,
-            "surface_policies": {"mcp": {"allowed_tools": tools}}, "run_scope": scope
+            "id": "explicit-xcode-operator", "class": "operator", "token": token, "surface_policies": { "mcp": { "allowed_tools": tools } }, "run_scope": scope
         }]});
         std::fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -1279,13 +901,9 @@ mod xcode_operator_tests {
         restricted.run_scope = Some(vec![run.to_string()]);
         require_xcode_operator(&restricted, CapabilityToolId::XcodeEffectsDiagnostics, Some(run)).unwrap();
         for (cap, target) in [
-            (CapabilityToolId::XcodeEffectsDiagnostics, None),
-            (CapabilityToolId::XcodeEffectsDiagnostics, Some(uuid::Uuid::new_v4())),
-            (CapabilityToolId::XcodeEffectsReconcile, Some(run)),
-            (CapabilityToolId::XcodeProjectTrust, Some(run)),
-        ] {
-            assert!(require_xcode_operator(&restricted, cap, target).is_err());
-        }
+            (CapabilityToolId::XcodeEffectsDiagnostics, None), (CapabilityToolId::XcodeEffectsDiagnostics, Some(uuid::Uuid::new_v4())),
+            (CapabilityToolId::XcodeEffectsReconcile, Some(run)), (CapabilityToolId::XcodeProjectTrust, Some(run)),
+        ] { assert!(require_xcode_operator(&restricted, cap, target).is_err()); }
 
         for class in [PrincipalClass::Agent, PrincipalClass::Observer, PrincipalClass::ReadOnlyOperator] {
             let mut p = Principal::new("not-operator", class);
@@ -1305,8 +923,7 @@ mod xcode_operator_tests {
 
 fn is_p039_mutation(id: CapabilityToolId) -> bool {
     matches!(
-        id,
-        CapabilityToolId::RunsContinueBlocked
+        id, CapabilityToolId::RunsContinueBlocked
             | CapabilityToolId::RunsContinuationActivate
             | CapabilityToolId::RunsContinuationReconcile
             | CapabilityToolId::RunsContinuationAbort
@@ -1315,10 +932,7 @@ fn is_p039_mutation(id: CapabilityToolId) -> bool {
 
 fn is_p039_capability(id: CapabilityToolId) -> bool {
     is_p039_mutation(id)
-        || matches!(
-            id,
-            CapabilityToolId::RunsContinuationPreview | CapabilityToolId::RunsContinuationGet
-        )
+        || matches!(id, CapabilityToolId::RunsContinuationPreview|CapabilityToolId::RunsContinuationGet)
 }
 
 /// P039 mutation eligibility for an already freshly authenticated principal.
@@ -1326,201 +940,116 @@ fn is_p039_capability(id: CapabilityToolId) -> bool {
 /// BoundaryPolicy and canonical source admission remain service responsibilities.
 /// MCP Operators normally derive AgentOperator; that is not a provider Agent.
 pub fn require_p039_mutation(
-    principal: &Principal,
-    capability: CapabilityToolId,
+    principal: &Principal, capability: CapabilityToolId,
 ) -> Result<(), &'static str> {
     if !is_p039_mutation(capability)
         || principal.class != PrincipalClass::Operator
         || principal.run_scope.is_some()
         || !principal.tool_capabilities.contains(&capability)
-        || !matches!(
-            derive_caller_class_for_mcp(principal),
-            CallerClass::UiOperator | CallerClass::AgentOperator
-        )
-    {
-        return Err("p039_mutation_not_authorized");
-    }
+        || !matches!(derive_caller_class_for_mcp(principal), CallerClass::UiOperator|CallerClass::AgentOperator)
+    { return Err("p039_mutation_not_authorized"); }
     Ok(())
 }
 
 pub fn filter_tools(principal: &Principal, ids: &[CapabilityToolId]) -> Vec<CapabilityToolId> {
-    ids.iter()
-        .copied()
-        .filter(|id| {
+    ids.iter().copied().filter(|id| {
             tool_allowed_for_class(&principal.class, *id)
                 && principal.tool_capabilities.contains(id)
                 && (!is_p039_mutation(*id) || require_p039_mutation(principal, *id).is_ok())
-        })
-        .collect()
+        }).collect()
 }
 
 pub fn filter_resources(
-    principal: &Principal,
-    ids: &[ResourceTemplateId],
+    principal: &Principal, ids: &[ResourceTemplateId],
 ) -> Vec<ResourceTemplateId> {
-    ids.iter()
-        .copied()
-        .filter(|id| {
-            resource_allowed_for_class(&principal.class, *id)
-                && principal.resource_capabilities.contains(id)
-        })
-        .collect()
+    ids.iter().copied().filter(|id| { resource_allowed_for_class(&principal.class, * id) && principal.resource_capabilities.contains(id) }).collect()
 }
 
 /// Check if a specific tool is allowed for a principal.
 pub fn is_tool_allowed(principal: &Principal, tool_name: &str) -> bool {
-    let Some(id) = capability_tool_id_for_name(tool_name) else {
-        return false;
-    };
+    let Some(id) = capability_tool_id_for_name(tool_name) else { return false; };
     filter_tools(principal, &[id]).len() == 1
 }
 
 fn default_tool_capabilities(class: &PrincipalClass) -> BTreeSet<CapabilityToolId> {
-    all_tool_capabilities()
-        .into_iter()
-        .filter(|id| {
-            !matches!(
-                id,
-                CapabilityToolId::XcodeGlobalAdmin | CapabilityToolId::P114RolloutManage
-            ) && !is_p039_capability(*id)
+    all_tool_capabilities().into_iter().filter(|id| {
+            !matches!(id, CapabilityToolId::XcodeGlobalAdmin|CapabilityToolId::P114RolloutManage) && !is_p039_capability(* id)
                 && tool_allowed_for_class(class, *id)
-        })
-        .collect()
+        }).collect()
 }
 
 // boundary-no-op: consolidates identical capability list, class policy, and tool-name tables into one exhaustive declaration.
 macro_rules! tool_capability_table {
     ($($variant:ident => $class:ident [$($name:literal),* $(,)?],)+) => {
-        fn all_tool_capabilities() -> [CapabilityToolId; 76] {
-            [$(CapabilityToolId::$variant),+]
-        }
+        fn all_tool_capabilities() -> [CapabilityToolId; 76] { [$(CapabilityToolId::$variant), +] }
 
         fn tool_allowed_for_class(class: &PrincipalClass, id: CapabilityToolId) -> bool {
-            match id {
-                $(CapabilityToolId::$variant => tool_capability_table!(@class class, $class),)+
-            }
+            match id { $(CapabilityToolId::$variant => tool_capability_table!(@class class, $class),) + }
         }
 
-        fn capability_tool_id_for_name(name: &str) -> Option<CapabilityToolId> {
-            match name {
-                $($($name => Some(CapabilityToolId::$variant),)*)+
-                _ => None,
-            }
-        }
+        fn capability_tool_id_for_name(name: &str) -> Option<CapabilityToolId> { match name { $($($name => Some(CapabilityToolId::$variant),) *) + _ => None,} }
     };
     (@class $c:expr, op) => { matches!($c, PrincipalClass::Operator) };
     (@class $c:expr, op_agent) => { matches!($c, PrincipalClass::Operator | PrincipalClass::Agent) };
     (@class $c:expr, op_obs) => { matches!($c, PrincipalClass::Operator | PrincipalClass::Observer) };
     (@class $c:expr, op_ro) => { matches!($c, PrincipalClass::Operator | PrincipalClass::ReadOnlyOperator) };
     (@class $c:expr, op_agent_obs) => { matches!($c, PrincipalClass::Operator | PrincipalClass::Agent | PrincipalClass::Observer) };
-    (@class $c:expr, all_classes) => {
-        matches!($c, PrincipalClass::Operator | PrincipalClass::ReadOnlyOperator | PrincipalClass::Agent | PrincipalClass::Observer)
-    };
+    (@class$c: expr, all_classes) => { matches!($c, PrincipalClass::Operator|PrincipalClass::ReadOnlyOperator|PrincipalClass::Agent|PrincipalClass::Observer) };
 }
 
 tool_capability_table! {
-    IdeasCreate => op_agent ["ideas.create"],
-    IdeasList => op_agent_obs ["ideas.list"],
-    RunsStart => op ["runs.start"],
-    RunsList => op_agent_obs ["runs.list"],
-    RunsGet => op_agent_obs ["runs.get"],
-    RunsContinuationPreview => all_classes ["runs.continuation_preview"],
-    RunsContinueBlocked => op ["runs.continue_blocked"],
-    RunsContinuationGet => all_classes ["runs.continuation_get"],
-    RunsContinuationActivate => op ["runs.continuation_activate"],
-    RunsContinuationReconcile => op ["runs.continuation_reconcile"],
-    RunsContinuationAbort => op ["runs.continuation_abort"],
-    RunsMainSyncRequest => op ["runs.main_sync.request"],
-    RunsMainSyncRetry => op ["runs.main_sync.retry"],
-    RunsMainSyncSetOverride => op ["runs.main_sync.set_override"],
-    RunsMainSyncRepairState => op ["runs.main_sync.repair_state"],
-    RunsMainSyncRecordRecoveryDecision => op ["runs.main_sync.record_recovery_decision"],
-    RunsKnowledgeCapsuleIgnore => op ["runs.knowledge_capsule.ignore"],
-    RunsRetrofitCatalogSnapshot => op ["runs.retrofit_catalog_snapshot"],
-    RunsCancel => op ["runs.cancel"],
-    RunsResumeEscalationDeadline => op ["runs.resume_escalation_deadline"],
-    RunsResumeEscalationChain => op ["runs.resume_escalation_chain"],
-    ApprovalsList => op_obs ["approvals.list"],
-    ApprovalsResolve => op ["approvals.resolve"],
-    StagesRetry => op ["stages.retry"],
-    StagesConsumeProviderQuotaHold => op ["stages.consume_provider_quota_hold"],
-    WorkflowConflictsResolve => op ["workflow_conflicts.resolve"],
-    WorkflowLoopBudgetExtend => op ["workflow_loop_budget.extend"],
-    LegacyDiscoveryOverrideCreate => op ["legacy_discovery_override_create"],
-    ReportsGet => op ["reports.get"],
-    ArtifactsOverrideContract => op ["artifacts.override_contract"],
-    WorkflowOutputsSubmit => op ["workflow_outputs.submit", "workflow_outputs.amend_draft.v1"],
-    ReviewEvidenceRead => op_agent_obs ["review_evidence.read.v1"],
-    ReviewContextGet => op_agent_obs ["review_history.list.v1", "review_context.get.v1"],
-    ReviewSourceAccessConfigure => op ["review_source_access.configure.v1"],
+    IdeasCreate => op_agent["ideas.create"], IdeasList => op_agent_obs["ideas.list"], RunsStart => op["runs.start"], RunsList => op_agent_obs["runs.list"],
+    RunsGet => op_agent_obs["runs.get"], RunsContinuationPreview => all_classes["runs.continuation_preview"],
+    RunsContinueBlocked => op["runs.continue_blocked"], RunsContinuationGet => all_classes["runs.continuation_get"],
+    RunsContinuationActivate => op["runs.continuation_activate"], RunsContinuationReconcile => op["runs.continuation_reconcile"],
+    RunsContinuationAbort => op["runs.continuation_abort"], RunsMainSyncRequest => op["runs.main_sync.request"],
+    RunsMainSyncRetry => op["runs.main_sync.retry"], RunsMainSyncSetOverride => op["runs.main_sync.set_override"],
+    RunsMainSyncRepairState => op["runs.main_sync.repair_state"], RunsMainSyncRecordRecoveryDecision => op["runs.main_sync.record_recovery_decision"],
+    RunsKnowledgeCapsuleIgnore => op["runs.knowledge_capsule.ignore"], RunsRetrofitCatalogSnapshot => op["runs.retrofit_catalog_snapshot"],
+    RunsCancel => op["runs.cancel"], RunsResumeEscalationDeadline => op["runs.resume_escalation_deadline"],
+    RunsResumeEscalationChain => op["runs.resume_escalation_chain"], ApprovalsList => op_obs["approvals.list"],
+    ApprovalsResolve => op["approvals.resolve"], StagesRetry => op["stages.retry"],
+    StagesConsumeProviderQuotaHold => op["stages.consume_provider_quota_hold"], WorkflowConflictsResolve => op["workflow_conflicts.resolve"],
+    WorkflowLoopBudgetExtend => op["workflow_loop_budget.extend"], LegacyDiscoveryOverrideCreate => op["legacy_discovery_override_create"],
+    ReportsGet => op["reports.get"], ArtifactsOverrideContract => op["artifacts.override_contract"],
+    WorkflowOutputsSubmit => op["workflow_outputs.submit", "workflow_outputs.amend_draft.v1"], ReviewEvidenceRead => op_agent_obs["review_evidence.read.v1"],
+    ReviewContextGet => op_agent_obs["review_history.list.v1", "review_context.get.v1"], ReviewSourceAccessConfigure => op["review_source_access.configure.v1"],
     ReviewContextAdmissionConfigure => op ["review_context.admission.get.v1", "review_context.admission.attest.v1", "review_context.admission.enable.v1", "review_context.admission.disable.v1"],
-    ReviewHistorySearch => op_agent_obs ["review_history.search.v1"],
-    ReviewStorageRead => op ["review_storage.get.v1"],
+    ReviewHistorySearch => op_agent_obs["review_history.search.v1"], ReviewStorageRead => op["review_storage.get.v1"],
     ReviewStorageManage => op ["review_storage.route.v1", "review_storage.backup.v1", "review_storage.backup.cancel.v1", "review_storage.archive.v1", "review_storage.restore.v1", "review_storage.admission.get.v1", "review_storage.admission.attest.v1", "review_storage.admission.disable.v1"],
-    P114RolloutManage => op ["p114.rollout.manage.v1"],
-    StewardRunAnalysis => op ["steward.run_analysis"],
-    StewardListAnalyses => op_obs ["steward.list_analyses"],
-    StewardGetAnalysis => op_obs ["steward.get_analysis"],
-    StorageHealth => op ["storage.health"],
-    RuntimeHealth => op ["runtime.health", "boundary.runtime.get"],
-    OperatorAlertsList => op [],
-    StorageWritePressure => op ["storage.write_pressure"],
-    StorageEvidenceSpoolSummary => op ["storage.evidence_spool_summary"],
-    StorageReconcileEvidenceOrphans => op ["storage.reconcile_evidence_orphans"],
-    ProposalGateSettle => op ["runs.settle_proposal_gate"],
-    EffectsList => op ["effects.list"],
-    EffectsInspect => op ["effects.inspect"],
-    EffectsReconcile => op ["effects.reconcile"],
-    EffectsMarkConflict => op ["effects.mark_conflict"],
-    EffectsMarkUnrecoverable => op ["effects.mark_unrecoverable"],
-    EffectsClearAfterManualVerification => op ["effects.clear_after_manual_verification"],
-    StorageMaintenanceRepairSlot => op ["storage.maintenance.repair_slot"],
-    StorageProjectionsClearBacklog => op ["storage.projections.clear_backlog"],
-    StorageProjectionsClearPoison => op ["storage.projections.clear_poison"],
-    AgentsContinuationStatus => op_obs ["agents.continuation_status"],
-    AgentsContinuationCandidates => op_obs ["agents.continuation_candidates"],
-    AgentsContinueWork => op_agent ["agents.continue_work"],
-    AutomationAutoRetryLatest => op_obs ["automation.auto_retry.latest"],
-    P080DiagnosticsGet => op_ro ["p080.diagnostics.get.v1"],
-    P080ReconcileRequest => op_ro ["p080.reconcile.request.v1"],
-    P080ClearPermanentHold => op ["p080.clear_permanent_hold.v1"],
-    ProviderSessionShutdown => op ["provider_session.shutdown"],
-    ProviderSessionMarkProcessAbsent => op ["provider_session.mark_process_absent"],
-    P083RollbackExecution => op ["p083.rollback_execution"],
-    P083SetEnforcementMode => op ["p083.set_enforcement_mode"],
-    RetryRun => op ["runs.retry"],
-    SideEffectsForceReconcile => op ["side_effects.force_reconcile"],
-    TempArtifactsInventoryPreview => op ["temp_artifacts.inventory.preview"],
-    XcodeEffectsDiagnostics => op ["xcode.effects.list", "xcode.effects.get"],
-    XcodeEffectsReconcile => op ["xcode.effects.reconcile"],
-    XcodeProjectTrust => op ["xcode.project_trust"],
-    XcodeGlobalAdmin => op ["xcode.global_admin"],
+    P114RolloutManage => op["p114.rollout.manage.v1"], StewardRunAnalysis => op["steward.run_analysis"],
+    StewardListAnalyses => op_obs["steward.list_analyses"], StewardGetAnalysis => op_obs["steward.get_analysis"],
+    StorageHealth => op["storage.health"], RuntimeHealth => op["runtime.health", "boundary.runtime.get"],
+    OperatorAlertsList => op[], StorageWritePressure => op["storage.write_pressure"],
+    StorageEvidenceSpoolSummary => op["storage.evidence_spool_summary"], StorageReconcileEvidenceOrphans => op["storage.reconcile_evidence_orphans"],
+    ProposalGateSettle => op["runs.settle_proposal_gate"], EffectsList => op["effects.list"],
+    EffectsInspect => op["effects.inspect"], EffectsReconcile => op["effects.reconcile"],
+    EffectsMarkConflict => op["effects.mark_conflict"], EffectsMarkUnrecoverable => op["effects.mark_unrecoverable"],
+    EffectsClearAfterManualVerification => op["effects.clear_after_manual_verification"], StorageMaintenanceRepairSlot => op["storage.maintenance.repair_slot"],
+    StorageProjectionsClearBacklog => op["storage.projections.clear_backlog"], StorageProjectionsClearPoison => op["storage.projections.clear_poison"],
+    AgentsContinuationStatus => op_obs["agents.continuation_status"], AgentsContinuationCandidates => op_obs["agents.continuation_candidates"],
+    AgentsContinueWork => op_agent["agents.continue_work"], AutomationAutoRetryLatest => op_obs["automation.auto_retry.latest"],
+    P080DiagnosticsGet => op_ro["p080.diagnostics.get.v1"], P080ReconcileRequest => op_ro["p080.reconcile.request.v1"],
+    P080ClearPermanentHold => op["p080.clear_permanent_hold.v1"], ProviderSessionShutdown => op["provider_session.shutdown"],
+    ProviderSessionMarkProcessAbsent => op["provider_session.mark_process_absent"], P083RollbackExecution => op["p083.rollback_execution"],
+    P083SetEnforcementMode => op["p083.set_enforcement_mode"], RetryRun => op["runs.retry"],
+    SideEffectsForceReconcile => op["side_effects.force_reconcile"], TempArtifactsInventoryPreview => op["temp_artifacts.inventory.preview"],
+    XcodeEffectsDiagnostics => op["xcode.effects.list", "xcode.effects.get"], XcodeEffectsReconcile => op["xcode.effects.reconcile"],
+    XcodeProjectTrust => op["xcode.project_trust"], XcodeGlobalAdmin => op["xcode.global_admin"],
 }
 
 // ── Resource capability filtering ───────────────────────────────────────
 
 fn default_resource_capabilities(class: &PrincipalClass) -> BTreeSet<ResourceTemplateId> {
-    all_resource_templates()
-        .into_iter()
-        .filter(|id| resource_allowed_for_class(class, *id))
-        .collect()
+    all_resource_templates().into_iter().filter(|id|resource_allowed_for_class(class, * id)).collect()
 }
 
 pub fn all_resource_templates() -> [ResourceTemplateId; 12] {
     use ResourceTemplateId as R;
     [
-        R::RunEntity,
-        R::IdeaEntity,
-        R::ArtifactEntity,
-        R::ReportEntity,
-        R::StewardAnalysisEntity,
-        R::ChainworksRuns,
-        R::ChainworksIdeas,
-        R::ChainworksApprovalsInbox,
-        R::ChainworksRunStages,
-        R::ChainworksRunArtifacts,
-        R::ChainworksWorkflowOutput,
-        R::ChainworksRunTempArtifactInventory,
+        R::RunEntity, R::IdeaEntity, R::ArtifactEntity, R::ReportEntity,
+        R::StewardAnalysisEntity, R::ChainworksRuns, R::ChainworksIdeas, R::ChainworksApprovalsInbox,
+        R::ChainworksRunStages, R::ChainworksRunArtifacts, R::ChainworksWorkflowOutput, R::ChainworksRunTempArtifactInventory,
     ]
 }
 
@@ -1533,35 +1062,22 @@ fn resource_allowed_for_class(class: &PrincipalClass, id: ResourceTemplateId) ->
     use PrincipalClass as C;
     use ResourceTemplateId as R;
     // SEC-P080-001: ReadOnlyOperator has no default MCP resource capabilities.
-    if matches!(class, C::ReadOnlyOperator) {
-        return false;
-    }
+    if matches!(class, C::ReadOnlyOperator) { return false; }
     match id {
         R::RunEntity | R::IdeaEntity | R::ChainworksRuns | R::ChainworksIdeas => true,
         // SEC-HIGH-001: sensitive operator payloads restricted to Operator only.
         R::ArtifactEntity
         | R::ReportEntity
         | R::ChainworksWorkflowOutput
-        | R::ChainworksRunTempArtifactInventory => matches!(class, C::Operator),
-        R::StewardAnalysisEntity
+        |R::ChainworksRunTempArtifactInventory => matches!(class, C::Operator), R::StewardAnalysisEntity
         | R::ChainworksApprovalsInbox
         | R::ChainworksRunStages
         | R::ChainworksRunArtifacts => matches!(class, C::Operator | C::Observer),
     }
 }
 
-pub fn match_resource_uri<F>(
-    principal: &Principal,
-    uri: &str,
-    classify_uri: F,
-) -> Option<ResourceTemplateId>
-where
-    F: FnOnce(&str) -> Option<ResourceTemplateId>,
-{
-    let id = classify_uri(uri)?;
-    is_resource_allowed(principal, id).then_some(id)
-}
-
+pub fn match_resource_uri<F>(principal: &Principal, uri: &str, classify_uri: F,) -> Option<ResourceTemplateId>
+where F: FnOnce(&str) -> Option<ResourceTemplateId>, { let id = classify_uri(uri)?; is_resource_allowed(principal, id).then_some(id) }
 
 #[cfg(test)]
 mod tests {
@@ -1585,16 +1101,12 @@ mod tests {
 
     fn sp_gql(q: bool, s: bool, muts: Vec<String>, mcp: Option<&[&str]>) -> Option<SurfacePolicies> {
         Some(SurfacePolicies {
-            graphql: Some(graphql_policy(q, s, muts)),
-            mcp: mcp.map(|t| McpPolicy { allowed_tools: t.iter().map(|s| (*s).into()).collect() }),
+            graphql: Some(graphql_policy(q, s, muts)), mcp: mcp.map(|t|McpPolicy { allowed_tools: t.iter().map(|s| (* s).into()).collect() }),
         })
     }
 
     fn sp_mcp(tools: &[&str]) -> Option<SurfacePolicies> {
-        Some(SurfacePolicies {
-            graphql: None,
-            mcp: Some(McpPolicy { allowed_tools: tools.iter().map(|s| (*s).into()).collect() }),
-        })
+        Some(SurfacePolicies { graphql: None, mcp: Some(McpPolicy { allowed_tools: tools.iter().map(|s| (* s).into()).collect() }),})
     }
 
     fn assert_tools(p: &Principal, allowed: &[&str], denied: &[&str]) {
@@ -1603,20 +1115,14 @@ mod tests {
     }
 
     fn test_resource_id_for_uri(uri: &str) -> Option<R> {
-        match uri {
-            "server-owned-artifacts-uri" => Some(R::ChainworksRunArtifacts),
-            "server-owned-steward-uri" => Some(R::StewardAnalysisEntity),
-            _ => None,
-        }
+        match uri { "server-owned-artifacts-uri" => Some(R::ChainworksRunArtifacts), "server-owned-steward-uri" => Some(R::StewardAnalysisEntity), _ => None,}
     }
 
     fn expiry_table(disabled: Option<bool>, not_before_offset_ms: Option<i64>, expires_offset_ms: Option<i64>) -> PrincipalTable {
         let now = chrono::Utc::now().timestamp_millis();
         PrincipalTable::single(PrincipalEntry {
-            disabled,
-            not_before_ms: not_before_offset_ms.map(|d| now + d),
-            expires_at_ms: expires_offset_ms.map(|d| now + d),
-            ..mk_entry("tok-expiry-test", "expiry-test", C::Operator, None)
+            disabled, not_before_ms: not_before_offset_ms.map(|d|now + d),
+            expires_at_ms: expires_offset_ms.map(|d|now + d),..mk_entry("tok-expiry-test", "expiry-test", C::Operator, None)
         })
     }
 
@@ -1634,19 +1140,12 @@ mod tests {
         let mut ctl = "a".repeat(32);
         ctl.push('\x01');
         for bad in [
-            "Basic abc123".into(), "Bearer ".into(), "Bearer abc123".into(),
-            format!("Bearer {}", "a".repeat(4097)),
-            format!("Bearer {}a b{}", "a".repeat(15), "a".repeat(14)),
-            format!("Bearer {ctl}"), format!("  Bearer {valid}"),
-        ] {
-            assert!(extract_bearer_token(&bad).is_err(), "{bad:?}");
-        }
+            "Basic abc123".into(), "Bearer ".into(), "Bearer abc123".into(), format!("Bearer {}", "a".repeat(4097)),
+            format!("Bearer {}a b{}", "a".repeat(15), "a".repeat(14)), format!("Bearer {ctl}"), format!("  Bearer {valid}"),
+        ] { assert!(extract_bearer_token(&bad).is_err(), "{bad:?}"); }
 
         for (disabled, nb, exp, ok) in [
-            (None, None, Some(-60_000), false),
-            (Some(true), None, None, false),
-            (None, Some(3_600_000), None, false),
-            (None, None, Some(3_600_000), true),
+            (None, None, Some(-60_000), false), (Some(true), None, None, false), (None, Some(3_600_000), None, false), (None, None, Some(3_600_000), true),
         ] {
             let res = resolve_bearer("tok-expiry-test", &expiry_table(disabled, nb, exp));
             if ok { assert!(res.is_ok()); } else { assert!(matches!(res, Err(AuthError::UnknownToken))); }
@@ -1656,8 +1155,7 @@ mod tests {
     #[test]
     fn principal_class_capabilities_and_resources_matrix() {
         let (op, ag, ob, ro) = (
-            Principal::new("op", C::Operator), Principal::new("ag", C::Agent),
-            Principal::new("ob", C::Observer), Principal::new("ro", C::ReadOnlyOperator),
+            Principal::new("op", C::Operator), Principal::new("ag", C::Agent), Principal::new("ob", C::Observer), Principal::new("ro", C::ReadOnlyOperator),
         );
         assert!(op.tool_capabilities.contains(&CapabilityToolId::RunsStart) && op.tool_capabilities.contains(&CapabilityToolId::StewardRunAnalysis) && op.resource_capabilities.contains(&R::StewardAnalysisEntity));
         assert_eq!(filter_tools(&ob, &[CapabilityToolId::RunsGet, CapabilityToolId::RunsStart, CapabilityToolId::StewardGetAnalysis]), vec![CapabilityToolId::RunsGet, CapabilityToolId::StewardGetAnalysis]);
@@ -1676,9 +1174,7 @@ mod tests {
         for allowed in [R::RunEntity, R::IdeaEntity, R::StewardAnalysisEntity, R::ChainworksRuns, R::ChainworksIdeas, R::ChainworksApprovalsInbox, R::ChainworksRunStages, R::ChainworksRunArtifacts] {
             assert!(is_resource_allowed(&ob, allowed));
         }
-        for denied in [R::ArtifactEntity, R::ReportEntity, R::ChainworksRunTempArtifactInventory] {
-            assert!(!is_resource_allowed(&ob, denied));
-        }
+        for denied in [R::ArtifactEntity, R::ReportEntity, R::ChainworksRunTempArtifactInventory] { assert!(!is_resource_allowed(&ob, denied)); }
         for id in all_resource_templates() { assert!(!is_resource_allowed(&ro, id)); }
         assert!(ro.resource_capabilities.is_empty());
         assert_tools(&ro, &["p080.diagnostics.get.v1", "p080.reconcile.request.v1"], &["p080.clear_permanent_hold.v1", "ideas.list", "runs.list", "runs.get", "reports.get", "runs.start", "ideas.create", "approvals.resolve", "runs.cancel"]);
@@ -1705,9 +1201,7 @@ mod tests {
         assert_eq!(is_subscription_allowed_by_surface_policy(&legacy, "default-operator"), Some(true));
 
         let fixture = PrincipalTable::test_fixture();
-        for m in ["approveApproval", "rejectApproval"] {
-            assert_eq!(is_mutation_allowed_by_surface_policy(&fixture, "test-operator", m), Some(true));
-        }
+        for m in ["approveApproval", "rejectApproval"] { assert_eq!(is_mutation_allowed_by_surface_policy(&fixture, "test-operator", m), Some(true)); }
         for m in ["startRun", "approveStage", "rejectStage", "retryStage", "overrideLegacyDiscoveryPolicy", "cancelRun"] {
             assert_eq!(is_mutation_allowed_by_surface_policy(&fixture, "test-operator", m), Some(false), "{m}");
         }
@@ -1792,9 +1286,7 @@ mod tests {
             ("default-operator", "approveApproval", Some(true)), ("default-operator", "startRun", Some(false)),
             ("ui_operator", "approveApproval", Some(true)), ("ui_operator", "rejectApproval", Some(true)),
             ("ui_operator", "startRun", Some(false)), ("nonexistent", "approveApproval", None),
-        ] {
-            assert_eq!(is_mutation_allowed_by_surface_policy(&table, id, m), exp);
-        }
+        ] { assert_eq!(is_mutation_allowed_by_surface_policy(&table, id, m), exp); }
     }
 
     #[test]
@@ -1812,8 +1304,7 @@ mod tests {
     #[test]
     fn caller_class_resolve_for_token_derives_correctly() {
         let table = PrincipalTable { entries: vec![
-            mk_entry("tok-op", "default-operator", C::Operator, None),
-            mk_entry("tok-ag", "default-agent", C::Agent, None),
+            mk_entry("tok-op", "default-operator", C::Operator, None), mk_entry("tok-ag", "default-agent", C::Agent, None),
             mk_entry("tok-ob", "default-observer", C::Observer, None),
         ] };
         for (tok, want) in [("tok-op", Some(CallerClass::UiOperator)), ("tok-ag", Some(CallerClass::AgentOperator)), ("tok-ob", Some(CallerClass::Observer)), ("unknown-token", None)] {
