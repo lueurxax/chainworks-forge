@@ -160,7 +160,10 @@ class Acceptance(unittest.TestCase):
                                           rejection_trial=None,loop=None,loop_exhaustion_trial=None)],
                              routes=[{'from':s,'ordinal':0,'to':t,'when':'true','trial':main,
                                       'status':'unverified'} for s,t in [('gate','edit'),('edit','end')]]))
-        matrix = {'workflows': rows, 'profiles':[{'id':'agent'}], 'opt_in_repair':{'model':protocol.PIN}}
+        used = {'id':'agent', 'adapter_trial':'profile/agent/real_adapter',
+                'binding_trials':[t for row in rows for a in row['bindings']
+                                  for t in (a['success_trial'], *a['failure_trials'])]}
+        matrix = {'workflows': rows, 'profiles':[used], 'opt_in_repair':{'model':protocol.PIN}}
         expected = ready.route_inventory(matrix)
         self.assertEqual(len(expected), 20)
         for wf in rows:
@@ -191,6 +194,24 @@ class Acceptance(unittest.TestCase):
             receipts.append(r)
         proof = dict(receipts=receipts,adapters_sha256=ready.manifest_digest([]))
         ready.routes(matrix, proof, [])
+        # A profile without a registered trial counts by its own adapter exchange only.
+        spare = {'id':'spare', 'adapter_trial':'profile/spare/real_adapter', 'binding_trials':[]}
+        rows_seen = [{'trial':'profile/spare/real_adapter'}]
+        direct = dict(proof, adapters_sha256=ready.manifest_digest(rows_seen))
+        ready.routes({**matrix,'profiles':[used,spare]}, direct, rows_seen)
+        for profiles, data, seen in (
+                ([used,spare], proof, []),
+                # A profile with a trial needs that route, whatever its adapter did alone.
+                ([used,{**spare,'binding_trials':[rows[0]['nominal_trial']]}], direct, rows_seen),
+                # The registered list must agree with the actions and their trials.
+                ([{**used,'binding_trials':[]},spare], direct, rows_seen),
+                ([{**used,'binding_trials':used['binding_trials'][1:]},spare], direct, rows_seen),
+                ([used,{**spare,'binding_trials':['full_mvp_live/unknown']}], direct, rows_seen),
+                # Nor may a route use a profile that no trial names.
+                ([used,spare], dict(direct,receipts=[dict(r,invoked_profiles=['agent','spare'])
+                                                    for r in receipts]), rows_seen)):
+            with self.subTest(profiles=profiles), self.assertRaises(ValueError):
+                ready.routes({**matrix,'profiles':profiles}, data, seen)
         for i in range(len(receipts)):
             with self.assertRaises(ValueError):
                 ready.routes(matrix, {**proof,'receipts': receipts[:i]+receipts[i+1:]}, [])

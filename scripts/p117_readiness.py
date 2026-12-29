@@ -406,6 +406,21 @@ def route_inventory(matrix):
     return required
 
 
+def routed_profiles(matrix, expected, adapters):
+    """Profiles a workflow run must use. One without a trial counts by its own adapter exchange."""
+    profiles = indexed(matrix['profiles'], 'id')
+    assigned = {name: set(p['binding_trials']) for name, p in profiles.items()}
+    for _, action in expected.values():
+        if action and action.get('dispatch') == 'adapter':
+            require({action['success_trial'], *action['failure_trials']} <= assigned.get(action['profile'], set()),
+                    'action missing from its profile')
+    require(set().union(*assigned.values()) <= {trial for trial, _ in expected}, 'unknown profile trial')
+    observed = {row['trial'] for row in adapters}
+    require(all(assigned[name] or p['adapter_trial'] in observed for name, p in profiles.items()),
+            'unobserved adapter profile')
+    return {name for name, trials in assigned.items() if trials}
+
+
 def routes(matrix, supplement, adapters):
     expected = route_inventory(matrix)
     actual = {(r['trial'],r['binding']):r for r in supplement['receipts']}
@@ -443,7 +458,7 @@ def routes(matrix, supplement, adapters):
                         and row['accepted_before'] == row['accepted_at_failure']
                         and row['resumed_from'] == row['accepted_before'], 'recovery receipt')
         exercised.update(row['invoked_profiles'])
-    require(exercised == {p['id'] for p in matrix['profiles']}, 'unexercised adapter profile')
+    require(exercised == routed_profiles(matrix, expected, adapters), 'unexercised or unregistered adapter profile')
     require(supplement['adapters_sha256'] == manifest_digest(adapters), 'adapter observations changed')
 
 
