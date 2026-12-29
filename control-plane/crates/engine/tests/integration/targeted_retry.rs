@@ -109,8 +109,9 @@ async fn enqueue_completed_invoke(
     payload: serde_json::Value,
 ) {
     let now = Utc::now();
-    work_items::enqueue(
-        pool,
+    let mut history = db::writer::begin_repository_transaction(pool, "test.targeted_retry.completed_invoke").await.unwrap();
+    work_items::enqueue_tx(
+        &mut history,
         &db::work_item::WorkItem {
             id,
             kind: WorkItemKind::InvokeAgent,
@@ -126,6 +127,7 @@ async fn enqueue_completed_invoke(
     )
     .await
     .unwrap();
+    history.commit().await.unwrap();
 }
 
 async fn pending_run_work_items(

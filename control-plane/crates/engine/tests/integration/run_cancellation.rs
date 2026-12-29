@@ -12,12 +12,19 @@ async fn enqueue_cancel_invoke_item(
     status: db::work_item::WorkItemStatus, attempt_count: i64,
     payload: serde_json::Value, now: chrono::DateTime<Utc>,
 ) {
-    work_items::enqueue(pool, &db::work_item::WorkItem {
+    let item = db::work_item::WorkItem {
         id: id.into(), kind: db::work_item::WorkItemKind::InvokeAgent,
         payload_json: payload.to_string(), status, run_id: Some(run_id),
         stage_id: Some(stage_id.into()), created_at: now, scheduled_at: now,
         attempt_count, last_error: None,
-    }).await.expect("insert invoke work item");
+    };
+    if item.status == db::work_item::WorkItemStatus::Pending && item.attempt_count == 0 {
+        work_items::enqueue(pool, &item).await.expect("insert invoke work item");
+    } else {
+        let mut history = db::writer::begin_repository_transaction(pool, "test.run_cancellation.historical_invoke").await.expect("begin historical invoke tx");
+        work_items::enqueue_tx(&mut history, &item).await.expect("insert historical invoke work item");
+        history.commit().await.expect("commit historical invoke tx");
+    }
 }
 
 async fn seed_cancel_idea_and_run(pool: &sqlx::PgPool, status: RunStatus) -> (IdeaId, RunId) {

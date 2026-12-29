@@ -76,8 +76,9 @@ fn pr_startup_recovery(pool: &sqlx::PgPool) -> RecoveryService {
 }
 
 async fn pr_register_writer(pool: &sqlx::PgPool) {
-    db::writer::register_shared_writer(pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
-        .await.expect("test shared DbWriter registration failed");
+    let _ = db::writer::shared_writer_for(pool)
+        .await
+        .expect("test shared DbWriter should already be registered");
 }
 
 #[derive(Default)]
@@ -207,7 +208,7 @@ async fn assert_ordinary_active_prompt_recovery(at_limit_with_untrusted_marker: 
         .bind(if at_limit_with_untrusted_marker { 2 } else { 0 })
         .bind(run_id.to_string()).execute(&pool).await.unwrap();
     if at_limit_with_untrusted_marker {
-        sqlx::query("UPDATE work_items SET payload_json = json_set(payload_json, '$.host_interruption_retry', json($1)) WHERE run_id = $2")
+        sqlx::query("UPDATE work_items SET payload_json = jsonb_set(payload_json::jsonb, '{host_interruption_retry}', $1::jsonb)::text WHERE run_id = $2")
             .bind(serde_json::json!({"stage_execution_id": stage_exec_id, "scheduled_at": Utc::now()}).to_string())
             .bind(run_id.to_string()).execute(&pool).await.unwrap();
         assert!(executor.process_next_item().await.is_err());
@@ -387,7 +388,7 @@ async fn assert_host_interruption_prompt_result(
     } else {
         vec!["summary"]
     };
-    work_items::enqueue(&pool, &db::work_item::WorkItem {
+    let item = db::work_item::WorkItem {
         id: format!("p058-targeted-retry:{stage_execution_id}:host-race"),
         kind: WorkItemKind::InvokeAgent,
         run_id: Some(run_id),
@@ -417,7 +418,14 @@ async fn assert_host_interruption_prompt_result(
                 }
             }],
         }).to_string(),
-    }).await.unwrap();
+    };
+    if item.attempt_count == 0 {
+        work_items::enqueue(&pool, &item).await.unwrap();
+    } else {
+        let mut history = db::writer::begin_repository_transaction(&pool, "test.prompt_recovery.historical_invoke").await.unwrap();
+        work_items::enqueue_tx(&mut history, &item).await.unwrap();
+        history.commit().await.unwrap();
+    }
     let old_executor = executor.clone();
     let mut processing = tokio::spawn(async move { old_executor.process_next_item().await });
     pr_wait_notify(&adapter.started, &mut processing, "fixture prompt must start before host interruption").await;

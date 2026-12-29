@@ -558,8 +558,9 @@ async fn process_next_item_recovers_running_invoke_after_terminal_valid_retry_ag
         now.to_rfc3339(),
     );
 
-    work_items::enqueue(
-        &pool,
+    let mut history = db::writer::begin_repository_transaction(&pool, "test.approval_release.running_invoke").await.unwrap();
+    work_items::enqueue_tx(
+        &mut history,
         &db::work_item::WorkItem {
             id: item_id.to_string(),
             kind: WorkItemKind::InvokeAgent,
@@ -609,6 +610,7 @@ async fn process_next_item_recovers_running_invoke_after_terminal_valid_retry_ag
     )
     .await
     .unwrap();
+    history.commit().await.unwrap();
 
     artifact_contracts::insert_source_generation_claim(
         &pool,

@@ -9,10 +9,11 @@ fn stw_completed_run(
     run.project_key = Some("crypto-savings".into());
     run.risk_class = Some("high".into());
     run.stack = Some("swiftui".into());
-    run.workflow_snapshot_hash = Some("a".repeat(64));
-    run.catalog_snapshot_hash = Some("b".repeat(64));
+    let catalog_snapshot_json = r#"{"agents":[]}"#;
+    run.workflow_snapshot_hash = Some(sha256_hex(workflow_snapshot_json));
+    run.catalog_snapshot_hash = Some(sha256_hex(catalog_snapshot_json));
     run.workflow_snapshot_json = Some(workflow_snapshot_json.into());
-    run.catalog_snapshot_json = Some(r#"{"agents":[]}"#.into());
+    run.catalog_snapshot_json = Some(catalog_snapshot_json.into());
     run.completed_at = Some(completed_at);
     run
 }

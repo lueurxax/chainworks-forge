@@ -1,3 +1,4 @@
+// boundary-no-op: waveai-ai3 test-only SQLite-to-PG fixture drift fixes
 // boundary-no-op: waveah-ah1 test-only consolidation; APIs and boundaries unchanged
 #[cfg(unix)]
 #[path = "fixtures/acp_session.rs"]
@@ -1635,7 +1636,7 @@ async fn review_context_start_run_fences_an_already_admitted_foreign_provider() 
     let error = make_command_handler(pool.clone()).handle(command, CallerContext::test_fixture())
         .await.err().expect("an open native rollout gate must not bypass a foreign provider reservation");
     assert!(format!("{error:#}").contains("unconfined_provider_source_conflict"), "{error:#}");
-    let run_count: i64 = sqlx::query_scalar("SELECT count(*) FROM runs WHERE idea_id=?")
+    let run_count: i64 = sqlx::query_scalar("SELECT count(*) FROM runs WHERE idea_id=$1")
         .bind(idea_id.to_string()).fetch_one(&pool).await?;
     assert_eq!(run_count, 0, "no protected source may be linked to a new run");
     let queued: i64 = sqlx::query_scalar("SELECT count(*) FROM work_items").fetch_one(&pool).await?;
@@ -1755,8 +1756,9 @@ async fn preclaimed_startup_requeue_keeps_terminal_valid_targeted_outputs() {
         };
         facts.valid_required_outputs = valid;
         agent_execution_runtime_facts::upsert(&pool, &facts).await.unwrap();
-        work_items::enqueue(
-            &pool,
+        let mut history = db::writer::begin_repository_transaction(&pool, "test.integration.preclaimed_running_invoke").await.unwrap();
+        work_items::enqueue_tx(
+            &mut history,
             &db::work_item::WorkItem {
                 id: item_id.clone(),
                 kind: WorkItemKind::InvokeAgent,
@@ -1772,6 +1774,7 @@ async fn preclaimed_startup_requeue_keeps_terminal_valid_targeted_outputs() {
         )
         .await
         .unwrap();
+        history.commit().await.unwrap();
 
         let before = work_items::find_by_id(&pool, &item_id).await.unwrap().unwrap();
         work_items::requeue_running_preclaimed_invoke_for_stage(&pool, run_id, stage_id, "stage_test").await.unwrap();
@@ -1911,9 +1914,11 @@ async fn check_versioned_review_aggregation(missing_current_review: bool) {
         agent_executions::insert(&pool, &agent).await.unwrap();
         let execution_key = agent.id.to_string();
         sqlx::query(
-            "UPDATE work_items SET status='running', payload_json=json_set(payload_json,
-                '$.p058_claimed.agent_execution_id', $1, '$.workflow_output_execution', $1,
-                '$.workflow_output_generation', $2, '$.workflow_data_plane', 'forge_api_v1') WHERE id=$3",
+            "UPDATE work_items SET status='running', payload_json=(payload_json::jsonb || jsonb_build_object(
+                'p058_claimed', coalesce(payload_json::jsonb->'p058_claimed', '{}'::jsonb) || jsonb_build_object('agent_execution_id', $1::text),
+                'workflow_output_execution', $1::text,
+                'workflow_output_generation', $2::bigint,
+                'workflow_data_plane', 'forge_api_v1'))::text WHERE id=$3",
         )
         .bind(&execution_key)
         .bind(generation)
@@ -1947,8 +1952,8 @@ async fn check_versioned_review_aggregation(missing_current_review: bool) {
             )
             .await;
         }
-        sqlx::query("UPDATE agent_executions SET status='completed' WHERE id=?").bind(&execution_key).execute(&pool).await.unwrap();
-        sqlx::query("UPDATE work_items SET status='completed' WHERE id=?").bind(&item.id).execute(&pool).await.unwrap();
+        sqlx::query("UPDATE agent_executions SET status='completed' WHERE id=$1").bind(&execution_key).execute(&pool).await.unwrap();
+        sqlx::query("UPDATE work_items SET status='completed' WHERE id=$1").bind(&item.id).execute(&pool).await.unwrap();
         let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent.id, Utc::now());
         facts.valid_required_outputs = true;
         facts.output_settlement = AgentOutputSettlement::ValidOutputsFromCompletedExecution;
@@ -2021,8 +2026,9 @@ async fn steward_acp_dispatch(protected: bool) {
         let root = temp_root.join("retained-run");
         std::fs::create_dir(&root).unwrap();
         std::fs::write(root.join("delivery-receipt.json"), "fixture").unwrap();
-        sqlx::query("UPDATE runs SET artifact_root=?,workspace_root=?,workflow_snapshot_json=? WHERE id=(SELECT id FROM runs LIMIT 1)")
-            .bind(root.to_str()).bind(root.to_str()).bind(r#"{"workflow":{"review_context_contract_version":"v1"}}"#)
+        let workflow_snapshot_json = r#"{"workflow":{"review_context_contract_version":"v1"}}"#;
+        sqlx::query("UPDATE runs SET artifact_root=$1,workspace_root=$2,workflow_snapshot_json=$3,workflow_snapshot_hash=$4 WHERE id=(SELECT id FROM runs LIMIT 1)")
+            .bind(root.to_str()).bind(root.to_str()).bind(workflow_snapshot_json).bind(sha256_hex(workflow_snapshot_json))
             .execute(&pool).await.unwrap();
     }
     let (work_queue, executor) = build_steward_acp_executor(&pool, &temp_root);

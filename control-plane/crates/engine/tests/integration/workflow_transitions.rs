@@ -6,7 +6,7 @@ fn write_transition_yaml_pair(dir: &std::path::Path, workflow_yaml: &str, catalo
 }
 
 async fn wt_register_writer(pool: &sqlx::PgPool) {
-    db::writer::register_shared_writer(pool, Arc::new(db::writer::DbWriter::new(pool.clone()))).await.unwrap();
+    let _ = db::writer::shared_writer_for(pool).await.unwrap();
 }
 
 async fn seed_chainworks_transition_run(pool: &sqlx::PgPool, tmp: &tempfile::TempDir, current_state: &str, review_transitions: Option<(&str, &str)>) -> (RunId, std::path::PathBuf) {

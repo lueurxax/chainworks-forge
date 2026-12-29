@@ -141,8 +141,9 @@ async fn assert_p049_targeted_rehydration(scenario: &str) {
     if scenario == "missing_source" {
         std::fs::remove_file(tmp.path().join("proposal.md")).unwrap();
     }
-    work_items::enqueue(
-        &pool,
+    let mut history = db::writer::begin_repository_transaction(&pool, "test.input_context.failed_invoke").await.unwrap();
+    work_items::enqueue_tx(
+        &mut history,
         &db::work_item::WorkItem {
             id: source_id.clone(),
             kind: WorkItemKind::InvokeAgent,
@@ -158,6 +159,7 @@ async fn assert_p049_targeted_rehydration(scenario: &str) {
     )
     .await
     .unwrap();
+    history.commit().await.unwrap();
     let mut rejection = make_approval(
         run_id,
         "state_6_implementation_approval",

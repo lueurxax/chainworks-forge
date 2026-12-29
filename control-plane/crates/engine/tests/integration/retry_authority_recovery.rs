@@ -49,10 +49,17 @@ async fn rar_enqueue_work(
     status: WorkItemStatus, attempt_count: i64, payload: serde_json::Value,
     last_error: Option<String>, now: chrono::DateTime<Utc>,
 ) {
-    work_items::enqueue(pool, &db::work_item::WorkItem {
+    let item = db::work_item::WorkItem {
         id, kind, payload_json: payload.to_string(), status, run_id: Some(run_id),
         stage_id: Some(stage_id.into()), created_at: now, scheduled_at: now, attempt_count, last_error,
-    }).await.unwrap();
+    };
+    if item.kind == WorkItemKind::InvokeAgent && (item.status != WorkItemStatus::Pending || item.attempt_count != 0) {
+        let mut history = db::writer::begin_repository_transaction(pool, "test.retry_authority.historical_invoke").await.unwrap();
+        work_items::enqueue_tx(&mut history, &item).await.unwrap();
+        history.commit().await.unwrap();
+    } else {
+        work_items::enqueue(pool, &item).await.unwrap();
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
