@@ -79,7 +79,10 @@ mod advance_dispatch_tests;
 mod queue_wakeup_tests;
 mod accepted_output_result;
 mod advance_ownership;
+mod attempt_settlement;
 mod output_repair;
+
+use attempt_settlement::Patience;
 
 // boundary-no-op: internal engine executor deduplication and output_repair re-wiring; no boundary contract change.
 
@@ -517,16 +520,6 @@ fn ensure_targeted_retry_ledger_identity(ledger: &domain::escalation::Escalation
             run_id, stage_id, agent_id);
     }
     Ok(())
-}
-
-fn log_transient_completion_requeue(item_id: &str, kind: &impl fmt::Display, message: &str, result: Result<bool>) {
-    match result {
-        Ok(true) => { warn!(item_id = % item_id, kind = % kind, error = % message, "Work item requeued after transient storage contention during completion"); }
-        Ok(false) => {
-            error!(item_id = %item_id, error = %message, "Transient PostgreSQL contention during completion but work item was no longer running");
-        }
-        Err(e2) => { error!(item_id = % item_id, error = % e2, "Failed to requeue work item after transient storage contention during completion"); }
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -6024,8 +6017,8 @@ impl BackgroundExecutor {
         }
     }
 
-    async fn mark_agent_execution_failed_if_running(&self, agent_execution_id: domain::ids::AgentExecutionId, item_id: &str, error_message: &str) {
-        let result: Result<bool> = async {
+    async fn mark_agent_execution_failed_if_running(&self, agent_execution_id: domain::ids::AgentExecutionId, item_id: &str, error_message: &str, patience: Patience) {
+        let result = self.answered(patience, item_id, "close execution", || async {
             let mut tx = self
                 .begin_executor_transaction("executor.close_failed_invoke_execution", format!("close_failed_invoke_execution:{agent_execution_id}")).await?;
             let execution = agent_executions::find_by_id_tx(&mut tx, agent_execution_id).await?;
@@ -6034,7 +6027,7 @@ impl BackgroundExecutor {
             if should_fail { agent_executions::update_completed_tx(&mut tx, agent_execution_id, AgentStatus::Failed, chrono::Utc::now(),).await?; }
             tx.commit().await?;
             Ok(should_fail)
-        }.await;
+        }).await;
         match result {
             Ok(true) => warn!(
                 item_id = %item_id, agent_execution_id = %agent_execution_id, failure = %error_message,
@@ -6068,11 +6061,11 @@ impl BackgroundExecutor {
                 info!(item_id = %item_id, kind = %kind, "process_next_item: processing");
                 let captured_item = item.clone();
                 let outcome = self.process_item(item).await;
-                match self.reconcile_processing_result(&captured_item, claimed_agent_execution_id, outcome).await
+                match self.reconcile_processing_result(&captured_item, claimed_agent_execution_id, outcome, Patience::Once).await
                 {
                     Ok(()) => {
                         let completion = self.work_queue.complete_attempt(&item_id, claimed_agent_execution_id).await;
-                        if let Err(e) = self.reconcile_processing_result(&captured_item, claimed_agent_execution_id, completion).await {
+                        if let Err(e) = self.reconcile_processing_result(&captured_item, claimed_agent_execution_id, completion, Patience::Once).await {
                             if e.is::<accepted_output_result::AcceptedOutputCompletionPending>() {
                                 warn!(item_id = % item_id, error = % e, "Accepted workflow outcome retained; queue completion awaits terminal recovery");
                                 return Ok(true);
@@ -6111,7 +6104,7 @@ impl BackgroundExecutor {
                         } else {
                             self.work_queue.fail_attempt(&item_id, &message, claimed_agent_execution_id).await?;
                             if let Some(agent_execution_id) = claimed_agent_execution_id {
-                                self.mark_agent_execution_failed_if_running(agent_execution_id, &item_id, &message).await;
+                                self.mark_agent_execution_failed_if_running(agent_execution_id, &item_id, &message, Patience::Once).await;
                             }
                             Err(e)
                         }
@@ -6120,7 +6113,7 @@ impl BackgroundExecutor {
                         let message = e.to_string();
                         self.work_queue.fail_attempt(&item_id, &message, claimed_agent_execution_id).await?;
                         if let Some(agent_execution_id) = claimed_agent_execution_id {
-                            self.mark_agent_execution_failed_if_running(agent_execution_id, &item_id, &message).await;
+                            self.mark_agent_execution_failed_if_running(agent_execution_id, &item_id, &message, Patience::Once).await;
                         }
                         Err(e)
                     }
@@ -6514,118 +6507,21 @@ impl BackgroundExecutor {
 
                     // Provider tasks retain their existing capacity and identity boundary.
                     if matches!(kind, WorkItemKind::InvokeAgent) {
-                        let claimed_agent_execution_id = claimed_agent_execution_id_from_invoke_item(&item);
                         let executor = Arc::clone(self);
                         tokio::spawn(async move {
                             let _drain = invocation;
                             let captured_item = item.clone();
                             let outcome = executor.process_item(item).await;
-                            match executor.reconcile_processing_result(&captured_item, claimed_agent_execution_id, outcome).await {
-                                Ok(()) => {
-                                    let completion = executor.work_queue.complete_attempt(&item_id, claimed_agent_execution_id).await;
-                                    if let Err(e) = executor.reconcile_processing_result(&captured_item, claimed_agent_execution_id, completion).await {
-                                        if e.is::<accepted_output_result::AcceptedOutputCompletionPending>() {
-                                            warn!(item_id = %item_id, error = %e,
-                                                "Accepted workflow outcome retained; queue completion awaits terminal recovery");
-                                            return;
-                                        }
-                                        if is_transient_persistence_contention_error(&e) {
-                                            let message = e.to_string();
-                                            let requeue = executor.work_queue
-                                                .requeue_attempt_after_transient_persistence_contention(&item_id, &message, claimed_agent_execution_id).await;
-                                            log_transient_completion_requeue(&item_id, &kind, &message, requeue);
-                                        } else {
-                                            error!(item_id = %item_id, error = %e, "Failed to mark work item complete");
-                                            if let Err(e2) = executor.work_queue.fail_attempt(&item_id, &e.to_string(), claimed_agent_execution_id).await
-                                            { error!(item_id = % item_id, error = % e2, "Failed to mark work item failed after completion rejection"); }
-                                        }
-                                    }
-                                }
-                                Err(e) if e.is::<accepted_output_result::AcceptedOutputCompletionPending>() => {
-                                    warn!(item_id = % item_id, error = % e, "Accepted workflow outcome retained; queue completion awaits terminal recovery");
-                                }
-                                Err(e) if e.is::<crate::execution_source_dispatch::DispatchStopping>() => {
-                                    // A read-only, empty-output invocation interrupted by our
-                                    // own stop stays Running with its exact claim. Startup
-                                    // supersedes that abandoned attempt under the owner lock.
-                                    info!(item_id = %item_id, attempt_count = captured_item.attempt_count,
-                                        agent_execution_id = ?claimed_agent_execution_id,
-                                        "Retained interrupted source invocation for startup reconciliation");
-                                }
-                                Err(e) if e.is::<record_release::AwaitingNativeReceipt>() => {
-                                    warn!(item_id = %item_id, "Leaving ambiguous native release with its original execution for operator verification");
-                                }
-                                Err(e) if is_work_item_requeued(&e) => { info!(item_id = % item_id, kind = % kind, reason = % e, "Work item requeued"); }
-                                Err(e) if is_transient_persistence_contention_error(&e) => {
-                                    let message = e.to_string();
-                                    match executor.work_queue
-                                        .requeue_attempt_after_transient_persistence_contention(&item_id, &message, claimed_agent_execution_id).await
-                                    {
-                                        Ok(true) => {
-                                            warn!(item_id = %item_id, kind = %kind, error = %message, "Work item requeued after transient storage contention");
-                                        }
-                                        Ok(false) => {
-                                            if let Err(e2) = executor.work_queue.fail_attempt(&item_id, &message, claimed_agent_execution_id).await
-                                            {
-                                                error!(item_id = %item_id, error = %e2, "Failed to mark work item failed after transient contention requeue no-op");
-                                            } else if let Some(agent_execution_id) = claimed_agent_execution_id
-                                            { executor.mark_agent_execution_failed_if_running(agent_execution_id, &item_id, &message,).await; }
-                                        }
-                                        Err(e2) => {
-                                            error!(item_id = %item_id, error = %e2, "Failed to requeue work item after transient storage contention");
-                                        }
-                                    }
-                                }
-                                Err(e) => {
-                                    error!(item_id = %item_id, kind = %kind, error = %e, "Work item failed");
-                                    if let Err(e2) = executor.work_queue.fail_attempt(&item_id, &e.to_string(), claimed_agent_execution_id).await
-                                    { error!(item_id = % item_id, error = % e2, "Failed to mark work item failed"); } else if let Some(agent_execution_id) =
-                                        claimed_agent_execution_id
-                                    { executor.mark_agent_execution_failed_if_running(agent_execution_id, &item_id, &e.to_string(),).await; }
-                                }
-                            }});
+                            executor.settle_claimed(&captured_item, outcome).await;
+                        });
                         if provider_turn.is_some() { self.work_queue.notify_ready(); }
                     } else {
                         // Other coordinator work (especially global startup
                         // repair) runs after any already admitted provider claim.
                         let _exclusive = if matches!(lane, DispatchLane::Coordinator(_)) { Some(self.advance_runtime.provider.lock().await) } else { None };
-                        match self.process_item(item).await {
-                            Ok(()) => {
-                                if let Err(e) = self.work_queue.complete(&item_id).await {
-                                    if is_transient_persistence_contention_error(&e) {
-                                        let message = e.to_string();
-                                        let requeue = self.work_queue.requeue_after_transient_persistence_contention(&item_id, &message).await;
-                                        log_transient_completion_requeue(&item_id, &kind, &message, requeue);
-                                    } else {
-                                        error!(item_id = %item_id, error = %e, "Failed to mark work item complete");
-                                        if let Err(e2) = self.work_queue.fail(&item_id, &e.to_string()).await
-                                        { error!(item_id = % item_id, error = % e2, "Failed to mark work item failed after completion rejection"); }
-                                    }
-                                }
-                            }
-                            Err(e) if is_work_item_requeued(&e) => { info!(item_id = % item_id, kind = % kind, reason = % e, "Work item requeued"); }
-                            Err(e) if is_transient_persistence_contention_error(&e) => {
-                                let message = e.to_string();
-                                match self.work_queue.requeue_after_transient_persistence_contention(&item_id, &message).await
-                                {
-                                    Ok(true) => {
-                                        warn!(item_id = %item_id, kind = %kind, error = %message, "Work item requeued after transient storage contention");
-                                    }
-                                    Ok(false) => {
-                                        if let Err(e2) = self.work_queue.fail(&item_id, &message).await
-                                        {
-                                            error!(item_id = %item_id, error = %e2, "Failed to mark work item failed after transient contention requeue no-op");
-                                        }
-                                    }
-                                    Err(e2) => { error!(item_id = % item_id, error = % e2, "Failed to requeue work item after transient storage contention"); }
-                                }
-                            }
-                            Err(e) => {
-                                error!(item_id = %item_id, kind = %kind, error = %e, "Work item failed");
-                                if let Err(e2) = self.work_queue.fail(&item_id, &e.to_string()).await
-                                { error!(item_id = % item_id, error = % e2, "Failed to mark work item failed"); }
-                            }
-                        }
+                        let captured_item = item.clone();
+                        let outcome = self.process_item(item).await;
+                        self.settle_claimed(&captured_item, outcome).await;
                     }
                     diagnostic_turn.finish("some");
                 }

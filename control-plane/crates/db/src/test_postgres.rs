@@ -801,6 +801,36 @@ impl WriteProbe {
             .await?)
     }
 
+    /// Drops the connection that carries the matching write, on every attempt.
+    /// The write never commits, but `dropped` still counts it.
+    pub async fn drop_connection(
+        repository: &PgPool,
+        table: &'static str,
+        events: &'static str,
+        condition: &'static str,
+    ) -> Result<Self> {
+        Self::install(
+            repository,
+            table,
+            events,
+            condition,
+            "PERFORM nextval(pg_get_serial_sequence('@log@','seq')); \
+             PERFORM pg_terminate_backend(pg_backend_pid())",
+        )
+        .await
+    }
+
+    /// A sequence keeps its value when the transaction that advanced it is lost.
+    pub async fn dropped(&self) -> Result<i64> {
+        let sql = format!(
+            "SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM public.{}_seq_seq",
+            self.name
+        );
+        Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .fetch_one(&self.server)
+            .await?)
+    }
+
     pub async fn remove(self) -> Result<()> {
         let name = self.name;
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(

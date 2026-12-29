@@ -79,6 +79,24 @@ pub(crate) fn unanswered(error: &sqlx::Error) -> bool {
     }
 }
 
+/// Names why an operation ended before PostgreSQL answered it. `None` means it
+/// did answer, or that nobody recognized the error. The class is fixed text.
+pub fn unanswered_reason(error: &anyhow::Error) -> Option<&'static str> {
+    use crate::writer::{QueuedTransactionAborted, QueuedTransactionDeadline};
+    if let Some(storage) = error.downcast_ref::<StorageError>() {
+        return storage.retryable().then(|| storage.code());
+    }
+    if let Some(driver) = error.downcast_ref::<sqlx::Error>() {
+        return unanswered(driver).then(|| failure_class(driver));
+    }
+    if error.is::<QueuedTransactionDeadline>() || error.is::<tokio::time::error::Elapsed>() {
+        return Some("deadline");
+    }
+    error
+        .is::<QueuedTransactionAborted>()
+        .then_some("writer_aborted")
+}
+
 #[track_caller]
 pub(crate) fn bounded<T>(
     f: impl std::future::Future<Output = Result<T, sqlx::Error>>,

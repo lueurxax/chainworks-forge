@@ -240,7 +240,7 @@ impl Execution {
         error: &str,
     ) -> Result<bool> {
         let tx = authority::native::standalone(&self.store).await?;
-        authority::native::retry::invoke(tx, item, now, error, execution, false).await
+        authority::native::retry::invoke(tx, item, now, error, execution, None, false).await
     }
 
     pub async fn bind_claimed_session(

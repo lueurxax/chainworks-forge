@@ -1442,7 +1442,7 @@ pub async fn complete_running_invoke_agents_with_terminal_valid_outputs_on_start
             if complete_accepted_workflow_output_attempt(pool, &item_id, execution, &capacity).await?.is_none()
             {
                 let error = super::workflow_outputs::OutputError::Scope;
-                fail_checked_attempt(pool, &item_id, &error.to_string(), Some(execution), &capacity, Some(row.try_get("attempt_count")?)).await?;
+                fail_checked_attempt(pool, &item_id, &error.to_string(), Some(execution), &capacity, Some(row.try_get("attempt_count")?), None).await?;
                 return Err(error.into());
             }
         } else {
@@ -2234,11 +2234,22 @@ pub async fn fail_with_capacity(pool: &PgPool,
 
 pub async fn fail_attempt_with_capacity(pool: &PgPool,
     id: &str, error: &str, expected_agent_execution_id: Option<AgentExecutionId>, capacity: &InvokeAgentCapacityConfig,
-) -> Result<scheduler::RefreshQueueSummariesResult> { fail_checked_attempt(pool, id, error, expected_agent_execution_id, capacity, None).await }
+) -> Result<scheduler::RefreshQueueSummariesResult> {
+    Ok(fail_checked_attempt(pool, id, error, expected_agent_execution_id, capacity, None, None).await?.unwrap_or_default())
+}
+
+/// Fail exactly the attempt the caller claimed. `None` means the item has
+/// returned to the queue or runs as a later attempt, which this leaves alone.
+pub async fn fail_claimed_attempt(pool: &PgPool,
+    claimed: &WorkItem, error: &str, expected_agent_execution_id: Option<AgentExecutionId>, capacity: &InvokeAgentCapacityConfig,
+) -> Result<Option<scheduler::RefreshQueueSummariesResult>> {
+    fail_checked_attempt(pool, &claimed.id, error, expected_agent_execution_id, capacity, None, Some(claimed.attempt_count)).await
+}
 
 async fn fail_checked_attempt(pool: &PgPool,
-    id: &str, error: &str, expected_agent_execution_id: Option<AgentExecutionId>, capacity: &InvokeAgentCapacityConfig, unaccepted_attempt: Option<i64>,
-) -> Result<scheduler::RefreshQueueSummariesResult> {
+    id: &str, error: &str, expected_agent_execution_id: Option<AgentExecutionId>, capacity: &InvokeAgentCapacityConfig,
+    unaccepted_attempt: Option<i64>, claimed_attempt: Option<i64>,
+) -> Result<Option<scheduler::RefreshQueueSummariesResult>> {
     let tx_started = Instant::now();
     let mut tx = begin_barrier_tx(pool, "work_items.fail", "work_items.fail").await?;
     if let Some(attempt) = unaccepted_attempt {
@@ -2264,27 +2275,30 @@ async fn fail_checked_attempt(pool: &PgPool,
                   AND NOT EXISTS(SELECT 1 FROM workflow_output_generations g
                                  WHERE g.run_id=w.run_id AND g.agent_execution_id=e.id))"#,
         ).bind(id).bind(expected.to_string()).bind(attempt).fetch_one(&mut **tx).await?;
-        if !missing { tx.rollback().await?; return Ok(scheduler::RefreshQueueSummariesResult::default()); }
+        if !missing { tx.rollback().await?; return Ok(Some(scheduler::RefreshQueueSummariesResult::default())); }
     }
     let now = Utc::now().to_rfc3339();
     let status = WorkItemStatus::Failed.to_string();
     let existing =
-        sqlx::query(r#"SELECT kind, run_id, status, payload_json FROM work_items WHERE id = $1"#).bind(id).fetch_optional(&mut **tx).await
+        sqlx::query(r#"SELECT kind, run_id, status, payload_json, attempt_count FROM work_items WHERE id = $1"#).bind(id).fetch_optional(&mut **tx).await
             .context("select work item before fail")?;
     let refresh = if let Some(row) = existing {
         let kind: String = row.get("kind");
         if kind == "advance_run" && !advance_mutation_allowed_tx(&mut tx, id).await? {
             tx.commit().await?;
-            return Ok(scheduler::RefreshQueueSummariesResult::default());
+            return Ok(Some(scheduler::RefreshQueueSummariesResult::default()));
         }
         let run_id: Option<String> = row.get("run_id");
         let previous_status: String = row.get("status");
+        if claimed_attempt.is_some_and(|claimed| {
+            previous_status == "pending" || previous_status == "running" && row.get::<i64, _>("attempt_count") != claimed
+        }) { tx.commit().await.context("commit superseded-attempt fail no-op")?; return Ok(None); }
         if !matches_work_item_attempt_tx(&mut tx, &kind, &previous_status, row.get("payload_json"), expected_agent_execution_id,).await?
-        { tx.commit().await.context("commit stale-attempt fail no-op")?; return Ok(scheduler::RefreshQueueSummariesResult::default()); }
+        { tx.commit().await.context("commit stale-attempt fail no-op")?; return Ok(Some(scheduler::RefreshQueueSummariesResult::default())); }
         if !matches!(previous_status.as_str(), "pending" | "running") {
             tx.commit().await.context("commit terminal fail no-op")?;
             log_write_transaction("work_items.fail.terminal_noop", tx_started);
-            return Ok(scheduler::RefreshQueueSummariesResult::default());
+            return Ok(Some(scheduler::RefreshQueueSummariesResult::default()));
         }
         sqlx::query(
             r#"UPDATE work_items
@@ -2312,7 +2326,7 @@ async fn fail_checked_attempt(pool: &PgPool,
     } else { scheduler::RefreshQueueSummariesResult::default() };
     tx.commit().await.context("commit fail work item")?;
     log_write_transaction("work_items.fail", tx_started);
-    Ok(refresh)
+    Ok(Some(refresh))
 }
 
 pub(crate) fn post_invoke_advance_payload(run_id: &str, reason: &str, terminal_work_item_field: &str, invoke_work_item_id: &str,) -> serde_json::Value {
@@ -2623,9 +2637,34 @@ pub async fn requeue_running_after_transient_persistence_contention(pool: &PgPoo
 pub async fn requeue_attempt_after_transient_persistence_contention(pool: &PgPool,
     id: &str, now: DateTime<Utc>, error: &str, expected_agent_execution_id: Option<AgentExecutionId>,
 ) -> Result<bool> {
+    requeue_attempt(pool, id, now, error, expected_agent_execution_id, None).await
+}
+
+/// Requeue exactly the attempt the caller claimed. A requeued invocation keeps
+/// its execution id, so only the attempt number tells a late or repeated
+/// requeue apart from the attempt that has been claimed since.
+pub async fn requeue_claimed_attempt(
+    pool: &PgPool,
+    claimed: &WorkItem,
+    now: DateTime<Utc>,
+    error: &str,
+    expected_agent_execution_id: Option<AgentExecutionId>,
+) -> Result<bool> {
+    let attempt = Some(claimed.attempt_count);
+    requeue_attempt(pool, &claimed.id, now, error, expected_agent_execution_id, attempt).await
+}
+
+async fn requeue_attempt(
+    pool: &PgPool,
+    id: &str,
+    now: DateTime<Utc>,
+    error: &str,
+    expected_agent_execution_id: Option<AgentExecutionId>,
+    claimed_attempt: Option<i64>,
+) -> Result<bool> {
     if let Some(execution) = expected_agent_execution_id {
         if let Some(tx) = crate::session_store::authority::native::begin(pool).await? {
-            return crate::session_store::authority::native::retry::invoke(tx, id, now, error, execution, true,).await;
+            return crate::session_store::authority::native::retry::invoke(tx, id, now, error, execution, claimed_attempt, true,).await;
         }
     }
     let tx_started = Instant::now();
@@ -2639,10 +2678,11 @@ pub async fn requeue_attempt_after_transient_persistence_contention(pool: &PgPoo
         return Ok(false);
     };
 
-    if !matches_work_item_attempt_tx(&mut tx, row.get("kind"), "running", row.get("payload_json"), expected_agent_execution_id,).await?
+    let attempt_count: i64 = row.get("attempt_count");
+    if claimed_attempt.is_some_and(|claimed| claimed != attempt_count)
+        || !matches_work_item_attempt_tx(&mut tx, row.get("kind"), "running", row.get("payload_json"), expected_agent_execution_id,).await?
     { tx.commit().await.context("commit stale-attempt transient requeue no-op")?; return Ok(false); }
     if row.get::<String,_>("kind") == "advance_run" && !advance_mutation_allowed_tx(&mut tx,id).await? { tx.commit().await?; return Ok(false); }
-    let attempt_count: i64 = row.get("attempt_count");
     let backoff_seconds = (1_i64 << attempt_count.clamp(0, 6)).min(60);
     let scheduled_at = now + chrono::Duration::seconds(backoff_seconds);
     let last_error = format!("transient_persistence_contention: {error}");

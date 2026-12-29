@@ -145,24 +145,10 @@ pub enum AccessError {
 /// decide. `None` is a denial, or an error nobody recognized: both stay closed
 /// and are reported as a denial. The class is fixed and names no source.
 pub fn unfinished_check(error: &anyhow::Error) -> Option<&'static str> {
-    use crate::{review_storage, writer};
     if error.is::<AccessError>() {
         return None;
     }
-    if let Some(storage) = error.downcast_ref::<review_storage::StorageError>() {
-        return storage.retryable().then(|| storage.code());
-    }
-    if let Some(driver) = error.downcast_ref::<sqlx::Error>() {
-        return review_storage::unanswered(driver).then(|| review_storage::failure_class(driver));
-    }
-    if error.is::<writer::QueuedTransactionDeadline>()
-        || error.is::<tokio::time::error::Elapsed>()
-    {
-        return Some("deadline");
-    }
-    error
-        .is::<writer::QueuedTransactionAborted>()
-        .then_some("writer_aborted")
+    crate::review_storage::unanswered_reason(error)
 }
 
 async fn validate_recipient(conn: &mut PgConnection, recipient: &Recipient) -> Result<()> {
