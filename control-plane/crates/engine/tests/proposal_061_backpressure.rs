@@ -5,40 +5,26 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration as StdDuration, Instant};
 
 use chrono::{DateTime, Duration, Utc};
-use db::repos::{
-    agent_executions, approvals, artifact_contracts, ideas, runs, scheduler, sessions, stages,
-    startup_repairs, work_items,
-};
+use db::repos::{ agent_executions, approvals, artifact_contracts, ideas, runs, scheduler, sessions, stages, startup_repairs, work_items, };
 use db::work_item::{WorkItem, WorkItemKind, WorkItemStatus};
 use domain::agent::{AgentExecution, AgentOutputSettlement, AgentStatus, ArtifactSourceClaimState};
 use domain::approval::{Approval, ApprovalDecision};
-use domain::artifact_contracts::{
-    ActiveArtifactGenerationInput, ArtifactSourceGenerationClaim, ArtifactSourceGenerationClaimKey,
+use domain::artifact_contracts::{ ActiveArtifactGenerationInput, ArtifactSourceGenerationClaim, ArtifactSourceGenerationClaimKey,
     SourceGenerationImportDecision,
 };
-use domain::commands::{
-    ApproveStageCmd, CallerContext, CancelRunCmd, Command, RejectStageCmd, ResetSessionCmd,
-    RetryStageCmd, StartRunCmd,
-};
+use domain::commands::{ ApproveStageCmd, CallerContext, CancelRunCmd, Command, RejectStageCmd, ResetSessionCmd, RetryStageCmd, StartRunCmd, };
 use domain::idea::{Idea, IdeaStatus};
 use domain::ids::{AgentExecutionId, ApprovalId, ArtifactId, IdeaId, RunId, StageExecutionId};
 use domain::mediation::OwnerKind;
-use domain::provider::{
-    InvokeAgentCapacityConfig as DomainInvokeAgentCapacityConfig, ProviderFamily,
-};
+use domain::provider::{ InvokeAgentCapacityConfig as DomainInvokeAgentCapacityConfig, ProviderFamily, };
 use domain::run::{Run, RunStatus};
 use domain::session::{SessionGeneration, SessionGenerationStatus, SessionLineage};
 use domain::stage::{StageExecution, StageSettlementKind, StageStatus};
 use engine::command_handler::CommandHandler;
-use engine::executor::{
-    claim_next_invoke_agent_with_start_with_capacity,
-    has_capacity_eligible_pending_invoke_agent_for_start,
-    InvokeAgentCapacityConfig as StartCapacityConfig,
+use engine::executor::{ claim_next_invoke_agent_with_start_with_capacity,
+    has_capacity_eligible_pending_invoke_agent_for_start, InvokeAgentCapacityConfig as StartCapacityConfig,
 };
-use engine::host_interruption::{
-    HostInterruptionEvent, HostInterruptionKind, HostInterruptionRuntimeCleanup,
-    HostInterruptionService,
-};
+use engine::host_interruption::{ HostInterruptionEvent, HostInterruptionKind, HostInterruptionRuntimeCleanup, HostInterruptionService, };
 use engine::{event_bus, recovery::RecoveryService, work_queue::WorkQueue};
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -50,127 +36,60 @@ const COMMAND_LATENCY_HARD_LIMIT: StdDuration = StdDuration::from_secs(5);
 use db::test_postgres::registered_pool as test_pool;
 
 fn make_idea(id: IdeaId, title: &str, body: &str, created_at: DateTime<Utc>) -> Idea {
-    Idea {
-        id,
-        title: title.into(),
-        body: body.into(),
-        status: IdeaStatus::Active,
-        created_at,
-        ..test_records::idea()
-    }
+    Idea { id, title: title.into(), body: body.into(), status: IdeaStatus::Active, created_at,..test_records::idea() }
 }
 
 fn base_host_interruption(now: DateTime<Utc>) -> HostInterruptionEvent {
-    HostInterruptionEvent {
-        kind: HostInterruptionKind::SystemSleep,
-        started_at: now - Duration::seconds(60),
-        ended_at: Some(now),
-        monotonic_gap_ms: None,
-        wall_clock_gap_ms: Some(60_000),
-        details_json: Some(r#"{"source":"test"}"#.into()),
-    }
+    HostInterruptionEvent { kind: HostInterruptionKind::SystemSleep,
+        started_at: now - Duration::seconds(60), ended_at: Some(now), monotonic_gap_ms: None, wall_clock_gap_ms: Some(60_000),
+        details_json: Some(r#"{"source":"test"}"#.into()), }
 }
 
 fn base_retry_cmd(run_id: RunId, stage_id: &str) -> RetryStageCmd {
-    RetryStageCmd {
-        run_id,
-        stage_id: stage_id.into(),
-        agent_execution_id: None,
-        consume_quota_budget_now: false,
-        legacy_discovery_override_policy: None,
-        legacy_discovery_override_reason: None,
-        operator_instruction: None,
-        request_id: Some(uuid::Uuid::new_v4().to_string()),
-    }
+    RetryStageCmd { run_id,
+        stage_id: stage_id.into(), agent_execution_id: None, consume_quota_budget_now: false, legacy_discovery_override_policy: None,
+        legacy_discovery_override_reason: None, operator_instruction: None, request_id: Some(uuid::Uuid::new_v4().to_string()), }
 }
 
-fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
-    Run {
-        id: run_id,
-        current_state: Some("implementation".into()),
-        ..test_records::test_run(idea_id)
-    }
-}
+fn make_run(run_id: RunId, idea_id: IdeaId) -> Run { Run { id: run_id, current_state: Some("implementation".into()),..test_records::test_run(idea_id) } }
 
 fn make_stage(run_id: RunId, id: StageExecutionId, stage_id: &str, status: StageStatus) -> StageExecution {
-    StageExecution {
-        id,
-        stage_id: stage_id.into(),
-        label: stage_id.into(),
-        completed_at: (status == StageStatus::Failed).then(Utc::now),
-        status,
+    StageExecution { id,
+        stage_id: stage_id.into(), label: stage_id.into(), completed_at: (status == StageStatus::Failed).then(Utc::now), status,
         ..test_records::test_stage(run_id)
     }
 }
 
 fn make_running_execution(stage_execution_id: StageExecutionId, provider: &str) -> AgentExecution {
-    AgentExecution {
-        agent_id: format!("{provider}_agent"),
-        provider: provider.into(),
-        model: Some("default".into()),
-        status: AgentStatus::Running,
+    AgentExecution { agent_id: format!("{provider}_agent"),
+        provider: provider.into(), model: Some("default".into()), status: AgentStatus::Running,
         owner_execution_lineage_id: Some(stage_execution_id.to_string()),
         ..test_records::test_execution(Some(stage_execution_id))
     }
 }
 
-fn make_invoke(
-    id: &str,
-    run_id: RunId,
-    stage_exec: StageExecutionId,
-    stage_id: &str,
-    provider: &str,
-    offset_secs: i64,
-    status: WorkItemStatus,
-    xcode: bool,
+fn make_invoke(id: &str,
+    run_id: RunId, stage_exec: StageExecutionId, stage_id: &str, provider: &str, offset_secs: i64, status: WorkItemStatus, xcode: bool,
 ) -> WorkItem {
     let ts = Utc::now() + Duration::seconds(offset_secs);
-    let mut payload = json!({
-        "stage_id": stage_id,
-        "stage_execution_id": stage_exec.to_string(),
-        "agent_id": format!("{provider}_agent"),
-        "provider": provider,
-        "model": "default",
-        "prompt": "execute",
-        "task_name": stage_id,
-        "task_inputs": [],
-        "task_outputs": [],
-        "declared_outputs": [],
-        "requested_mcp_server_ids": if xcode { json!(["xcode"]) } else { json!([]) },
-        "session_reuse_scope": "same_agent_family_within_run",
+    let mut payload = json!({ "stage_id": stage_id,
+        "stage_execution_id": stage_exec.to_string(), "agent_id": format!("{provider}_agent"), "provider": provider, "model": "default", "prompt": "execute",
+        "task_name": stage_id, "task_inputs": [], "task_outputs": [], "declared_outputs": [],
+        "requested_mcp_server_ids": if xcode { json!(["xcode"]) } else { json!([]) }, "session_reuse_scope": "same_agent_family_within_run",
         "session_family_id": format!("{provider}_agent"),
-        "worktree_write_enabled": false
-    });
-    if xcode {
-        payload["xcode_broker_required"] = json!(true);
-        payload["requires_xcode_host_execution"] = json!(true);
-    }
-    WorkItem {
-        id: id.into(),
-        kind: WorkItemKind::InvokeAgent,
-        payload_json: payload.to_string(),
-        attempt_count: i64::from(xcode && status == WorkItemStatus::Running),
-        status,
-        run_id: Some(run_id),
-        stage_id: Some(stage_id.into()),
-        created_at: ts,
-        scheduled_at: ts,
-        last_error: None,
-    }
+        "worktree_write_enabled": false});
+    if xcode { payload["xcode_broker_required"] = json!(true); payload["requires_xcode_host_execution"] = json!(true); }
+    WorkItem { id: id.into(),
+        kind: WorkItemKind::InvokeAgent, payload_json: payload.to_string(), attempt_count: i64::from(xcode && status == WorkItemStatus::Running), status,
+        run_id: Some(run_id), stage_id: Some(stage_id.into()), created_at: ts, scheduled_at: ts, last_error: None, }
 }
 
 fn start_cap(gemini: usize, codex: usize) -> StartCapacityConfig {
-    StartCapacityConfig {
-        max_active_total: 6,
-        max_active_per_run: 10,
-        max_active_xcode_mcp: 4,
-        provider_caps: HashMap::from([("gemini".into(), gemini), ("codex".into(), codex)]),
-    }
+    StartCapacityConfig { max_active_total: 6,
+        max_active_per_run: 10, max_active_xcode_mcp: 4, provider_caps: HashMap::from([("gemini".into(), gemini), ("codex".into(), codex)]), }
 }
 
-async fn count_for(pool: &PgPool, sql: &'static str, bind: &str) -> i64 {
-    sqlx::query_scalar(sql).bind(bind).fetch_one(pool).await.unwrap()
-}
+async fn count_for(pool: &PgPool, sql: &'static str, bind: &str) -> i64 { sqlx::query_scalar(sql).bind(bind).fetch_one(pool).await.unwrap() }
 
 async fn seed_idea(pool: &PgPool, title: &str, body: &str, now: DateTime<Utc>) -> IdeaId {
     let id = IdeaId::new();
@@ -178,11 +97,7 @@ async fn seed_idea(pool: &PgPool, title: &str, body: &str, now: DateTime<Utc>) -
     id
 }
 
-async fn seed_run(pool: &PgPool, idea_id: IdeaId) -> RunId {
-    let id = RunId::new();
-    runs::insert(pool, &make_run(id, idea_id)).await.unwrap();
-    id
-}
+async fn seed_run(pool: &PgPool, idea_id: IdeaId) -> RunId { let id = RunId::new(); runs::insert(pool, &make_run(id, idea_id)).await.unwrap(); id }
 
 async fn seed_stage(pool: &PgPool, run_id: RunId, stage_id: &str, status: StageStatus) -> StageExecutionId {
     let id = StageExecutionId::new();
@@ -190,13 +105,8 @@ async fn seed_stage(pool: &PgPool, run_id: RunId, stage_id: &str, status: StageS
     id
 }
 
-async fn seed_run_with_stage(
-    pool: &PgPool,
-    title: &str,
-    body: &str,
-    now: DateTime<Utc>,
-    stage_id: &str,
-    status: StageStatus,
+async fn seed_run_with_stage(pool: &PgPool,
+    title: &str, body: &str, now: DateTime<Utc>, stage_id: &str, status: StageStatus,
 ) -> (IdeaId, RunId, StageExecutionId) {
     let idea_id = seed_idea(pool, title, body, now).await;
     let run_id = seed_run(pool, idea_id).await;
@@ -205,53 +115,31 @@ async fn seed_run_with_stage(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn seed_exec_and_work(
-    pool: &PgPool,
-    run_id: RunId,
-    stage_exec: StageExecutionId,
-    stage_id: &str,
-    provider: &str,
-    work_id: &str,
-    offset_secs: i64,
-    status: WorkItemStatus,
-    started_at: Option<DateTime<Utc>>,
-    generation_id: Option<&str>,
+async fn seed_exec_and_work(pool: &PgPool,
+    run_id: RunId, stage_exec: StageExecutionId, stage_id: &str, provider: &str, work_id: &str, offset_secs: i64, status: WorkItemStatus,
+    started_at: Option<DateTime<Utc>>, generation_id: Option<&str>,
 ) -> AgentExecutionId {
     let mut exec = make_running_execution(stage_exec, provider);
-    if let Some(ts) = started_at {
-        exec.started_at = ts;
-    }
+    if let Some(ts) = started_at { exec.started_at = ts; }
     exec.session_generation_id = generation_id.map(Into::into);
     let exec_id = exec.id;
     agent_executions::insert(pool, &exec).await.unwrap();
     let item = make_invoke(work_id, run_id, stage_exec, stage_id, provider, offset_secs, status, false);
     if item.status == WorkItemStatus::Pending && item.attempt_count == 0 {
         work_items::enqueue(pool, &item).await.unwrap();
-    } else {
-        seed_historical_invoke(pool, &item).await;
-    }
+    } else { seed_historical_invoke(pool, &item).await; }
     exec_id
 }
 
 async fn seed_historical_invoke(pool: &PgPool, item: &WorkItem) {
-    let mut tx = db::writer::begin_repository_transaction(pool, "test.p061.historical_invoke")
-        .await
-        .unwrap();
+    let mut tx = db::writer::begin_repository_transaction(pool, "test.p061.historical_invoke").await.unwrap();
     work_items::enqueue_tx(&mut tx, item).await.unwrap();
     tx.commit().await.unwrap();
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn enqueue_claimed_running_invoke(
-    pool: &PgPool,
-    id: &str,
-    run_id: RunId,
-    stage_exec: StageExecutionId,
-    stage_id: &str,
-    provider: &str,
-    offset_secs: i64,
-    exec_id: AgentExecutionId,
-    xcode: bool,
+async fn enqueue_claimed_running_invoke(pool: &PgPool,
+    id: &str, run_id: RunId, stage_exec: StageExecutionId, stage_id: &str, provider: &str, offset_secs: i64, exec_id: AgentExecutionId, xcode: bool,
     started_at: Option<DateTime<Utc>>,
 ) {
     let mut invoke = make_invoke(id, run_id, stage_exec, stage_id, provider, offset_secs, WorkItemStatus::Running, xcode);
@@ -260,104 +148,50 @@ async fn enqueue_claimed_running_invoke(
     invoke.payload_json = payload.to_string();
     seed_historical_invoke(pool, &invoke).await;
     if let Some(ts) = started_at {
-        sqlx::query("UPDATE work_items SET started_at = $1 WHERE id = $2")
-            .bind(ts.to_rfc3339())
-            .bind(id)
-            .execute(pool)
-            .await
-            .unwrap();
+        sqlx::query("UPDATE work_items SET started_at = $1 WHERE id = $2").bind(ts.to_rfc3339()).bind(id).execute(pool).await.unwrap();
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn seed_session_pair(
-    pool: &PgPool,
-    run_id: RunId,
-    lineage_id: &str,
-    gen_id: &str,
-    owner: &str,
-    agent_id: &str,
-    provider_session_id: Option<&str>,
-    turn_count: i64,
-    created_at: DateTime<Utc>,
+async fn seed_session_pair(pool: &PgPool,
+    run_id: RunId, lineage_id: &str, gen_id: &str, owner: &str, agent_id: &str, provider_session_id: Option<&str>, turn_count: i64, created_at: DateTime<Utc>,
 ) {
-    sessions::insert_lineage(
-        pool,
-        &SessionLineage {
-            id: lineage_id.into(),
-            agent_id: agent_id.into(),
-            lineage_id: owner.into(),
-            session_family_id: Some(agent_id.into()),
-            active_generation_id: Some(gen_id.into()),
+    sessions::insert_lineage(pool,
+        &SessionLineage { id: lineage_id.into(),
+            agent_id: agent_id.into(), lineage_id: owner.into(), session_family_id: Some(agent_id.into()), active_generation_id: Some(gen_id.into()),
             created_at,
             ..test_records::test_lineage(run_id.to_string())
         },
-    )
-    .await
-    .unwrap();
-    sessions::insert_generation(
-        pool,
-        &SessionGeneration {
-            id: gen_id.into(),
-            lineage_id: lineage_id.into(),
-            generation: 1,
-            invocation_owner_key: owner.into(),
-            provider_session_id: provider_session_id.map(Into::into),
+    ).await.unwrap();
+    sessions::insert_generation(pool,
+        &SessionGeneration { id: gen_id.into(),
+            lineage_id: lineage_id.into(), generation: 1, invocation_owner_key: owner.into(), provider_session_id: provider_session_id.map(Into::into),
             binding_fingerprint: if provider_session_id.is_some() { "fixture" } else { "binding" }.into(),
-            working_directory: if provider_session_id.is_some() { "/tmp" } else { "/tmp/workspace" }.into(),
-            workspace_mode: "read_only".into(),
-            runtime_provider: "claude".into(),
-            runtime_model: "default".into(),
-            status: SessionGenerationStatus::Active,
-            turn_count,
-            created_at,
+            working_directory: if provider_session_id.is_some() { "/tmp" } else { "/tmp/workspace" }.into(), workspace_mode: "read_only".into(),
+            runtime_provider: "claude".into(), runtime_model: "default".into(), status: SessionGenerationStatus::Active, turn_count, created_at,
             ..Default::default()
         },
-    )
-    .await
-    .unwrap();
+    ).await.unwrap();
 }
 
 fn claim_key(run_id: RunId, stage_exec: StageExecutionId, exec_id: AgentExecutionId, work_id: &str) -> ArtifactSourceGenerationClaimKey {
-    ArtifactSourceGenerationClaimKey {
-        run_id,
-        owner_kind: OwnerKind::StageExecution,
-        owner_id: stage_exec.to_string(),
-        stage_execution_id: Some(stage_exec),
-        agent_execution_id: exec_id,
-        source_work_item_id: work_id.into(),
-    }
+    ArtifactSourceGenerationClaimKey { run_id,
+        owner_kind: OwnerKind::StageExecution, owner_id: stage_exec.to_string(), stage_execution_id: Some(stage_exec), agent_execution_id: exec_id,
+        source_work_item_id: work_id.into(), }
 }
 
 async fn insert_active_source_claim(pool: &PgPool, key: &ArtifactSourceGenerationClaimKey, gen_id: &str, now: DateTime<Utc>) {
-    artifact_contracts::insert_source_generation_claim(
-        pool,
-        ArtifactSourceGenerationClaim {
-            key: key.clone(),
-            current_session_generation_id: Some(gen_id.into()),
-            claim_state: ArtifactSourceClaimState::Active,
-            superseding_work_item_id: None,
-            superseded_by_agent_execution_id: None,
-            supersession_journal_id: None,
-            superseded_at: None,
-            closed_at: None,
-            created_at: now,
-            updated_at: now,
-        },
-    )
-    .await
-    .unwrap();
+    artifact_contracts::insert_source_generation_claim(pool,
+        ArtifactSourceGenerationClaim { key: key.clone(),
+            current_session_generation_id: Some(gen_id.into()), claim_state: ArtifactSourceClaimState::Active, superseding_work_item_id: None,
+            superseded_by_agent_execution_id: None, supersession_journal_id: None, superseded_at: None, closed_at: None, created_at: now, updated_at: now, },
+    ).await.unwrap();
 }
 
 async fn insert_pending_approval(pool: &PgPool, idea_id: IdeaId, stage_id: &str) -> (RunId, StageExecutionId, ApprovalId) {
     let run_id = seed_run(pool, idea_id).await;
     let stage_exec = seed_stage(pool, run_id, stage_id, StageStatus::WaitingApproval).await;
-    let approval = Approval {
-        id: ApprovalId::new(),
-        stage_id: stage_id.into(),
-        decision: ApprovalDecision::Pending,
-        ..test_records::test_approval(run_id)
-    };
+    let approval = Approval { id: ApprovalId::new(), stage_id: stage_id.into(), decision: ApprovalDecision::Pending,..test_records::test_approval(run_id) };
     let approval_id = approval.id;
     approvals::insert(pool, &approval).await.unwrap();
     (run_id, stage_exec, approval_id)
@@ -367,51 +201,32 @@ fn cmd_handler(pool: &PgPool, capacity: usize) -> CommandHandler {
     CommandHandler::new(pool.clone(), event_bus::new_bus(capacity), WorkQueue::new(pool.clone()))
 }
 
-fn make_recovery(pool: &PgPool) -> RecoveryService {
-    RecoveryService::new(pool.clone(), WorkQueue::new(pool.clone()), event_bus::new_bus(16))
-}
+fn make_recovery(pool: &PgPool) -> RecoveryService { RecoveryService::new(pool.clone(), WorkQueue::new(pool.clone()), event_bus::new_bus(16)) }
 
 fn host_service(pool: &PgPool, cleanup: Arc<RecordingRuntimeCleanup>) -> HostInterruptionService {
-    HostInterruptionService::with_capacity_config_and_runtime_cleanup(
-        pool.clone(),
-        WorkQueue::new(pool.clone()),
-        DomainInvokeAgentCapacityConfig::default(),
-        cleanup,
-    )
+    HostInterruptionService::with_capacity_config_and_runtime_cleanup(pool.clone(),
+        WorkQueue::new(pool.clone()), DomainInvokeAgentCapacityConfig::default(), cleanup,)
 }
 
 async fn assert_journal_completed(pool: &PgPool, journal_id: &str, msg: &str) {
     let row: (String, Option<String>) =
-        sqlx::query_as("SELECT result_status, completed_at FROM command_journal WHERE id = $1")
-            .bind(journal_id)
-            .fetch_one(pool)
-            .await
-            .unwrap();
+        sqlx::query_as("SELECT result_status, completed_at FROM command_journal WHERE id = $1").bind(journal_id).fetch_one(pool).await.unwrap();
     assert_eq!(row.0, "completed");
     assert!(row.1.is_some(), "{msg}");
 }
 
-async fn assert_scheduler_health_present(pool: &PgPool, msg: &str) {
-    assert!(scheduler::latest_health_snapshot(pool).await.unwrap().is_some(), "{msg}");
-}
+async fn assert_scheduler_health_present(pool: &PgPool, msg: &str) { assert!(scheduler::latest_health_snapshot(pool).await.unwrap().is_some(), "{msg}"); }
 
-fn repo_file(rel: &str) -> String {
-    format!("{}/../../../examples/{rel}", env!("CARGO_MANIFEST_DIR"))
-}
+fn repo_file(rel: &str) -> String { format!("{}/../../../examples/{rel}", env!("CARGO_MANIFEST_DIR")) }
 
 #[derive(Default)]
-struct RecordingRuntimeCleanup {
-    closed_generations: Mutex<Vec<String>>,
-    fail_generation: Option<String>,
-}
+struct RecordingRuntimeCleanup { closed_generations: Mutex<Vec<String>>, fail_generation: Option<String>, }
 
 #[async_trait::async_trait]
 impl HostInterruptionRuntimeCleanup for RecordingRuntimeCleanup {
     async fn close_session_generation(&self, generation_id: &str) -> anyhow::Result<()> {
         self.closed_generations.lock().unwrap().push(generation_id.to_string());
-        if self.fail_generation.as_deref() == Some(generation_id) {
-            anyhow::bail!("cleanup failed for {generation_id}");
-        }
+        if self.fail_generation.as_deref() == Some(generation_id) { anyhow::bail!("cleanup failed for {generation_id}"); }
         Ok(())
     }
 }
@@ -433,17 +248,12 @@ async fn approve_retry_cancel_p95_latency_stays_below_two_seconds_under_twenty_a
     for index in 0..20 {
         let run_id = seed_run(&pool, idea_id).await;
         let stage_exec = seed_stage(&pool, run_id, "active_fake_agent", StageStatus::Running).await;
-        agent_executions::insert(&pool, &make_running_execution(stage_exec, providers[index % providers.len()]))
-            .await
-            .unwrap();
+        agent_executions::insert(&pool, &make_running_execution(stage_exec, providers[index % providers.len()])).await.unwrap();
     }
 
     let handler = cmd_handler(&pool, 128);
-    let (mut approve_samples, mut retry_samples, mut cancel_samples) = (
-        Vec::with_capacity(COMMAND_LATENCY_SAMPLE_COUNT),
-        Vec::with_capacity(COMMAND_LATENCY_SAMPLE_COUNT),
-        Vec::with_capacity(COMMAND_LATENCY_SAMPLE_COUNT),
-    );
+    let (mut approve_samples, mut retry_samples, mut cancel_samples) = (Vec::with_capacity(COMMAND_LATENCY_SAMPLE_COUNT),
+        Vec::with_capacity(COMMAND_LATENCY_SAMPLE_COUNT), Vec::with_capacity(COMMAND_LATENCY_SAMPLE_COUNT),);
     for index in 0..COMMAND_LATENCY_SAMPLE_COUNT {
         let stage_id = format!("approval_latency_{index}");
         let (approve_run, _, _) = insert_pending_approval(&pool, idea_id, &stage_id).await;
@@ -472,14 +282,11 @@ async fn approve_retry_cancel_p95_latency_stays_below_two_seconds_under_twenty_a
 #[tokio::test]
 async fn cancel_run_closes_journal_with_cancellation_settlement_and_scheduler_refresh() {
     let pool = test_pool().await;
-    let (_, run_id, stage_exec) =
-        seed_run_with_stage(&pool, "P061 cancel", "write coordination", Utc::now(), "implementation", StageStatus::Running).await;
+    let (_, run_id, stage_exec) = seed_run_with_stage(&pool, "P061 cancel", "write coordination", Utc::now(), "implementation", StageStatus::Running).await;
     let exec_id = seed_exec_and_work(&pool, run_id, stage_exec, "implementation", "claude", "running-cancelled-invoke", -30, WorkItemStatus::Running, None, None).await;
 
     let commanded = cmd_handler(&pool, 16)
-        .handle(Command::CancelRun(CancelRunCmd { run_id, request_id: Some(uuid::Uuid::new_v4().to_string()) }), CallerContext::test_fixture())
-        .await
-        .unwrap();
+        .handle(Command::CancelRun(CancelRunCmd { run_id, request_id: Some(uuid::Uuid::new_v4().to_string()) }), CallerContext::test_fixture()).await.unwrap();
     assert_journal_completed(&pool, &commanded.journal_id, "CancelRun journal entry should close").await;
     let run = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
     assert_eq!(run.status, RunStatus::Cancelling);
@@ -496,12 +303,9 @@ async fn cancel_run_closes_journal_with_cancellation_settlement_and_scheduler_re
 #[tokio::test]
 async fn reset_session_closes_journal_with_repair_wake_and_scheduler_refresh() {
     let pool = test_pool().await;
-    let (_, run_id, stage_exec) =
-        seed_run_with_stage(&pool, "P061 reset", "write coordination", Utc::now(), "implementation", StageStatus::Running).await;
+    let (_, run_id, stage_exec) = seed_run_with_stage(&pool, "P061 reset", "write coordination", Utc::now(), "implementation", StageStatus::Running).await;
     let commanded = cmd_handler(&pool, 16)
-        .handle(Command::ResetSession(ResetSessionCmd { run_id, stage_id: "implementation".into() }), CallerContext::test_fixture())
-        .await
-        .unwrap();
+        .handle(Command::ResetSession(ResetSessionCmd { run_id, stage_id: "implementation".into() }), CallerContext::test_fixture()).await.unwrap();
     assert_journal_completed(&pool, &commanded.journal_id, "ResetSession journal entry should close").await;
     assert_eq!(stages::find_by_id(&pool, stage_exec).await.unwrap().unwrap().status, StageStatus::Pending);
     let items = work_items::list_by_run(&pool, run_id).await.unwrap();
@@ -539,16 +343,12 @@ async fn startup_repair_blocks_stale_running_stage_enqueues_wake_and_scheduler_r
 #[tokio::test]
 async fn retry_stage_capacity_refresh_clears_superseded_invoke_backpressure() {
     let pool = test_pool().await;
-    let (_, run_id, old_stage) =
-        seed_run_with_stage(&pool, "P061 retry", "write coordination", Utc::now(), "implementation", StageStatus::Failed).await;
+    let (_, run_id, old_stage) = seed_run_with_stage(&pool, "P061 retry", "write coordination", Utc::now(), "implementation", StageStatus::Failed).await;
     let old_exec = seed_exec_and_work(&pool, run_id, old_stage, "implementation", "claude", "old-pending-invoke", -300, WorkItemStatus::Pending, None, None).await;
     scheduler::refresh_queue_summaries(&pool, &DomainInvokeAgentCapacityConfig::default()).await.unwrap();
     assert!(!scheduler::list_queue_summaries(&pool).await.unwrap().is_empty());
 
-    let commanded = cmd_handler(&pool, 16)
-        .handle(Command::RetryStage(base_retry_cmd(run_id, "implementation")), CallerContext::test_fixture())
-        .await
-        .unwrap();
+    let commanded = cmd_handler(&pool, 16).handle(Command::RetryStage(base_retry_cmd(run_id, "implementation")), CallerContext::test_fixture()).await.unwrap();
     assert_journal_completed(&pool, &commanded.journal_id, "RetryStage journal entry should close").await;
     let stage = stages::find_by_id(&pool, old_stage).await.unwrap().unwrap();
     assert_eq!((stage.status, stage.settlement_kind), (StageStatus::Skipped, Some(StageSettlementKind::Skipped)));
@@ -561,47 +361,30 @@ async fn retry_stage_capacity_refresh_clears_superseded_invoke_backpressure() {
 
 #[tokio::test]
 async fn retry_stage_injected_crashes_roll_back_and_startup_repair_clears_stale_running_executions() {
-    for failpoint in [
-        "record_journal",
-        "apply_quota_budget",
-        "cancel_agent_executions",
-        "cancel_work_items",
-        "settle_old_stage",
-        "insert_new_stage",
-        "supersede_artifact_claims",
-        "enqueue_retry_wake",
-        "refresh_scheduler",
-        "complete_journal",
+    for failpoint in ["record_journal",
+        "apply_quota_budget", "cancel_agent_executions", "cancel_work_items", "settle_old_stage", "insert_new_stage", "supersede_artifact_claims",
+        "enqueue_retry_wake", "refresh_scheduler", "complete_journal",
     ] {
         let pool = test_pool().await;
-        let (_, run_id, old_stage) = seed_run_with_stage(
-            &pool, &format!("P061 retry failpoint {failpoint}"), "crash injection",
+        let (_, run_id, old_stage) = seed_run_with_stage(&pool, &format!("P061 retry failpoint {failpoint}"), "crash injection",
             Utc::now(), "implementation", StageStatus::Failed,
-        )
-        .await;
+        ).await;
         seed_exec_and_work(&pool, run_id, old_stage, "implementation", "claude", "old-running-invoke", -300, WorkItemStatus::Running, None, None).await;
         let target = failpoint.to_string();
         let handler = cmd_handler(&pool, 16).with_retry_stage_failure_injection(Arc::new(move |step| {
-            if step == target {
-                anyhow::bail!("injected RetryStage failure after {step}");
-            }
+            if step == target { anyhow::bail!("injected RetryStage failure after {step}"); }
             Ok(())
         }));
-        let err = handler
-            .handle(Command::RetryStage(base_retry_cmd(run_id, "implementation")), CallerContext::test_fixture())
-            .await
-            .err()
+        let err = handler.handle(Command::RetryStage(base_retry_cmd(run_id, "implementation")), CallerContext::test_fixture()).await.err()
             .expect("injected RetryStage failure must return Err");
         assert!(err.to_string().contains("injected RetryStage failure"), "{failpoint}: {err}");
         assert_eq!(stages::list_by_run(&pool, run_id).await.unwrap().len(), 1, "{failpoint}");
 
         make_recovery(&pool).run_startup_repair_and_drain().await.unwrap();
-        let running = count_for(
-            &pool,
+        let running = count_for(&pool,
             "SELECT COUNT(*) FROM agent_executions ae INNER JOIN stage_executions se ON se.id = ae.stage_execution_id WHERE se.run_id = $1 AND ae.status = 'running'",
             &run_id.to_string(),
-        )
-        .await;
+        ).await;
         assert_eq!(running, 0, "{failpoint}");
         let old_item = work_items::list_by_run(&pool, run_id).await.unwrap().into_iter().find(|i| i.id == "old-running-invoke").unwrap();
         assert_eq!((old_item.status, old_item.last_error.as_deref()), (WorkItemStatus::Cancelled, Some("stale_stage_execution_startup_repair")), "{failpoint}");
@@ -617,15 +400,11 @@ async fn approve_and_reject_stage_close_journal_with_stage_mutation_and_schedule
     let handler = cmd_handler(&pool, 16);
     let approved = handler
         .handle(Command::ApproveStage(ApproveStageCmd { run_id: approve_run, stage_id: "approval".into(), comment: Some("ship it".into()) }), CallerContext::test_fixture())
-        .await
-        .unwrap();
+        .await.unwrap();
     let rejected = handler
         .handle(Command::RejectStage(RejectStageCmd { run_id: reject_run, stage_id: "rejection".into(), comment: Some("needs changes".into()) }), CallerContext::test_fixture())
-        .await
-        .unwrap();
-    for j in [&approved.journal_id, &rejected.journal_id] {
-        assert_journal_completed(&pool, j, "approval command must close journal").await;
-    }
+        .await.unwrap();
+    for j in [&approved.journal_id, &rejected.journal_id] { assert_journal_completed(&pool, j, "approval command must close journal").await; }
     assert_eq!(approvals::find_by_id(&pool, approve_id).await.unwrap().unwrap().decision, ApprovalDecision::Granted);
     assert_eq!(stages::find_by_id(&pool, approve_stage).await.unwrap().unwrap().status, StageStatus::Running);
     assert_eq!(approvals::find_by_id(&pool, reject_id).await.unwrap().unwrap().decision, ApprovalDecision::Rejected);
@@ -639,60 +418,30 @@ async fn approve_and_reject_stage_close_journal_with_stage_mutation_and_schedule
 async fn start_run_closes_journal_with_run_wake_and_scheduler_refresh() {
     let pool = test_pool().await;
     let idea_id = IdeaId::new();
-    ideas::insert(
-        &pool,
-        &Idea {
-            project_key: Some("p061".into()),
-            status: IdeaStatus::Draft,
-            ..make_idea(idea_id, "P061 start", "write coordination", Utc::now())
-        },
-    )
-    .await
-    .unwrap();
+    ideas::insert(&pool,
+        &Idea { project_key: Some("p061".into()), status: IdeaStatus::Draft,..make_idea(idea_id, "P061 start", "write coordination", Utc::now()) },
+    ).await.unwrap();
     let repo = tempfile::tempdir().unwrap();
     std::fs::write(repo.path().join("README.md"), "initial\n").unwrap();
-    for args in [
-        &["init", "--initial-branch", "main"][..],
-        &["config", "user.email", "test@example.com"][..],
-        &["config", "user.name", "Test User"][..],
-        &["add", "README.md"][..],
+    for args in [&["init", "--initial-branch", "main"][..],
+        &["config", "user.email", "test@example.com"][..], &["config", "user.name", "Test User"][..], &["add", "README.md"][..],
         &["commit", "-m", "initial"][..],
-    ] {
-        ProcessCommand::new("git").args(args).current_dir(repo.path()).output().unwrap();
-    }
+    ] { ProcessCommand::new("git").args(args).current_dir(repo.path()).output().unwrap(); }
     let worktrees = tempfile::tempdir().unwrap();
-    let delivery = json!({
-        "repo_identifier": "repo-p061",
-        "repo_root": repo.path().display().to_string(),
-        "base_branch": "main",
-        "worktree_base_path": worktrees.path().display().to_string(),
-        "target_branch": "cw/p061",
-        "release_target_id": "sandbox-target",
+    let delivery = json!({ "repo_identifier": "repo-p061",
+        "repo_root": repo.path().display().to_string(), "base_branch": "main", "worktree_base_path": worktrees.path().display().to_string(),
+        "target_branch": "cw/p061", "release_target_id": "sandbox-target",
         "release_mode": "sandbox"
-    })
-    .to_string();
-    let commanded = cmd_handler(&pool, 16)
-        .handle(
-            Command::StartRun(StartRunCmd {
-                idea_id,
-                workflow_id: "wf-p061".into(),
-                workflow_title: "P061 Workflow".into(),
-                workspace_root: "/tmp/p061-workspace".into(),
-                artifact_root: "/tmp/p061-artifacts".into(),
-                delivery_configuration_json: Some(delivery),
-                workflow_yaml_path: repo_file("workflows/workflow.yaml"),
-                agent_catalog_yaml_path: repo_file("agents/agents.yaml"),
-                review_routing_json: None,
-                rollout_contract_preflight_policy_json: None,
-                closeout_readiness_mode: None,
-            }),
+    }).to_string();
+    let commanded = cmd_handler(&pool, 16).handle(
+            Command::StartRun(StartRunCmd { idea_id,
+                workflow_id: "wf-p061".into(), workflow_title: "P061 Workflow".into(), workspace_root: "/tmp/p061-workspace".into(),
+                artifact_root: "/tmp/p061-artifacts".into(), delivery_configuration_json: Some(delivery),
+                workflow_yaml_path: repo_file("workflows/workflow.yaml"), agent_catalog_yaml_path: repo_file("agents/agents.yaml"), review_routing_json: None,
+                rollout_contract_preflight_policy_json: None, closeout_readiness_mode: None, }),
             CallerContext::test_fixture(),
-        )
-        .await
-        .unwrap();
-    let engine::command_handler::CommandResult::RunStarted { run_id } = commanded.result else {
-        panic!("expected RunStarted");
-    };
+        ).await.unwrap();
+    let engine::command_handler::CommandResult::RunStarted { run_id } = commanded.result else { panic!("expected RunStarted"); };
     assert_journal_completed(&pool, &commanded.journal_id, "StartRun journal entry should close").await;
     let run = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
     assert_eq!((run.status, run.project_key.as_deref()), (RunStatus::Pending, Some("p061")));
@@ -705,8 +454,7 @@ async fn start_run_closes_journal_with_run_wake_and_scheduler_refresh() {
 #[tokio::test]
 async fn invoke_agent_claim_skips_provider_at_capacity_and_claims_next_eligible_provider() {
     let pool = test_pool().await;
-    let (_, run_id, running_gemini) =
-        seed_run_with_stage(&pool, "P061", "backpressure", Utc::now(), "running_gemini", StageStatus::Running).await;
+    let (_, run_id, running_gemini) = seed_run_with_stage(&pool, "P061", "backpressure", Utc::now(), "running_gemini", StageStatus::Running).await;
     let pending_gemini = seed_stage(&pool, run_id, "pending_gemini", StageStatus::Running).await;
     let pending_codex = seed_stage(&pool, run_id, "pending_codex", StageStatus::Running).await;
     agent_executions::insert(&pool, &make_running_execution(running_gemini, "gemini_acp")).await.unwrap();
@@ -728,8 +476,7 @@ async fn invoke_agent_claim_skips_provider_at_capacity_and_claims_next_eligible_
 #[tokio::test]
 async fn invoke_agent_capacity_precheck_reports_when_all_pending_work_is_blocked() {
     let pool = test_pool().await;
-    let (_, run_id, running_gemini) =
-        seed_run_with_stage(&pool, "P061", "capacity precheck", Utc::now(), "running_gemini", StageStatus::Running).await;
+    let (_, run_id, running_gemini) = seed_run_with_stage(&pool, "P061", "capacity precheck", Utc::now(), "running_gemini", StageStatus::Running).await;
     let pending_gemini = seed_stage(&pool, run_id, "pending_gemini", StageStatus::Running).await;
     let pending_codex = seed_stage(&pool, run_id, "pending_codex", StageStatus::Running).await;
     agent_executions::insert(&pool, &make_running_execution(running_gemini, "gemini")).await.unwrap();
@@ -748,27 +495,15 @@ async fn invoke_agent_claim_prefers_least_recently_served_run_within_candidate_w
     let (recent_run, unserved_run) = (seed_run(&pool, idea_id).await, seed_run(&pool, idea_id).await);
     let recent_stage = seed_stage(&pool, recent_run, "recent_run_stage", StageStatus::Running).await;
     let unserved_stage = seed_stage(&pool, unserved_run, "unserved_run_stage", StageStatus::Running).await;
-    scheduler::upsert_service_state(
-        &pool,
-        &scheduler::SchedulerServiceState {
-            scope: "run".into(),
-            scope_id: recent_run.to_string(),
-            last_served_at: Some(now),
-            last_claimed_work_item_id: Some("recent-previous".into()),
-            updated_at: now,
-        },
-    )
-    .await
-    .unwrap();
+    scheduler::upsert_service_state(&pool,
+        &scheduler::SchedulerServiceState { scope: "run".into(),
+            scope_id: recent_run.to_string(), last_served_at: Some(now), last_claimed_work_item_id: Some("recent-previous".into()), updated_at: now, },
+    ).await.unwrap();
     work_items::enqueue(&pool, &make_invoke("recent-run-older-work", recent_run, recent_stage, "recent_run_stage", "codex", -5, WorkItemStatus::Pending, false)).await.unwrap();
     work_items::enqueue(&pool, &make_invoke("unserved-run-newer-work", unserved_run, unserved_stage, "unserved_run_stage", "codex", -1, WorkItemStatus::Pending, false)).await.unwrap();
 
-    let cap = StartCapacityConfig {
-        max_active_total: usize::MAX,
-        max_active_per_run: usize::MAX,
-        max_active_xcode_mcp: usize::MAX,
-        provider_caps: HashMap::new(),
-    };
+    let cap = StartCapacityConfig { max_active_total: usize::MAX,
+        max_active_per_run: usize::MAX, max_active_xcode_mcp: usize::MAX, provider_caps: HashMap::new(), };
     let claimed = claim_next_invoke_agent_with_start_with_capacity(&pool, &cap).await.unwrap().unwrap();
     assert_eq!(claimed.work_item_id, "unserved-run-newer-work");
     let state = scheduler::get_service_state(&pool, "run", &unserved_run.to_string()).await.unwrap().unwrap();
@@ -790,9 +525,7 @@ async fn work_queue_refresh_publishes_scheduler_backpressure_domain_event_on_tra
     let domain::events::DomainEvent::SchedulerBackpressureChanged {
         run_id: ev_run, provider_family, top_reason, queued_count, global_queue_depth, state, ..
     } = rx.recv().await.unwrap()
-    else {
-        panic!("expected scheduler backpressure event");
-    };
+    else { panic!("expected scheduler backpressure event"); };
     assert_eq!((ev_run, provider_family), (Some(run_id.to_string()), Some("codex".into())));
     assert_eq!((top_reason.as_str(), queued_count, global_queue_depth, state.as_str()), ("queued", 1, 1, "active"));
 }
@@ -801,8 +534,7 @@ async fn work_queue_refresh_publishes_scheduler_backpressure_domain_event_on_tra
 async fn host_interruption_records_epoch_cancels_execution_and_requeues_invoke_work() {
     let pool = test_pool().await;
     let now = Utc::now();
-    let (_, run_id, stage_exec) =
-        seed_run_with_stage(&pool, "P061 host interruption", "host retry", now, "implementation", StageStatus::Running).await;
+    let (_, run_id, stage_exec) = seed_run_with_stage(&pool, "P061 host interruption", "host retry", now, "implementation", StageStatus::Running).await;
     let exec_id = seed_exec_and_work(&pool, run_id, stage_exec, "implementation", "codex_cli", "codex-running", -40, WorkItemStatus::Running, Some(now - Duration::seconds(45)), Some("generation-cleanup-1")).await;
     let cleanup = Arc::new(RecordingRuntimeCleanup::default());
     let summary = host_service(&pool, cleanup.clone()).record_and_requeue(base_host_interruption(now)).await.unwrap();
@@ -820,23 +552,10 @@ async fn host_interruption_records_epoch_cancels_execution_and_requeues_invoke_w
     assert_eq!((readback.len(), readback[0].epoch.id.as_str(), readback[0].affected_executions.len()), (1, summary.epoch_id.as_str(), 1));
     let a = &readback[0].affected_executions[0];
     assert_eq!(
-        (
-            a.action.as_str(),
-            a.previous_status.as_str(),
-            a.settlement_status.as_str(),
-            a.cleanup_status.as_str(),
-            a.quota_budget_effect.as_str(),
-            a.provider_family.as_deref(),
+        (a.action.as_str(),
+            a.previous_status.as_str(), a.settlement_status.as_str(), a.cleanup_status.as_str(), a.quota_budget_effect.as_str(), a.provider_family.as_deref(),
         ),
-        (
-            "recovering_from_system_sleep",
-            "running",
-            "retry_enqueued",
-            "succeeded",
-            "not_consumed",
-            Some("codex"),
-        )
-    );
+        ("recovering_from_system_sleep", "running", "retry_enqueued", "succeeded", "not_consumed", Some("codex"),));
     assert!(a.retry_enqueued_at.is_some());
     assert_eq!(scheduler::latest_health_snapshot(&pool).await.unwrap().unwrap().last_host_interruption_epoch_id.as_deref(), Some(summary.epoch_id.as_str()));
 }
@@ -863,19 +582,11 @@ async fn host_interruption_late_output_from_superseded_attempt_cannot_promote_ov
     let new_key = claim_key(run_id, stage_exec, new_exec, work_id);
     insert_active_source_claim(&pool, &new_key, "generation-new", now).await;
 
-    let input = |exec: AgentExecutionId, gen_id: &str, session_gen: &str| ActiveArtifactGenerationInput {
-        run_id,
-        artifact_id: ArtifactId::new(),
-        contract_id: "prepush_review_v1".into(),
-        canonical_path: "review/prepush.json".into(),
-        raw_path: "review/prepush.json".into(),
-        raw_status: "PASS".into(),
-        generation_id: gen_id.into(),
-        source_agent_execution_id: Some(exec.to_string()),
-        source_stage_execution_id: Some(stage_exec.to_string()),
-        source_session_generation_id: Some(session_gen.into()),
-        source_work_item_id: Some(work_id.into()),
-        output_settlement: AgentOutputSettlement::ValidOutputsFromCompletedExecution,
+    let input = |exec: AgentExecutionId, gen_id: &str, session_gen: &str| ActiveArtifactGenerationInput { run_id,
+        artifact_id: ArtifactId::new(), contract_id: "prepush_review_v1".into(), canonical_path: "review/prepush.json".into(),
+        raw_path: "review/prepush.json".into(), raw_status: "PASS".into(), generation_id: gen_id.into(), source_agent_execution_id: Some(exec.to_string()),
+        source_stage_execution_id: Some(stage_exec.to_string()), source_session_generation_id: Some(session_gen.into()),
+        source_work_item_id: Some(work_id.into()), output_settlement: AgentOutputSettlement::ValidOutputsFromCompletedExecution,
         ..test_records::artifact_generation()
     };
     assert_eq!(artifact_contracts::import_generation_with_claim_cas(&pool, &new_key, "generation-new", input(new_exec, "new-retry-generation", "generation-new")).await.unwrap(), SourceGenerationImportDecision::Activated);
@@ -893,8 +604,7 @@ async fn host_interruption_late_output_from_superseded_attempt_cannot_promote_ov
 async fn host_interruption_requires_runtime_cleanup_before_retry_enqueue() {
     let pool = test_pool().await;
     let now = Utc::now();
-    let (_, run_id, stage_exec) =
-        seed_run_with_stage(&pool, "P061 host cleanup", "cleanup before retry", now, "implementation", StageStatus::Running).await;
+    let (_, run_id, stage_exec) = seed_run_with_stage(&pool, "P061 host cleanup", "cleanup before retry", now, "implementation", StageStatus::Running).await;
     let exec_id = seed_exec_and_work(&pool, run_id, stage_exec, "implementation", "codex_cli", "codex-running-cleanup-fails", -40, WorkItemStatus::Running, Some(now - Duration::seconds(45)), Some("generation-cleanup-fails")).await;
     let cleanup = Arc::new(RecordingRuntimeCleanup { fail_generation: Some("generation-cleanup-fails".into()), ..Default::default() });
     let summary = host_service(&pool, cleanup.clone()).record_and_requeue(base_host_interruption(now)).await.unwrap();
@@ -905,18 +615,15 @@ async fn host_interruption_requires_runtime_cleanup_before_retry_enqueue() {
     assert!(!work_items::list_by_status(&pool, WorkItemStatus::Pending).await.unwrap().iter().any(|i| i.id == "codex-running-cleanup-fails"));
     let epochs = scheduler::list_host_interruption_epochs_by_run(&pool, &run_id.to_string()).await.unwrap();
     let a = &epochs[0].affected_executions[0];
-    assert_eq!(
-        (a.previous_status.as_str(), a.cleanup_status.as_str(), a.settlement_status.as_str(), a.quota_budget_effect.as_str(), a.retry_enqueued_at),
-        ("running", "failed", "retry_deferred_cleanup_failed", "not_consumed", None)
-    );
+    assert_eq!((a.previous_status.as_str(), a.cleanup_status.as_str(), a.settlement_status.as_str(), a.quota_budget_effect.as_str(), a.retry_enqueued_at),
+        ("running", "failed", "retry_deferred_cleanup_failed", "not_consumed", None));
 }
 
 #[tokio::test]
 async fn host_interruption_retry_does_not_consume_provider_quota_budget() {
     let pool = test_pool().await;
     let now = Utc::now();
-    let (_, run_id, stage_exec) =
-        seed_run_with_stage(&pool, "P061 host quota exemption", "quota exempt", now, "implementation", StageStatus::Running).await;
+    let (_, run_id, stage_exec) = seed_run_with_stage(&pool, "P061 host quota exemption", "quota exempt", now, "implementation", StageStatus::Running).await;
     let exec_id = seed_exec_and_work(&pool, run_id, stage_exec, "implementation", "codex_cli", "codex-running-quota-exempt", -40, WorkItemStatus::Running, Some(now - Duration::seconds(45)), None).await;
     let summary = HostInterruptionService::new(pool.clone(), WorkQueue::new(pool.clone())).record_and_requeue(base_host_interruption(now)).await.unwrap();
     assert_eq!((summary.affected_executions, summary.retries_enqueued), (1, 1));
@@ -937,36 +644,23 @@ async fn p061_unpinned_scheduler_and_contention_matrix() {
     let queued_run = seed_run(&pool, idea_id).await;
     let queued_stage = seed_stage(&pool, queued_run, "queued_codex", StageStatus::Running).await;
     work_items::enqueue(&pool, &make_invoke("queued-codex-custom-capacity", queued_run, queued_stage, "queued_codex", "codex", -300, WorkItemStatus::Pending, false)).await.unwrap();
-    let capacity = DomainInvokeAgentCapacityConfig {
-        global_active_agent_executions: 20,
-        per_run_active_agent_executions: 10,
-        xcode_mcp_active_invocations: 4,
-        provider_caps: BTreeMap::from([(ProviderFamily::Codex, 1)]),
-    };
+    let capacity = DomainInvokeAgentCapacityConfig { global_active_agent_executions: 20,
+        per_run_active_agent_executions: 10, xcode_mcp_active_invocations: 4, provider_caps: BTreeMap::from([(ProviderFamily::Codex, 1)]), };
     CommandHandler::new_with_capacity(pool.clone(), event_bus::new_bus(16), WorkQueue::new(pool.clone()), capacity)
         .handle(Command::ApproveStage(ApproveStageCmd { run_id: approval_run, stage_id: "approval_with_custom_capacity".into(), comment: Some("custom capacity projection proof".into()) }), CallerContext::test_fixture())
-        .await
-        .unwrap();
+        .await.unwrap();
     assert!(scheduler::list_queue_summaries(&pool).await.unwrap().iter().any(|s| s.provider_family.as_deref() == Some("codex") && s.top_reason == "provider_capacity" && s.queued_count == 1));
 
     // Xcode MCP capacity backpressure is reported as its own reason.
     let pool = test_pool().await;
-    let (_, run_id, running_xcode) =
-        seed_run_with_stage(&pool, "P061", "xcode capacity", Utc::now(), "running_xcode", StageStatus::Running).await;
+    let (_, run_id, running_xcode) = seed_run_with_stage(&pool, "P061", "xcode capacity", Utc::now(), "running_xcode", StageStatus::Running).await;
     let pending_xcode = seed_stage(&pool, run_id, "pending_xcode", StageStatus::Running).await;
     seed_historical_invoke(&pool, &make_invoke("running-xcode", run_id, running_xcode, "running_xcode", "claude", -2, WorkItemStatus::Running, true)).await;
     work_items::enqueue(&pool, &make_invoke("pending-xcode", run_id, pending_xcode, "pending_xcode", "claude", -1, WorkItemStatus::Pending, true)).await.unwrap();
-    scheduler::refresh_queue_summaries(
-        &pool,
-        &DomainInvokeAgentCapacityConfig {
-            global_active_agent_executions: 10,
-            per_run_active_agent_executions: 10,
-            xcode_mcp_active_invocations: 1,
-            provider_caps: BTreeMap::from([(ProviderFamily::Claude, 10)]),
-        },
-    )
-    .await
-    .unwrap();
+    scheduler::refresh_queue_summaries(&pool,
+        &DomainInvokeAgentCapacityConfig { global_active_agent_executions: 10,
+            per_run_active_agent_executions: 10, xcode_mcp_active_invocations: 1, provider_caps: BTreeMap::from([(ProviderFamily::Claude, 10)]), },
+    ).await.unwrap();
     assert!(scheduler::list_queue_summaries(&pool).await.unwrap().iter().any(|s| s.run_id.as_deref() == Some(&run_id.to_string()) && s.provider_family.as_deref() == Some("claude") && s.top_reason == "xcode_mcp_capacity"));
 
     // Transient persistence contention requeues without failure settlement.
@@ -990,8 +684,7 @@ async fn p061_unpinned_scheduler_and_contention_matrix() {
 async fn p061_unpinned_startup_repair_matrix() {
     // Startup recovery readback counts requeued invoke backpressure.
     let pool = test_pool().await;
-    let (_, run_id, stage_exec) =
-        seed_run_with_stage(&pool, "P061 startup readback", "readback", Utc::now(), "implementation", StageStatus::Running).await;
+    let (_, run_id, stage_exec) = seed_run_with_stage(&pool, "P061 startup readback", "readback", Utc::now(), "implementation", StageStatus::Running).await;
     enqueue_claimed_running_invoke(&pool, "startup-requeued-invoke", run_id, stage_exec, "implementation", "codex_cli", -600, AgentExecutionId::new(), false, None).await;
     let summary = make_recovery(&pool).run_startup_repair_and_drain().await.unwrap();
     assert_eq!((summary.runs_inspected, summary.runs_repaired, summary.recovered_item_count, summary.affected_run_count, summary.queued_under_startup_recovery_backpressure_count), (1, 1, 1, 1, 1));
@@ -1004,8 +697,7 @@ async fn p061_unpinned_startup_repair_matrix() {
 
     // Abandoned running invoke_agent is requeued.
     let pool = test_pool().await;
-    let (_, run_id, stage_exec) =
-        seed_run_with_stage(&pool, "P061 abandoned invoke", "restart", Utc::now(), "implementation", StageStatus::Running).await;
+    let (_, run_id, stage_exec) = seed_run_with_stage(&pool, "P061 abandoned invoke", "restart", Utc::now(), "implementation", StageStatus::Running).await;
     let exec = make_running_execution(stage_exec, "gemini");
     let exec_id = exec.id;
     agent_executions::insert(&pool, &exec).await.unwrap();
@@ -1016,17 +708,14 @@ async fn p061_unpinned_startup_repair_matrix() {
     assert!(recovered.payload_json.contains("startup_repair_abandoned_invoke_agent"));
 
     // Startup grace matrix across ACP/pre-session and non-Xcode/Xcode cases.
-    for (work_id, has_session, xcode, expected_requeued, expected_reason) in [
-        ("stale-acp-startup", true, false, 1, Some("startup_repair_stale_acp_startup")),
-        ("xcode-acp-startup", true, true, 0, None),
-        ("xcode-pre-session", false, true, 0, None),
+    for (work_id, has_session, xcode, expected_requeued, expected_reason) in [("stale-acp-startup", true, false, 1, Some("startup_repair_stale_acp_startup")),
+        ("xcode-acp-startup", true, true, 0, None), ("xcode-pre-session", false, true, 0, None),
         ("non-xcode-pre-session", false, false, 1, Some("startup_repair_stale_acp_pre_session_startup")),
     ] {
         let pool = test_pool().await;
         let now = Utc::now();
         let started_at = now - Duration::minutes(10);
-        let (_, run_id, stage_exec) =
-            seed_run_with_stage(&pool, work_id, "restart recovery", now, "implementation", StageStatus::Running).await;
+        let (_, run_id, stage_exec) = seed_run_with_stage(&pool, work_id, "restart recovery", now, "implementation", StageStatus::Running).await;
         let mut exec = make_running_execution(stage_exec, "claude");
         exec.started_at = started_at;
         let (lineage_id, gen_id) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
@@ -1043,9 +732,7 @@ async fn p061_unpinned_startup_repair_matrix() {
         assert_eq!(make_recovery(&pool).repair_stale_invoke_agent_startups(now, Duration::minutes(3)).await.unwrap(), expected_requeued, "{work_id}");
         let item = work_items::find_by_id(&pool, work_id).await.unwrap().unwrap();
         assert_eq!(item.status, if expected_requeued == 1 { WorkItemStatus::Pending } else { WorkItemStatus::Running }, "{work_id}");
-        if let Some(reason) = expected_reason {
-            assert!(item.payload_json.contains(reason), "{work_id}: {}", item.payload_json);
-        }
+        if let Some(reason) = expected_reason { assert!(item.payload_json.contains(reason), "{work_id}: {}", item.payload_json); }
         if has_session {
             let exec_after = agent_executions::find_by_id(&pool, exec_id).await.unwrap().unwrap();
             let gen_after = sessions::find_generation_by_id(&pool, &gen_id).await.unwrap().unwrap();
@@ -1053,12 +740,8 @@ async fn p061_unpinned_startup_repair_matrix() {
                 assert_eq!((exec_after.status, gen_after.status, gen_after.end_reason.as_deref()), (AgentStatus::Cancelled, SessionGenerationStatus::Invalidated, Some("stale_acp_startup_without_provider_session")));
                 let events = count_for(&pool, "SELECT COUNT(*) FROM session_events WHERE generation_id = $1 AND event_type = 'invalidated'", &gen_id).await;
                 assert_eq!(events, 1);
-            } else {
-                assert_eq!((exec_after.status, gen_after.status), (AgentStatus::Running, SessionGenerationStatus::Active));
-            }
-        } else if expected_requeued == 0 {
-            assert_eq!(agent_executions::find_by_id(&pool, exec_id).await.unwrap().unwrap().status, AgentStatus::Running);
-        }
+            } else { assert_eq!((exec_after.status, gen_after.status), (AgentStatus::Running, SessionGenerationStatus::Active)); }
+        } else if expected_requeued == 0 { assert_eq!(agent_executions::find_by_id(&pool, exec_id).await.unwrap().unwrap().status, AgentStatus::Running); }
     }
 }
 
@@ -1067,20 +750,13 @@ async fn p061_unpinned_host_interruption_cases() {
     // Network migration records epoch without cancelling active prompt.
     let pool = test_pool().await;
     let now = Utc::now();
-    let (_, run_id, stage_exec) =
-        seed_run_with_stage(&pool, "P061 network migration", "non-disruptive", now, "implementation", StageStatus::Running).await;
+    let (_, run_id, stage_exec) = seed_run_with_stage(&pool, "P061 network migration", "non-disruptive", now, "implementation", StageStatus::Running).await;
     let exec_id = seed_exec_and_work(&pool, run_id, stage_exec, "implementation", "claude", "claude-running-network-migration", -40, WorkItemStatus::Running, Some(now - Duration::seconds(45)), Some("generation-network-migration")).await;
     let cleanup = Arc::new(RecordingRuntimeCleanup::default());
-    let summary = host_service(&pool, cleanup.clone())
-        .record_and_requeue(HostInterruptionEvent {
-            kind: HostInterruptionKind::NetworkMigration,
-            started_at: now,
-            wall_clock_gap_ms: None,
-            details_json: Some(r#"{"source":"network_path_change"}"#.into()),
+    let summary = host_service(&pool, cleanup.clone()).record_and_requeue(HostInterruptionEvent { kind: HostInterruptionKind::NetworkMigration,
+            started_at: now, wall_clock_gap_ms: None, details_json: Some(r#"{"source":"network_path_change"}"#.into()),
             ..base_host_interruption(now)
-        })
-        .await
-        .unwrap();
+        }).await.unwrap();
     assert_eq!((summary.affected_executions, summary.cancelled_executions, summary.retries_enqueued, summary.runtime_cleanup_attempted), (0, 0, 0, 0));
     assert!(cleanup.closed_generations.lock().unwrap().is_empty());
     assert_eq!(agent_executions::find_by_id(&pool, exec_id).await.unwrap().unwrap().status, AgentStatus::Running);
@@ -1093,8 +769,7 @@ async fn p061_unpinned_host_interruption_cases() {
     for fail_second_cleanup in [false, true] {
         let pool = test_pool().await;
         let now = Utc::now();
-        let (_, run_id, stage_exec) =
-            seed_run_with_stage(&pool, "same-stage host recovery", "fanout", now, "parallel", StageStatus::Running).await;
+        let (_, run_id, stage_exec) = seed_run_with_stage(&pool, "same-stage host recovery", "fanout", now, "parallel", StageStatus::Running).await;
         let mut claim_keys = Vec::new();
         for i in 0..2 {
             let (gen_id, lineage_id) = (format!("host-fanout-generation-{i}"), format!("host-fanout-lineage-{i}"));
@@ -1117,19 +792,12 @@ async fn p061_unpinned_host_interruption_cases() {
             insert_active_source_claim(&pool, &key, &gen_id, now).await;
             claim_keys.push(key);
         }
-        let cleanup = Arc::new(RecordingRuntimeCleanup {
-            fail_generation: fail_second_cleanup.then(|| "host-fanout-generation-1".to_string()),
-            ..Default::default()
-        });
-        let summary = host_service(&pool, cleanup)
-            .record_and_requeue(HostInterruptionEvent {
-                started_at: now - Duration::seconds(40),
-                wall_clock_gap_ms: Some(40_000),
-                details_json: None,
+        let cleanup = Arc::new(RecordingRuntimeCleanup { fail_generation: fail_second_cleanup.then(|| "host-fanout-generation-1".to_string()),
+            ..Default::default()});
+        let summary = host_service(&pool, cleanup).record_and_requeue(HostInterruptionEvent { started_at: now - Duration::seconds(40),
+                wall_clock_gap_ms: Some(40_000), details_json: None,
                 ..base_host_interruption(now)
-            })
-            .await
-            .unwrap();
+            }).await.unwrap();
         assert_eq!((summary.affected_executions, summary.retries_enqueued, summary.retries_missing_work_item), (2, if fail_second_cleanup { 1 } else { 2 }, 0));
         let readback = scheduler::list_host_interruption_epochs_by_run(&pool, &run_id.to_string()).await.unwrap();
         for (i, key) in claim_keys.iter().enumerate() {

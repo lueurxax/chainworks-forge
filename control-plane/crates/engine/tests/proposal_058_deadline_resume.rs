@@ -2,10 +2,7 @@
 use chrono::{Duration, Utc};
 use db::repos::{agent_executions, escalation as escalation_repo, ideas, runs, stages, work_items};
 use db::work_item::{WorkItem, WorkItemKind, WorkItemStatus};
-use domain::commands::{
-    CallerContext, Command, PrincipalClass, ResumeEscalationChainCmd, ResumeEscalationDeadlineCmd,
-    RetryStageCmd,
-};
+use domain::commands::{ CallerContext, Command, PrincipalClass, ResumeEscalationChainCmd, ResumeEscalationDeadlineCmd, RetryStageCmd, };
 use domain::escalation::{EscalationExecutionMetadata, EscalationLedger};
 use domain::idea::Idea;
 use domain::ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId};
@@ -21,109 +18,48 @@ const LEDGER_ID: &str = "ledger-p058-deadline-resume";
 const POLICY_ID: &str = "proposal-writer-escalation";
 const CURRENT_TIER_ID: &str = "codex_reasoning_fallback";
 
-struct Fixture {
-    pool: sqlx::PgPool,
-    handler: CommandHandler,
-    run_id: RunId,
-    source_stage_execution_id: StageExecutionId,
-    source_agent_execution_id: AgentExecutionId,
-    ledger_created_at: chrono::DateTime<Utc>,
-    _workspace: tempfile::TempDir,
+struct Fixture { pool: sqlx::PgPool,
+    handler: CommandHandler, run_id: RunId, source_stage_execution_id: StageExecutionId, source_agent_execution_id: AgentExecutionId,
+    ledger_created_at: chrono::DateTime<Utc>, _workspace: tempfile::TempDir,
 }
 
 impl Fixture {
     async fn retry_source_stage(&self) -> anyhow::Result<engine::command_handler::Commanded> {
-        self.handler
-            .handle(
-                Command::RetryStage(RetryStageCmd {
-                    run_id: self.run_id,
-                    stage_id: "state_5_proposal_refined".into(),
-                    consume_quota_budget_now: false,
-                    agent_execution_id: Some(self.source_agent_execution_id),
-                    legacy_discovery_override_policy: None,
-                    legacy_discovery_override_reason: None,
-                    operator_instruction: None,
-                    request_id: Some(uuid::Uuid::new_v4().to_string()),
-                }),
-                CallerContext::test_fixture(),
-            )
-            .await
+        self.handler.handle(
+                Command::RetryStage(RetryStageCmd { run_id: self.run_id,
+                    stage_id: "state_5_proposal_refined".into(), consume_quota_budget_now: false, agent_execution_id: Some(self.source_agent_execution_id),
+                    legacy_discovery_override_policy: None, legacy_discovery_override_reason: None, operator_instruction: None,
+                    request_id: Some(uuid::Uuid::new_v4().to_string()), }),
+                CallerContext::test_fixture(),).await
     }
-    async fn resume_deadline(
-        &self,
-        caller: CallerContext,
-        reason: &str,
-        idempotency_key: String,
+    async fn resume_deadline(&self, caller: CallerContext, reason: &str, idempotency_key: String,) -> anyhow::Result<engine::command_handler::Commanded> {
+        self.handler.handle(
+                Command::ResumeEscalationDeadline(ResumeEscalationDeadlineCmd { run_id: self.run_id,
+                    escalation_ledger_id: LEDGER_ID.into(), reason: reason.into(), idempotency_key, }),
+                caller,).await
+    }
+    async fn resume_chain(&self,
+        caller: CallerContext, tier: &str, reason: &str, instruction: Option<&str>, idempotency_key: String,
     ) -> anyhow::Result<engine::command_handler::Commanded> {
-        self.handler
-            .handle(
-                Command::ResumeEscalationDeadline(ResumeEscalationDeadlineCmd {
-                    run_id: self.run_id,
-                    escalation_ledger_id: LEDGER_ID.into(),
-                    reason: reason.into(),
-                    idempotency_key,
-                }),
-                caller,
-            )
-            .await
+        self.handler.handle(
+                Command::ResumeEscalationChain(ResumeEscalationChainCmd { run_id: self.run_id,
+                    escalation_ledger_id: LEDGER_ID.into(), target_tier_id: tier.into(), reason: reason.into(),
+                    operator_instruction: instruction.map(str::to_owned), idempotency_key, }),
+                caller,).await
     }
-    async fn resume_chain(
-        &self,
-        caller: CallerContext,
-        tier: &str,
-        reason: &str,
-        instruction: Option<&str>,
-        idempotency_key: String,
-    ) -> anyhow::Result<engine::command_handler::Commanded> {
-        self.handler
-            .handle(
-                Command::ResumeEscalationChain(ResumeEscalationChainCmd {
-                    run_id: self.run_id,
-                    escalation_ledger_id: LEDGER_ID.into(),
-                    target_tier_id: tier.into(),
-                    reason: reason.into(),
-                    operator_instruction: instruction.map(str::to_owned),
-                    idempotency_key,
-                }),
-                caller,
-            )
-            .await
-    }
-    async fn resume_deadline_op(
-        &self,
-        reason: &str,
-        idempotency_key: String,
-    ) -> anyhow::Result<engine::command_handler::Commanded> {
-        self.resume_deadline(operator_caller(), reason, idempotency_key).await
-    }
-    async fn resume_chain_op(
-        &self,
-        tier: &str,
-        reason: &str,
-        instruction: Option<&str>,
-        idempotency_key: String,
-    ) -> anyhow::Result<engine::command_handler::Commanded> {
-        self.resume_chain(chain_operator_caller(), tier, reason, instruction, idempotency_key)
-            .await
-    }
-    async fn ledger(&self) -> EscalationLedger {
-        escalation_repo::find_ledger_by_id(&self.pool, LEDGER_ID)
-            .await
-            .unwrap()
-            .unwrap()
-    }
+    async fn resume_deadline_op(&self,
+        reason: &str, idempotency_key: String,
+    ) -> anyhow::Result<engine::command_handler::Commanded> { self.resume_deadline(operator_caller(), reason, idempotency_key).await }
+    async fn resume_chain_op(&self,
+        tier: &str, reason: &str, instruction: Option<&str>, idempotency_key: String,
+    ) -> anyhow::Result<engine::command_handler::Commanded> { self.resume_chain(chain_operator_caller(), tier, reason, instruction, idempotency_key).await }
+    async fn ledger(&self) -> EscalationLedger { escalation_repo::find_ledger_by_id(&self.pool, LEDGER_ID).await.unwrap().unwrap() }
     async fn windows(&self) -> Vec<domain::escalation::EscalationDeadlineWindow> {
-        escalation_repo::find_deadline_windows_by_ledger(&self.pool, LEDGER_ID)
-            .await
-            .unwrap()
+        escalation_repo::find_deadline_windows_by_ledger(&self.pool, LEDGER_ID).await.unwrap()
     }
     async fn pending_invocations(&self) -> Vec<WorkItem> {
-        work_items::list_by_run(&self.pool, self.run_id)
-            .await
-            .unwrap()
-            .into_iter()
-            .filter(|i| i.kind == WorkItemKind::InvokeAgent && i.status == WorkItemStatus::Pending)
-            .collect()
+        work_items::list_by_run(&self.pool, self.run_id).await.unwrap().into_iter()
+            .filter(|i| i.kind == WorkItemKind::InvokeAgent && i.status == WorkItemStatus::Pending).collect()
     }
     async fn assert_paused_unmutated(&self, pause_reason: Option<&str>) {
         assert!(self.windows().await.is_empty());
@@ -136,60 +72,31 @@ impl Fixture {
     }
 }
 
-fn snapshot_hash(snapshot: &str) -> String {
-    format!("{:x}", Sha256::digest(snapshot.as_bytes()))
-}
+fn snapshot_hash(snapshot: &str) -> String { format!("{:x}", Sha256::digest(snapshot.as_bytes())) }
 
 async fn setup_fixture(pause_reason: &str) -> Fixture {
     let pool = crate::pg_fixture::open("").await.unwrap();
     let writer = Arc::new(db::writer::DbWriter::new(pool.clone()));
-    db::writer::register_shared_writer(&pool, writer)
-        .await
-        .unwrap();
-    let handler = CommandHandler::new(
-        pool.clone(),
-        event_bus::new_bus(64),
-        WorkQueue::new(pool.clone()),
-    );
+    db::writer::register_shared_writer(&pool, writer).await.unwrap();
+    let handler = CommandHandler::new(pool.clone(), event_bus::new_bus(64), WorkQueue::new(pool.clone()),);
     let (idea_id, run_id, workspace) = (IdeaId::new(), RunId::new(), tempfile::tempdir().unwrap());
     let workspace_root = workspace.path().to_string_lossy().into_owned();
-    let backlog_path = workspace.path().join(format!(
-        ".chainworks/runs/{run_id}/reviews/proposal/score-lift-backlog.json"
-    ));
+    let backlog_path = workspace.path().join(format!(".chainworks/runs/{run_id}/reviews/proposal/score-lift-backlog.json"));
     std::fs::create_dir_all(backlog_path.parent().unwrap()).unwrap();
-    std::fs::write(
-        &backlog_path,
-        r#"{"review_pass_id":"current-review-pass","items":[{"id":"CURRENT-001"}]}"#,
-    )
-    .unwrap();
+    std::fs::write(&backlog_path, r#"{"review_pass_id":"current-review-pass","items":[{"id":"CURRENT-001"}]}"#,).unwrap();
     let workflow_snapshot = r#"{"workflow":{"id":"p058_deadline_resume"},"initial_state":"state_5_proposal_refined","states":{"state_5_proposal_refined":{"label":"Proposal refinement","owner":"proposal_writer","type":"end"}}}"#.to_owned();
     let catalog_snapshot = format!(
         r#"{{"artifacts":{{"score_lift_backlog":"${{CHAINWORKS_META_ROOT:-.chainworks}}/reviews/proposal/score-lift-backlog.json"}},"backend_profiles":{{"claude_writer_primary":{{"provider":"claude_acp","model":"opus","effort":"high","max_turns":12}},"codex_reasoning":{{"provider":"codex_acp","model":"gpt-6-sol","effort":"high","max_turns":16}},"lead_profile":{{"provider":"claude_acp","model":"sonnet"}}}},"permission_profiles":{{"lead_perm":{{}}}},"contracts":{{"lead_contract":{{"format":"json"}}}},"agents":[{{"id":"proposal_writer","backend_profile":"claude_writer_primary","output_contract":"proposal_v1"}},{{"id":"lead_orchestrator","system_role":"lead","backend_profile":"lead_profile","permission_profile":"lead_perm","lead_resolution_contract":"lead_contract"}}],"escalation_policies":[{{"policy_id":"{POLICY_ID}","schema_version":"escalation_policy_v1","enabled_default":true,"applies_to":{{"agent_id":"proposal_writer"}},"max_chain_attempts":4,"max_chain_wall_clock_seconds":120,"triggers":["transport_failure"],"tiers":[{{"tier_id":"primary_retry","kind":"same_backend_retry","max_attempts":1}},{{"tier_id":"{CURRENT_TIER_ID}","kind":"backend_profile","backend_profile_id":"codex_reasoning","max_attempts":2}},{{"tier_id":"human_pause","kind":"pause"}}]}}]}}"#
     );
-    ideas::insert(
-        &pool,
-        &Idea {
-            id: idea_id,
-            title: "P058 recovery".into(),
-            body: "Resume an elapsed escalation deadline".into(),
-            ..crate::test_records::test_idea()
-        },
-    )
-    .await
-    .unwrap();
+    ideas::insert(&pool,
+        &Idea { id: idea_id, title: "P058 recovery".into(), body: "Resume an elapsed escalation deadline".into(),..crate::test_records::test_idea() },
+    ).await.unwrap();
 
-    let run = Run {
-        id: run_id,
-        status: RunStatus::Blocked,
-        workflow_id: "p058_deadline_resume".into(),
-        workflow_title: "P058 deadline resume".into(),
-        workspace_root: workspace_root.clone(),
-        artifact_root: format!("{workspace_root}/.chainworks"),
-        current_state: Some("state_5_proposal_refined".into()),
-        workflow_snapshot_hash: Some(snapshot_hash(&workflow_snapshot)),
-        catalog_snapshot_hash: Some(snapshot_hash(&catalog_snapshot)),
-        workflow_snapshot_json: Some(workflow_snapshot),
-        catalog_snapshot_json: Some(catalog_snapshot),
+    let run = Run { id: run_id,
+        status: RunStatus::Blocked, workflow_id: "p058_deadline_resume".into(), workflow_title: "P058 deadline resume".into(),
+        workspace_root: workspace_root.clone(), artifact_root: format!("{workspace_root}/.chainworks"), current_state: Some("state_5_proposal_refined".into()),
+        workflow_snapshot_hash: Some(snapshot_hash(&workflow_snapshot)), catalog_snapshot_hash: Some(snapshot_hash(&catalog_snapshot)),
+        workflow_snapshot_json: Some(workflow_snapshot), catalog_snapshot_json: Some(catalog_snapshot),
         chainworks_meta_root: Some(format!(".chainworks/runs/{run_id}")),
         ..crate::test_records::test_run(idea_id)
     };
@@ -197,246 +104,100 @@ async fn setup_fixture(pause_reason: &str) -> Fixture {
 
     let source_stage_execution_id = StageExecutionId::new();
     let now = Utc::now();
-    stages::insert(
-        &pool,
-        &StageExecution {
-            id: source_stage_execution_id,
-            stage_id: "state_5_proposal_refined".into(),
-            label: "Proposal refinement".into(),
-            status: StageStatus::Failed,
-            iteration: 3,
-            attempt_number: 2,
-            settlement_kind: Some(StageSettlementKind::Failed),
-            started_at: now - Duration::minutes(5),
-            completed_at: Some(now - Duration::minutes(1)),
-            owner_agent: Some("proposal_writer".into()),
-            provider: Some("claude_acp".into()),
-            model: Some("opus".into()),
+    stages::insert(&pool,
+        &StageExecution { id: source_stage_execution_id,
+            stage_id: "state_5_proposal_refined".into(), label: "Proposal refinement".into(), status: StageStatus::Failed, iteration: 3, attempt_number: 2,
+            settlement_kind: Some(StageSettlementKind::Failed), started_at: now - Duration::minutes(5), completed_at: Some(now - Duration::minutes(1)),
+            owner_agent: Some("proposal_writer".into()), provider: Some("claude_acp".into()), model: Some("opus".into()),
             ..crate::test_records::test_stage(run_id)
         },
-    )
-    .await
-    .unwrap();
+    ).await.unwrap();
 
     let source_agent_execution_id = AgentExecutionId::new();
-    let (start_iso, end_iso) = (
-        (now - Duration::minutes(5)).to_rfc3339(),
-        (now - Duration::minutes(1)).to_rfc3339(),
-    );
-    pg_test_support::execute!(
-        &pool,
+    let (start_iso, end_iso) = ((now - Duration::minutes(5)).to_rfc3339(), (now - Duration::minutes(1)).to_rfc3339(),);
+    pg_test_support::execute!(&pool,
         "INSERT INTO agent_executions (id,stage_execution_id,agent_id,provider,provider_family,model,status,started_at,completed_at,owner_kind,owner_id) VALUES ($1,$2,'proposal_writer','claude_acp','claude','opus','failed',$3,$4,'stage_execution',$2)",
-        source_agent_execution_id.to_string(),
-        source_stage_execution_id.to_string(),
-        start_iso,
-        end_iso,
-    );
+        source_agent_execution_id.to_string(), source_stage_execution_id.to_string(), start_iso, end_iso,);
 
-    let plan = engine::command_handler::compile_run_plan_from_snapshot(&run)
-        .unwrap()
-        .unwrap();
-    let policy_hash = plan
-        .escalation_policies
-        .iter()
-        .find(|p| p.policy_id == POLICY_ID)
-        .unwrap()
-        .policy_hash
-        .clone();
+    let plan = engine::command_handler::compile_run_plan_from_snapshot(&run).unwrap().unwrap();
+    let policy_hash = plan.escalation_policies.iter().find(|p| p.policy_id == POLICY_ID).unwrap().policy_hash.clone();
     let ledger_created_at = now - Duration::hours(2);
-    escalation_repo::insert_ledger(
-        &pool,
-        &EscalationLedger {
-            id: LEDGER_ID.into(),
-            run_id,
-            stage_id: "state_5_proposal_refined".into(),
-            stage_execution_id: Some(source_stage_execution_id.to_string()),
-            agent_id: "proposal_writer".into(),
-            policy_id: POLICY_ID.into(),
-            policy_hash,
-            status_raw: "paused".into(),
-            current_tier_id: Some(CURRENT_TIER_ID.into()),
-            current_tier_kind_raw: Some("backend_profile".into()),
-            chain_attempt_index: 2,
-            trigger_raw: Some("transport_failure".into()),
-            pause_reason_raw: Some(pause_reason.into()),
-            operator_action_hint: Some("Operator action required".into()),
-            runbook_anchor: Some("escalation/deadline-elapsed".into()),
-            created_at: ledger_created_at,
-            updated_at: now - Duration::minutes(1),
-        },
-    )
-    .await
-    .unwrap();
-    escalation_repo::insert_execution_metadata(
-        &pool,
-        &EscalationExecutionMetadata {
-            agent_execution_id: source_agent_execution_id,
-            escalation_ledger_id: LEDGER_ID.into(),
-            trigger_raw: Some("transport_failure".into()),
-            created_at: now - Duration::minutes(5),
+    escalation_repo::insert_ledger(&pool,
+        &EscalationLedger { id: LEDGER_ID.into(),
+            run_id, stage_id: "state_5_proposal_refined".into(), stage_execution_id: Some(source_stage_execution_id.to_string()),
+            agent_id: "proposal_writer".into(), policy_id: POLICY_ID.into(), policy_hash, status_raw: "paused".into(),
+            current_tier_id: Some(CURRENT_TIER_ID.into()), current_tier_kind_raw: Some("backend_profile".into()), chain_attempt_index: 2,
+            trigger_raw: Some("transport_failure".into()), pause_reason_raw: Some(pause_reason.into()),
+            operator_action_hint: Some("Operator action required".into()), runbook_anchor: Some("escalation/deadline-elapsed".into()),
+            created_at: ledger_created_at, updated_at: now - Duration::minutes(1), },
+    ).await.unwrap();
+    escalation_repo::insert_execution_metadata(&pool,
+        &EscalationExecutionMetadata { agent_execution_id: source_agent_execution_id,
+            escalation_ledger_id: LEDGER_ID.into(), trigger_raw: Some("transport_failure".into()), created_at: now - Duration::minutes(5),
             updated_at: now - Duration::minutes(1),
             ..crate::test_records::test_escalation_metadata()
         },
-    )
-    .await
-    .unwrap();
-    work_items::enqueue(
-        &pool,
-        &WorkItem {
-            id: "p058-deadline-source-invoke".into(),
+    ).await.unwrap();
+    work_items::enqueue(&pool,
+        &WorkItem { id: "p058-deadline-source-invoke".into(),
             kind: WorkItemKind::InvokeAgent,
             payload_json: format!(
                 r#"{{"run_id":"{run_id}","stage_id":"state_5_proposal_refined","stage_execution_id":"{source_stage_execution_id}","agent_id":"proposal_writer","provider":"claude_acp","backend_profile_id":"claude_writer_primary","model":"opus","effort":"high","max_turns":12,"prompt":"Refine the proposal\n\n### Authoritative Proposal Review Backlog\n- review_pass_id: `stale-review-pass`","output_contract":"proposal_v1","task_outputs":["proposal_current"],"declared_outputs":[],"p058_claimed":{{"agent_execution_id":"{source_agent_execution_id}"}}}}"#
             ),
-            status: WorkItemStatus::Completed,
-            run_id: Some(run_id),
-            stage_id: Some("state_5_proposal_refined".into()),
-            created_at: now - Duration::minutes(5),
-            scheduled_at: now - Duration::minutes(5),
-            attempt_count: 1,
-            last_error: None,
-        },
-    )
-    .await
-    .unwrap();
+            status: WorkItemStatus::Completed, run_id: Some(run_id), stage_id: Some("state_5_proposal_refined".into()), created_at: now - Duration::minutes(5),
+            scheduled_at: now - Duration::minutes(5), attempt_count: 1, last_error: None, },
+    ).await.unwrap();
 
-    Fixture {
-        pool,
-        handler,
-        run_id,
-        source_stage_execution_id,
-        source_agent_execution_id,
-        ledger_created_at,
-        _workspace: workspace,
-    }
+    Fixture { pool, handler, run_id, source_stage_execution_id, source_agent_execution_id, ledger_created_at, _workspace: workspace, }
 }
 
 async fn enable_v1_catalog_snapshot(fixture: &Fixture) {
-    let run = runs::find_by_id(&fixture.pool, fixture.run_id)
-        .await
-        .unwrap()
-        .unwrap();
-    let mut catalog: serde_json::Value = serde_json::from_str(
-        run.catalog_snapshot_json
-            .as_deref()
-            .expect("fixture catalog snapshot"),
-    )
-    .unwrap();
+    let run = runs::find_by_id(&fixture.pool, fixture.run_id).await.unwrap().unwrap();
+    let mut catalog: serde_json::Value = serde_json::from_str(run.catalog_snapshot_json.as_deref().expect("fixture catalog snapshot"),).unwrap();
     let object = catalog.as_object_mut().unwrap();
-    object.insert(
-        "catalog_snapshot_format_version".into(),
-        serde_json::json!(2),
-    );
-    object.insert(
-        "chainworks_compiled".into(),
-        serde_json::json!({
-            "schema_version": 1,
-            "mission_context_version": "agent_mission_context_v1",
-            "skill_bundles": {}
-        }),
-    );
+    object.insert("catalog_snapshot_format_version".into(), serde_json::json!(2),);
+    object.insert("chainworks_compiled".into(),
+        serde_json::json!({ "schema_version": 1, "mission_context_version": "agent_mission_context_v1", "skill_bundles": {} }),);
     let catalog_snapshot = serde_json::to_string(&catalog).unwrap();
     let catalog_snapshot_hash = snapshot_hash(&catalog_snapshot);
-    pg_test_support::execute!(
-        &fixture.pool,
-        "UPDATE runs SET catalog_snapshot_json = $1, catalog_snapshot_hash = $2 WHERE id = $3",
-        catalog_snapshot,
-        catalog_snapshot_hash,
-        fixture.run_id.to_string(),
-    );
+    pg_test_support::execute!(&fixture.pool,
+        "UPDATE runs SET catalog_snapshot_json = $1, catalog_snapshot_hash = $2 WHERE id = $3", catalog_snapshot, catalog_snapshot_hash,
+        fixture.run_id.to_string(),);
 }
 
-fn mcp_caller(name: &str, class: &PrincipalClass, op: &str) -> CallerContext {
-    CallerContext::mcp(name, class, op)
-}
-fn operator_caller() -> CallerContext {
-    mcp_caller(
-        "operator-p058",
-        &PrincipalClass::Operator,
-        "runs.resume_escalation_deadline",
-    )
-}
-fn chain_operator_caller() -> CallerContext {
-    mcp_caller(
-        "operator-p058",
-        &PrincipalClass::Operator,
-        "runs.resume_escalation_chain",
-    )
-}
-fn assert_err_contains(
-    res: anyhow::Result<engine::command_handler::Commanded>,
-    msg: &str,
-    needle: &str,
-) {
+fn mcp_caller(name: &str, class: &PrincipalClass, op: &str) -> CallerContext { CallerContext::mcp(name, class, op) }
+fn operator_caller() -> CallerContext { mcp_caller("operator-p058", &PrincipalClass::Operator, "runs.resume_escalation_deadline",) }
+fn chain_operator_caller() -> CallerContext { mcp_caller("operator-p058", &PrincipalClass::Operator, "runs.resume_escalation_chain",) }
+fn assert_err_contains(res: anyhow::Result<engine::command_handler::Commanded>, msg: &str, needle: &str,) {
     let err = res.err().expect(msg);
     assert!(err.to_string().contains(needle), "unexpected err: {err}");
 }
-async fn assert_resumed_codex_state(
-    fixture: &Fixture,
-    window_id: &str,
-    work_item_id: &str,
-    expected_pause_reason: &str,
-    expected_attempts: i64,
-    expected_event_kind: &str,
-    match_window_in_event: bool,
+async fn assert_resumed_codex_state(fixture: &Fixture,
+    window_id: &str, work_item_id: &str, expected_pause_reason: &str, expected_attempts: i64, expected_event_kind: &str, match_window_in_event: bool,
 ) -> (WorkItem, serde_json::Value) {
     let ledger = fixture.ledger().await;
-    assert_eq!(
-        (
-            ledger.created_at,
-            ledger.status_raw.as_str(),
-            ledger.pause_reason_raw.as_deref(),
-            ledger.chain_attempt_index
-        ),
-        (fixture.ledger_created_at, "active", None, expected_attempts)
-    );
+    assert_eq!((ledger.created_at, ledger.status_raw.as_str(), ledger.pause_reason_raw.as_deref(), ledger.chain_attempt_index),
+        (fixture.ledger_created_at, "active", None, expected_attempts));
     let windows = fixture.windows().await;
     assert_eq!(windows.len(), 1);
     assert_eq!(
-        (
-            windows[0].id.as_str(),
-            windows[0].tier_id.as_str(),
-            windows[0].source_pause_reason_raw.as_str(),
-            windows[0].previous_window_id.as_deref(),
-            windows[0].source_stage_execution_id.as_str(),
-            windows[0].source_agent_execution_id.as_str(),
-        ),
-        (
-            window_id,
-            CURRENT_TIER_ID,
-            expected_pause_reason,
-            None,
-            fixture.source_stage_execution_id.to_string().as_str(),
-            fixture.source_agent_execution_id.to_string().as_str(),
-        )
-    );
+        (windows[0].id.as_str(),
+            windows[0].tier_id.as_str(), windows[0].source_pause_reason_raw.as_str(), windows[0].previous_window_id.as_deref(),
+            windows[0].source_stage_execution_id.as_str(), windows[0].source_agent_execution_id.as_str(),),
+        (window_id,
+            CURRENT_TIER_ID, expected_pause_reason, None, fixture.source_stage_execution_id.to_string().as_str(),
+            fixture.source_agent_execution_id.to_string().as_str(),));
     assert!(windows[0].expires_at > windows[0].starts_at);
     let pending = fixture.pending_invocations().await;
     assert_eq!((pending.len(), pending[0].id.as_str()), (1, work_item_id));
     let payload: serde_json::Value = serde_json::from_str(&pending[0].payload_json).unwrap();
-    assert_eq!(
-        (&payload["provider"], &payload["backend_profile_id"]),
-        (
-            &serde_json::json!("codex_acp"),
-            &serde_json::json!("codex_reasoning")
-        )
-    );
-    assert_eq!(
-        payload.pointer("/targeted_retry/escalation/deadline_window_id"),
-        Some(&serde_json::json!(window_id))
-    );
-    let events = escalation_repo::find_events_by_ledger(&fixture.pool, LEDGER_ID)
-        .await
-        .unwrap();
-    assert!(events
-        .iter()
-        .any(|e| e.event_kind_raw == expected_event_kind
+    assert_eq!((&payload["provider"], &payload["backend_profile_id"]), (&serde_json::json!("codex_acp"), &serde_json::json!("codex_reasoning")));
+    assert_eq!(payload.pointer("/targeted_retry/escalation/deadline_window_id"), Some(&serde_json::json!(window_id)));
+    let events = escalation_repo::find_events_by_ledger(&fixture.pool, LEDGER_ID).await.unwrap();
+    assert!(events.iter().any(|e| e.event_kind_raw == expected_event_kind
             && (!match_window_in_event
-                || e.payload_json
-                    .as_deref()
-                    .and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok())
-                    .and_then(|p| p["deadline_window_id"].as_str().map(str::to_owned))
-                    .as_deref()
+                || e.payload_json.as_deref().and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok())
+                    .and_then(|p| p["deadline_window_id"].as_str().map(str::to_owned)).as_deref()
                     == Some(window_id))));
     (pending.into_iter().next().unwrap(), payload)
 }
@@ -444,10 +205,7 @@ async fn assert_resumed_codex_state(
 #[tokio::test]
 async fn p095_targeted_retry_rehydrates_current_proposal_backlog_before_enqueue() {
     let fixture = setup_fixture("escalation_deadline_elapsed").await;
-    fixture
-        .retry_source_stage()
-        .await
-        .expect("targeted retry should be scheduled");
+    fixture.retry_source_stage().await.expect("targeted retry should be scheduled");
     let pending = fixture.pending_invocations().await;
     let payload: serde_json::Value = serde_json::from_str(&pending[0].payload_json).unwrap();
     let prompt = payload["prompt"].as_str().unwrap();
@@ -455,8 +213,7 @@ async fn p095_targeted_retry_rehydrates_current_proposal_backlog_before_enqueue(
     assert!(
         prompt.rfind("review_pass_id: `current-review-pass`")
             > prompt.rfind("review_pass_id: `stale-review-pass`"),
-        "the current materialized backlog must override copied retry history"
-    );
+        "the current materialized backlog must override copied retry history");
 }
 
 #[tokio::test]
@@ -464,75 +221,28 @@ async fn p095_targeted_retry_refreshes_active_ledger_and_applies_its_backend_pro
     let fixture = setup_fixture("escalation_deadline_elapsed").await;
     sqlx::query(
         "UPDATE escalation_ledger SET status_raw = 'active', stage_execution_id = 'prior-p058-resume', current_tier_id = $1, current_tier_kind_raw = 'backend_profile' WHERE id = $2",
-    )
-    .bind(CURRENT_TIER_ID)
-    .bind(LEDGER_ID)
-    .execute(&fixture.pool)
-    .await
-    .unwrap();
+    ).bind(CURRENT_TIER_ID).bind(LEDGER_ID).execute(&fixture.pool).await.unwrap();
     sqlx::query(
         "UPDATE work_items SET payload_json = (payload_json::jsonb||jsonb_build_object('targeted_retry',coalesce(payload_json::jsonb->'targeted_retry','{}'::jsonb)||jsonb_build_object('escalation',$1::text::jsonb)))::text WHERE id = 'p058-deadline-source-invoke'",
-    )
-    .bind(
-        serde_json::json!({
-            "ledger_id": LEDGER_ID,
-            "tier_id": "claude_writer_fallback",
-            "tier_kind_raw": "backend_profile"
-        })
-        .to_string(),
-    )
-    .execute(&fixture.pool)
-    .await
-    .unwrap();
+    ).bind(serde_json::json!({ "ledger_id": LEDGER_ID, "tier_id": "claude_writer_fallback", "tier_kind_raw": "backend_profile" }).to_string(),)
+    .execute(&fixture.pool).await.unwrap();
 
-    fixture
-        .retry_source_stage()
-        .await
-        .expect("targeted retry should use the active ledger tier");
+    fixture.retry_source_stage().await.expect("targeted retry should use the active ledger tier");
     let pending = &fixture.pending_invocations().await[0];
     let payload: serde_json::Value = serde_json::from_str(&pending.payload_json).unwrap();
-    assert_eq!(
-        payload
-            .pointer("/targeted_retry/escalation/tier_id")
-            .and_then(serde_json::Value::as_str),
-        Some(CURRENT_TIER_ID)
-    );
+    assert_eq!(payload.pointer("/targeted_retry/escalation/tier_id").and_then(serde_json::Value::as_str), Some(CURRENT_TIER_ID));
 
     sqlx::query(
         "UPDATE work_items SET payload_json = (payload_json::jsonb||jsonb_build_object('session_reuse_scope','per_execution'))::text, scheduled_at = $1 WHERE id = $2",
-    )
-    .bind("2000-01-01T00:00:00Z")
-    .bind(&pending.id)
-    .execute(&fixture.pool)
-    .await
-    .unwrap();
+    ).bind("2000-01-01T00:00:00Z").bind(&pending.id).execute(&fixture.pool).await.unwrap();
 
-    let claim = engine::executor::claim_next_invoke_agent_with_start(&fixture.pool)
-        .await
-        .unwrap();
-    assert!(
-        claim.is_some(),
+    let claim = engine::executor::claim_next_invoke_agent_with_start(&fixture.pool).await.unwrap();
+    assert!(claim.is_some(),
         "targeted retry InvokeAgent should be claimed; work items: {:?}",
-        work_items::list_by_run(&fixture.pool, fixture.run_id)
-            .await
-            .unwrap()
-    );
-    let claimed = engine::executor::claim_next_invoke_agent_with_start(&fixture.pool)
-        .await
-        .unwrap()
-        .expect("targeted retry InvokeAgent should be claimed");
-    let exec = agent_executions::find_by_id(&fixture.pool, claimed.agent_execution_id)
-        .await
-        .unwrap()
-        .expect("claim should persist an agent execution");
-    assert_eq!(
-        (
-            exec.provider.as_str(),
-            exec.model.as_deref(),
-            exec.backend_profile_id.as_deref()
-        ),
-        ("codex", Some("gpt-6-sol"), Some("codex_reasoning"))
-    );
+        work_items::list_by_run(&fixture.pool, fixture.run_id).await.unwrap());
+    let claimed = engine::executor::claim_next_invoke_agent_with_start(&fixture.pool).await.unwrap().expect("targeted retry InvokeAgent should be claimed");
+    let exec = agent_executions::find_by_id(&fixture.pool, claimed.agent_execution_id).await.unwrap().expect("claim should persist an agent execution");
+    assert_eq!((exec.provider.as_str(), exec.model.as_deref(), exec.backend_profile_id.as_deref()), ("codex", Some("gpt-6-sol"), Some("codex_reasoning")));
 }
 
 #[tokio::test]
@@ -540,11 +250,8 @@ async fn p058_operator_resume_rejects_malformed_v1_source_prompt_without_mutatio
     let fixture = setup_fixture("escalation_deadline_elapsed").await;
     enable_v1_catalog_snapshot(&fixture).await;
     let stage_count_before = pg_test_support::scalar!(i64; &fixture.pool, "SELECT COUNT(*) FROM stage_executions WHERE run_id = $1", fixture.run_id.to_string());
-    assert_err_contains(
-        fixture.resume_deadline_op("Malformed V1 source prompt must remain paused", uuid::Uuid::now_v7().to_string()).await,
-        "V1 resume must reject a copied prompt without mission context",
-        "P058_RESUME_SOURCE_WORK_INVALID",
-    );
+    assert_err_contains(fixture.resume_deadline_op("Malformed V1 source prompt must remain paused", uuid::Uuid::now_v7().to_string()).await,
+        "V1 resume must reject a copied prompt without mission context", "P058_RESUME_SOURCE_WORK_INVALID",);
     let stage_count_after = pg_test_support::scalar!(i64; &fixture.pool, "SELECT COUNT(*) FROM stage_executions WHERE run_id = $1", fixture.run_id.to_string());
     assert_eq!(stage_count_after, stage_count_before);
     fixture.assert_paused_unmutated(Some("escalation_deadline_elapsed")).await;
@@ -552,11 +259,9 @@ async fn p058_operator_resume_rejects_malformed_v1_source_prompt_without_mutatio
 
 async fn setup_exhausted_chain_fixture() -> Fixture {
     let fixture = setup_fixture("escalation_chain_exhausted").await;
-    pg_test_support::execute!(
-        &fixture.pool,
+    pg_test_support::execute!(&fixture.pool,
         "UPDATE escalation_ledger SET current_tier_id='human_pause',current_tier_kind_raw='pause',chain_attempt_index=4,operator_action_hint='Operator recovery required',runbook_anchor='escalation/chain-exhausted' WHERE id=$1",
-        LEDGER_ID,
-    );
+        LEDGER_ID,);
     fixture
 }
 
@@ -564,55 +269,20 @@ async fn setup_exhausted_chain_fixture() -> Fixture {
 async fn p058_operator_resume_creates_linked_window_and_queues_codex() {
     let fixture = setup_fixture("escalation_deadline_elapsed").await;
     let key = uuid::Uuid::now_v7().to_string();
-    let cmd = fixture
-        .resume_deadline_op("Resume the frozen Codex fallback after operator validation", key.clone())
-        .await
-        .unwrap();
-    let CommandResult::EscalationDeadlineResumed {
-        deadline_window_id,
-        retry_stage_execution_id,
-        work_item_id,
-        provider,
-        tier_id,
-        replayed,
-        ..
-    } = cmd.result
-    else {
-        panic!("unexpected command result")
-    };
-    assert_eq!(
-        (provider.as_str(), tier_id.as_str(), replayed),
-        ("codex_acp", CURRENT_TIER_ID, false)
-    );
-    let (_, payload) = assert_resumed_codex_state(
-        &fixture,
-        &deadline_window_id,
-        &work_item_id,
-        "escalation_deadline_elapsed",
-        2,
-        "escalation.deadline_window_resumed",
-        true,
-    )
-    .await;
+    let cmd = fixture.resume_deadline_op("Resume the frozen Codex fallback after operator validation", key.clone()).await.unwrap();
+    let CommandResult::EscalationDeadlineResumed { deadline_window_id, retry_stage_execution_id, work_item_id, provider, tier_id, replayed,.. } = cmd.result
+    else { panic!("unexpected command result") };
+    assert_eq!((provider.as_str(), tier_id.as_str(), replayed), ("codex_acp", CURRENT_TIER_ID, false));
+    let (_, payload) = assert_resumed_codex_state(&fixture,
+        &deadline_window_id, &work_item_id, "escalation_deadline_elapsed", 2, "escalation.deadline_window_resumed", true,
+    ).await;
     assert_eq!(payload["stage_execution_id"], retry_stage_execution_id.to_string());
-    let source_stage = stages::find_by_id(&fixture.pool, fixture.source_stage_execution_id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        (source_stage.status, source_stage.settlement_kind),
-        (StageStatus::Failed, Some(StageSettlementKind::Failed))
-    );
-    let replay = fixture
-        .resume_deadline_op("Resume the frozen Codex fallback after operator validation", key)
-        .await
-        .unwrap();
-    assert!(matches!(
-        replay.result,
-        CommandResult::EscalationDeadlineResumed {
-            deadline_window_id: ref w,
-            work_item_id: ref wi,
-            replayed: true,
+    let source_stage = stages::find_by_id(&fixture.pool, fixture.source_stage_execution_id).await.unwrap().unwrap();
+    assert_eq!((source_stage.status, source_stage.settlement_kind), (StageStatus::Failed, Some(StageSettlementKind::Failed)));
+    let replay = fixture.resume_deadline_op("Resume the frozen Codex fallback after operator validation", key).await.unwrap();
+    assert!(matches!(replay.result,
+        CommandResult::EscalationDeadlineResumed { deadline_window_id: ref w,
+            work_item_id: ref wi, replayed: true,
             ..
         } if w == &deadline_window_id && wi == &work_item_id
     ));
@@ -622,11 +292,8 @@ async fn p058_operator_resume_creates_linked_window_and_queues_codex() {
 #[tokio::test]
 async fn p058_resume_rejects_non_deadline_pause_without_mutation() {
     let fixture = setup_fixture("provider_session_force_detached").await;
-    assert_err_contains(
-        fixture.resume_deadline_op("Must remain denied", uuid::Uuid::now_v7().to_string()).await,
-        "only escalation_deadline_elapsed may be resumed",
-        "P058_RESUME_REASON_NOT_ALLOWED",
-    );
+    assert_err_contains(fixture.resume_deadline_op("Must remain denied", uuid::Uuid::now_v7().to_string()).await,
+        "only escalation_deadline_elapsed may be resumed", "P058_RESUME_REASON_NOT_ALLOWED",);
     fixture.assert_paused_unmutated(Some("provider_session_force_detached")).await;
 }
 
@@ -634,11 +301,8 @@ async fn p058_resume_rejects_non_deadline_pause_without_mutation() {
 async fn p058_resume_requires_operator_at_engine_boundary() {
     let fixture = setup_fixture("escalation_deadline_elapsed").await;
     let caller = mcp_caller("agent-p058", &PrincipalClass::Agent, "runs.resume_escalation_deadline");
-    assert_err_contains(
-        fixture.resume_deadline(caller, "Agent must not resume", uuid::Uuid::now_v7().to_string()).await,
-        "non-operator caller must be rejected",
-        "requires operator principal",
-    );
+    assert_err_contains(fixture.resume_deadline(caller, "Agent must not resume", uuid::Uuid::now_v7().to_string()).await,
+        "non-operator caller must be rejected", "requires operator principal",);
     assert!(fixture.windows().await.is_empty());
 }
 
@@ -647,55 +311,21 @@ async fn p058_operator_resume_exhausted_chain_atomically_queues_explicit_tier() 
     let fixture = setup_exhausted_chain_fixture().await;
     let key = uuid::Uuid::now_v7().to_string();
     let instr = "Remove only fields rejected by the rollout contract validator.";
-    let cmd = fixture
-        .resume_chain_op(
-            CURRENT_TIER_ID,
-            "Open one audited recovery attempt after provider validation",
-            Some(instr),
-            key.clone(),
-        )
-        .await
-        .unwrap();
-    let CommandResult::EscalationChainResumed {
-        deadline_window_id: window_id,
-        retry_stage_execution_id,
-        work_item_id,
-        provider,
-        tier_id,
-        replayed,
+    let cmd = fixture.resume_chain_op(CURRENT_TIER_ID, "Open one audited recovery attempt after provider validation", Some(instr), key.clone(),).await.unwrap();
+    let CommandResult::EscalationChainResumed { deadline_window_id: window_id,
+        retry_stage_execution_id, work_item_id, provider, tier_id, replayed,
         ..
     } = cmd.result
-    else {
-        panic!("unexpected command result")
-    };
-    assert_eq!(
-        (provider.as_str(), tier_id.as_str(), replayed),
-        ("codex_acp", CURRENT_TIER_ID, false)
-    );
+    else { panic!("unexpected command result") };
+    assert_eq!((provider.as_str(), tier_id.as_str(), replayed), ("codex_acp", CURRENT_TIER_ID, false));
     let run = runs::find_by_id(&fixture.pool, fixture.run_id).await.unwrap().unwrap();
-    assert_eq!(
-        (run.status, run.current_state.as_deref()),
-        (RunStatus::Running, Some("state_5_proposal_refined"))
-    );
-    let (_, payload) = assert_resumed_codex_state(
-        &fixture,
-        &window_id,
-        &work_item_id,
-        "escalation_chain_exhausted",
-        4,
-        "escalation.chain_window_resumed",
-        false,
-    )
-    .await;
+    assert_eq!((run.status, run.current_state.as_deref()), (RunStatus::Running, Some("state_5_proposal_refined")));
+    let (_, payload) = assert_resumed_codex_state(&fixture,
+        &window_id, &work_item_id, "escalation_chain_exhausted", 4, "escalation.chain_window_resumed", false,
+    ).await;
     let ledger = fixture.ledger().await;
-    assert_eq!(
-        (ledger.current_tier_id.as_deref(), ledger.current_tier_kind_raw.as_deref()),
-        (Some(CURRENT_TIER_ID), Some("backend_profile"))
-    );
-    let retry_stage = stages::find_by_id(&fixture.pool, retry_stage_execution_id)
-        .await
-        .unwrap()
-        .unwrap();
+    assert_eq!((ledger.current_tier_id.as_deref(), ledger.current_tier_kind_raw.as_deref()), (Some(CURRENT_TIER_ID), Some("backend_profile")));
+    let retry_stage = stages::find_by_id(&fixture.pool, retry_stage_execution_id).await.unwrap().unwrap();
     assert_eq!(retry_stage.status, StageStatus::Running);
     assert!(retry_stage.retry_reason.as_deref().is_some_and(|r| r.starts_with("p058_chain_resume:")));
     assert_eq!(payload.pointer("/operator_retry_instruction/instruction"), Some(&serde_json::json!(instr)));
@@ -705,29 +335,17 @@ async fn p058_operator_resume_exhausted_chain_atomically_queues_explicit_tier() 
     assert!(
         prompt.rfind("review_pass_id: `current-review-pass`")
             > prompt.rfind("review_pass_id: `stale-review-pass`")
-            && prompt.contains("review_pass_id: `stale-review-pass`")
-    );
+            && prompt.contains("review_pass_id: `stale-review-pass`"));
     assert_eq!(
         pg_test_support::scalar!(i64; &fixture.pool, "SELECT COUNT(*) FROM retry_stage_execution_authorities WHERE target_stage_execution_id = $1 AND authority_state = 'active'", retry_stage_execution_id.to_string()),
-        1
-    );
+        1);
     assert_eq!(
         pg_test_support::scalar!(i64; &fixture.pool, "SELECT COUNT(*) FROM retry_operator_instruction_bindings WHERE retry_stage_execution_id = $1 AND instruction_text = $2", retry_stage_execution_id.to_string(), instr),
-        1
-    );
+        1);
     assert_eq!(
         pg_test_support::scalar!(i64; &fixture.pool, "SELECT COUNT(*) FROM retry_operator_instruction_deliveries WHERE work_item_id = $1 AND status = 'pending'", &work_item_id),
-        1
-    );
-    let replay = fixture
-        .resume_chain_op(
-            CURRENT_TIER_ID,
-            "Open one audited recovery attempt after provider validation",
-            Some(instr),
-            key,
-        )
-        .await
-        .unwrap();
+        1);
+    let replay = fixture.resume_chain_op(CURRENT_TIER_ID, "Open one audited recovery attempt after provider validation", Some(instr), key,).await.unwrap();
     assert!(matches!(replay.result, CommandResult::EscalationChainResumed { replayed: true, .. }));
     assert_eq!(fixture.windows().await.len(), 1);
 }
@@ -735,22 +353,16 @@ async fn p058_operator_resume_exhausted_chain_atomically_queues_explicit_tier() 
 #[tokio::test]
 async fn p058_exhausted_chain_resume_rejects_invalid_tier_without_mutation() {
     let fixture = setup_exhausted_chain_fixture().await;
-    assert_err_contains(
-        fixture.resume_chain_op("human_pause", "Must remain denied", None, uuid::Uuid::now_v7().to_string()).await,
-        "pause tier must not be queued as a provider recovery",
-        "P058_CHAIN_RESUME_TIER_NOT_SUPPORTED",
-    );
+    assert_err_contains(fixture.resume_chain_op("human_pause", "Must remain denied", None, uuid::Uuid::now_v7().to_string()).await,
+        "pause tier must not be queued as a provider recovery", "P058_CHAIN_RESUME_TIER_NOT_SUPPORTED",);
     fixture.assert_paused_unmutated(Some("escalation_chain_exhausted")).await;
 }
 
 #[tokio::test]
 async fn p058_exhausted_chain_resume_rejects_invalid_instruction_without_mutation() {
     let fixture = setup_exhausted_chain_fixture().await;
-    assert_err_contains(
-        fixture.resume_chain_op(CURRENT_TIER_ID, "Must remain denied", Some("   "), uuid::Uuid::now_v7().to_string()).await,
-        "blank operator instruction must be rejected",
-        "operator_instruction validation",
-    );
+    assert_err_contains(fixture.resume_chain_op(CURRENT_TIER_ID, "Must remain denied", Some("   "), uuid::Uuid::now_v7().to_string()).await,
+        "blank operator instruction must be rejected", "operator_instruction validation",);
     fixture.assert_paused_unmutated(None).await;
 }
 
@@ -758,11 +370,8 @@ async fn p058_exhausted_chain_resume_rejects_invalid_instruction_without_mutatio
 async fn p058_exhausted_chain_resume_requires_operator_at_engine_boundary() {
     let fixture = setup_exhausted_chain_fixture().await;
     let caller = mcp_caller("agent-p058", &PrincipalClass::Agent, "runs.resume_escalation_chain");
-    assert_err_contains(
-        fixture.resume_chain(caller, CURRENT_TIER_ID, "Agent must not resume", None, uuid::Uuid::now_v7().to_string()).await,
-        "non-operator caller must be rejected",
-        "ResumeEscalationChain requires operator principal",
-    );
+    assert_err_contains(fixture.resume_chain(caller, CURRENT_TIER_ID, "Agent must not resume", None, uuid::Uuid::now_v7().to_string()).await,
+        "non-operator caller must be rejected", "ResumeEscalationChain requires operator principal",);
 }
 
 #[cfg(test)]
