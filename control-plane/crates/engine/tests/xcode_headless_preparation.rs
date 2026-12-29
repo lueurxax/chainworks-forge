@@ -3,20 +3,13 @@ mod headless_host;
 
 use std::{sync::Arc, time::Duration};
 
-use acp::{
-    execution_root::resolve_execution_root,
-    xcode_headless::{
-        HeadlessPeer, HeadlessPeerFactory, HeadlessPreparationFailure, HeadlessWorkspaceController,
-        WorkspaceOpenRequest,
-    },
-    xcode_headless_host::{HeadlessHostInspector, HostSnapshot, TrustedProject},
-    XcodeDispatchDecision, XcodeEffectJournal, XcodeJournalError, XcodeJournalResult,
-};
+use acp::execution_root::resolve_execution_root;
+use acp::xcode_headless::{HeadlessPeer, HeadlessPeerFactory, HeadlessPreparationFailure, HeadlessWorkspaceController, WorkspaceOpenRequest};
+use acp::xcode_headless_host::{HeadlessHostInspector, HostSnapshot, TrustedProject};
+use acp::{XcodeDispatchDecision, XcodeEffectJournal, XcodeJournalError, XcodeJournalResult};
 use anyhow::Result;
 use db::writer::DbWriter;
-use domain::xcode_effect::{
-    AttemptRevision, Completion, HistoricalResult, NormalizedIntent, StoredAttempt,
-};
+use domain::xcode_effect::{AttemptRevision, Completion, HistoricalResult, NormalizedIntent, StoredAttempt};
 use engine::xcode_effect_journal::DbXcodeEffectJournal;
 use serde_json::{json, Value};
 use tokio::sync::{Mutex, Notify};
@@ -66,34 +59,18 @@ struct Apple {
 
 #[async_trait::async_trait]
 impl HeadlessHostInspector for Apple {
-    async fn prepare_service_startup(
-        &self,
-    ) -> Result<Option<acp::xcode_headless_host::HeadlessServiceStartupPlan>> {
+    async fn prepare_service_startup(&self) -> Result<Option<acp::xcode_headless_host::HeadlessServiceStartupPlan>> {
         let calls = self.calls.lock().await;
-        if calls.failure_phase == Some("service_startup_plan") {
-            return Err(fixture_phase_error("headless_status_unknown"));
-        }
-        Ok(if calls.cold {
-            Some(acp::xcode_headless_host::HeadlessServiceStartupPlan::from_fixture_snapshot(
-                &*self.host.lock().await,
-            ))
-        } else {
-            None
-        })
+        if calls.failure_phase == Some("service_startup_plan") { return Err(fixture_phase_error("headless_status_unknown")); }
+        Ok(calls.cold.then_some(self.host.lock().await.clone()).map(|s| acp::xcode_headless_host::HeadlessServiceStartupPlan::from_fixture_snapshot(&s)))
     }
 
-    async fn start_service_after_fence(
-        &self,
-        _plan: acp::xcode_headless_host::HeadlessServiceStartupPlan,
-    ) -> Result<()> {
-        let held: i64 = sqlx::query_scalar("SELECT count(*) FROM xcode_project_holds")
-            .fetch_one(&self.pool).await?;
+    async fn start_service_after_fence(&self, _plan: acp::xcode_headless_host::HeadlessServiceStartupPlan) -> Result<()> {
+        let held: i64 = sqlx::query_scalar("SELECT count(*) FROM xcode_project_holds").fetch_one(&self.pool).await?;
         anyhow::ensure!(held == 1, "fixture_start_before_fence");
         let mut calls = self.calls.lock().await;
         calls.starts += 1;
-        if calls.failure_phase == Some("service_startup") {
-            return Err(fixture_phase_error("headless_service_launch_api_unavailable"));
-        }
+        if calls.failure_phase == Some("service_startup") { return Err(fixture_phase_error("headless_service_launch_api_unavailable")); }
         anyhow::ensure!(!calls.startup_error, "fixture_start_response_lost");
         calls.cold = false;
         if calls.startup_installation_drift {
@@ -145,28 +122,20 @@ struct FaultyJournal {
 
 #[async_trait::async_trait]
 impl XcodeEffectJournal for FaultyJournal {
-    async fn prepare(&self, intent: &NormalizedIntent) -> XcodeJournalResult<StoredAttempt> {
-        self.inner.prepare(intent).await
-    }
+    async fn prepare(&self, intent: &NormalizedIntent) -> XcodeJournalResult<StoredAttempt> { self.inner.prepare(intent).await }
     async fn dispatch(&self, nonce: Uuid, digest: &str, revision: i64) -> XcodeJournalResult<XcodeDispatchDecision> {
         let decision = self.inner.dispatch(nonce, digest, revision).await?;
         if self.fail_dispatch { Err(XcodeJournalError::StorageUnavailable) } else { Ok(decision) }
     }
     async fn complete(&self, attempt: AttemptRevision, completion: &Completion) -> XcodeJournalResult<StoredAttempt> {
         if self.fail_complete {
-            if self.commit_complete {
-                self.inner.complete(attempt, completion).await?;
-            }
+            if self.commit_complete { self.inner.complete(attempt, completion).await?; }
             return Err(XcodeJournalError::StorageUnavailable);
         }
         self.inner.complete(attempt, completion).await
     }
-    async fn cancel(&self, attempt: AttemptRevision, outcome: &HistoricalResult) -> XcodeJournalResult<StoredAttempt> {
-        self.inner.cancel(attempt, outcome).await
-    }
-    async fn get(&self, attempt_id: Uuid) -> XcodeJournalResult<Option<StoredAttempt>> {
-        self.inner.get(attempt_id).await
-    }
+    async fn cancel(&self, attempt: AttemptRevision, outcome: &HistoricalResult) -> XcodeJournalResult<StoredAttempt> { self.inner.cancel(attempt, outcome).await }
+    async fn get(&self, attempt_id: Uuid) -> XcodeJournalResult<Option<StoredAttempt>> { self.inner.get(attempt_id).await }
 }
 
 #[async_trait::async_trait]
@@ -357,16 +326,15 @@ impl Fixture {
         Arc::new(TrustedProject::resolve(self.project.root().clone(), Some("Other.xcodeproj"), 501).unwrap())
     }
 
-    async fn assert_read_denied_without_io(&self, ws: &mut acp::xcode_headless::PreparedWorkspace) {
-        assert!(ws.read(read_args()).await.is_err());
-        assert!(self.apple.calls.lock().await.reads.is_empty());
-    }
-
-    async fn assert_unknown_hold_blocks_retry(&self) {
-        assert_eq!((self.states().await, self.holds().await), (vec!["unknown".to_string()], 1));
-        assert!(self.prepare().await.is_err());
-        assert_eq!(self.apple.calls.lock().await.opens, 1);
-    }
+    // boundary-no-op: waveaj-aj1 test-only helper consolidation; no boundary contract change
+    async fn configure_calls(&self, f: impl FnOnce(&mut Calls)) { f(&mut *self.apple.calls.lock().await); }
+    async fn opens(&self) -> usize { self.apple.calls.lock().await.opens }
+    async fn reads(&self) -> usize { self.apple.calls.lock().await.reads.len() }
+    async fn starts_and_opens(&self) -> (usize, usize) { let c = self.apple.calls.lock().await; (c.starts, c.opens) }
+    async fn assert_state_and_holds(&self, states: &[&str], holds: i64) { assert_eq!((self.states().await, self.holds().await), (states.iter().map(|s| s.to_string()).collect::<Vec<_>>(), holds)); }
+    async fn assert_no_open_and_empty(&self) { assert_eq!((self.opens().await, self.states().await.is_empty()), (0, true)); }
+    async fn assert_read_denied_without_io(&self, ws: &mut acp::xcode_headless::PreparedWorkspace) { assert!(ws.read(read_args()).await.is_err()); assert_eq!(self.reads().await, 0); }
+    async fn assert_unknown_hold_blocks_retry(&self) { self.assert_state_and_holds(&["unknown"], 1).await; assert!(self.prepare().await.is_err()); assert_eq!(self.opens().await, 1); }
 
     fn runtime(&self) -> Arc<acp::xcode_headless_runtime::HeadlessRuntime> {
         use acp::xcode_coordinator::*;
@@ -422,32 +390,22 @@ impl Fixture {
 async fn cold_start_fencing_unknown_and_installation_drift() {
     // Success path: cold start fenced with open and returns observed binding.
     let f = Fixture::new().await;
-    f.apple.calls.lock().await.cold = true;
+    f.configure_calls(|c| c.cold = true).await;
     let prepared = f.prepare_reusing(f.request.clone()).await.unwrap();
-    let calls = f.apple.calls.lock().await;
-    assert_eq!((calls.starts, calls.opens, prepared.host_snapshot().generation.pid), (1, 1, 42));
-    drop(calls);
-    assert_eq!((f.states().await, f.holds().await), (vec!["succeeded".to_string()], 0));
+    assert_eq!(f.starts_and_opens().await, (1, 1));
+    assert_eq!(prepared.host_snapshot().generation.pid, 42);
+    f.assert_state_and_holds(&["succeeded"], 0).await;
     drop(prepared);
     f.close().await;
 
     // Unknown start error and installation drift both hold without opening.
     for drift in [false, true] {
         let f = Fixture::new().await;
-        {
-            let mut calls = f.apple.calls.lock().await;
-            calls.cold = true;
-            calls.startup_error = !drift;
-            calls.startup_installation_drift = drift;
-        }
+        f.configure_calls(|c| { c.cold = true; c.startup_error = !drift; c.startup_installation_drift = drift; }).await;
         assert!(f.prepare_reusing(f.request.clone()).await.is_err());
-        if !drift {
-            assert!(f.prepare_reusing(f.next_request()).await.is_err());
-        }
-        let calls = f.apple.calls.lock().await;
-        assert_eq!((calls.starts, calls.opens), (1, 0));
-        drop(calls);
-        assert_eq!((f.states().await, f.holds().await), (vec!["unknown".to_string()], 1));
+        if !drift { assert!(f.prepare_reusing(f.next_request()).await.is_err()); }
+        assert_eq!(f.starts_and_opens().await, (1, 0));
+        f.assert_state_and_holds(&["unknown"], 1).await;
         f.close().await;
     }
 }
@@ -467,11 +425,7 @@ async fn preparation_failures_preserve_phase_without_raw_error_and_keep_unknown_
         ("post_open_validation", "host_changed", "headless_service_generation_changed"),
     ] {
         let f = Fixture::new().await;
-        {
-            let mut calls = f.apple.calls.lock().await;
-            calls.cold = true;
-            calls.failure_phase = Some(phase);
-        }
+        f.configure_calls(|c| { c.cold = true; c.failure_phase = Some(phase); }).await;
         let error = f.prepare().await.err().expect("injected phase must fail");
         let diagnostic = format!("{error:#}");
         let failure = error.downcast_ref::<HeadlessPreparationFailure>().expect("typed failure");
@@ -481,12 +435,13 @@ async fn preparation_failures_preserve_phase_without_raw_error_and_keep_unknown_
         assert!(diagnostic.contains(&format!("phase={phase}")), "lost {phase}: {diagnostic}");
         assert!(!diagnostic.contains("fixture-secret") && !diagnostic.contains("/private/customer"), "{diagnostic}");
         if phase == "service_startup_plan" {
-            assert!(failure.effect_attempt_id.is_none() && f.states().await.is_empty() && f.holds().await == 0);
+            assert!(failure.effect_attempt_id.is_none());
+            f.assert_state_and_holds(&[], 0).await;
         } else {
             let recorded_attempt: String = pg_test_support::scalar!(&f.pool, "SELECT attempt_id FROM xcode_effect_attempts");
             assert_eq!(failure.effect_attempt_id.unwrap().to_string(), recorded_attempt);
             assert!(diagnostic.starts_with("headless_open_outcome_unknown"));
-            assert_eq!((f.states().await, f.holds().await), (vec!["unknown".to_string()], 1), "{phase}");
+            f.assert_state_and_holds(&["unknown"], 1).await;
         }
         f.close().await;
     }
@@ -496,25 +451,12 @@ async fn preparation_failures_preserve_phase_without_raw_error_and_keep_unknown_
 async fn preparation_diagnostics_and_warm_failures() {
     for io_error in [Some(libc::EACCES), None] {
         let f = Fixture::new().await;
-        {
-            let mut calls = f.apple.calls.lock().await;
-            calls.connect_io_error = io_error;
-            calls.connect_untrusted_error = io_error.is_none();
-        }
+        f.configure_calls(|c| { c.connect_io_error = io_error; c.connect_untrusted_error = io_error.is_none(); }).await;
         let error = f.prepare().await.err().unwrap();
         let failure = error.downcast_ref::<HeadlessPreparationFailure>().unwrap();
         assert_eq!(failure.phase.as_str(), "peer_connect");
-        if io_error.is_some() {
-            assert_eq!(
-                (failure.reason.as_str(), failure.source_code, failure.io_error_kind, failure.raw_os_error),
-                ("io", Some("headless_bridge_spawn_failed"), Some("permission_denied"), Some(libc::EACCES)),
-            );
-        } else {
-            assert_eq!(
-                (failure.reason.as_str(), failure.source_code, failure.io_error_kind, failure.raw_os_error),
-                ("unavailable", None, None, None),
-            );
-        }
+        let expected = if io_error.is_some() { ("io", Some("headless_bridge_spawn_failed"), Some("permission_denied"), Some(libc::EACCES)) } else { ("unavailable", None, None, None) };
+        assert_eq!((failure.reason.as_str(), failure.source_code, failure.io_error_kind, failure.raw_os_error), expected);
         let serialized = serde_json::to_string(failure).unwrap();
         assert!(serialized.len() <= 512 && !serialized.contains("fixture-secret") && !format!("{error:#}").contains("fixture-secret"));
         assert!(f.states().await.is_empty());
@@ -527,7 +469,8 @@ async fn preparation_diagnostics_and_warm_failures() {
         let error = f.prepare().await.err().unwrap();
         let failure = error.downcast_ref::<HeadlessPreparationFailure>().unwrap();
         assert!(failure.phase.as_str() == phase && failure.effect_attempt_id.is_none());
-        assert!(f.apple.calls.lock().await.opens == 0 && f.states().await.is_empty() && f.holds().await == 0);
+        assert_eq!(f.opens().await, 0);
+        f.assert_state_and_holds(&[], 0).await;
         f.close().await;
     }
 }
@@ -536,22 +479,16 @@ async fn preparation_diagnostics_and_warm_failures() {
 async fn unknown_settlement_failure_retains_original_phase_and_protects_the_project() {
     for committed in [false, true] {
         let f = Fixture::new().await;
-        {
-            let mut calls = f.apple.calls.lock().await;
-            calls.cold = true;
-            calls.failure_phase = Some("service_startup");
-        }
+        f.configure_calls(|c| { c.cold = true; c.failure_phase = Some("service_startup"); }).await;
         let journal = Arc::new(FaultyJournal { inner: f.journal.clone(), fail_dispatch: false, fail_complete: true, commit_complete: committed });
         let error = f.controller.prepare(f.project.clone(), f.request.clone(), journal).await.err().unwrap();
         let failure = error.downcast_ref::<HeadlessPreparationFailure>().expect("settlement failure must retain phase");
         assert_eq!((failure.phase.as_str(), failure.source_code), ("service_startup", Some("headless_service_launch_api_unavailable")));
         assert!(failure.effect_attempt_id.is_some());
         assert_eq!(error.downcast_ref::<XcodeJournalError>(), Some(&XcodeJournalError::StorageUnavailable));
-        assert_eq!((f.states().await, f.holds().await), (vec![if committed { "unknown" } else { "dispatched" }.to_string()], 1));
+        f.assert_state_and_holds(&[if committed { "unknown" } else { "dispatched" }], 1).await;
         assert!(f.controller.prepare(f.project.clone(), f.next_request(), f.journal.clone()).await.is_err());
-        let calls = f.apple.calls.lock().await;
-        assert_eq!((calls.starts, calls.opens), (1, 0));
-        drop(calls);
+        assert_eq!(f.starts_and_opens().await, (1, 0));
         f.close().await;
     }
 }
@@ -591,7 +528,7 @@ async fn runtime_gate_commit_and_prompt_contracts() {
     let key = Uuid::new_v4();
     let outcome = runtime.dispatch(req.agent_execution_id.unwrap(), key, gate.clone(), &acp::XcodeHostExecutorProcessConfig::default(), &acp::NoopXcodeRuntimeObservationSink).await.unwrap();
     assert_eq!((outcome.exit_status, outcome.process_output.unwrap().stdout.as_str()), (0, "fixture-output"));
-    assert_eq!((f.states().await, f.holds().await), (vec!["succeeded".to_string(), "succeeded".to_string()], 0));
+    f.assert_state_and_holds(&["succeeded", "succeeded"], 0).await;
     assert!(runtime.dispatch(req.agent_execution_id.unwrap(), key, gate, &acp::XcodeHostExecutorProcessConfig::default(), &acp::NoopXcodeRuntimeObservationSink).await.is_err());
     assert_eq!(std::fs::read_to_string(root.join("gate-count")).unwrap(), "x");
     drop((active, prepared, runtime));
@@ -612,7 +549,7 @@ async fn runtime_gate_commit_and_prompt_contracts() {
     drop(active);
     assert!(runtime.forward(req.agent_execution_id.unwrap(), read_rpc()).await.is_err());
     assert!(runtime.begin_prompt(&req).is_err());
-    assert_eq!(f.apple.calls.lock().await.reads.len(), 1);
+    assert_eq!(f.reads().await, 1);
     drop((prepared, runtime));
     f.close().await;
 
@@ -646,7 +583,7 @@ async fn mapping_reuse_interleaved_reads_and_revalidation_contracts() {
     let f = Fixture::new().await;
     let first = f.prepare_reusing(f.request.clone()).await.unwrap();
     let second = f.prepare_reusing(f.next_request()).await.unwrap();
-    assert_eq!(f.apple.calls.lock().await.opens, 1);
+    assert_eq!(f.opens().await, 1);
     assert_eq!((first.binding_digest(), first.alias()), (second.binding_digest(), second.alias()));
     assert_eq!(f.states().await, ["succeeded"]);
     drop((first, second));
@@ -706,7 +643,7 @@ async fn mapping_reuse_interleaved_reads_and_revalidation_contracts() {
     f.apple.host.lock().await.open_projects.push(f.project.key().canonical_path.clone().into());
     assert!(f.prepare_reusing(f.next_request()).await.is_err());
     f.assert_read_denied_without_io(&mut first).await;
-    assert_eq!(f.apple.calls.lock().await.opens, 1);
+    assert_eq!(f.opens().await, 1);
     drop(first);
     f.close().await;
 
@@ -723,9 +660,8 @@ async fn mapping_reuse_interleaved_reads_and_revalidation_contracts() {
     tokio::time::advance(Duration::from_secs(721)).await;
     tokio::time::resume();
     runtime.forward(req.agent_execution_id.unwrap(), read_rpc()).await.unwrap();
-    let calls = f.apple.calls.lock().await;
-    assert_eq!((calls.opens, calls.reads.len()), (1, 1));
-    drop((calls, active, prepared, runtime));
+    assert_eq!((f.opens().await, f.reads().await), (1, 1));
+    drop((active, prepared, runtime));
     f.close().await;
 }
 
@@ -734,14 +670,15 @@ async fn open_fencing_mapping_and_journal_error_contracts() {
     // Exact open is fenced before scoped read and rejects foreign alias.
     let f = Fixture::new().await;
     let mut prepared = f.prepare().await.unwrap();
-    assert_eq!((f.states().await, f.holds().await, prepared.binding_digest().len()), (vec!["succeeded".to_string()], 0, 64));
+    assert_eq!(prepared.binding_digest().len(), 64);
+    f.assert_state_and_holds(&["succeeded"], 0).await;
     assert_ne!(prepared.alias(), "workspace-fixture");
     assert_eq!(prepared.read(read_args()).await.unwrap()["content"], "1\tknown");
     let calls = f.apple.calls.lock().await;
     assert_eq!((calls.opens, calls.reads[0]["workspaceIdentifier"].as_str()), (1, Some("workspace-fixture")));
     drop(calls);
     assert!(prepared.read(json!({"filePath": "Fixture/Sentinel.txt", "workspaceIdentifier": "workspace-foreign"})).await.is_err());
-    assert_eq!(f.apple.calls.lock().await.reads.len(), 1);
+    assert_eq!(f.reads().await, 1);
     drop(prepared);
     f.close().await;
 
@@ -749,7 +686,8 @@ async fn open_fencing_mapping_and_journal_error_contracts() {
     let f = Fixture::new().await;
     drop(f.prepare().await.unwrap());
     assert!(f.prepare().await.is_err());
-    assert_eq!((f.apple.calls.lock().await.opens, f.states().await), (1, vec!["succeeded".to_string()]));
+    assert_eq!(f.opens().await, 1);
+    assert_eq!(f.states().await, ["succeeded"]);
     f.close().await;
 
     // Lost open response preserves hold and blocks same and new keys.
@@ -758,7 +696,7 @@ async fn open_fencing_mapping_and_journal_error_contracts() {
     assert!(f.prepare().await.is_err());
     f.assert_unknown_hold_blocks_retry().await;
     assert!(f.prepare_new_key(f.project.clone()).await.is_err());
-    assert_eq!(f.apple.calls.lock().await.opens, 1);
+    assert_eq!(f.opens().await, 1);
     f.close().await;
 
     // Incorrect open mapping cannot create binding or clear hold.
@@ -786,7 +724,7 @@ async fn open_fencing_mapping_and_journal_error_contracts() {
     let f = Fixture::new().await;
     f.writer.shutdown().await;
     assert!(f.prepare().await.is_err());
-    assert!(f.apple.calls.lock().await.opens == 0 && f.states().await.is_empty());
+    f.assert_no_open_and_empty().await;
     f.close().await;
 
     let f = Fixture::new().await;
@@ -796,7 +734,7 @@ async fn open_fencing_mapping_and_journal_error_contracts() {
     let mut untrusted = f.request.clone();
     untrusted.trust_policy_id = "untrusted".into();
     assert!(f.controller.prepare(f.project.clone(), untrusted, f.journal.clone()).await.is_err());
-    assert!(f.apple.calls.lock().await.opens == 0 && f.states().await.is_empty());
+    f.assert_no_open_and_empty().await;
     f.close().await;
 }
 
@@ -806,9 +744,9 @@ async fn outcome_commit_and_dispatch_ack_failures_revoke_bindings() {
     let f = Fixture::new().await;
     let _probe = f.install_completion_reject_probe().await;
     assert!(f.prepare().await.is_err());
-    assert_eq!((f.states().await, f.holds().await), (vec!["dispatched".to_string()], 1));
+    f.assert_state_and_holds(&["dispatched"], 1).await;
     assert!(f.prepare().await.is_err());
-    assert_eq!(f.apple.calls.lock().await.opens, 1);
+    assert_eq!(f.opens().await, 1);
     f.close().await;
 
     // Outcome commit failure revokes preexisting binding before releasing access.
@@ -816,7 +754,8 @@ async fn outcome_commit_and_dispatch_ack_failures_revoke_bindings() {
     let mut first = f.prepare().await.unwrap();
     let _probe = f.install_completion_reject_probe().await;
     assert!(f.prepare_new_key(f.project.clone()).await.is_err());
-    assert_eq!((f.states().await, f.holds().await, f.apple.calls.lock().await.opens), (vec!["succeeded".to_string(), "dispatched".to_string()], 1, 2));
+    f.assert_state_and_holds(&["succeeded", "dispatched"], 1).await;
+    assert_eq!(f.opens().await, 2);
     f.assert_read_denied_without_io(&mut first).await;
     drop(first);
     f.close().await;
@@ -828,7 +767,8 @@ async fn outcome_commit_and_dispatch_ack_failures_revoke_bindings() {
     request.operation_key = Uuid::new_v4();
     let journal = Arc::new(FaultyJournal { inner: f.journal.clone(), fail_dispatch: true, fail_complete: false, commit_complete: false });
     assert!(f.controller.prepare(f.project.clone(), request, journal).await.is_err());
-    assert_eq!((f.states().await, f.holds().await, f.apple.calls.lock().await.opens), (vec!["succeeded".to_string(), "dispatched".to_string()], 1, 1));
+    f.assert_state_and_holds(&["succeeded", "dispatched"], 1).await;
+    assert_eq!(f.opens().await, 1);
     f.assert_read_denied_without_io(&mut first).await;
     drop(first);
     f.close().await;
@@ -839,11 +779,7 @@ async fn cancellation_timeout_and_capacity_contracts() {
     // Cancelled waiter after dispatch does not cancel outcome persistence.
     for response_lost in [false, true] {
         let f = Fixture::new().await;
-        {
-            let mut calls = f.apple.calls.lock().await;
-            calls.pause = true;
-            calls.error = response_lost;
-        }
+        f.configure_calls(|c| { c.pause = true; c.error = response_lost; }).await;
         let waiter = f.spawn_prepare();
         tokio::time::timeout(Duration::from_secs(10), f.apple.sent.notified()).await.unwrap();
         waiter.abort();
@@ -851,16 +787,16 @@ async fn cancellation_timeout_and_capacity_contracts() {
         f.apple.resume.notify_one();
         f.controller.shutdown().await;
         if response_lost {
-            assert_eq!((f.states().await, f.holds().await), (vec!["unknown".to_string()], 1));
+            f.assert_state_and_holds(&["unknown"], 1).await;
             let reason: String = pg_test_support::scalar!(&f.pool, "SELECT uncertainty_reason FROM xcode_effect_attempts");
             assert_eq!(reason, "cancelled_after_dispatch");
             let successor = HeadlessWorkspaceController::new(f.apple.clone(), Arc::new(Peers(f.apple.clone())));
             f.apple.calls.lock().await.pause = false;
             assert!(successor.prepare(f.project.clone(), f.request.clone(), f.journal.clone()).await.is_err());
         } else {
-            assert_eq!((f.states().await, f.holds().await), (vec!["succeeded".to_string()], 0));
+            f.assert_state_and_holds(&["succeeded"], 0).await;
         }
-        assert_eq!(f.apple.calls.lock().await.opens, 1);
+        assert_eq!(f.opens().await, 1);
         f.close().await;
     }
 
@@ -1029,21 +965,13 @@ async fn queued_and_in_flight_read_cancellation_and_budget_contracts() {
         let f = Fixture::new().await;
         let mut first = f.prepare().await.unwrap();
         let mut second = f.prepare_new_key(f.project.clone()).await.unwrap();
-        {
-            let mut calls = f.apple.calls.lock().await;
-            calls.pause_read = !pause_inspection;
-            calls.pause_inspection = pause_inspection;
-        }
+        f.configure_calls(|c| { c.pause_read = !pause_inspection; c.pause_inspection = pause_inspection; }).await;
         assert!(tokio::time::timeout(Duration::from_millis(25), first.read(read_args())).await.is_err());
         let expected_reads = usize::from(!pause_inspection);
-        assert_eq!(f.apple.calls.lock().await.reads.len(), expected_reads);
-        {
-            let mut calls = f.apple.calls.lock().await;
-            calls.pause_read = false;
-            calls.pause_inspection = false;
-        }
+        assert_eq!(f.reads().await, expected_reads);
+        f.configure_calls(|c| { c.pause_read = false; c.pause_inspection = false; }).await;
         assert!(second.read(read_args()).await.is_err());
-        assert_eq!(f.apple.calls.lock().await.reads.len(), expected_reads);
+        assert_eq!(f.reads().await, expected_reads);
         drop((first, second));
         f.close().await;
     }
@@ -1056,11 +984,7 @@ async fn queued_and_in_flight_read_cancellation_and_budget_contracts() {
             tokio::time::Instant::now() + Duration::from_secs(3600),
         ).await.unwrap();
         f.apple.sent.notified().await;
-        {
-            let mut calls = f.apple.calls.lock().await;
-            calls.pause_read = !revalidation;
-            calls.pause_inspection = revalidation;
-        }
+        f.configure_calls(|c| { c.pause_read = !revalidation; c.pause_inspection = revalidation; }).await;
         {
             let operation = async {
                 if revalidation {

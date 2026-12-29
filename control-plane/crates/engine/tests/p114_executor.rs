@@ -1,31 +1,15 @@
-use std::{
-    collections::BTreeMap,
-    io::Write,
-    path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-        Arc, Mutex,
-    },
-    time::Duration,
-};
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::{atomic::{AtomicBool, AtomicUsize, Ordering}, Arc, Mutex};
+use std::time::Duration;
 
 use acp::{AcpRuntimeManager, ExecutionRequest, ExecutionResult};
 use anyhow::{Context, Result};
-use db::{
-    repos::{
-        agent_executions,
-        workflow_outputs::{self as outputs, drafts, CommitOutputs},
-    },
-    work_item::WorkItemKind,
-};
-use domain::{
-    agent::AgentStatus,
-    ids::{IdeaId, RunId, StageExecutionId},
-};
-use engine::{
-    contracts::DeclaredOutput, event_bus, executor::BackgroundExecutor, orchestrator::Orchestrator,
-    recovery::RecoveryService, work_queue::WorkQueue,
-};
+use db::repos::{agent_executions, workflow_outputs::{self as outputs, drafts, CommitOutputs}};
+use db::work_item::WorkItemKind;
+use domain::{agent::AgentStatus, ids::{IdeaId, RunId, StageExecutionId}};
+use engine::{contracts::DeclaredOutput, event_bus, executor::BackgroundExecutor, orchestrator::Orchestrator, recovery::RecoveryService, work_queue::WorkQueue};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use tokio::sync::Notify;
@@ -79,13 +63,15 @@ impl WriterAdapter {
     }
 }
 
+fn push_envelope(result: &mut ExecutionResult, name: &str, content: Vec<u8>) {
+    result.discovered_artifacts.push(acp::DiscoveredArtifact {
+        name: name.to_owned(), content, source_path: None, source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
+    });
+}
+
 fn parse_first_json<T: serde::de::DeserializeOwned>(after: &str, prompt: &str, marker: &str) -> Result<T> {
     let tail = prompt.split_once(marker).with_context(|| format!("missing {marker}"))?.1;
-    serde_json::Deserializer::from_str(tail)
-        .into_iter::<T>()
-        .next()
-        .with_context(|| format!("empty {after}"))?
-        .map_err(Into::into)
+    serde_json::Deserializer::from_str(tail).into_iter::<T>().next().with_context(|| format!("empty {after}"))?.map_err(Into::into)
 }
 
 #[async_trait::async_trait]
@@ -129,12 +115,7 @@ impl acp::adapters::AcpAdapter for WriterAdapter {
             }
             response["CHAINWORKS_OUTPUT"]["proposal_draft_amendment"]["operations"] = operations.into();
             let mut result = ExecutionResult::from_durable_submission(execution);
-            result.discovered_artifacts.push(acp::DiscoveredArtifact {
-                name: "proposal_draft_amendment".to_owned(),
-                content: serde_json::to_vec(&response["CHAINWORKS_OUTPUT"]["proposal_draft_amendment"])?,
-                source_path: None,
-                source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
-            });
+            push_envelope(&mut result, "proposal_draft_amendment", serde_json::to_vec(&response["CHAINWORKS_OUTPUT"]["proposal_draft_amendment"])?);
             return Ok(result);
         }
         if self.amend_format_defect.load(Ordering::SeqCst) && call > 0 {
@@ -166,22 +147,15 @@ impl acp::adapters::AcpAdapter for WriterAdapter {
                 }
             }
             let mut result = ExecutionResult::from_durable_submission(execution);
-            result.discovered_artifacts.push(acp::DiscoveredArtifact {
-                name: "proposal_draft_amendment".to_owned(),
-                content: serde_json::to_vec(amendment)?,
-                source_path: None,
-                source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
-            });
+            push_envelope(&mut result, "proposal_draft_amendment", serde_json::to_vec(amendment)?);
             let crash = self.repair_crash_mode.load(Ordering::SeqCst);
             if crash > 0 {
                 let request: drafts::AmendDraft = serde_json::from_value(amendment.clone())?;
                 if crash >= 2 {
                     drafts::finish_provider_send(
-                        &self.pool,
-                        &request.grant_id,
+                        &self.pool, &request.grant_id,
                         &json!({"status": "completed", "elapsed_ms": 1, "usage": null, "cost_cents": null, "returned_outputs": result.discovered_artifacts}),
-                    )
-                    .await?;
+                    ).await?;
                 }
                 if crash >= 3 {
                     assert!(drafts::reconcile_provider_sends(
@@ -243,12 +217,7 @@ impl acp::adapters::AcpAdapter for WriterAdapter {
                     8 => receipt["size_bytes"] = 0.into(),
                     _ => {}
                 }
-                result.discovered_artifacts.push(acp::DiscoveredArtifact {
-                    name: spec.output_name.clone(),
-                    source_path: None,
-                    source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
-                    content: serde_json::to_vec(&receipt)?,
-                });
+                push_envelope(&mut result, &spec.output_name, serde_json::to_vec(&receipt)?);
             }
             return Ok(result);
         }
@@ -261,34 +230,18 @@ impl acp::adapters::AcpAdapter for WriterAdapter {
             )
             .bind(req.run_id.to_string()).bind(execution.to_string()).fetch_one(&self.pool).await?;
             let inputs: Vec<_> = records.iter().filter(|i| !i.name.starts_with("retained_draft/")).map(|i| i.name.clone()).collect();
-            outputs::submit(
-                &self.pool,
-                &CommitOutputs {
-                    run_id: req.run_id,
-                    stage_execution_id: stage,
-                    agent_execution_id: Some(&execution.to_string()),
-                    expected_generation: generation,
-                    idempotency_key: &format!("fixture-staged:{execution}"),
-                    inputs: &inputs,
-                    outputs: &values,
-                },
-            )
-            .await?;
+            outputs::submit(&self.pool, &CommitOutputs {
+                run_id: req.run_id, stage_execution_id: stage, agent_execution_id: Some(&execution.to_string()),
+                expected_generation: generation, idempotency_key: &format!("fixture-staged:{execution}"),
+                inputs: &inputs, outputs: &values,
+            }).await?;
             let backlog: Value = serde_json::from_str(&records.iter().find(|i| i.name == "score_lift_backlog").context("missing backlog")?.content)?;
             if !req.worktree_write_enabled {
-                drafts::import_submission(
-                    &self.pool,
-                    &drafts::DraftBasis {
-                        run_id: req.run_id,
-                        source_stage_execution_id: stage.to_owned(),
-                        source_agent_execution_id: execution.to_string(),
-                        task_name: "refine_proposal".to_owned(),
-                        review_pass_id: backlog["review_pass_id"].as_str().unwrap().to_owned(),
-                        input_generation: generation,
-                        input_hashes: records.iter().map(|i| (i.name.clone(), i.sha256.clone())).collect(),
-                    },
-                )
-                .await?;
+                drafts::import_submission(&self.pool, &drafts::DraftBasis {
+                    run_id: req.run_id, source_stage_execution_id: stage.to_owned(), source_agent_execution_id: execution.to_string(),
+                    task_name: "refine_proposal".to_owned(), review_pass_id: backlog["review_pass_id"].as_str().unwrap().to_owned(),
+                    input_generation: generation, input_hashes: records.iter().map(|i| (i.name.clone(), i.sha256.clone())).collect(),
+                }).await?;
             }
             if let Some((path, mut marker)) = self.crash_marker.lock().unwrap().clone() {
                 marker["source_agent_execution_id"] = execution.to_string().into();
@@ -299,15 +252,9 @@ impl acp::adapters::AcpAdapter for WriterAdapter {
             std::future::pending::<()>().await;
         }
         let mut result = ExecutionResult::from_durable_submission(execution);
-        result.discovered_artifacts = values
-            .into_iter()
-            .map(|(name, content)| acp::DiscoveredArtifact {
-                name,
-                content: content.into_bytes(),
-                source_path: None,
-                source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
-            })
-            .collect();
+        for (name, content) in values {
+            push_envelope(&mut result, &name, content.into_bytes());
+        }
         Ok(result)
     }
 }
@@ -511,30 +458,18 @@ impl Harness {
             };
             (name.clone(), body)
         }).collect();
-        outputs::commit(
-            &self.pool,
-            &CommitOutputs {
-                run_id: self.run,
-                stage_execution_id: &self.stage.to_string(),
-                agent_execution_id: None,
-                expected_generation: outputs::current_generation(&self.pool, self.run).await?,
-                idempotency_key: &format!("inputs-{pass}"),
-                inputs: &[],
-                outputs: &values,
-            },
-        )
-        .await
+        outputs::commit(&self.pool, &CommitOutputs {
+            run_id: self.run, stage_execution_id: &self.stage.to_string(), agent_execution_id: None,
+            expected_generation: outputs::current_generation(&self.pool, self.run).await?,
+            idempotency_key: &format!("inputs-{pass}"), inputs: &[], outputs: &values,
+        }).await
     }
 
     async fn enqueue(&self) -> Result<()> {
         let task = &self.task;
         let declared: Vec<_> = task.outputs.iter().map(|name| DeclaredOutput {
-            output_name: name.clone(),
-            target_path: name.clone(),
-            schema: task.output_schemas.get(name).cloned(),
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
+            output_name: name.clone(), target_path: name.clone(), schema: task.output_schemas.get(name).cloned(),
+            reuse_policy: None, companion_output_name: None, companion_path: None,
         }).collect();
         self.queue.enqueue_with_id(self.invoke_id.clone(), WorkItemKind::InvokeAgent, Some(self.run), Some(self.state.into()), json!({
             "run_id": self.run, "stage_id": self.state, "stage_execution_id": self.stage,
@@ -683,19 +618,68 @@ impl Harness {
             .bind(self.run.to_string()).fetch_all(&self.pool).await.map_err(Into::into)
     }
 
+    // boundary-no-op: waveaj-aj1 test-only helper consolidation; no boundary contract change
+    async fn new_file_control() -> Result<Self> {
+        let h = Self::new(REFINE, "fixture", 9, false, 1).await?;
+        h.enable_file_control().await?;
+        Ok(h)
+    }
+
+    async fn new_notes_repair(crash_mode: usize) -> Result<(Self, BTreeMap<String, String>)> {
+        let h = Self::new(REFINE, "fixture", 9, false, 1).await?;
+        let expected = h.configure_notes_repair(crash_mode)?;
+        Ok((h, expected))
+    }
+
+    fn calls(&self) -> usize { self.adapter.calls.load(Ordering::SeqCst) }
+    async fn current_generation(&self) -> Result<i64> { outputs::current_generation(&self.pool, self.run).await.map_err(Into::into) }
+    async fn settlement(&self) -> Result<String> {
+        sqlx::query_scalar("SELECT f.output_settlement FROM agent_execution_runtime_facts f JOIN agent_executions a ON a.id=f.agent_execution_id WHERE a.stage_execution_id=$1")
+            .bind(self.stage.to_string()).fetch_one(&self.pool).await.map_err(Into::into)
+    }
+    async fn root_sources(&self) -> Result<Vec<String>> {
+        sqlx::query_scalar("SELECT source_agent_execution_id FROM workflow_proposal_draft_revisions WHERE run_id=$1 AND parent_revision_id IS NULL")
+            .bind(self.run.to_string()).fetch_all(&self.pool).await.map_err(Into::into)
+    }
+    async fn assert_attempt_counts(&self, total: usize, cancelled: usize, completed: usize) -> Result<()> {
+        let attempts = agent_executions::find_by_stage(&self.pool, self.stage).await?;
+        let count = |s| attempts.iter().filter(|a| a.status == s).count();
+        assert_eq!((attempts.len(), count(AgentStatus::Cancelled), count(AgentStatus::Completed)), (total, cancelled, completed));
+        Ok(())
+    }
+    async fn assert_pinned_bundle(&self, generation: i64, expected: &BTreeMap<String, String>) -> Result<()> {
+        let pinned = engine::workflow_bundle::pin_runtime_at(&self.pool, self.run, generation).await?.context("missing native manifest")?;
+        assert_eq!(pinned.generation, generation);
+        for (name, body) in expected { assert_eq!(pinned.read(name)?, *body); }
+        Ok(())
+    }
+    async fn checks_json(&self) -> Result<Vec<Value>> {
+        let rows: Vec<String> = sqlx::query_scalar("SELECT checks_json FROM workflow_proposal_draft_checks WHERE run_id=$1")
+            .bind(self.run.to_string()).fetch_all(&self.pool).await?;
+        rows.into_iter().map(|t| serde_json::from_str(&t).map_err(Into::into)).collect()
+    }
+
+    async fn update_frozen_plan(&self, workflow_json: Option<String>, catalog_json: Option<String>) -> Result<RunPlan> {
+        let run = db::repos::runs::find_by_id(&self.pool, self.run).await?.unwrap();
+        let wf = workflow_json.as_deref().or(run.workflow_snapshot_json.as_deref()).unwrap();
+        let cat = catalog_json.as_deref().or(run.catalog_snapshot_json.as_deref()).unwrap();
+        let plan = workflow::compiler::compile_from_snapshot_json(wf, cat, stock_catalog().to_str().unwrap())?;
+        let run_id = self.run.to_string();
+        sqlx::query("UPDATE runs SET workflow_snapshot_json=$1,workflow_snapshot_hash=$2,catalog_snapshot_json=$3,catalog_snapshot_hash=$4 WHERE id=$5")
+            .bind(&plan.workflow_snapshot_json).bind(&plan.workflow_snapshot_hash)
+            .bind(&plan.catalog_snapshot_json).bind(&plan.catalog_snapshot_hash).bind(&run_id).execute(&self.pool).await?;
+        sqlx::query("UPDATE p114_run_admissions SET workflow_sha256=(SELECT workflow_snapshot_hash FROM runs WHERE id=$1),catalog_sha256=(SELECT catalog_snapshot_hash FROM runs WHERE id=$2) WHERE run_id=$3")
+            .bind(&run_id).bind(&run_id).bind(&run_id).execute(&self.pool).await?;
+        Ok(plan)
+    }
+
     async fn enable_writer_escalation(&self) -> Result<()> {
         let run = db::repos::runs::find_by_id(&self.pool, self.run).await?.unwrap();
         let mut catalog: Value = serde_json::from_str(run.catalog_snapshot_json.as_deref().unwrap())?;
         let policy = catalog["escalation_policies"].as_array_mut().unwrap().iter_mut()
             .find(|p| p["policy_id"] == "proposal_writer_quota_escalation").context("stock policy missing")?;
         policy["enabled_default"] = true.into();
-        let plan = workflow::compiler::compile_from_snapshot_json(
-            run.workflow_snapshot_json.as_deref().unwrap(), &catalog.to_string(), stock_catalog().to_str().unwrap(),
-        )?;
-        sqlx::query("UPDATE runs SET catalog_snapshot_json=$1,catalog_snapshot_hash=$2 WHERE id=$3")
-            .bind(plan.catalog_snapshot_json).bind(plan.catalog_snapshot_hash).bind(self.run.to_string()).execute(&self.pool).await?;
-        sqlx::query("UPDATE p114_run_admissions SET catalog_sha256=(SELECT catalog_snapshot_hash FROM runs WHERE id=$1) WHERE run_id=$2")
-            .bind(self.run.to_string()).bind(self.run.to_string()).execute(&self.pool).await?;
+        self.update_frozen_plan(None, Some(catalog.to_string())).await?;
         Ok(())
     }
 
@@ -704,13 +688,7 @@ impl Harness {
         std::fs::create_dir_all(run.chainworks_meta_root.as_deref().context("missing meta root")?)?;
         let mut workflow: Value = serde_json::from_str(run.workflow_snapshot_json.as_deref().unwrap())?;
         workflow["workflow"]["execution"]["proposal_file_control"] = "atomic_v1".into();
-        let plan = workflow::compiler::compile_from_snapshot_json(
-            &workflow.to_string(), run.catalog_snapshot_json.as_deref().unwrap(), stock_catalog().to_str().unwrap(),
-        )?;
-        sqlx::query("UPDATE runs SET workflow_snapshot_json=$1,workflow_snapshot_hash=$2 WHERE id=$3")
-            .bind(plan.workflow_snapshot_json).bind(plan.workflow_snapshot_hash).bind(self.run.to_string()).execute(&self.pool).await?;
-        sqlx::query("UPDATE p114_run_admissions SET workflow_sha256=(SELECT workflow_snapshot_hash FROM runs WHERE id=$1) WHERE run_id=$2")
-            .bind(self.run.to_string()).bind(self.run.to_string()).execute(&self.pool).await?;
+        self.update_frozen_plan(Some(workflow.to_string()), None).await?;
         Ok(())
     }
 
@@ -720,14 +698,9 @@ impl Harness {
         catalog["backend_profiles"]["p114_local_text"] = json!({"provider": "ollama_text", "model": acp::adapters::ollama_text::PINNED_MODEL});
         let mut workflow: Value = serde_json::from_str(run.workflow_snapshot_json.as_deref().unwrap())?;
         workflow["workflow"]["execution"]["proposal_repair_backend_profile"] = "p114_local_text".into();
-        let plan = workflow::compiler::compile_from_snapshot_json(&workflow.to_string(), &catalog.to_string(), stock_catalog().to_str().unwrap())?;
+        let plan = self.update_frozen_plan(Some(workflow.to_string()), Some(catalog.to_string())).await?;
         self.task = plan.states[self.state].tasks[0].clone();
         assert_eq!(self.task.agent.provider, "ollama_text");
-        sqlx::query("UPDATE runs SET workflow_snapshot_json=$1,workflow_snapshot_hash=$2,catalog_snapshot_json=$3,catalog_snapshot_hash=$4 WHERE id=$5")
-            .bind(plan.workflow_snapshot_json).bind(plan.workflow_snapshot_hash)
-            .bind(plan.catalog_snapshot_json).bind(plan.catalog_snapshot_hash).bind(self.run.to_string()).execute(&self.pool).await?;
-        sqlx::query("UPDATE p114_run_admissions SET workflow_sha256=(SELECT workflow_snapshot_hash FROM runs WHERE id=$1),catalog_sha256=(SELECT catalog_snapshot_hash FROM runs WHERE id=$2) WHERE run_id=$3")
-            .bind(self.run.to_string()).bind(self.run.to_string()).bind(self.run.to_string()).execute(&self.pool).await?;
         let object: BTreeMap<String, Value> = self.expected().into_iter().map(|(k, v)| (k, Value::String(v))).collect();
         let prompt = format!("This is a deterministic provider integration case using the current frozen refinement task. Return exactly this JSON object, preserving every field and text value. Do not execute tools, change the contents, or add commentary. {}", json!({"CHAINWORKS_OUTPUT": object}));
         sqlx::query("UPDATE work_items SET payload_json=(payload_json::jsonb||jsonb_build_object('provider','ollama_text','backend_profile_id','p114_local_text','model',$1::text,'effort',NULL,'prompt',$2))::text WHERE id=$3 AND status='pending'")
@@ -758,19 +731,18 @@ impl Harness {
     }
 }
 
+async fn advance_count(pool: &PgPool, invoke_id: &str) -> Result<i64> {
+    sqlx::query_scalar("SELECT count(*) FROM work_items WHERE id=$1").bind(format!("advance-after-invoke:{invoke_id}")).fetch_one(pool).await.map_err(Into::into)
+}
+
 #[cfg(unix)]
 async fn spawn_and_kill_at_marker(root: &Path, test: &str, envs: &[(&str, &str)], marker: &Path) -> Result<Value> {
     use std::{os::unix::process::ExitStatusExt, process::Stdio};
     let log = std::fs::File::create(root.join("child.log"))?;
     let mut cmd = tokio::process::Command::new(std::env::current_exe()?);
-    cmd.args(["--ignored", "--exact", test, "--nocapture"])
-        .env("RUST_MIN_STACK", "8388608")
-        .stdout(Stdio::from(log.try_clone()?))
-        .stderr(Stdio::from(log))
-        .kill_on_drop(true);
-    for (k, v) in envs {
-        cmd.env(k, v);
-    }
+    cmd.args(["--ignored", "--exact", test, "--nocapture"]).env("RUST_MIN_STACK", "8388608")
+        .stdout(Stdio::from(log.try_clone()?)).stderr(Stdio::from(log)).kill_on_drop(true);
+    for (k, v) in envs { cmd.env(k, v); }
     let mut child = cmd.spawn()?;
     tokio::time::timeout(Duration::from_secs(45), async {
         while !marker.exists() {
@@ -780,9 +752,7 @@ async fn spawn_and_kill_at_marker(root: &Path, test: &str, envs: &[(&str, &str)]
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         Ok::<(), anyhow::Error>(())
-    })
-    .await
-    .with_context(|| format!("{test} missed marker"))??;
+    }).await.with_context(|| format!("{test} missed marker"))??;
     child.start_kill()?;
     assert_eq!(tokio::time::timeout(Duration::from_secs(5), child.wait()).await??.signal(), Some(libc::SIGKILL));
     Ok(serde_json::from_slice(&std::fs::read(marker)?)?)
@@ -794,14 +764,10 @@ async fn p114_acceptance_redaction_permissions_and_initial_draft() -> Result<()>
     let h = Harness::new(REFINE, "fixture", 9, false, 1).await?;
     assert!(!h.task.agent.worktree_write_enabled && h.task.agent.worktree_strategy.is_none());
     assert!(h.invoke().await?);
-    assert_eq!(h.adapter.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(h.calls(), 1);
     h.accepted_reply(&h.expected(), 2).await?;
     assert_eq!(agent_executions::find_by_stage(&h.pool, h.stage).await?[0].status, AgentStatus::Completed);
-    let settlement: String = sqlx::query_scalar(
-        "SELECT f.output_settlement FROM agent_execution_runtime_facts f JOIN agent_executions a ON a.id=f.agent_execution_id WHERE a.stage_execution_id=$1",
-    )
-    .bind(h.stage.to_string()).fetch_one(&h.pool).await?;
-    assert_eq!(settlement, "valid_outputs_from_completed_execution");
+    assert_eq!(h.settlement().await?, "valid_outputs_from_completed_execution");
     let roots: i64 = sqlx::query_scalar("SELECT count(*) FROM workflow_proposal_draft_revisions WHERE run_id=$1 AND parent_revision_id IS NULL")
         .bind(h.run.to_string()).fetch_one(&h.pool).await?;
     assert_eq!(roots, 1);
@@ -832,7 +798,7 @@ async fn p114_acceptance_redaction_permissions_and_initial_draft() -> Result<()>
     let body = coverage.to_string();
     h.adapter.result.lock().unwrap().insert(OUTPUTS[2].into(), body.clone());
     let _ = h.invoke().await;
-    assert_eq!(outputs::current_generation(&h.pool, h.run).await?, 1);
+    assert_eq!(h.current_generation().await?, 1);
     let stage: String = sqlx::query_scalar("SELECT validation_failure_json FROM stage_executions WHERE id=$1")
         .bind(h.stage.to_string()).fetch_one(&h.pool).await?;
     let record: Value = serde_json::from_str(&stage)?;
@@ -851,7 +817,7 @@ async fn p114_acceptance_redaction_permissions_and_initial_draft() -> Result<()>
     // Schema-valid 8/9 fails while 9/9 succeeds.
     let partial = Harness::new(REFINE, "fixture", 8, false, 1).await?;
     let _ = partial.invoke().await;
-    assert_eq!(outputs::current_generation(&partial.pool, partial.run).await?, 1);
+    assert_eq!(partial.current_generation().await?, 1);
     assert_eq!(agent_executions::find_by_stage(&partial.pool, partial.stage).await?[0].status, AgentStatus::Failed);
     let corrected = Harness::new(REFINE, "fixture", 9, false, 1).await?;
     assert!(corrected.invoke().await?);
@@ -861,7 +827,7 @@ async fn p114_acceptance_redaction_permissions_and_initial_draft() -> Result<()>
     let h = Harness::new(REFINE, "codex", 9, false, 1).await?;
     let err = h.invoke().await.unwrap_err();
     assert!(format!("{err:#}").contains("repair_permission_unavailable"));
-    assert_eq!((h.adapter.calls.load(Ordering::SeqCst), outputs::current_generation(&h.pool, h.run).await?), (0, 1));
+    assert_eq!((h.calls(), h.current_generation().await?), (0, 1));
     assert_eq!(agent_executions::find_by_stage(&h.pool, h.stage).await?[0].status, AgentStatus::Failed);
 
     // Initial draft keeps two outputs and ordinary writer permissions.
@@ -883,17 +849,12 @@ async fn p114_restart_readset_and_retry_preservation() -> Result<()> {
     // Restart after staging accepts original root without second call.
     let h = Harness::new(REFINE, "fixture", 9, true, 1).await?;
     h.interrupt_after_staging().await?;
-    assert_eq!((h.adapter.calls.load(Ordering::SeqCst), outputs::current_generation(&h.pool, h.run).await?), (1, 1));
+    assert_eq!((h.calls(), h.current_generation().await?), (1, 1));
     h.recover_and_invoke().await?;
-    assert_eq!(h.adapter.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(h.calls(), 1);
     h.accepted_reply(&h.expected(), 2).await?;
-    let attempts = agent_executions::find_by_stage(&h.pool, h.stage).await?;
-    assert_eq!(attempts.len(), 2);
-    assert_eq!(attempts.iter().filter(|a| a.status == AgentStatus::Completed).count(), 1);
-    assert_eq!(attempts.iter().filter(|a| a.status == AgentStatus::Cancelled).count(), 1);
-    let roots: Vec<String> = sqlx::query_scalar("SELECT source_agent_execution_id FROM workflow_proposal_draft_revisions WHERE run_id=$1 AND parent_revision_id IS NULL")
-        .bind(h.run.to_string()).fetch_all(&h.pool).await?;
-    assert_eq!(roots, [h.adapter.requests.lock().unwrap()[0].agent_execution_id.unwrap().to_string()]);
+    h.assert_attempt_counts(2, 1, 1).await?;
+    assert_eq!(h.root_sources().await?, [h.adapter.requests.lock().unwrap()[0].agent_execution_id.unwrap().to_string()]);
 
     // Changed review pass never delivers prior private draft bytes to retry.
     let h = Harness::new(REFINE, "fixture", 9, true, 2).await?;
@@ -907,13 +868,13 @@ async fn p114_restart_readset_and_retry_preservation() -> Result<()> {
     let first_b = h.adapter.requests.lock().unwrap()[1].agent_execution_id.unwrap();
     let staged: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM workflow_output_submissions WHERE run_id=$1 AND agent_execution_id=$2)")
         .bind(h.run.to_string()).bind(first_b.to_string()).fetch_one(&h.pool).await?;
-    assert!(!staged && outputs::current_generation(&h.pool, h.run).await? == 2);
+    assert!(!staged && h.current_generation().await? == 2);
     h.recover_and_interrupt_at(&h.adapter.staged).await?;
     let staged_b = h.adapter.requests.lock().unwrap()[2].agent_execution_id.unwrap();
     let private = outputs::read_submission(&h.pool, h.run, &h.stage.to_string(), &staged_b.to_string()).await?.context("missing pass B bytes")?;
     assert_eq!((private.expected_generation, &private.outputs), (2, &h.expected()));
     h.recover_and_invoke().await?;
-    assert_eq!(h.adapter.calls.load(Ordering::SeqCst), 3);
+    assert_eq!(h.calls(), 3);
     h.accepted_reply(&h.expected(), 3).await?;
     let reqs = h.adapter.requests.lock().unwrap();
     let r1 = reqs[1].input_manifest.as_ref().unwrap().workflow_records().unwrap();
@@ -927,18 +888,17 @@ async fn p114_restart_readset_and_retry_preservation() -> Result<()> {
     drop(reqs);
     let settled = outputs::read_at(&h.pool, h.run, OUTPUTS[0], 3).await?.unwrap();
     assert!(settled.agent_execution_id != Some(first_b.to_string()) && settled.agent_execution_id != Some(staged_b.to_string()));
-    let attempts = agent_executions::find_by_stage(&h.pool, h.stage).await?;
-    assert_eq!((attempts.len(), attempts.iter().filter(|a| a.status == AgentStatus::Cancelled).count(), attempts.iter().filter(|a| a.status == AgentStatus::Completed).count()), (4, 3, 1));
+    h.assert_attempt_counts(4, 3, 1).await?;
 
     // Changed readset at same generation requires a new writer call without leaking prior draft.
     let mut h = Harness::new(REFINE, "fixture", 9, true, 1).await?;
     *h.adapter.result.lock().unwrap() = reply("pass-A", 9, "DRAFT_A_SENTINEL");
     h.interrupt_after_staging().await?;
     h.start_retry_stage(Some("input.file")).await?;
-    assert_eq!(outputs::current_generation(&h.pool, h.run).await?, 1);
+    assert_eq!(h.current_generation().await?, 1);
     *h.adapter.result.lock().unwrap() = reply("pass-A", 9, "Current readset changes.");
     h.enqueue().await?;
-    assert!(h.invoke().await? && h.adapter.calls.load(Ordering::SeqCst) == 2);
+    assert!(h.invoke().await? && h.calls() == 2);
     let reqs = h.adapter.requests.lock().unwrap();
     let hashes = |rs: &[acp::input_context::WorkflowInput]| {
         rs.iter().filter(|i| !i.name.starts_with("retained_draft/")).map(|i| (i.name.clone(), (i.generation, i.sha256.clone()))).collect::<BTreeMap<_, _>>()
@@ -951,8 +911,7 @@ async fn p114_restart_readset_and_retry_preservation() -> Result<()> {
     h.accepted_reply(&h.expected(), 2).await?;
 
     // Ordinary stage retry keeps repaired tip and spent budget without new author call.
-    let mut h = Harness::new(REFINE, "fixture", 9, false, 1).await?;
-    let expected = h.configure_notes_repair(3)?;
+    let (mut h, expected) = Harness::new_notes_repair(3).await?;
     h.interrupt_after_staging().await?;
     let before: (String, i64) = sqlx::query_as("SELECT root_revision_id,grants_issued FROM workflow_proposal_draft_heads WHERE run_id=$1")
         .bind(h.run.to_string()).fetch_one(&h.pool).await?;
@@ -962,7 +921,7 @@ async fn p114_restart_readset_and_retry_preservation() -> Result<()> {
     h.enqueue().await?;
     assert!(h.invoke().await?);
     h.accepted_reply(&expected, 2).await?;
-    assert_eq!(h.adapter.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(h.calls(), 2);
     let budgets: Vec<(String, i64)> = sqlx::query_as("SELECT root_revision_id,grants_issued FROM workflow_proposal_draft_heads WHERE run_id=$1")
         .bind(h.run.to_string()).fetch_all(&h.pool).await?;
     assert_eq!(budgets, [before]);
@@ -975,7 +934,7 @@ async fn p114_restart_readset_and_retry_preservation() -> Result<()> {
     assert!(h.task.agent.worktree_write_enabled);
     h.interrupt_after_staging().await?;
     assert!(format!("{:#}", h.recover_and_invoke().await.unwrap_err()).contains("restore_requires_write_reconciliation"));
-    assert_eq!((h.adapter.calls.load(Ordering::SeqCst), outputs::current_generation(&h.pool, h.run).await?), (1, 1));
+    assert_eq!((h.calls(), h.current_generation().await?), (1, 1));
 
     // Active stock escalation restores accounted writer and holds unaccounted process.
     let h = Harness::new(REFINE, "fixture", 9, true, 1).await?;
@@ -983,7 +942,7 @@ async fn p114_restart_readset_and_retry_preservation() -> Result<()> {
     h.interrupt_after_staging().await?;
     h.recover_and_invoke().await?;
     h.accepted_reply(&h.expected(), 2).await?;
-    assert_eq!(h.adapter.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(h.calls(), 1);
 
     let h = Harness::new(REFINE, "fixture", 9, true, 1).await?;
     h.enable_writer_escalation().await?;
@@ -995,7 +954,7 @@ async fn p114_restart_readset_and_retry_preservation() -> Result<()> {
     )
     .bind(&h.invoke_id).fetch_one(&h.pool).await?;
     assert_eq!(statuses, ("blocked".into(), "failed".into(), "cancelled".into()));
-    assert_eq!((h.adapter.calls.load(Ordering::SeqCst), outputs::current_generation(&h.pool, h.run).await?), (1, 1));
+    assert_eq!((h.calls(), h.current_generation().await?), (1, 1));
     Ok(())
 }
 
@@ -1008,7 +967,7 @@ async fn p114_repair_amendment_and_semantic_checks() -> Result<()> {
     invalid["backlog_items_addressed"] = json!("I1");
     h.adapter.result.lock().unwrap().insert(OUTPUTS[2].into(), invalid.to_string());
     h.adapter.amend_format_defect.store(true, Ordering::SeqCst);
-    assert!(h.invoke().await? && h.adapter.calls.load(Ordering::SeqCst) == 2);
+    assert!(h.invoke().await? && h.calls() == 2);
     h.accepted_reply(&expected, 2).await?;
     let revs = h.draft_revisions().await?;
     assert_eq!(revs.len(), 2);
@@ -1018,8 +977,7 @@ async fn p114_repair_amendment_and_semantic_checks() -> Result<()> {
     assert_ne!(root[OUTPUTS[2]], child[OUTPUTS[2]]);
 
     // Missing field repair shares COMMIT with queue completion (WriteProbe).
-    let h = Harness::new(REFINE, "fixture", 9, false, 1).await?;
-    let expected = h.configure_notes_repair(0)?;
+    let (h, expected) = Harness::new_notes_repair(0).await?;
     let completed = crate::pg_fixture::WriteProbe::at_commit(
         &h.pool,
         "workflow_output_generations",
@@ -1035,19 +993,13 @@ async fn p114_repair_amendment_and_semantic_checks() -> Result<()> {
         true,
     )
     .await?;
-    assert!(h.invoke().await? && h.adapter.calls.load(Ordering::SeqCst) == 2);
+    assert!(h.invoke().await? && h.calls() == 2);
     assert_eq!(completed.entries().await?.len(), 1);
     completed.remove().await?;
     h.accepted_reply(&expected, 2).await?;
     assert_eq!(h.work_status(&h.invoke_id).await?, "completed");
-    let advances: i64 = sqlx::query_scalar("SELECT count(*) FROM work_items WHERE id=$1")
-        .bind(format!("advance-after-invoke:{}", h.invoke_id)).fetch_one(&h.pool).await?;
-    assert_eq!(advances, 1);
-    let settlement: String = sqlx::query_scalar(
-        "SELECT f.output_settlement FROM agent_execution_runtime_facts f JOIN agent_executions a ON a.id=f.agent_execution_id WHERE a.stage_execution_id=$1",
-    )
-    .bind(h.stage.to_string()).fetch_one(&h.pool).await?;
-    assert_eq!(settlement, "valid_outputs_from_repair");
+    assert_eq!(advance_count(&h.pool, &h.invoke_id).await?, 1);
+    assert_eq!(h.settlement().await?, "valid_outputs_from_repair");
     let revs = h.draft_revisions().await?;
     assert_eq!(revs.len(), 2);
     let checked: Vec<(String, i64)> = sqlx::query_as(
@@ -1064,10 +1016,9 @@ async fn p114_repair_amendment_and_semantic_checks() -> Result<()> {
     drop(reqs);
 
     // Malformed amendment UUID rejected then repaired with P079-fenced diagnostics.
-    let h = Harness::new(REFINE, "fixture", 9, false, 1).await?;
-    let expected = h.configure_notes_repair(0)?;
+    let (h, expected) = Harness::new_notes_repair(0).await?;
     h.adapter.malformed_first_patch_uuid.store(true, Ordering::SeqCst);
-    assert!(h.invoke().await? && h.adapter.calls.load(Ordering::SeqCst) == 3);
+    assert!(h.invoke().await? && h.calls() == 3);
     h.accepted_reply(&expected, 2).await?;
     let reqs = h.adapter.requests.lock().unwrap();
     let tpl = |r: &ExecutionRequest| -> Result<drafts::AmendDraft> {
@@ -1099,23 +1050,21 @@ async fn p114_repair_amendment_and_semantic_checks() -> Result<()> {
     assert_eq!((h.draft_revisions().await?.len(), h.count_for_run("workflow_proposal_draft_receipts").await?, h.draft_budget().await?), (2, 1, vec![(2, 2)]));
 
     // Restart consumes recorded patch response without resending.
-    let h = Harness::new(REFINE, "fixture", 9, false, 1).await?;
-    let expected = h.configure_notes_repair(2)?;
+    let (h, expected) = Harness::new_notes_repair(2).await?;
     h.interrupt_after_staging().await?;
-    assert_eq!((h.adapter.calls.load(Ordering::SeqCst), outputs::current_generation(&h.pool, h.run).await?), (2, 1));
+    assert_eq!((h.calls(), h.current_generation().await?), (2, 1));
     h.recover_and_invoke().await?;
     h.accepted_reply(&expected, 2).await?;
-    assert_eq!((h.adapter.calls.load(Ordering::SeqCst), h.draft_revisions().await?.len()), (2, 2));
+    assert_eq!((h.calls(), h.draft_revisions().await?.len()), (2, 2));
     let dispatches: Vec<(Option<String>, Option<String>)> = sqlx::query_as("SELECT result_json,reconciliation_outcome FROM workflow_proposal_draft_dispatches WHERE run_id=$1")
         .bind(h.run.to_string()).fetch_all(&h.pool).await?;
     assert!(dispatches.len() == 1 && dispatches[0].0.is_some() && dispatches[0].1.as_deref() == Some("applied"));
 
     // Restart holds unknown prior send without refunding budget.
-    let h = Harness::new(REFINE, "fixture", 9, false, 1).await?;
-    h.configure_notes_repair(1)?;
+    let (h, _) = Harness::new_notes_repair(1).await?;
     h.interrupt_after_staging().await?;
     assert!(h.recover_and_invoke().await.is_err());
-    assert_eq!((h.adapter.calls.load(Ordering::SeqCst), outputs::current_generation(&h.pool, h.run).await?), (2, 1));
+    assert_eq!((h.calls(), h.current_generation().await?), (2, 1));
     let held: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM workflow_proposal_draft_checks WHERE run_id=$1 AND forge.field(checks_json,'$.failure_summary')='p114_repair_send_requires_reconciliation')")
         .bind(h.run.to_string()).fetch_one(&h.pool).await?;
     let unknown: i64 = sqlx::query_scalar("SELECT count(*) FROM workflow_proposal_draft_dispatches WHERE run_id=$1 AND result_json IS NULL AND reconciled_at IS NULL")
@@ -1123,8 +1072,7 @@ async fn p114_repair_amendment_and_semantic_checks() -> Result<()> {
     assert!(held && unknown == 1 && h.draft_budget().await? == [(2, 1)]);
 
     // Double restart keeps original root, child, and budget after intermediate submission.
-    let h = Harness::new(REFINE, "fixture", 9, false, 1).await?;
-    let expected = h.configure_notes_repair(3)?;
+    let (h, expected) = Harness::new_notes_repair(3).await?;
     h.interrupt_after_staging().await?;
     let original = h.adapter.requests.lock().unwrap()[0].agent_execution_id.unwrap().to_string();
     Box::pin(RecoveryService::new(h.pool.clone(), h.queue.clone(), event_bus::new_bus(64)).run_startup_repair_and_drain()).await?;
@@ -1135,27 +1083,16 @@ async fn p114_repair_amendment_and_semantic_checks() -> Result<()> {
         .bind(middle.agent_execution_id.to_string()).bind(&h.invoke_id).execute(&h.pool).await?;
     let retained = outputs::interrupted_submission(&h.pool, h.run, &h.stage.to_string(), &h.invoke_id, &middle.agent_execution_id.to_string(), 1).await?.context("lost submission")?;
     assert_eq!(retained.agent_execution_id, original);
-    outputs::submit(
-        &h.pool,
-        &CommitOutputs {
-            run_id: h.run,
-            stage_execution_id: &h.stage.to_string(),
-            agent_execution_id: Some(&middle.agent_execution_id.to_string()),
-            expected_generation: 1,
-            idempotency_key: &format!("fixture-middle-copy:{}", middle.agent_execution_id),
-            inputs: &h.task.inputs,
-            outputs: &retained.outputs,
-        },
-    )
-    .await?;
+    outputs::submit(&h.pool, &CommitOutputs {
+        run_id: h.run, stage_execution_id: &h.stage.to_string(), agent_execution_id: Some(&middle.agent_execution_id.to_string()),
+        expected_generation: 1, idempotency_key: &format!("fixture-middle-copy:{}", middle.agent_execution_id),
+        inputs: &h.task.inputs, outputs: &retained.outputs,
+    }).await?;
     h.recover_and_invoke().await?;
     h.accepted_reply(&expected, 2).await?;
-    let roots: Vec<String> = sqlx::query_scalar("SELECT source_agent_execution_id FROM workflow_proposal_draft_revisions WHERE run_id=$1 AND parent_revision_id IS NULL")
-        .bind(h.run.to_string()).fetch_all(&h.pool).await?;
-    let attempts = agent_executions::find_by_stage(&h.pool, h.stage).await?;
-    assert_eq!((h.adapter.calls.load(Ordering::SeqCst), h.draft_revisions().await?.len(), h.draft_budget().await?), (2, 2, vec![(2, 1)]));
-    assert_eq!(roots, [original]);
-    assert_eq!((attempts.len(), attempts.iter().filter(|a| a.status == AgentStatus::Cancelled).count(), attempts.iter().filter(|a| a.status == AgentStatus::Completed).count()), (3, 2, 1));
+    assert_eq!((h.calls(), h.draft_revisions().await?.len(), h.draft_budget().await?), (2, 2, vec![(2, 1)]));
+    assert_eq!(h.root_sources().await?, [original]);
+    h.assert_attempt_counts(3, 2, 1).await?;
 
     // Semantic stderr repair updates all 3 outputs and preserves passing check.
     let fixture: Value = serde_json::from_str(include_str!("fixtures/p114-semantic-checks.json")).unwrap();
@@ -1165,11 +1102,9 @@ async fn p114_repair_amendment_and_semantic_checks() -> Result<()> {
     let (before, after) = (semantic_bundle(&fixture, "status_fixed"), semantic_bundle(&fixture, "all_fixed"));
     *h.adapter.result.lock().unwrap() = encode_bundle(&before);
     *h.adapter.semantic_target.lock().unwrap() = Some(after.clone());
-    assert!(h.invoke().await? && h.adapter.calls.load(Ordering::SeqCst) == 2);
+    assert!(h.invoke().await? && h.calls() == 2);
     h.accepted_reply(&encode_bundle(&after), 3).await?;
-    let checks: Vec<String> = sqlx::query_scalar("SELECT checks_json FROM workflow_proposal_draft_checks WHERE run_id=$1")
-        .bind(h.run.to_string()).fetch_all(&h.pool).await?;
-    let ev: Vec<Value> = checks.iter().map(|t| serde_json::from_str::<Value>(t).unwrap()).flat_map(|c| c["semantic_checks"].as_array().cloned().unwrap_or_default()).collect();
+    let ev: Vec<Value> = h.checks_json().await?.into_iter().flat_map(|c| c["semantic_checks"].as_array().cloned().unwrap_or_default()).collect();
     assert!(ev.iter().any(|c| c["issue_id"] == "P070-REL-R14-001" && !c["failures"].as_array().unwrap().is_empty()));
     assert!(ev.iter().any(|c| c["issue_id"] == "P070-REL-R14-001" && c["failures"].as_array().unwrap().is_empty()));
     assert!(ev.iter().filter(|c| c["issue_id"] == "P070-OBS-R14-001").all(|c| c["failures"].as_array().unwrap().is_empty()));
@@ -1190,12 +1125,10 @@ async fn p114_repair_amendment_and_semantic_checks() -> Result<()> {
     false_claim.get_mut(OUTPUTS[1]).unwrap()["changes"][1] = json!({"id": "P070-OBS-R14-001", "change": "rollout_contract_v1 now separates status_vocabulary from decision_vocabulary."});
     *h.adapter.result.lock().unwrap() = encode_bundle(&false_claim);
     *h.adapter.semantic_target.lock().unwrap() = Some(false_claim);
-    assert!(h.invoke().await.is_err() && outputs::current_generation(&h.pool, h.run).await? == 2);
-    let calls = h.adapter.calls.load(Ordering::SeqCst);
+    assert!(h.invoke().await.is_err() && h.current_generation().await? == 2);
+    let calls = h.calls();
     assert!((2..=3).contains(&calls) && h.draft_budget().await? == [(2, (calls - 1) as i64)]);
-    let checks: Vec<String> = sqlx::query_scalar("SELECT checks_json FROM workflow_proposal_draft_checks WHERE run_id=$1")
-        .bind(h.run.to_string()).fetch_all(&h.pool).await?;
-    assert!(checks.iter().map(|t| serde_json::from_str::<Value>(t).unwrap()).any(|c| c["semantic_checks"].as_array().is_some_and(|es| es.iter().any(|e| e["issue_id"] == "P070-OBS-R14-001" && !e["failures"].as_array().unwrap().is_empty()))));
+    assert!(h.checks_json().await?.into_iter().any(|c| c["semantic_checks"].as_array().is_some_and(|es| es.iter().any(|e| e["issue_id"] == "P070-OBS-R14-001" && !e["failures"].as_array().unwrap().is_empty()))));
     assert_eq!(agent_executions::find_by_stage(&h.pool, h.stage).await?[0].status, AgentStatus::Failed);
     Ok(())
 }
@@ -1203,17 +1136,12 @@ async fn p114_repair_amendment_and_semantic_checks() -> Result<()> {
 #[tokio::test]
 async fn p114_native_file_writer_and_recovery() -> Result<()> {
     // Publishes private files, manifest index, and cohort outside source worktree.
-    let h = Harness::new(REFINE, "fixture", 9, false, 1).await?;
-    h.enable_file_control().await?;
+    let h = Harness::new_file_control().await?;
     assert!(h.invoke().await?);
     h.accepted_reply(&h.expected(), 2).await?;
-    let bundle = engine::workflow_bundle::pin_runtime_at(&h.pool, h.run, 2).await?.context("missing native manifest")?;
-    assert_eq!(bundle.generation, 2);
+    h.assert_pinned_bundle(2, &h.expected()).await?;
     let request = h.adapter.requests.lock().unwrap()[0].clone();
     assert_eq!(request.expected_output_paths.len(), 3);
-    for (name, body) in h.expected() {
-        assert_eq!(bundle.read(&name)?, body);
-    }
     let root = db::repos::runs::find_by_id(&h.pool, h.run).await?.unwrap().workspace_root;
     for path in &request.expected_output_paths {
         assert!(!PathBuf::from(path).starts_with(&root));
@@ -1223,19 +1151,17 @@ async fn p114_native_file_writer_and_recovery() -> Result<()> {
 
     // Rejects partial files and bad direct_file_ref modes without API fallback.
     for mode in [1, 2, 4, 5, 6, 7, 8] {
-        let h = Harness::new(REFINE, "fixture", 9, false, 1).await?;
-        h.enable_file_control().await?;
+        let h = Harness::new_file_control().await?;
         h.adapter.file_result_mode.store(mode, Ordering::SeqCst);
         assert!(h.invoke().await.is_err());
-        assert_eq!(outputs::current_generation(&h.pool, h.run).await?, 1);
+        assert_eq!(h.current_generation().await?, 1);
         assert_eq!(h.count_for_run("p114_native_file_bundles").await?, 0);
         assert_eq!(h.count_for_run("workflow_output_submissions").await?, 0);
-        assert_eq!(h.adapter.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(h.calls(), 1);
     }
 
     // Staged repaired child recovers without reopening provider files.
-    let h = Harness::new(REFINE, "fixture", 9, false, 1).await?;
-    h.enable_file_control().await?;
+    let h = Harness::new_file_control().await?;
     let expected = h.configure_notes_repair(3)?;
     h.interrupt_after_staging().await?;
     for path in h.adapter.requests.lock().unwrap()[0].expected_output_paths.clone() {
@@ -1244,18 +1170,14 @@ async fn p114_native_file_writer_and_recovery() -> Result<()> {
     h.adapter.repair_crash_mode.store(0, Ordering::SeqCst);
     h.recover_and_invoke().await?;
     h.accepted_reply(&expected, 2).await?;
-    let pinned = engine::workflow_bundle::pin_runtime_at(&h.pool, h.run, 2).await?.unwrap();
-    for (name, body) in expected {
-        assert_eq!(pinned.read(&name)?, body);
-    }
-    assert_eq!(h.adapter.calls.load(Ordering::SeqCst), 2);
+    h.assert_pinned_bundle(2, &expected).await?;
+    assert_eq!(h.calls(), 2);
     let lineage: (String, String) = sqlx::query_as("SELECT forge.field(manifest_json,'$.source_agent_execution_id'),forge.field(manifest_json,'$.settling_agent_execution_id') FROM p114_native_file_bundles WHERE run_id=$1")
         .bind(h.run.to_string()).fetch_one(&h.pool).await?;
     assert_ne!(lineage.0, lineage.1);
 
     // Publication failure holds advance; startup repairs accepted manifest.
-    let h = Harness::new(REFINE, "fixture", 9, false, 1).await?;
-    h.enable_file_control().await?;
+    let h = Harness::new_file_control().await?;
     let run = db::repos::runs::find_by_id(&h.pool, h.run).await?.unwrap();
     let obstruction = engine::workflow_bundle::runtime_export_root(&run)?
         .join(format!("evidence/runs/{}/native-workflow-bundles/current.json", h.run));
@@ -1283,12 +1205,9 @@ async fn p114_native_file_writer_and_recovery() -> Result<()> {
     .await??;
     std::fs::remove_dir_all(&obstruction)?;
     Box::pin(RecoveryService::new(h.pool.clone(), h.queue.clone(), event_bus::new_bus(64)).run_startup_repair_and_drain()).await?;
-    let pinned = engine::workflow_bundle::pin_runtime_at(&h.pool, h.run, 2).await?.unwrap();
-    for (name, body) in h.expected() {
-        assert_eq!(pinned.read(&name)?, body);
-    }
+    h.assert_pinned_bundle(2, &h.expected()).await?;
     assert_eq!(db::repos::p114_rollout::metrics(&h.pool, Some(h.run)).await?.p114_bundle_publications_total, 1);
-    assert_eq!(h.adapter.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(h.calls(), 1);
     Ok(())
 }
 
@@ -1304,7 +1223,7 @@ async fn p114_ollama_text_real_stock_task_api_and_native_file() -> Result<()> {
         h.freeze_ollama_binding().await?;
         assert!(h.invoke().await?);
         h.accepted_reply(&h.expected(), 2).await?;
-        assert_eq!(h.adapter.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(h.calls(), 0);
         let (kind, ended, pid): (String, Option<String>, Option<i64>) = sqlx::query_as(
             "SELECT process_kind,terminated_at,process_id FROM workflow_proposal_provider_processes WHERE run_id=$1",
         )
@@ -1400,23 +1319,14 @@ async fn p114_native_owned_crash_cutpoints() -> Result<()> {
                 assert!(engine::workflow_bundle::pin_runtime_at(&reopened, run, 2).await.is_err());
             }
         }
-        let h = Harness::reopen(
-            database_url, reopened, run, stage, setup["invoke_id"].as_str().unwrap().to_owned(),
-            expected.clone(), Some(root.join("provider-calls.jsonl")),
-        )
-        .await?;
+    let h = Harness::reopen(database_url, reopened, run, stage, setup["invoke_id"].as_str().unwrap().to_owned(), expected.clone(), Some(root.join("provider-calls.jsonl"))).await?;
         h.recover_and_invoke().await?;
         h.accepted_reply(&expected, 2).await?;
-        let pinned = engine::workflow_bundle::pin_runtime_at(&h.pool, run, 2).await?.unwrap();
-        for (name, body) in expected {
-            assert_eq!(pinned.read(&name)?, body);
-        }
-        assert_eq!(h.adapter.calls.load(Ordering::SeqCst), usize::from(point == "during_second_file"));
+        h.assert_pinned_bundle(2, &expected).await?;
+        assert_eq!(h.calls(), usize::from(point == "during_second_file"));
         assert_eq!(std::fs::read_to_string(root.join("provider-calls.jsonl"))?.lines().count(), 2);
         assert_eq!(h.work_status(&h.invoke_id).await?, "completed");
-        let advances: i64 = sqlx::query_scalar("SELECT count(*) FROM work_items WHERE id=$1")
-            .bind(format!("advance-after-invoke:{}", h.invoke_id)).fetch_one(&h.pool).await?;
-        assert_eq!(advances, 1);
+        assert_eq!(advance_count(&h.pool, &h.invoke_id).await?, 1);
         assert_eq!(db::repos::p114_rollout::metrics(&h.pool, Some(run)).await?.p114_bundle_publications_total, 1);
     }
     Ok(())
@@ -1453,12 +1363,10 @@ async fn p114_sigkill_recovery_scenarios() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path().canonicalize()?;
     let marker = spawn_and_kill_at_marker(
-        &root,
-        "p114_executor_crash_child",
+        &root, "p114_executor_crash_child",
         &[("CHAINWORKS_P114_CRASH_DIRECTORY", root.to_str().unwrap()), ("CHAINWORKS_P114_POST_ACCEPT", "1")],
         &root.join("accepted.json"),
-    )
-    .await?;
+    ).await?;
     let reopened = pool(marker["database_url"].as_str().unwrap()).await?;
     let run: RunId = marker["run_id"].as_str().unwrap().parse()?;
     let expected: BTreeMap<String, String> = serde_json::from_value(marker["expected_outputs"].clone())?;
@@ -1472,7 +1380,7 @@ async fn p114_sigkill_recovery_scenarios() -> Result<()> {
     }
     let invoke = marker["invoke_id"].as_str().unwrap();
     let state: String = sqlx::query_scalar("SELECT status FROM work_items WHERE id=$1").bind(invoke).fetch_one(&reopened).await?;
-    let advances: i64 = sqlx::query_scalar("SELECT count(*) FROM work_items WHERE id=$1").bind(format!("advance-after-invoke:{invoke}")).fetch_one(&reopened).await?;
+    let advances = advance_count(&reopened, invoke).await?;
     let executions: i64 = sqlx::query_scalar("SELECT count(*) FROM agent_executions a JOIN stage_executions s ON s.id=a.stage_execution_id WHERE s.run_id=$1").bind(run.to_string()).fetch_one(&reopened).await?;
     assert_eq!((state.as_str(), advances, executions, adapter.calls.load(Ordering::SeqCst)), ("completed", 1, 1, 0));
     assert_eq!(std::fs::read_to_string(root.join("provider-calls.jsonl"))?.lines().count(), 2);
@@ -1481,30 +1389,20 @@ async fn p114_sigkill_recovery_scenarios() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path().canonicalize()?;
     let marker = spawn_and_kill_at_marker(
-        &root,
-        "p114_executor_crash_child",
-        &[("CHAINWORKS_P114_CRASH_DIRECTORY", root.to_str().unwrap())],
-        &root.join("root-staged.json"),
-    )
-    .await?;
+        &root, "p114_executor_crash_child",
+        &[("CHAINWORKS_P114_CRASH_DIRECTORY", root.to_str().unwrap())], &root.join("root-staged.json"),
+    ).await?;
     let database_url = marker["database_url"].as_str().unwrap().to_owned();
     let reopened = pool(&database_url).await?;
     let (run, stage): (RunId, StageExecutionId) = (marker["run_id"].as_str().unwrap().parse()?, marker["stage_execution_id"].as_str().unwrap().parse()?);
     let expected: BTreeMap<String, String> = serde_json::from_value(marker["expected_outputs"].clone())?;
-    let h = Harness::reopen(
-        database_url, reopened, run, stage, marker["invoke_id"].as_str().unwrap().to_owned(),
-        expected.clone(), Some(root.join("provider-calls.jsonl")),
-    )
-    .await?;
+    let h = Harness::reopen(database_url, reopened, run, stage, marker["invoke_id"].as_str().unwrap().to_owned(), expected.clone(), Some(root.join("provider-calls.jsonl"))).await?;
     h.recover_and_invoke().await?;
     h.accepted_reply(&expected, 2).await?;
-    assert_eq!(h.adapter.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(h.calls(), 0);
     assert_eq!(std::fs::read_to_string(root.join("provider-calls.jsonl"))?.lines().count(), 1);
-    let attempts = agent_executions::find_by_stage(&h.pool, h.stage).await?;
-    assert_eq!((attempts.len(), attempts.iter().filter(|a| a.status == AgentStatus::Cancelled).count(), attempts.iter().filter(|a| a.status == AgentStatus::Completed).count()), (2, 1, 1));
-    let sources: Vec<String> = sqlx::query_scalar("SELECT source_agent_execution_id FROM workflow_proposal_draft_revisions WHERE run_id=$1 AND parent_revision_id IS NULL")
-        .bind(h.run.to_string()).fetch_all(&h.pool).await?;
-    assert_eq!(sources, [marker["source_agent_execution_id"].as_str().unwrap().to_owned()]);
+    h.assert_attempt_counts(2, 1, 1).await?;
+    assert_eq!(h.root_sources().await?, [marker["source_agent_execution_id"].as_str().unwrap().to_owned()]);
     assert_ne!(outputs::read_at(&h.pool, h.run, OUTPUTS[0], 2).await?.unwrap().agent_execution_id.as_deref(), marker["source_agent_execution_id"].as_str());
     Ok(())
 }
