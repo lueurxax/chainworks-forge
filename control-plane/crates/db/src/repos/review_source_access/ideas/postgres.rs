@@ -266,6 +266,18 @@ pub(super) async fn admit_binding(
         if !capture.origins.is_empty(){
             record_origins(&mut stage.tx,store,principal,&capture.receipts).await?;
         }
+        let still_current: bool = sqlx::query_scalar(
+            "SELECT EXISTS(
+                SELECT 1 FROM public.publication_guards p
+                JOIN public.execution_frontiers f ON f.store_id=p.store_id
+                WHERE p.store_id=$1 AND p.relation='review_source_access_policies'
+                  AND p.identity=$2 AND p.facts=$3::jsonb AND f.applied_seq=$4
+                  AND NOT EXISTS(SELECT 1 FROM public.publication_guards q
+                      WHERE q.store_id=$1 AND q.relation='review_source_quarantine')
+            )")
+            .bind(&store.id).bind(run.to_string()).bind(&stage.value.2).bind(stage.frontier)
+            .fetch_one(&mut *stage.tx).await?;
+        ensure!(still_current, AccessError::StaleAuthorization);
         stage.commit().await?;
         Ok(())
     }).await.map_err(|_|StorageError::Unavailable)?
