@@ -167,6 +167,13 @@ async fn missing_owner_progress(historical: bool, non_invoke: bool) {
         assert_eq!(claimed.id, id);
         assert_eq!(claimed.status, WorkItemStatus::Running);
         assert_eq!(claimed.attempt_count, 1);
+        // PG enforces per-run coordinator exclusion while an earlier item is running.
+        sqlx::query("UPDATE work_items SET status='completed', completed_at=$2 WHERE id=$1 AND status='running'")
+            .bind(&claimed.id)
+            .bind(Utc::now().to_rfc3339())
+            .execute(&f.pool)
+            .await
+            .unwrap();
     }
     assert!(f.claim(non_invoke).await.unwrap().is_none());
     for (id, original) in originals {

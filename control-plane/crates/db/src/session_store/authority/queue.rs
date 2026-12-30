@@ -168,13 +168,26 @@ pub(crate) async fn page(
     live_ids: &[String],
     live_runs: &[String],
 ) -> Result<Vec<Permit>> {
+    page_after(pg, store, lane, now, (String::new(), i64::MIN), limit, live_ids, live_runs).await
+}
+
+/// Read eligible due permits strictly after the `(scheduled_at, queue_rowid)` cursor.
+pub(crate) async fn page_after(
+    pg: &mut sqlx::PgConnection,
+    store: &super::Store,
+    lane: Lane,
+    now: DateTime<Utc>,
+    mut after: (String, i64),
+    limit: i64,
+    live_ids: &[String],
+    live_runs: &[String],
+) -> Result<Vec<Permit>> {
     let upper = indexable_due_timestamp(now);
     let wanted = usize::try_from(limit).unwrap_or(usize::MAX);
     let mut permits = Vec::new();
     // A provider poll normally requests 128 entries. Keep that common case
     // in one snapshot, even when the backlog is larger than a metadata page.
     let page_size = limit.clamp(DUE_METADATA_PAGE_SIZE, 2 * DUE_METADATA_PAGE_SIZE);
-    let mut after = (String::new(), i64::MIN);
     let predicate = match lane {
         Lane::All => "c.kind <> 'prepare_run_continuation'",
         Lane::Coordinator => "c.kind NOT IN ('invoke_agent','prepare_run_continuation')",

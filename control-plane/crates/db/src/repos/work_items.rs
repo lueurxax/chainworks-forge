@@ -321,9 +321,247 @@ async fn claim_next_where_with_clock(pool: &PgPool, kind_predicate: &str, clock:
     let identity = crate::writer::owner::pool_store_identity(pool);
     let at = clock();
     crate::writer::require_dispatch(pool).await?;
+    let has_fences: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM run_execution_fences)")
+        .fetch_one(pool)
+        .await?;
+    if has_fences {
+        return claim_fenced_where_with_clock(pool, &store, lane, at).await;
+    }
     match advance::claim(identity.as_deref(), &store, lane, None, ||false, ||at).await? {
         Dispatch::Single(item) => Ok(Some(item)), Dispatch::Empty | Dispatch::Stopped => Ok(None),
         Dispatch::Other(key) => claim_other(pool, &store, lane, key, at, ||false).await, Dispatch::Prefix(_) => anyhow::bail!("unexpected advance prefix"), }
+}
+
+fn claim_source_fence_denial(error: &sqlx::Error) -> Option<&'static str> {
+    let sqlx::Error::Database(error) = error else {
+        return None;
+    };
+    // Exact P039 guard reason only, never an arbitrary SQL error or message substring.
+    match (error.code().as_deref(), error.message()) {
+        (Some("P0001"), "continuation_in_progress") => Some("continuation_in_progress"),
+        (Some("P0001"), "source_continued") => Some("source_continued"),
+        _ => None,
+    }
+}
+
+async fn quarantine_unowned_fenced_work_item_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    item_id: &str,
+    now: &str,
+) -> Result<bool> {
+    // Absence of every recorded owner is deliberately stricter than a missing
+    // required owner. Mixed/indirect ownership stays untouched; the SQL fence
+    // remains authoritative and may reject even this nonbusiness quarantine.
+    sqlx::query("SAVEPOINT p039_quarantine")
+        .execute(&mut **tx)
+        .await
+        .context("create savepoint for unowned fenced queue quarantine")?;
+    let result = sqlx::query(
+        r#"UPDATE work_items
+           SET status = 'failed', failed_at = $2, last_error = 'p039_queue_owner_unresolved'
+           WHERE id = $1 AND status = 'pending'
+             AND EXISTS (SELECT 1 FROM run_execution_fences)
+             AND stage_id IS NULL
+             AND (worktree_resource_key IS NULL OR worktree_resource_key = '')
+             AND CASE WHEN forge.valid_json(payload_json) THEN
+               NOT EXISTS (SELECT 1 FROM runs
+                   WHERE id = work_items.run_id OR id = forge.field(work_items.payload_json, '$.run_id'))
+               AND NOT EXISTS (SELECT 1 FROM stage_executions
+                   WHERE id = forge.field(work_items.payload_json, '$.stage_execution_id'))
+               AND NOT EXISTS (SELECT 1 FROM agent_executions
+                   WHERE id = forge.field(work_items.payload_json, '$.agent_execution_id'))
+               AND NOT EXISTS (SELECT 1 FROM lead_conflict_mediations
+                   WHERE id = forge.field(work_items.payload_json, '$.mediation_record_id')
+                      OR id = forge.field(work_items.payload_json, '$.lead_mediation_record_id'))
+               AND NOT EXISTS (SELECT 1 FROM agent_work_continuations
+                   WHERE id = forge.field(work_items.payload_json, '$.continuation_id'))
+             ELSE false END"#,
+    )
+    .bind(item_id)
+    .bind(now)
+    .execute(&mut **tx)
+    .await;
+    match result {
+        Err(error) if claim_source_fence_denial(&error).is_some() => {
+            sqlx::query("ROLLBACK TO SAVEPOINT p039_quarantine")
+                .execute(&mut **tx)
+                .await
+                .context("rollback savepoint for fenced queue quarantine")?;
+            sqlx::query("RELEASE SAVEPOINT p039_quarantine")
+                .execute(&mut **tx)
+                .await
+                .context("release savepoint for fenced queue quarantine")?;
+            Ok(false)
+        }
+        Ok(res) => {
+            sqlx::query("RELEASE SAVEPOINT p039_quarantine")
+                .execute(&mut **tx)
+                .await
+                .context("release savepoint for unowned fenced queue quarantine")?;
+            Ok(res.rows_affected() == 1)
+        }
+        Err(error) => Err(error).context("quarantine unowned fenced queue item"),
+    }
+}
+
+async fn claim_fenced_where_with_clock(
+    pool: &PgPool,
+    store: &crate::session_store::Store,
+    lane: queue::Lane,
+    at: DateTime<Utc>,
+) -> Result<Option<WorkItem>> {
+    let started = Instant::now();
+    let now_rfc3339 = at.to_rfc3339();
+    let mut tx = begin_barrier_tx(pool, "work_items.claim_next", "work_items.claim_next")
+        .await
+        .context("begin claim_next transaction")?;
+    let identity = crate::writer::owner::connection_store(&mut tx).await?;
+    let (ids, runs) = crate::writer::owner::live_snapshot(identity.as_deref());
+    let mut after = (String::new(), i64::MIN);
+    loop {
+        let page = queue::page_after(&mut tx, store, lane, at, after.clone(), 1, &ids, &runs).await?;
+        let Some(permit) = page.into_iter().next() else {
+            tx.commit().await.context("commit empty claim_next")?;
+            return Ok(None);
+        };
+        after = (permit.4.clone(), permit.0);
+        if permit.2 == "advance_run" {
+            let payload_json: String = sqlx::query_scalar("SELECT payload_json FROM work_items WHERE id=$1")
+                .bind(&permit.1)
+                .fetch_one(&mut **tx)
+                .await
+                .context("read fenced advance_run payload")?;
+            if let AdvancePayloadScope::Malformed(code) = classify_advance_payload_scope(&payload_json) {
+                sqlx::query("SAVEPOINT p039_malformed")
+                    .execute(&mut **tx)
+                    .await
+                    .context("create savepoint for malformed fenced advance_run")?;
+                let res = sqlx::query(
+                    "UPDATE work_items SET status='failed', failed_at=$2, last_error=$3 WHERE id=$1 AND status='pending'",
+                )
+                .bind(&permit.1)
+                .bind(&now_rfc3339)
+                .bind(code)
+                .execute(&mut **tx)
+                .await;
+                match res {
+                    Err(error) if claim_source_fence_denial(&error).is_some() => {
+                        sqlx::query("ROLLBACK TO SAVEPOINT p039_malformed")
+                            .execute(&mut **tx)
+                            .await
+                            .context("rollback savepoint for malformed fenced advance_run")?;
+                        sqlx::query("RELEASE SAVEPOINT p039_malformed")
+                            .execute(&mut **tx)
+                            .await
+                            .context("release savepoint for malformed fenced advance_run")?;
+                        continue;
+                    }
+                    Ok(_) => {
+                        sqlx::query("RELEASE SAVEPOINT p039_malformed")
+                            .execute(&mut **tx)
+                            .await
+                            .context("release savepoint for malformed fenced advance_run")?;
+                        continue;
+                    }
+                    Err(error) => return Err(error).context("quarantine malformed fenced advance_run"),
+                }
+            }
+        }
+        sqlx::query("SAVEPOINT p039_claim")
+            .execute(&mut **tx)
+            .await
+            .context("create savepoint for fenced claim_next CAS")?;
+        let claim = sqlx::query(
+            "UPDATE work_items
+             SET status='running', started_at=$1, attempt_count=attempt_count+1
+             WHERE id=$2 AND rowid=$3 AND kind=$4 AND created_at=$5 AND scheduled_at=$6
+               AND status='pending' AND attempt_count=$7
+             RETURNING id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at,attempt_count,last_error",
+        )
+        .bind(&now_rfc3339)
+        .bind(&permit.1)
+        .bind(permit.0)
+        .bind(&permit.2)
+        .bind(&permit.3)
+        .bind(&permit.4)
+        .bind(permit.5)
+        .fetch_one(&mut **tx)
+        .await;
+        match claim {
+            Ok(raw) => {
+                sqlx::query("RELEASE SAVEPOINT p039_claim")
+                    .execute(&mut **tx)
+                    .await
+                    .context("release savepoint for fenced claim_next CAS")?;
+                let item = advance::decode(raw)?;
+                let reservation = if item.kind == WorkItemKind::AdvanceRun
+                    && crate::writer::owner::capturing_claims()
+                {
+                    let store_key = identity
+                        .as_deref()
+                        .context("missing_dispatch_identity")?;
+                    let mut owned_runs: Vec<String> =
+                        item.run_id.iter().map(ToString::to_string).collect();
+                    if let Ok(payload) =
+                        serde_json::from_str::<serde_json::Value>(&item.payload_json)
+                    {
+                        if let Some(run) = payload["run_id"].as_str() {
+                            owned_runs.push(run.to_owned());
+                        }
+                    }
+                    Some(
+                        crate::writer::owner::reserve_claim(
+                            store_key,
+                            &item.id,
+                            item.attempt_count,
+                            owned_runs,
+                        )
+                        .context("advance_owner_missing")?,
+                    )
+                } else {
+                    None
+                };
+                tx.commit().await.context("commit claim_next")?;
+                if let Some(reservation) = reservation {
+                    reservation.commit();
+                }
+                log_write_transaction("work_items.claim_next", started);
+                trace_claim_diagnostic(
+                    identity.as_deref(),
+                    "claimed",
+                    Some(&item.id),
+                    Some((&item.kind, item.attempt_count)),
+                    None,
+                    Some(ids.len()),
+                    Some(runs.len()),
+                    0,
+                    None,
+                    Some(1),
+                );
+                return Ok(Some(item));
+            }
+            Err(error) if claim_source_fence_denial(&error).is_some() => {
+                let reason = claim_source_fence_denial(&error).unwrap();
+                sqlx::query("ROLLBACK TO SAVEPOINT p039_claim")
+                    .execute(&mut **tx)
+                    .await
+                    .context("rollback savepoint for fenced claim_next CAS")?;
+                sqlx::query("RELEASE SAVEPOINT p039_claim")
+                    .execute(&mut **tx)
+                    .await
+                    .context("release savepoint for fenced claim_next CAS")?;
+                let quarantined = quarantine_unowned_fenced_work_item_tx(&mut tx, &permit.1, &now_rfc3339).await?;
+                tracing::warn!(
+                    work_item_id = %permit.1,
+                    reason,
+                    quarantined,
+                    "skipping fenced queue item without dispatch"
+                );
+                continue;
+            }
+            Err(error) => return Err(error).context("claim_next CAS failed"),
+        }
+    }
 }
 
 // Empty polls and AdvanceRun never enter the command writer. Other kinds
