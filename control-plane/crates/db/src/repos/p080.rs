@@ -4,13 +4,8 @@
 //!   - Rollout control seeding at daemon startup (idempotent)
 //!   - Running-execution classifier → `p080_readback_heartbeats_v1`
 //!   - Readback heartbeat page reader for the diagnostics MCP tool
-use anyhow::{Context, Result};
-use chrono::Utc;
-use sha2::{Digest, Sha256};
-use sqlx::{Postgres, PgPool, Transaction};
-use std::path::PathBuf;
+use anyhow::{Context, Result}; use chrono::Utc; use sha2::{Digest, Sha256}; use sqlx::{Postgres, PgPool, Transaction}; use std::path::PathBuf;
 use tracing::warn;
-
 /// Feature classes registered in `p080_rollout_control_v1`.
 ///
 /// `acp_prompt_stale` is explicitly excluded — P080 delegates that class to
@@ -19,39 +14,17 @@ use tracing::warn;
 ///   diagnostics handler consults this row, not the repair-class row.
 /// - `live_disable`   — live-disable rollout control row.
 /// - `permanent_hold_clear` — Phase-5 permanent-hold-clear gate.
-pub(crate) const ROLLOUT_CLASSES: &[&str] = &[
-    "acp_startup_stale",
-    "scheduler_ownership_drift",
-    "helper_orphan_drift",
-    "release_side_effect_drift",
-    "detection_only",
-    "live_disable",
-    "permanent_hold_clear",
-];
-
+pub(crate) const ROLLOUT_CLASSES: &[&str] = &[ "acp_startup_stale", "scheduler_ownership_drift", "helper_orphan_drift", "release_side_effect_drift",
+    "detection_only", "live_disable", "permanent_hold_clear", ];
 const INSERT_ROLLOUT_AUDIT_SQL: &str = r#"INSERT INTO p080_rollout_control_audit_v1
                  (id, class, generation_before, generation_after, enabled_before, enabled_after,
                   reason, updated_by_principal_id, updated_at)
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"#;
-
-#[allow(clippy::too_many_arguments)]
-async fn insert_rollout_audit_tx(
-    conn: &mut sqlx::PgConnection,
-    class: &str,
-    generation_before: i64,
-    generation_after: i64,
-    enabled_before: i64,
-    enabled_after: i64,
-    reason: &str,
-    updated_by_principal_id: &str,
-    updated_at: &str,
-) -> std::result::Result<(), sqlx::Error> {
-    let audit_id = uuid::Uuid::new_v4().to_string();
+#[allow(clippy::too_many_arguments)] async fn insert_rollout_audit_tx( conn: &mut sqlx::PgConnection, class: &str, generation_before: i64,
+    generation_after: i64, enabled_before: i64, enabled_after: i64, reason: &str, updated_by_principal_id: &str, updated_at: &str,
+) -> std::result::Result<(), sqlx::Error> { let audit_id = uuid::Uuid::new_v4().to_string();
     sqlx::query(INSERT_ROLLOUT_AUDIT_SQL).bind(&audit_id).bind(class).bind(generation_before).bind(generation_after).bind(enabled_before).bind(enabled_after)
-        .bind(reason).bind(updated_by_principal_id).bind(updated_at).execute(conn).await?;
-    Ok(())
-}
-
+        .bind(reason).bind(updated_by_principal_id).bind(updated_at).execute(conn).await?; Ok(()) }
 /// Seed `p080_rollout_control_v1` rows for all feature classes on first run.
 ///
 /// All-or-nothing semantics (HIGH-001 fix): rows are only inserted when the
@@ -66,100 +39,58 @@ pub async fn seed_rollout_control_if_absent(pool: &PgPool) -> Result<usize> {
     // Count existing rows before deciding whether to seed.
     let existing: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM p080_rollout_control_v1").fetch_one(pool).await
         .context("p080 count rollout rows before seed")?;
-
     let total = ROLLOUT_CLASSES.len() as i64;
-
     if existing == total {
         // All rows present — normal restart, no seeding required.
-        return Ok(0);
-    }
-
+        return Ok(0); }
     if existing > 0 {
         // Partial row set: some rows exist but not all.  Fail closed rather
         // than recreating missing rows whose previous enabled state is unknown.
-        return Err(anyhow::anyhow!(
-            "P080 rollout-control table has a partial row set ({existing}/{total} rows present). \
+        return Err(anyhow::anyhow!( "P080 rollout-control table has a partial row set ({existing}/{total} rows present). \
              Expected either 0 (first run) or {total} (normal run). \
              Possible table corruption: operator must inspect and repair the table \
              (e.g. truncate or restore from backup) before restarting the daemon."
-        ));
-    }
-
+        )); }
     // First run (existing == 0): insert all rows together.
-    let now = Utc::now().to_rfc3339();
-    let mut seeded = 0usize;
+    let now = Utc::now().to_rfc3339(); let mut seeded = 0usize;
     let mut tx = crate::writer::begin_repository_transaction(pool, "p080.seed_rollout_control_if_absent").await.context("p080 seed_rollout_control begin tx")?;
-    for class in ROLLOUT_CLASSES {
-        let result = sqlx::query(
-            "WITH proposed AS MATERIALIZED (
+    for class in ROLLOUT_CLASSES { let result = sqlx::query( "WITH proposed AS MATERIALIZED (
     SELECT ($1)::text AS class, (0)::bigint AS enabled, ('phase_0')::text AS phase, (1)::bigint AS generation, ($2)::text AS updated_at, ('system')::text AS updated_by_principal_id, ('startup_seed')::text AS reason
 )
 INSERT INTO p080_rollout_control_v1 (class,enabled,phase,generation,updated_at,updated_by_principal_id,reason)
     SELECT excluded.class,excluded.enabled,excluded.phase,excluded.generation,excluded.updated_at,excluded.updated_by_principal_id,excluded.reason FROM proposed excluded
     WHERE NOT EXISTS (SELECT 1 FROM p080_rollout_control_v1 WHERE (p080_rollout_control_v1.class=excluded.class))",
-        ).bind(class).bind(&now).execute(&mut **tx).await.with_context(|| format!("seed p080 rollout control class={class}"))?;
-        if result.rows_affected() > 0 {
+        ).bind(class).bind(&now).execute(&mut **tx).await.with_context(|| format!("seed p080 rollout control class={class}"))?; if result.rows_affected() > 0 {
             // Proposal §5.7 (lines 597-603): every rollout control change must write an
             // immutable audit row. startup_seed is the first generation (before=0, after=1).
             insert_rollout_audit_tx(&mut **tx, class, 0, 1, 0, 0, "startup_seed", "system", &now,).await
-            .with_context(|| format!("seed p080 rollout audit class={class}"))?;
-            seeded += 1;
-        }
-    }
-    tx.commit().await.context("p080 seed_rollout_control commit")?;
-    Ok(seeded)
-}
-
+            .with_context(|| format!("seed p080 rollout audit class={class}"))?; seeded += 1; } }
+    tx.commit().await.context("p080 seed_rollout_control commit")?; Ok(seeded) }
 /// Verify that `p080_rollout_control_v1` contains exactly the required set of
 /// rollout-control classes.
 ///
 /// Called after seeding during daemon startup to enforce fail-closed behaviour:
 /// if any required class row is absent (including after a successful no-op seed
 /// on a corrupted table), the daemon refuses to start (HIGH-001 fix).
-pub async fn validate_rollout_control_completeness(pool: &PgPool) -> Result<()> {
-    let rows: Vec<(String,)> =
+pub async fn validate_rollout_control_completeness(pool: &PgPool) -> Result<()> { let rows: Vec<(String,)> =
         sqlx::query_as("SELECT class FROM p080_rollout_control_v1 ORDER BY class").fetch_all(pool).await
             .context("p080 validate_rollout_control_completeness: DB read failed")?;
-
     let present: std::collections::HashSet<&str> = rows.iter().map(|(c,)| c.as_str()).collect();
-
-    let mut missing: Vec<&str> = ROLLOUT_CLASSES.iter().copied().filter(|c| !present.contains(c)).collect();
-    missing.sort_unstable();
-
-    if !missing.is_empty() {
-        return Err(anyhow::anyhow!(
-            "P080 rollout-control table is missing required classes: {:?}. \
+    let mut missing: Vec<&str> = ROLLOUT_CLASSES.iter().copied().filter(|c| !present.contains(c)).collect(); missing.sort_unstable();
+    if !missing.is_empty() { return Err(anyhow::anyhow!( "P080 rollout-control table is missing required classes: {:?}. \
              Daemon startup refused (fail-closed). \
              Operator must restore or truncate the table before restarting.",
-            missing
-        ));
-    }
-
+            missing )); }
     let extra: Vec<&str> = rows.iter().map(|(c,)| c.as_str()).filter(|c| !ROLLOUT_CLASSES.contains(c)).collect();
     if !extra.is_empty() { warn!(extra = ?extra, "P080 rollout-control table has unrecognized class rows; ignoring"); }
-
-    Ok(())
-}
-
+    Ok(()) }
 /// Time thresholds (seconds) for Phase 1 classification of running executions.
-const WARMUP_SECS: i64 = 60;
-const STALE_SECS: i64 = 300;
+const WARMUP_SECS: i64 = 60; const STALE_SECS: i64 = 300;
 /// Maximum executions to scan per classifier pass.
 const CLASSIFY_SCAN_LIMIT: i64 = 500;
-
 /// Per-stale-class count returned by the classifier for metric emission.
-#[derive(Debug, Default, Clone)]
-pub struct ClassifierCounts {
-    pub warmup_pending: usize,
-    pub acp_startup_stale: usize,
-    pub acp_prompt_stale: usize,
-    pub scheduler_ownership_drift: usize,
-    pub helper_orphan_drift: usize,
-    pub release_side_effect_drift: usize,
-    pub useful: usize,
-    pub total: usize,
-}
-
+#[derive(Debug, Default, Clone)] pub struct ClassifierCounts { pub warmup_pending: usize, pub acp_startup_stale: usize, pub acp_prompt_stale: usize,
+    pub scheduler_ownership_drift: usize, pub helper_orphan_drift: usize, pub release_side_effect_drift: usize, pub useful: usize, pub total: usize, }
 const UPSERT_READBACK_HEARTBEAT_SQL: &str = r#"WITH proposed AS MATERIALIZED (
     SELECT ($1)::text AS run_id, ($2)::text AS stage_id, ($3)::text AS work_item_id, ($4)::text AS stale_class, (1)::bigint AS projection_generation, ($5)::text AS projection_updated_at, ('valid')::text AS projection_integrity, ($6)::text AS readback_json, ($7)::text AS updated_at
 ), changed AS (
@@ -171,75 +102,33 @@ const UPSERT_READBACK_HEARTBEAT_SQL: &str = r#"WITH proposed AS MATERIALIZED (
     WHERE NOT EXISTS (SELECT 1 FROM p080_readback_heartbeats_v1 WHERE (p080_readback_heartbeats_v1.run_id=excluded.run_id AND p080_readback_heartbeats_v1.stage_id=excluded.stage_id AND p080_readback_heartbeats_v1.work_item_id=excluded.work_item_id AND p080_readback_heartbeats_v1.stale_class=excluded.stale_class)) RETURNING 1
 )
 SELECT * FROM changed UNION ALL SELECT * FROM added"#;
-
-async fn upsert_readback_heartbeat_tx(
-    conn: &mut sqlx::PgConnection,
-    run_id: &str,
-    stage_id: &str,
-    work_item_id: &str,
-    stale_class: &str,
-    now_str: &str,
-    readback_json: &str,
-) -> std::result::Result<(), sqlx::Error> {
+async fn upsert_readback_heartbeat_tx( conn: &mut sqlx::PgConnection, run_id: &str, stage_id: &str, work_item_id: &str, stale_class: &str, now_str: &str,
+    readback_json: &str, ) -> std::result::Result<(), sqlx::Error> {
     sqlx::query(UPSERT_READBACK_HEARTBEAT_SQL).bind(run_id).bind(stage_id).bind(work_item_id).bind(stale_class).bind(now_str).bind(readback_json).bind(now_str)
-        .execute(conn).await?;
-    Ok(())
-}
-
+        .execute(conn).await?; Ok(()) }
 const INSERT_RECONCILIATION_EVENT_SQL: &str = r#"WITH proposed AS MATERIALIZED (
     SELECT ($1)::text AS id, ($2)::text AS run_id, ($3)::text AS stage_id, ($4)::text AS work_item_id, ($5)::text AS stale_class, ($6)::text AS repair_action, ($7)::text AS hold_reason, ($8)::text AS predicate_hash, ($9)::bigint AS recurrence_epoch, ($10)::text AS decision, ($11)::text AS event_source, ($12)::text AS created_at, ('{}')::text AS details_json, ($13)::text AS initiating_principal_id, ($14)::text AS repair_idempotency_key
 )
 INSERT INTO p080_reconciliation_events_v1 (id,run_id,stage_id,work_item_id,stale_class,repair_action,hold_reason,predicate_hash,recurrence_epoch,decision,event_source,created_at,details_json,initiating_principal_id,repair_idempotency_key)
     SELECT excluded.id,excluded.run_id,excluded.stage_id,excluded.work_item_id,excluded.stale_class,excluded.repair_action,excluded.hold_reason,excluded.predicate_hash,excluded.recurrence_epoch,excluded.decision,excluded.event_source,excluded.created_at,excluded.details_json,excluded.initiating_principal_id,excluded.repair_idempotency_key FROM proposed excluded
     WHERE NOT EXISTS (SELECT 1 FROM p080_reconciliation_events_v1 WHERE (p080_reconciliation_events_v1.id=excluded.id) OR (p080_reconciliation_events_v1.repair_idempotency_key=excluded.repair_idempotency_key AND (p080_reconciliation_events_v1.decision = 'repaired') AND (excluded.decision = 'repaired')))"#;
-
-#[allow(clippy::too_many_arguments)]
-async fn insert_reconciliation_event_tx(
-    conn: &mut sqlx::PgConnection,
-    id: &str,
-    run_id: &str,
-    stage_id: &str,
-    work_item_id: &str,
-    stale_class: &str,
-    repair_action: &str,
-    hold_reason: &str,
-    predicate_hash: &str,
-    recurrence_epoch: i64,
-    decision: &str,
-    event_source: &str,
-    created_at: &str,
-    initiating_principal_id: &str,
-    repair_idempotency_key: Option<&str>,
-) -> std::result::Result<(), sqlx::Error> {
+#[allow(clippy::too_many_arguments)] async fn insert_reconciliation_event_tx( conn: &mut sqlx::PgConnection, id: &str, run_id: &str, stage_id: &str,
+    work_item_id: &str, stale_class: &str, repair_action: &str, hold_reason: &str, predicate_hash: &str, recurrence_epoch: i64, decision: &str,
+    event_source: &str, created_at: &str, initiating_principal_id: &str, repair_idempotency_key: Option<&str>, ) -> std::result::Result<(), sqlx::Error> {
     sqlx::query(INSERT_RECONCILIATION_EVENT_SQL).bind(id).bind(run_id).bind(stage_id).bind(work_item_id).bind(stale_class).bind(repair_action).bind(hold_reason)
         .bind(predicate_hash).bind(recurrence_epoch).bind(decision).bind(event_source).bind(created_at).bind(initiating_principal_id)
-        .bind(repair_idempotency_key).execute(conn).await?;
-    Ok(())
-}
-
+        .bind(repair_idempotency_key).execute(conn).await?; Ok(()) }
 const READBACK_KEY_FILTER_SQL: &str = r#"WHERE ($1::text IS NULL OR run_id = $1)
           AND ($2::text IS NULL OR stage_id = $2)
           AND ($3::text IS NULL OR work_item_id = $3)
           AND ($4::text IS NULL OR stale_class = $4)"#;
-
-fn bind_readback_key_filter<'q, O>(
-    query: sqlx::query::QueryAs<'q, Postgres, O, sqlx::postgres::PgArguments>,
-    filter: &'q ReadbackFilter,
+fn bind_readback_key_filter<'q, O>( query: sqlx::query::QueryAs<'q, Postgres, O, sqlx::postgres::PgArguments>, filter: &'q ReadbackFilter,
 ) -> sqlx::query::QueryAs<'q, Postgres, O, sqlx::postgres::PgArguments> {
-    query.bind(filter.run_id.as_deref()).bind(filter.stage_id.as_deref()).bind(filter.work_item_id.as_deref()).bind(filter.stale_class.as_deref())
-}
-
-fn bind_readback_full_filter<'q, O>(
-    query: sqlx::query::QueryAs<'q, Postgres, O, sqlx::postgres::PgArguments>,
-    filter: &'q ReadbackFilter,
+    query.bind(filter.run_id.as_deref()).bind(filter.stage_id.as_deref()).bind(filter.work_item_id.as_deref()).bind(filter.stale_class.as_deref()) }
+fn bind_readback_full_filter<'q, O>( query: sqlx::query::QueryAs<'q, Postgres, O, sqlx::postgres::PgArguments>, filter: &'q ReadbackFilter,
 ) -> sqlx::query::QueryAs<'q, Postgres, O, sqlx::postgres::PgArguments> {
-    bind_readback_key_filter(query, filter).bind(filter.hold_reason.as_deref()).bind(filter.include_recent_repaired as i64)
-}
-
-macro_rules! readback_heartbeat_select {
-    ($tail:literal) => {
-        concat!(
-            "
+    bind_readback_key_filter(query, filter).bind(filter.hold_reason.as_deref()).bind(filter.include_recent_repaired as i64) }
+macro_rules! readback_heartbeat_select { ($tail:literal) => { concat!( "
         SELECT h.run_id, h.stage_id, h.work_item_id, h.stale_class,
                h.projection_generation, h.projection_updated_at,
                h.projection_integrity, h.readback_json,
@@ -253,11 +142,7 @@ macro_rules! readback_heartbeat_select {
             ON re.run_id = h.run_id AND re.stage_id = h.stage_id
            AND re.work_item_id = h.work_item_id AND re.stale_class = h.stale_class
 ",
-            $tail,
-        )
-    };
-}
-
+            $tail, ) }; }
 /// Classify all `running` agent_executions and upsert into
 /// `p080_readback_heartbeats_v1`. Returns per-class breakdown for metric emission.
 ///
@@ -270,18 +155,14 @@ macro_rules! readback_heartbeat_select {
 /// - active helper lease is expired             → `helper_orphan_drift`
 /// - work_item absent or not 'running'          → `scheduler_ownership_drift`
 /// - else                                       → `useful`
-pub async fn classify_and_upsert_running_executions(pool: &PgPool) -> Result<ClassifierCounts> {
-    let now = Utc::now();
-    let now_str = now.to_rfc3339();
-
+pub async fn classify_and_upsert_running_executions(pool: &PgPool) -> Result<ClassifierCounts> { let now = Utc::now(); let now_str = now.to_rfc3339();
     // DEFECT-001 fix: use the actual work_item_id from work_items, not ae.id.
     // Also joins session_generations to check session liveness for ownership-aware
     // classification: a running agent_execution whose session_generation has ended
     // is classified as acp_startup_stale regardless of elapsed time.
     // A null session_generation (no session lineage entry) means the execution was
     // not started through the normal ACP session path — flag as scheduler_ownership_drift.
-    let rows: Vec<(String, String, String, String, String, Option<String>, Option<String>, i64, i64, i64,)> = sqlx::query_as(
-        r#"
+    let rows: Vec<(String, String, String, String, String, Option<String>, Option<String>, i64, i64, i64,)> = sqlx::query_as( r#"
         SELECT
             COALESCE(
                 (SELECT wi.id
@@ -336,25 +217,11 @@ pub async fn classify_and_upsert_running_executions(pool: &PgPool) -> Result<Cla
         LIMIT  $1
         "#,
     ).bind(CLASSIFY_SCAN_LIMIT).bind(&now_str).fetch_all(pool).await.context("p080 classify: query running executions")?;
-
-    let mut counts = ClassifierCounts::default();
-    for (
-        work_item_id,
-        run_id,
-        stage_id,
-        started_at_str,
-        exec_id,
-        session_gen_status,
-        supervision_classification,
-        has_unresolved_side_effect,
-        has_expired_helper_lease,
-        has_missing_executor_registration,
-    ) in rows
-    {
+    let mut counts = ClassifierCounts::default(); for ( work_item_id, run_id, stage_id, started_at_str, exec_id, session_gen_status, supervision_classification,
+        has_unresolved_side_effect, has_expired_helper_lease, has_missing_executor_registration, ) in rows {
         let _ = exec_id; // kept for future join; work_item_id is now the projection key
         let started_at = match chrono::DateTime::parse_from_rfc3339(&started_at_str) { Ok(t) => t.with_timezone(&Utc), Err(_) => continue, };
         let elapsed = (now - started_at).num_seconds();
-
         // Ownership-aware classification: check session liveness before elapsed thresholds.
         // A session_generation with status='ended' means the ACP session closed but the
         // agent_execution record was not updated to terminal — a clear ownership loss signal.
@@ -362,86 +229,37 @@ pub async fn classify_and_upsert_running_executions(pool: &PgPool) -> Result<Cla
         // No session_generation linked means the execution wasn't started through the normal
         // ACP session path — classify as scheduler_ownership_drift if beyond warmup.
         let no_session = session_gen_status.is_none();
-
-        let prompt_stale = supervision_classification.as_deref().map(|classification| {
-                let normalized = classification.to_ascii_lowercase();
-                normalized.contains("acp_prompt_stale")
-                    || normalized.contains("prompt_stale")
-                    || normalized.contains("p037")
-            }).unwrap_or(false);
-
-        let (stale_class, running_truth, repair_action, hold_reason, side_effect_status, operator_message,) = if prompt_stale && elapsed >= WARMUP_SECS {
-            (
-                "acp_prompt_stale",
-                "needs_operator",
-                "delegated_to_p037",
-                "rollout_disabled",
-                "not_applicable",
-                "prompt supervision owns this execution; P080 delegates stale prompt handling to P037",
-            )
-        } else if has_unresolved_side_effect != 0 && elapsed >= WARMUP_SECS {
-            (
-                "release_side_effect_drift",
-                "needs_effect_reconciliation",
-                "delegated_to_p076",
-                "side_effect_drift_unsafe",
-                "unsafe",
-                "unresolved side-effect ledger entry blocks P080 repair; delegate to P076",
-            )
-        } else if has_expired_helper_lease != 0 && elapsed >= WARMUP_SECS {
-            (
-                "helper_orphan_drift",
-                "needs_operator",
-                "diagnose_only",
-                "ambiguous_owner",
-                "not_applicable",
-                "expired Chainworks helper lease detected; helper reap remains disabled until process ownership is verified",
-            )
+        let prompt_stale = supervision_classification.as_deref().map(|classification| { let normalized = classification.to_ascii_lowercase();
+                normalized.contains("acp_prompt_stale") || normalized.contains("prompt_stale") || normalized.contains("p037") }).unwrap_or(false);
+        let (stale_class, running_truth, repair_action, hold_reason, side_effect_status, operator_message,) = if prompt_stale && elapsed >= WARMUP_SECS { (
+                "acp_prompt_stale", "needs_operator", "delegated_to_p037", "rollout_disabled", "not_applicable",
+                "prompt supervision owns this execution; P080 delegates stale prompt handling to P037", )
+        } else if has_unresolved_side_effect != 0 && elapsed >= WARMUP_SECS { ( "release_side_effect_drift", "needs_effect_reconciliation", "delegated_to_p076",
+                "side_effect_drift_unsafe", "unsafe", "unresolved side-effect ledger entry blocks P080 repair; delegate to P076", )
+        } else if has_expired_helper_lease != 0 && elapsed >= WARMUP_SECS { ( "helper_orphan_drift", "needs_operator", "diagnose_only", "ambiguous_owner",
+                "not_applicable", "expired Chainworks helper lease detected; helper reap remains disabled until process ownership is verified", )
         } else if session_ended {
             // Session closed but execution still marked running — strongest ownership signal.
             ("acp_startup_stale", "stale_suspected", "diagnose_only", "rollout_disabled", "not_applicable", "",)
         } else if (no_session || has_missing_executor_registration != 0) && elapsed >= WARMUP_SECS {
             // No ACP session linkage after warmup — scheduler may not have launched the agent.
-            ("scheduler_ownership_drift", "stale_suspected", "diagnose_only", "rollout_disabled", "not_applicable", "",)
-        } else if elapsed < WARMUP_SECS {
+            ("scheduler_ownership_drift", "stale_suspected", "diagnose_only", "rollout_disabled", "not_applicable", "",) } else if elapsed < WARMUP_SECS {
             ("warmup_pending", "warmup_pending", "diagnose_only", "warmup_pending", "not_applicable", "",)
         } else if elapsed >= STALE_SECS { ("acp_startup_stale", "stale_suspected", "diagnose_only", "rollout_disabled", "not_applicable", "",) } else {
-            ("useful", "useful", "diagnose_only", "none", "not_applicable", "",)
-        };
-
-        let readback_json = build_p080_readback_json(
-            &run_id, &stage_id, &work_item_id, stale_class, running_truth, repair_action,
-            hold_reason, &now_str, "phase_not_reached", side_effect_status, operator_message,
-            None, None,
-        );
-
+            ("useful", "useful", "diagnose_only", "none", "not_applicable", "",) };
+        let readback_json = build_p080_readback_json( &run_id, &stage_id, &work_item_id, stale_class, running_truth, repair_action,
+            hold_reason, &now_str, "phase_not_reached", side_effect_status, operator_message, None, None, );
         // SEC-P080-003: validate through the same guard used by all other write paths.
-        let readback_json_str = serde_json::to_string(&readback_json)?;
-        if let Err(e) = validate_readback_json_for_write(&readback_json_str) {
-            warn!(error = %e, run_id = %run_id, stage_id = %stage_id, "p080 classifier: readback_json failed validation; skipping write");
-            continue;
-        }
-
+        let readback_json_str = serde_json::to_string(&readback_json)?; if let Err(e) = validate_readback_json_for_write(&readback_json_str) {
+            warn!(error = %e, run_id = %run_id, stage_id = %stage_id, "p080 classifier: readback_json failed validation; skipping write"); continue; }
         let mut command_tx=crate::writer::begin_repository_transaction(pool,"p080.classify_and_upsert_running_executions").await?;
         upsert_readback_heartbeat_tx(&mut **command_tx, &run_id, &stage_id, &work_item_id, stale_class, &now_str, &readback_json_str,).await
-        .with_context(|| format!("p080 upsert readback work_item_id={work_item_id}"))?;
-        command_tx.commit().await?;
-
-        match stale_class {
-            "warmup_pending" => counts.warmup_pending += 1,
-            "acp_startup_stale" => counts.acp_startup_stale += 1,
-            "acp_prompt_stale" => counts.acp_prompt_stale += 1,
-            "scheduler_ownership_drift" => counts.scheduler_ownership_drift += 1,
-            "helper_orphan_drift" => counts.helper_orphan_drift += 1,
-            "release_side_effect_drift" => counts.release_side_effect_drift += 1,
-            _ => counts.useful += 1,
-        }
-        counts.total += 1;
-    }
-
-    Ok(counts)
-}
-
+        .with_context(|| format!("p080 upsert readback work_item_id={work_item_id}"))?; command_tx.commit().await?;
+        match stale_class { "warmup_pending" => counts.warmup_pending += 1, "acp_startup_stale" => counts.acp_startup_stale += 1,
+            "acp_prompt_stale" => counts.acp_prompt_stale += 1, "scheduler_ownership_drift" => counts.scheduler_ownership_drift += 1,
+            "helper_orphan_drift" => counts.helper_orphan_drift += 1, "release_side_effect_drift" => counts.release_side_effect_drift += 1,
+            _ => counts.useful += 1, } counts.total += 1; }
+    Ok(counts) }
 /// Remove heartbeat rows for work items no longer in a running state.
 ///
 /// Called after each classifier pass so stale diagnostic rows do not persist
@@ -449,9 +267,7 @@ pub async fn classify_and_upsert_running_executions(pool: &PgPool) -> Result<Cla
 /// The DELETE is safe to run on every tick because it is bounded by the number
 /// of terminal work items, which is small relative to the heartbeat table size.
 pub async fn retire_terminal_heartbeats(pool: &PgPool) -> Result<usize> {
-    let mut command_tx=crate::writer::begin_repository_transaction(pool,"p080.retire_terminal_heartbeats").await?;
-    let result = sqlx::query(
-        r#"
+    let mut command_tx=crate::writer::begin_repository_transaction(pool,"p080.retire_terminal_heartbeats").await?; let result = sqlx::query( r#"
         DELETE FROM p080_readback_heartbeats_v1
         WHERE work_item_id NOT IN (
             SELECT id   FROM work_items        WHERE status = 'running'
@@ -459,58 +275,32 @@ pub async fn retire_terminal_heartbeats(pool: &PgPool) -> Result<usize> {
             SELECT ae.id FROM agent_executions ae WHERE ae.status = 'running'
         )
         "#,
-    ).execute(&mut **command_tx).await.context("p080 retire_terminal_heartbeats")?;
-    command_tx.commit().await?;
-    Ok(result.rows_affected() as usize)
-}
-
+    ).execute(&mut **command_tx).await.context("p080 retire_terminal_heartbeats")?; command_tx.commit().await?; Ok(result.rows_affected() as usize) }
 /// One row from `p080_readback_heartbeats_v1`, augmented with epoch and last event metadata.
-#[derive(Debug, Clone, sqlx::FromRow)]
-pub struct ReadbackHeartbeatRow {
-    pub run_id: String,
-    pub stage_id: String,
-    pub work_item_id: String,
-    pub stale_class: String,
-    pub projection_generation: i64,
-    pub projection_updated_at: String,
-    pub projection_integrity: String,
-    pub readback_json: String,
+#[derive(Debug, Clone, sqlx::FromRow)] pub struct ReadbackHeartbeatRow { pub run_id: String, pub stage_id: String, pub work_item_id: String,
+    pub stale_class: String, pub projection_generation: i64, pub projection_updated_at: String, pub projection_integrity: String, pub readback_json: String,
     /// Current recurrence epoch from `p080_recurrence_epoch_v1`, or 0 if absent.
     pub recurrence_epoch: i64,
     /// ID of the most recent reconciliation event for this (run, stage, work_item, stale_class), if any.
-    pub last_repair_event_id: Option<String>,
-}
-
+    pub last_repair_event_id: Option<String>, }
 /// Optional filter for readback heartbeat queries.
-#[derive(Debug, Default, Clone)]
-pub struct ReadbackFilter {
-    pub run_id: Option<String>,
-    pub stage_id: Option<String>,
-    pub work_item_id: Option<String>,
+#[derive(Debug, Default, Clone)] pub struct ReadbackFilter { pub run_id: Option<String>, pub stage_id: Option<String>, pub work_item_id: Option<String>,
     pub stale_class: Option<String>,
     /// Filter by hold_reason extracted from readback_json (JSON path $.hold_reason).
     pub hold_reason: Option<String>,
     /// When false (default), exclude rows whose readback_json.repair_outcome = 'success'
     /// (recently repaired rows). When true, include all rows regardless of repair outcome.
-    pub include_recent_repaired: bool,
-}
-
+    pub include_recent_repaired: bool, }
 /// Returns a page of readback heartbeats matching `filter`, ordered by
 /// `(projection_updated_at DESC, run_id ASC, stage_id ASC, work_item_id ASC)`.
 /// The compound key produces a stable cursor-safe ordering per proposal §5.2.
 /// `page_size` is clamped to [1, 200].
-pub async fn list_readback_page(
-    pool: &PgPool,
-    filter: ReadbackFilter,
-    page_size: usize,
+pub async fn list_readback_page( pool: &PgPool, filter: ReadbackFilter, page_size: usize,
 ) -> Result<Vec<ReadbackHeartbeatRow>> { list_readback_page_with_offset(pool, filter, page_size, 0).await }
-
 /// Same as [`list_readback_page`], starting at a validated offset from an
 /// opaque northbound cursor.
 pub async fn list_readback_page_with_offset(pool: &PgPool, filter: ReadbackFilter, page_size: usize, offset: usize,) -> Result<Vec<ReadbackHeartbeatRow>> {
-    let limit = page_size.clamp(1, 201) as i64;
-    let offset = offset as i64;
-
+    let limit = page_size.clamp(1, 201) as i64; let offset = offset as i64;
     let rows: Vec<ReadbackHeartbeatRow> = bind_readback_full_filter(
         sqlx::query_as(readback_heartbeat_select!(r#"        WHERE  ($1::text IS NULL OR h.run_id      = $1)
           AND  ($2::text IS NULL OR h.stage_id    = $2)
@@ -522,20 +312,14 @@ pub async fn list_readback_page_with_offset(pool: &PgPool, filter: ReadbackFilte
         LIMIT  $7
         OFFSET $8
         "#)),
-        &filter,
-    ).bind(limit).bind(offset).fetch_all(pool).await.context("p080 list_readback_page")?;
-
-    Ok(rows)
-}
-
+        &filter, ).bind(limit).bind(offset).fetch_all(pool).await.context("p080 list_readback_page")?;
+    Ok(rows) }
 /// Keyset pagination anchor for the approved p080_cursor_v1 contract.
 ///
 /// When supplied to [`list_readback_page_keyset`], the query returns only rows
 /// that come after this tuple in the ordering
 /// `(projection_updated_at DESC, run_id ASC, stage_id ASC, work_item_id ASC)`.
-#[derive(Debug, Clone)]
-pub struct KeysetAfter { pub projection_updated_at: String, pub run_id: String, pub stage_id: String, pub work_item_id: String, }
-
+#[derive(Debug, Clone)] pub struct KeysetAfter { pub projection_updated_at: String, pub run_id: String, pub stage_id: String, pub work_item_id: String, }
 /// Return a page of readback heartbeats using keyset (seek) pagination.
 ///
 /// Stable under projection rebuilds: uses row values for the WHERE bound rather
@@ -544,19 +328,11 @@ pub struct KeysetAfter { pub projection_updated_at: String, pub run_id: String, 
 ///
 /// Ordering: `projection_updated_at DESC, run_id ASC, stage_id ASC, work_item_id ASC`.
 /// `page_size` is clamped to [1, 201] (caller adds 1 for has-next-page detection).
-pub async fn list_readback_page_keyset(
-    pool: &PgPool,
-    filter: ReadbackFilter,
-    page_size: usize,
-    after: Option<&KeysetAfter>,
-) -> Result<Vec<ReadbackHeartbeatRow>> {
-    let limit = page_size.clamp(1, 201) as i64;
-
+pub async fn list_readback_page_keyset( pool: &PgPool, filter: ReadbackFilter, page_size: usize, after: Option<&KeysetAfter>,
+) -> Result<Vec<ReadbackHeartbeatRow>> { let limit = page_size.clamp(1, 201) as i64;
     let (after_ts, after_rid, after_sid, after_wid) = match after {
         Some(k) => (Some(k.projection_updated_at.as_str()), Some(k.run_id.as_str()), Some(k.stage_id.as_str()), Some(k.work_item_id.as_str()),),
-        None => (None, None, None, None),
-    };
-
+        None => (None, None, None, None), };
     // Keyset condition for ordering DESC ts, ASC rid, ASC sid, ASC wid:
     //   row comes after (ts, rid, sid, wid) iff:
     //     ts_col < ts  OR
@@ -579,23 +355,16 @@ pub async fn list_readback_page_keyset(
         ORDER  BY h.projection_updated_at DESC, h.run_id ASC, h.stage_id ASC, h.work_item_id ASC
         LIMIT  $11
         "#)),
-        &filter,
-    ).bind(after_ts).bind(after_rid).bind(after_sid).bind(after_wid).bind(limit).fetch_all(pool).await.context("p080 list_readback_page_keyset")?;
-
-    Ok(rows)
-}
-
+        &filter, ).bind(after_ts).bind(after_rid).bind(after_sid).bind(after_wid).bind(limit).fetch_all(pool).await.context("p080 list_readback_page_keyset")?;
+    Ok(rows) }
 /// Look up a single readback heartbeat row by the 4-tuple key.
 pub async fn get_readback(pool: &PgPool, run_id: &str, stage_id: &str, work_item_id: &str, stale_class: &str,) -> Result<Option<ReadbackHeartbeatRow>> {
-    sqlx::query_as(
-        readback_heartbeat_select!(r#"            WHERE  h.run_id      = $1
+    sqlx::query_as( readback_heartbeat_select!(r#"            WHERE  h.run_id      = $1
               AND  h.stage_id    = $2
               AND  h.work_item_id = $3
               AND  h.stale_class = $4
             "#),
-    ).bind(run_id).bind(stage_id).bind(work_item_id).bind(stale_class).fetch_optional(pool).await.context("p080 get_readback")
-}
-
+    ).bind(run_id).bind(stage_id).bind(work_item_id).bind(stale_class).fetch_optional(pool).await.context("p080 get_readback") }
 /// Return the current global max `projection_generation` across all heartbeat rows
 /// that match `filter`.  Returns 1 (minimum valid generation) when the table is empty
 /// or the query fails, so cursors always embed a generation >= 1.
@@ -604,30 +373,21 @@ pub async fn get_readback(pool: &PgPool, run_id: &str, stage_id: &str, work_item
 /// reflects the projection state at page-issue time.  Cursors are invalidated when
 /// the generation advances (projection rebuilt), preventing stale-page replay.
 pub async fn get_current_projection_generation(pool: &PgPool, filter: &ReadbackFilter) -> i64 {
-    let sql = format!("SELECT MAX(projection_generation) FROM p080_readback_heartbeats_v1 {READBACK_KEY_FILTER_SQL}");
-    let result: Option<(Option<i64>,)> =
+    let sql = format!("SELECT MAX(projection_generation) FROM p080_readback_heartbeats_v1 {READBACK_KEY_FILTER_SQL}"); let result: Option<(Option<i64>,)> =
         bind_readback_key_filter(sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str())), filter).fetch_optional(pool).await.unwrap_or(None);
-    result.and_then(|(v,)| v).unwrap_or(1).max(1)
-}
-
+    result.and_then(|(v,)| v).unwrap_or(1).max(1) }
 // ── Phase 2: Rollout control read, dedup, and reconciliation event persistence ─
-
 /// Row from `p080_rollout_control_v1`.
-#[derive(Debug, Clone)]
-pub struct RolloutControlRow { pub class: String, pub enabled: bool, pub phase: String, pub generation: i64, }
-
+#[derive(Debug, Clone)] pub struct RolloutControlRow { pub class: String, pub enabled: bool, pub phase: String, pub generation: i64, }
 /// Read the rollout control row for a specific class.
 /// Returns `None` if the row does not exist — callers must treat absence as
 /// disabled (fail-closed semantics).
 pub async fn get_rollout_control(pool: &PgPool, class: &str,) -> Result<Option<RolloutControlRow>> {
-    let row: Option<(String, i64, String, i64)> = sqlx::query_as(
-        "SELECT class, enabled, phase, generation
+    let row: Option<(String, i64, String, i64)> = sqlx::query_as( "SELECT class, enabled, phase, generation
          FROM   p080_rollout_control_v1
          WHERE  class = $1",
     ).bind(class).fetch_optional(pool).await.context("p080 get_rollout_control")?;
-    Ok(row.map(|(class, enabled, phase, generation)| RolloutControlRow { class, enabled: enabled != 0, phase, generation, }),)
-}
-
+    Ok(row.map(|(class, enabled, phase, generation)| RolloutControlRow { class, enabled: enabled != 0, phase, generation, }),) }
 /// Update the enabled state of an existing rollout-control class row.
 ///
 /// Writes an immutable audit record to `p080_rollout_control_audit_v1` in the
@@ -643,19 +403,13 @@ pub async fn get_rollout_control(pool: &PgPool, class: &str,) -> Result<Option<R
 pub async fn set_rollout_control(pool: &PgPool, class: &str, enabled: bool, reason: &str, updated_by_principal_id: &str,) -> Result<RolloutControlRow> {
     let now = Utc::now().to_rfc3339();
     let mut tx = crate::writer::begin_repository_transaction(pool, "p080.set_rollout_control").await.context("p080 set_rollout_control begin tx")?;
-
     // Read the current row before updating (for audit).
     let before: Option<(i64, i64, String)> = sqlx::query_as("SELECT enabled, generation, phase FROM p080_rollout_control_v1 WHERE class = $1",).bind(class)
     .fetch_optional(&mut **tx).await.context("p080 set_rollout_control read-before")?;
-
-    let (enabled_before, generation_before, _phase) = match before {
-        Some(row) => row,
-        None => { return Err(anyhow::anyhow!("p080 set_rollout_control: class '{}' not found; seed first", class)); }
-    };
-
+    let (enabled_before, generation_before, _phase) = match before { Some(row) => row,
+        None => { return Err(anyhow::anyhow!("p080 set_rollout_control: class '{}' not found; seed first", class)); } };
     // Update the control row, incrementing generation.
-    sqlx::query(
-        "UPDATE p080_rollout_control_v1
+    sqlx::query( "UPDATE p080_rollout_control_v1
          SET    enabled                 = $1,
                 generation              = generation + 1,
                 updated_at              = $2,
@@ -664,32 +418,22 @@ pub async fn set_rollout_control(pool: &PgPool, class: &str, enabled: bool, reas
          WHERE  class = $5",
     ).bind(if enabled { 1i64 } else { 0i64 }).bind(&now).bind(updated_by_principal_id).bind(reason).bind(class).execute(&mut **tx).await
     .context("p080 set_rollout_control update")?;
-
     let generation_after = generation_before + 1;
-
     // Write immutable audit record.
     insert_rollout_audit_tx(&mut **tx, class, generation_before, generation_after, enabled_before, i64::from(enabled), reason, updated_by_principal_id, &now,)
     .await.context("p080 set_rollout_control audit write")?;
-
     tx.commit().await.context("p080 set_rollout_control commit")?;
-
     // Re-read outside the transaction for the caller.
-    get_rollout_control(pool, class).await?.ok_or_else(|| anyhow::anyhow!("p080 set_rollout_control: row missing after update"))
-}
-
+    get_rollout_control(pool, class).await?.ok_or_else(|| anyhow::anyhow!("p080 set_rollout_control: row missing after update")) }
 /// Row-budget cap for `count_readback_matching_budgeted`.
 /// If matching rows exceed this limit, the function returns None (budget exceeded).
 pub const COUNT_BUDGET: i64 = 5_000;
-
 /// Returns the count of readback heartbeat rows matching `filter`, capped to
 /// `COUNT_BUDGET`. Returns `Ok(None)` when the actual count exceeds the budget
 /// to avoid unbounded json_extract scans (SEC-P080-MED-002). The SQL trick:
 /// COUNT(*) over a subquery with LIMIT budget+1 caps the scan at budget+1 rows.
-pub async fn count_readback_matching_budgeted(pool: &PgPool, filter: &ReadbackFilter,) -> Result<Option<i64>> {
-    let budget = COUNT_BUDGET;
-    let row: (i64,) = bind_readback_full_filter(
-        sqlx::query_as(
-            r#"
+pub async fn count_readback_matching_budgeted(pool: &PgPool, filter: &ReadbackFilter,) -> Result<Option<i64>> { let budget = COUNT_BUDGET;
+    let row: (i64,) = bind_readback_full_filter( sqlx::query_as( r#"
         SELECT COUNT(*) FROM (
             SELECT 1
             FROM   p080_readback_heartbeats_v1
@@ -702,51 +446,23 @@ pub async fn count_readback_matching_budgeted(pool: &PgPool, filter: &ReadbackFi
             LIMIT $7
         )
         "#,
-        ),
-        filter,
-    ).bind(budget + 1).fetch_one(pool).await.context("p080 count_readback_matching_budgeted")?;
-    Ok((row.0 <= budget).then_some(row.0))
-}
-
+        ), filter, ).bind(budget + 1).fetch_one(pool).await.context("p080 count_readback_matching_budgeted")?; Ok((row.0 <= budget).then_some(row.0)) }
 /// Returns true if the P080 rollout-control table is readable (at least one row
 /// exists for the canonical `live_disable` key).  Returns false on any DB error
 /// or when the row is absent — fail-closed per proposal §5.6.
 ///
 /// Used by the MCP server to gate P080 tool visibility in tools/list.
-pub async fn is_rollout_readable(pool: &PgPool) -> bool {
-    match get_rollout_control(pool, "live_disable").await {
-        Ok(Some(_)) => true,
+pub async fn is_rollout_readable(pool: &PgPool) -> bool { match get_rollout_control(pool, "live_disable").await { Ok(Some(_)) => true,
         Ok(None) => { warn!("P080 rollout-control live_disable row absent; treating as unreadable (fail-closed)"); false }
-        Err(err) => { warn!(error = %err, "P080 rollout-control read failed; treating as unreadable (fail-closed)"); false }
-    }
-}
-
+        Err(err) => { warn!(error = %err, "P080 rollout-control read failed; treating as unreadable (fail-closed)"); false } } }
 async fn load_run_section_metadata(pool: &PgPool, run_id: &str, section: &str, any_query_failed: &mut bool,) -> (serde_json::Value, bool) {
     let projection_generation: serde_json::Value = match sqlx::query_scalar::<_, i64>(
-        "SELECT COALESCE(MAX(projection_generation), 0) FROM p080_readback_heartbeats_v1 WHERE run_id = $1",
-    ).bind(run_id).fetch_one(pool).await
-    {
-        Ok(n) => serde_json::json!(n),
-        Err(err) => {
-            warn!(error = %err, "{section}: projection_generation query failed");
-            *any_query_failed = true;
-            serde_json::Value::Null
-        }
-    };
-
-    let detection_enabled = match get_rollout_control(pool, "detection_only").await {
-        Ok(Some(row)) => row.enabled,
-        Ok(None) => false,
-        Err(err) => {
-            warn!(error = %err, "{section}: detection_only gate query failed");
-            *any_query_failed = true;
-            false
-        }
-    };
-
-    (projection_generation, detection_enabled)
-}
-
+        "SELECT COALESCE(MAX(projection_generation), 0) FROM p080_readback_heartbeats_v1 WHERE run_id = $1", ).bind(run_id).fetch_one(pool).await {
+        Ok(n) => serde_json::json!(n), Err(err) => { warn!(error = %err, "{section}: projection_generation query failed"); *any_query_failed = true;
+            serde_json::Value::Null } };
+    let detection_enabled = match get_rollout_control(pool, "detection_only").await { Ok(Some(row)) => row.enabled, Ok(None) => false, Err(err) => {
+            warn!(error = %err, "{section}: detection_only gate query failed"); *any_query_failed = true; false } };
+    (projection_generation, detection_enabled) }
 /// Build a `p080_run_report_section_v1` object for the run-report artifact lane.
 ///
 /// Scoped strictly to `run_id` (SEC-P080-HIGH-001: prevents cross-run leakage).
@@ -756,15 +472,11 @@ async fn load_run_section_metadata(pool: &PgPool, run_id: &str, section: &str, a
 /// Rows are capped at 1000 to bound report size; truncation is not surfaced as a
 /// field in the approved p080_run_report_section_v1 schema (SEC-P080-HIGH-002: rows
 /// array contains only valid p080_readback_v1 objects; no sentinel rows appended).
-pub async fn p080_run_report_section_for_report(pool: &PgPool, run_id: &str,) -> serde_json::Value {
-    let now_str = Utc::now().to_rfc3339();
+pub async fn p080_run_report_section_for_report(pool: &PgPool, run_id: &str,) -> serde_json::Value { let now_str = Utc::now().to_rfc3339();
     let mut any_query_failed = false;
-
     // Fetch readback rows for this run only, sorted per proposal §8.1 spec.
     // Cap at 1000 to bound report size; not surfaced in the approved schema.
-    const REPORT_ROW_CAP: usize = 1000;
-    let rows_json =
-        match sqlx::query_as::<_, (String, String, String, String, i64, String, String, String)>(
+    const REPORT_ROW_CAP: usize = 1000; let rows_json = match sqlx::query_as::<_, (String, String, String, String, i64, String, String, String)>(
             r#"SELECT run_id, stage_id, work_item_id, stale_class,
                   projection_generation, projection_updated_at,
                   projection_integrity, readback_json
@@ -772,9 +484,7 @@ pub async fn p080_run_report_section_for_report(pool: &PgPool, run_id: &str,) ->
            WHERE  run_id = $1
            ORDER  BY projection_updated_at DESC, run_id ASC, stage_id ASC, work_item_id ASC
            LIMIT  $2"#,
-        ).bind(run_id).bind(REPORT_ROW_CAP as i64 + 1).fetch_all(pool).await
-        {
-            Ok(raw) => {
+        ).bind(run_id).bind(REPORT_ROW_CAP as i64 + 1).fetch_all(pool).await { Ok(raw) => {
                 let rows: Vec<serde_json::Value> = raw.into_iter().take(REPORT_ROW_CAP).map(
                         |(row_run_id, row_stage_id, row_work_item_id, row_stale_class, _gen, row_proj_updated_at, row_proj_integrity, readback_json,)| {
                             // Attempt to deserialize the stored readback_json; fall back to a
@@ -786,75 +496,31 @@ pub async fn p080_run_report_section_for_report(pool: &PgPool, run_id: &str,) ->
                                     //   (expected | seen | missing | stale | recovered) — "unknown" is not valid.
                                     // rollout_disablement: enum p080_rollout_disablement
                                     //   (none | phase_not_reached | class_disabled | live_disabled) — "unknown" is not valid.
-                                    serde_json::json!({
-                                        "schema_version": "p080_readback_v1",
-                                        "run_id": row_run_id,
-                                        "stage_id": row_stage_id,
-                                        "work_item_id": row_work_item_id,
-                                        "stale_class": row_stale_class,
-                                        "running_truth": "useful",
-                                        "repair_action": "diagnose_only",
-                                        "hold_reason": "none",
-                                        "hold_age_seconds": null,
-                                        "next_retry_or_backoff_time": null,
-                                        "projection_updated_at": row_proj_updated_at,
-                                        "projection_integrity": row_proj_integrity,
-                                        "executor_reregistration_state": "expected",
-                                        "rollout_disablement": "phase_not_reached",
-                                        "side_effect_status": "not_applicable",
-                                        "operator_message": "",
-                                        "evidence_marker_hash": null,
-                                        "repair_idempotency_key": null
-                                    })
-                                });
-                            redact_readback_json(parsed)
-                        },
-                    ).collect();
-                serde_json::Value::Array(rows)
-            }
-            Err(err) => {
-                warn!(error = %err, "p080_run_report_section: rows query failed");
-                any_query_failed = true;
-                serde_json::json!([])
-            }
-        };
-
-    let (projection_generation, detection_enabled) =
-        load_run_section_metadata(pool, run_id, "p080_run_report_section", &mut any_query_failed).await;
-
-    let (rollout_contract_status, rollout_contract_decision, rollout_contract_failure_reasons) =
-        if any_query_failed {
-            ("stale", "not_applicable", serde_json::json!(["db_error: one or more queries failed; report data is incomplete"]),)
-        } else if !detection_enabled {
-            ("disabled", "not_applicable", serde_json::json!(["detection_only rollout gate is not enabled"]),)
-        } else { ("ok", "pass", serde_json::json!([])) };
-
+                                    serde_json::json!({ "schema_version": "p080_readback_v1", "run_id": row_run_id, "stage_id": row_stage_id,
+                                        "work_item_id": row_work_item_id, "stale_class": row_stale_class, "running_truth": "useful",
+                                        "repair_action": "diagnose_only", "hold_reason": "none", "hold_age_seconds": null, "next_retry_or_backoff_time": null,
+                                        "projection_updated_at": row_proj_updated_at, "projection_integrity": row_proj_integrity,
+                                        "executor_reregistration_state": "expected", "rollout_disablement": "phase_not_reached",
+                                        "side_effect_status": "not_applicable", "operator_message": "", "evidence_marker_hash": null,
+                                        "repair_idempotency_key": null }) }); redact_readback_json(parsed) }, ).collect(); serde_json::Value::Array(rows) }
+            Err(err) => { warn!(error = %err, "p080_run_report_section: rows query failed"); any_query_failed = true; serde_json::json!([]) } };
+    let (projection_generation, detection_enabled) = load_run_section_metadata(pool, run_id, "p080_run_report_section", &mut any_query_failed).await;
+    let (rollout_contract_status, rollout_contract_decision, rollout_contract_failure_reasons) = if any_query_failed {
+            ("stale", "not_applicable", serde_json::json!(["db_error: one or more queries failed; report data is incomplete"]),) } else if !detection_enabled {
+            ("disabled", "not_applicable", serde_json::json!(["detection_only rollout gate is not enabled"]),) } else { ("ok", "pass", serde_json::json!([])) };
     let projection_integrity = if any_query_failed { "stale" } else { "valid" };
-
-    serde_json::json!({
-        "schema_version": "p080_run_report_section_v1",
-        "projection_generation": projection_generation,
-        "projection_integrity": projection_integrity,
-        "projection_updated_at": now_str,
-        "rows": rows_json,
-        "rollout_contract_status": rollout_contract_status,
-        "rollout_contract_decision": rollout_contract_decision,
-        "rollout_contract_failure_reasons": rollout_contract_failure_reasons,
-        "rollout_contract_disabled_reason_code": if rollout_contract_status == "disabled" {
-            serde_json::json!("detection_not_enabled")
-        } else { serde_json::Value::Null }
-    })
-}
-
+    serde_json::json!({ "schema_version": "p080_run_report_section_v1", "projection_generation": projection_generation,
+        "projection_integrity": projection_integrity, "projection_updated_at": now_str, "rows": rows_json, "rollout_contract_status": rollout_contract_status,
+        "rollout_contract_decision": rollout_contract_decision, "rollout_contract_failure_reasons": rollout_contract_failure_reasons,
+        "rollout_contract_disabled_reason_code": if rollout_contract_status == "disabled" { serde_json::json!("detection_not_enabled")
+        } else { serde_json::Value::Null } }) }
 /// Build a `p080_release_receipt_section_v1` object for the release-receipt artifact lane.
 ///
 /// Schema differs from the run-report lane: only holds (hold_reason != "none") are included,
 /// plus a side_effect_status_summary over all rows for the run.
 /// Written once at receipt seal time (append-only per release_id per proposal §8.2).
-pub async fn p080_release_receipt_section(pool: &PgPool, run_id: &str) -> serde_json::Value {
-    let now_str = Utc::now().to_rfc3339();
+pub async fn p080_release_receipt_section(pool: &PgPool, run_id: &str) -> serde_json::Value { let now_str = Utc::now().to_rfc3339();
     let mut any_query_failed = false;
-
     // SEC-P080-RES-001: cap release-receipt rows to bound artifact size.
     // Matches the run-report lane's REPORT_ROW_CAP to prevent unbounded output.
     const RECEIPT_ROW_CAP: usize = 1000;
@@ -869,59 +535,23 @@ pub async fn p080_release_receipt_section(pool: &PgPool, run_id: &str) -> serde_
            WHERE  run_id = $1
            ORDER  BY projection_updated_at DESC
            LIMIT  $2"#,
-    ).bind(run_id).bind(RECEIPT_ROW_CAP as i64 + 1).fetch_all(pool).await
-    {
-        Ok(rows) => rows,
-        Err(err) => {
-            warn!(error = %err, "p080_release_receipt_section: rows query failed");
-            any_query_failed = true;
-            vec![]
-        }
-    };
-
-    let mut side_effect_counts = std::collections::HashMap::<&str, i64>::new();
-    let mut holds_json: Vec<serde_json::Value> = Vec::new();
-    for (side_effect_status, hold_reason, readback_json, _integrity) in
-        all_rows.iter().take(RECEIPT_ROW_CAP)
-    {
-        let key = match side_effect_status.as_str() {
-            "retry_safe" => "retry_safe",
-            "unsafe" => "unsafe",
-            "not_applicable" => "not_applicable",
-            _ => "unknown",
-        };
-        *side_effect_counts.entry(key).or_insert(0) += 1;
-        if hold_reason != "none" {
+    ).bind(run_id).bind(RECEIPT_ROW_CAP as i64 + 1).fetch_all(pool).await { Ok(rows) => rows, Err(err) => {
+            warn!(error = %err, "p080_release_receipt_section: rows query failed"); any_query_failed = true; vec![] } };
+    let mut side_effect_counts = std::collections::HashMap::<&str, i64>::new(); let mut holds_json: Vec<serde_json::Value> = Vec::new();
+    for (side_effect_status, hold_reason, readback_json, _integrity) in all_rows.iter().take(RECEIPT_ROW_CAP) { let key = match side_effect_status.as_str() {
+            "retry_safe" => "retry_safe", "unsafe" => "unsafe", "not_applicable" => "not_applicable", _ => "unknown", };
+        *side_effect_counts.entry(key).or_insert(0) += 1; if hold_reason != "none" {
             let parsed = serde_json::from_str::<serde_json::Value>(readback_json).unwrap_or_else(|_| serde_json::json!({ "hold_reason": hold_reason }));
-            holds_json.push(redact_readback_json(parsed));
-        }
-    }
-
+            holds_json.push(redact_readback_json(parsed)); } }
     let (projection_generation, detection_enabled) = load_run_section_metadata(pool, run_id, "p080_release_receipt_section", &mut any_query_failed,).await;
-
     let (rollout_contract_status, rollout_contract_decision) = if any_query_failed { ("stale", "not_applicable") } else if !detection_enabled {
-        ("disabled", "not_applicable")
-    } else { ("ok", "pass") };
-
+        ("disabled", "not_applicable") } else { ("ok", "pass") };
     let projection_integrity = if any_query_failed { "stale" } else { "valid" };
-
-    serde_json::json!({
-        "schema_version": "p080_release_receipt_section_v1",
-        "projection_generation": projection_generation,
-        "projection_integrity": projection_integrity,
-        "projection_updated_at": now_str,
-        "side_effect_status_summary": {
-            "retry_safe": side_effect_counts.get("retry_safe").copied().unwrap_or(0),
-            "unsafe": side_effect_counts.get("unsafe").copied().unwrap_or(0),
-            "unknown": side_effect_counts.get("unknown").copied().unwrap_or(0),
-            "not_applicable": side_effect_counts.get("not_applicable").copied().unwrap_or(0)
-        },
-        "holds": holds_json,
-        "rollout_contract_status": rollout_contract_status,
-        "rollout_contract_decision": rollout_contract_decision
-    })
-}
-
+    serde_json::json!({ "schema_version": "p080_release_receipt_section_v1", "projection_generation": projection_generation,
+        "projection_integrity": projection_integrity, "projection_updated_at": now_str, "side_effect_status_summary": {
+            "retry_safe": side_effect_counts.get("retry_safe").copied().unwrap_or(0), "unsafe": side_effect_counts.get("unsafe").copied().unwrap_or(0),
+            "unknown": side_effect_counts.get("unknown").copied().unwrap_or(0), "not_applicable": side_effect_counts.get("not_applicable").copied().unwrap_or(0)
+        }, "holds": holds_json, "rollout_contract_status": rollout_contract_status, "rollout_contract_decision": rollout_contract_decision }) }
 /// Look up a non-expired operator-request dedup entry.
 /// Returns the stored `response_json` if found and `expires_at > now_str`.
 const DEDUP_LOOKUP_WHERE_SQL: &str = r#"FROM p080_operator_request_dedup_v1
@@ -929,46 +559,21 @@ const DEDUP_LOOKUP_WHERE_SQL: &str = r#"FROM p080_operator_request_dedup_v1
           AND tool_name = $2
           AND operator_request_dedup_key = $3
           AND expires_at > $4"#;
-
-async fn fetch_dedup_entry_with_ctx(
-    pool: &PgPool,
-    principal_id: &str,
-    tool_name: &str,
-    dedup_key: &str,
-    now_str: &str,
-    context: &'static str,
-) -> Result<Option<DedupEntry>> {
-    let sql = format!(
+async fn fetch_dedup_entry_with_ctx( pool: &PgPool, principal_id: &str, tool_name: &str, dedup_key: &str, now_str: &str, context: &'static str,
+) -> Result<Option<DedupEntry>> { let sql = format!(
         "SELECT response_json, request_fingerprint, requested_action, principal_class, auth_policy_generation, secret_generation_id, rollout_phase, repair_class_enabled_hash, live_disable_generation {DEDUP_LOOKUP_WHERE_SQL}"
-    );
-    sqlx::query_as::<_, DedupEntry>(sqlx::AssertSqlSafe(sql.as_str())).bind(principal_id).bind(tool_name).bind(dedup_key).bind(now_str).fetch_optional(pool)
-        .await.context(context)
-}
-
+    ); sqlx::query_as::<_, DedupEntry>(sqlx::AssertSqlSafe(sql.as_str())).bind(principal_id).bind(tool_name).bind(dedup_key).bind(now_str).fetch_optional(pool)
+        .await.context(context) }
 pub async fn get_dedup_response(pool: &PgPool, principal_id: &str, tool_name: &str, dedup_key: &str, now_str: &str,) -> Result<Option<String>> {
-    Ok(fetch_dedup_entry_with_ctx(pool, principal_id, tool_name, dedup_key, now_str, "p080 get_dedup_response",).await?.map(|entry| entry.response_json))
-}
-
+    Ok(fetch_dedup_entry_with_ctx(pool, principal_id, tool_name, dedup_key, now_str, "p080 get_dedup_response",).await?.map(|entry| entry.response_json)) }
 /// Dedup entry with all fence fields needed for full replay comparison (proposal §4.2 L155).
-#[derive(Debug, Clone, sqlx::FromRow)]
-pub struct DedupEntry {
-    pub response_json: String,
-    pub request_fingerprint: String,
-    pub requested_action: String,
-    pub principal_class: String,
-    pub auth_policy_generation: i64,
-    pub secret_generation_id: String,
-    pub rollout_phase: String,
-    pub repair_class_enabled_hash: String,
-    pub live_disable_generation: i64,
-}
-
+#[derive(Debug, Clone, sqlx::FromRow)] pub struct DedupEntry { pub response_json: String, pub request_fingerprint: String, pub requested_action: String,
+    pub principal_class: String, pub auth_policy_generation: i64, pub secret_generation_id: String, pub rollout_phase: String,
+    pub repair_class_enabled_hash: String, pub live_disable_generation: i64, }
 /// Look up a non-expired dedup entry including all nine fence fields.
 /// Returns `None` when no entry exists or it has expired.
 pub async fn get_dedup_entry(pool: &PgPool, principal_id: &str, tool_name: &str, dedup_key: &str, now_str: &str,) -> Result<Option<DedupEntry>> {
-    fetch_dedup_entry_with_ctx(pool, principal_id, tool_name, dedup_key, now_str, "p080 get_dedup_entry",).await
-}
-
+    fetch_dedup_entry_with_ctx(pool, principal_id, tool_name, dedup_key, now_str, "p080 get_dedup_entry",).await }
 /// Store a dedup entry for an operator repair request.
 /// Uses `INSERT OR IGNORE` so the first write wins (replay semantics).
 ///
@@ -986,111 +591,29 @@ const INSERT_DEDUP_ENTRY_SQL: &str = r#"WITH proposed AS MATERIALIZED (
 INSERT INTO p080_operator_request_dedup_v1 (principal_id,principal_class,tool_name,operator_request_dedup_key,requested_action,auth_policy_generation,secret_generation_id,rollout_phase,repair_class_enabled_hash,live_disable_generation,request_fingerprint,response_json,created_at,expires_at)
     SELECT excluded.principal_id,excluded.principal_class,excluded.tool_name,excluded.operator_request_dedup_key,excluded.requested_action,excluded.auth_policy_generation,excluded.secret_generation_id,excluded.rollout_phase,excluded.repair_class_enabled_hash,excluded.live_disable_generation,excluded.request_fingerprint,excluded.response_json,excluded.created_at,excluded.expires_at FROM proposed excluded
     WHERE NOT EXISTS (SELECT 1 FROM p080_operator_request_dedup_v1 WHERE (p080_operator_request_dedup_v1.principal_id=excluded.principal_id AND p080_operator_request_dedup_v1.tool_name=excluded.tool_name AND p080_operator_request_dedup_v1.operator_request_dedup_key=excluded.operator_request_dedup_key))"#;
-
-#[allow(clippy::too_many_arguments)]
-async fn insert_dedup_entry_tx(
-    conn: &mut sqlx::PgConnection,
-    principal_id: &str,
-    principal_class: &str,
-    tool_name: &str,
-    dedup_key: &str,
-    requested_action: &str,
-    rollout_phase: &str,
-    auth_policy_generation: i64,
-    secret_generation_id: &str,
-    repair_class_enabled_hash: &str,
-    live_disable_generation: i64,
-    request_fingerprint: &str,
-    response_json: &str,
-    now_str: &str,
-    expires_at: &str,
-) -> std::result::Result<u64, sqlx::Error> {
+#[allow(clippy::too_many_arguments)] async fn insert_dedup_entry_tx( conn: &mut sqlx::PgConnection, principal_id: &str, principal_class: &str, tool_name: &str,
+    dedup_key: &str, requested_action: &str, rollout_phase: &str, auth_policy_generation: i64, secret_generation_id: &str, repair_class_enabled_hash: &str,
+    live_disable_generation: i64, request_fingerprint: &str, response_json: &str, now_str: &str, expires_at: &str, ) -> std::result::Result<u64, sqlx::Error> {
     Ok(sqlx::query(INSERT_DEDUP_ENTRY_SQL).bind(principal_id).bind(principal_class).bind(tool_name).bind(dedup_key).bind(requested_action)
         .bind(auth_policy_generation).bind(secret_generation_id).bind(rollout_phase).bind(repair_class_enabled_hash).bind(live_disable_generation)
-        .bind(request_fingerprint).bind(response_json).bind(now_str).bind(expires_at).execute(conn).await?.rows_affected())
-}
-
-#[allow(clippy::too_many_arguments)]
-pub async fn insert_dedup_entry(
-    pool: &PgPool,
-    principal_id: &str,
-    principal_class: &str,
-    tool_name: &str,
-    dedup_key: &str,
-    requested_action: &str,
-    rollout_phase: &str,
-    auth_policy_generation: i64,
-    secret_generation_id: &str,
-    repair_class_enabled_hash: &str,
-    live_disable_generation: i64,
-    request_fingerprint: &str,
-    response_json: &str,
-    now_str: &str,
-    expires_at: &str,
-) -> Result<u64> {
-    let mut command_tx=crate::writer::begin_repository_transaction(pool,"p080.insert_dedup_entry").await?;
-    let rows = insert_dedup_entry_tx(
-        &mut **command_tx,
-        principal_id,
-        principal_class,
-        tool_name,
-        dedup_key,
-        requested_action,
-        rollout_phase,
-        auth_policy_generation,
-        secret_generation_id,
-        repair_class_enabled_hash,
-        live_disable_generation,
-        request_fingerprint,
-        response_json,
-        now_str,
-        expires_at,
-    ).await.context("p080 insert_dedup_entry")?;
-    command_tx.commit().await?;
-    Ok(rows)
-}
-
-#[derive(Debug, Clone)]
-pub struct P080OperatorDedupCommit {
-    pub principal_id: String,
-    pub principal_class: String,
-    pub tool_name: String,
-    pub dedup_key: String,
-    pub requested_action: String,
-    pub rollout_phase: String,
-    pub auth_policy_generation: i64,
-    pub secret_generation_id: String,
-    pub repair_class_enabled_hash: String,
-    pub live_disable_generation: i64,
-    pub request_fingerprint: String,
-    pub now_str: String,
-    pub expires_at: String,
-}
-
+        .bind(request_fingerprint).bind(response_json).bind(now_str).bind(expires_at).execute(conn).await?.rows_affected()) }
+#[allow(clippy::too_many_arguments)] pub async fn insert_dedup_entry( pool: &PgPool, principal_id: &str, principal_class: &str, tool_name: &str,
+    dedup_key: &str, requested_action: &str, rollout_phase: &str, auth_policy_generation: i64, secret_generation_id: &str, repair_class_enabled_hash: &str,
+    live_disable_generation: i64, request_fingerprint: &str, response_json: &str, now_str: &str, expires_at: &str, ) -> Result<u64> {
+    let mut command_tx=crate::writer::begin_repository_transaction(pool,"p080.insert_dedup_entry").await?; let rows = insert_dedup_entry_tx( &mut **command_tx,
+        principal_id, principal_class, tool_name, dedup_key, requested_action, rollout_phase, auth_policy_generation, secret_generation_id,
+        repair_class_enabled_hash, live_disable_generation, request_fingerprint, response_json, now_str, expires_at,
+    ).await.context("p080 insert_dedup_entry")?; command_tx.commit().await?; Ok(rows) }
+#[derive(Debug, Clone)] pub struct P080OperatorDedupCommit { pub principal_id: String, pub principal_class: String, pub tool_name: String,
+    pub dedup_key: String, pub requested_action: String, pub rollout_phase: String, pub auth_policy_generation: i64, pub secret_generation_id: String,
+    pub repair_class_enabled_hash: String, pub live_disable_generation: i64, pub request_fingerprint: String, pub now_str: String, pub expires_at: String, }
 async fn reserve_dedup_entry_tx(tx: &mut Transaction<'_, Postgres>, dedup: &P080OperatorDedupCommit,) -> Result<u64> {
     let pending_response = serde_json::json!({ "schema_version": "p080_reconcile_response_v1", "decision": "pending_commit" }).to_string();
-    insert_dedup_entry_tx(
-        &mut **tx,
-        &dedup.principal_id,
-        &dedup.principal_class,
-        &dedup.tool_name,
-        &dedup.dedup_key,
-        &dedup.requested_action,
-        &dedup.rollout_phase,
-        dedup.auth_policy_generation,
-        &dedup.secret_generation_id,
-        &dedup.repair_class_enabled_hash,
-        dedup.live_disable_generation,
-        &dedup.request_fingerprint,
-        &pending_response,
-        &dedup.now_str,
-        &dedup.expires_at,
-    ).await.context("p080 reserve operator-request dedup entry")
-}
-
+    insert_dedup_entry_tx( &mut **tx, &dedup.principal_id, &dedup.principal_class, &dedup.tool_name, &dedup.dedup_key, &dedup.requested_action,
+        &dedup.rollout_phase, dedup.auth_policy_generation, &dedup.secret_generation_id, &dedup.repair_class_enabled_hash, dedup.live_disable_generation,
+        &dedup.request_fingerprint, &pending_response, &dedup.now_str, &dedup.expires_at, ).await.context("p080 reserve operator-request dedup entry") }
 async fn update_reserved_dedup_response_tx(tx: &mut Transaction<'_, Postgres>, dedup: &P080OperatorDedupCommit, response_json: &str,) -> Result<()> {
-    sqlx::query(
-        r#"
+    sqlx::query( r#"
         UPDATE p080_operator_request_dedup_v1
         SET response_json = $1
         WHERE principal_id = $2
@@ -1099,115 +622,32 @@ async fn update_reserved_dedup_response_tx(tx: &mut Transaction<'_, Postgres>, d
           AND request_fingerprint = $5
         "#,
     ).bind(response_json).bind(&dedup.principal_id).bind(&dedup.tool_name).bind(&dedup.dedup_key).bind(&dedup.request_fingerprint).execute(&mut **tx).await
-    .context("p080 update reserved operator-request dedup response")?;
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-fn build_p080_readback_json(
-    run_id: &str,
-    stage_id: &str,
-    work_item_id: &str,
-    stale_class: &str,
-    running_truth: &str,
-    repair_action: &str,
-    hold_reason: &str,
-    projection_updated_at: &str,
-    rollout_disablement: &str,
-    side_effect_status: &str,
-    operator_message: &str,
-    evidence_marker_hash: Option<&str>,
-    repair_idempotency_key: Option<&str>,
-) -> serde_json::Value {
-    serde_json::json!({
-        "schema_version": "p080_readback_v1",
-        "run_id": run_id,
-        "stage_id": stage_id,
-        "work_item_id": work_item_id,
-        "stale_class": stale_class,
-        "running_truth": running_truth,
-        "repair_action": repair_action,
-        "hold_reason": hold_reason,
-        "hold_age_seconds": null,
-        "next_retry_or_backoff_time": null,
-        "projection_updated_at": projection_updated_at,
-        "projection_integrity": "valid",
-        "executor_reregistration_state": "expected",
-        "rollout_disablement": rollout_disablement,
-        "side_effect_status": side_effect_status,
-        "operator_message": operator_message,
-        "evidence_marker_hash": evidence_marker_hash,
-        "repair_idempotency_key": repair_idempotency_key
-    })
-}
-
-fn p080_race_aborted_response_json(
-    run_id: &str,
-    stage_id: &str,
-    work_item_id: &str,
-    stale_class: &str,
-    now_str: &str,
-    predicate_hash: &str,
-) -> Result<String> {
-    let response = serde_json::json!({
-        "schema_version": "p080_reconcile_response_v1",
-        "decision": "race_aborted",
-        "event_id": null,
-        "operator_message": "repair_if_safe found no stale running InvokeAgent to requeue",
-        "readback": build_p080_readback_json(
-            run_id, stage_id, work_item_id, stale_class, "race_aborted", "none", "unknown",
-            now_str, "none", "not_applicable",
-            "no stale running InvokeAgent was available at repair commit time",
-            Some(predicate_hash), None,
-        )
-    });
-    serde_json::to_string(&response).context("p080 serialize race-aborted response")
-}
-
+    .context("p080 update reserved operator-request dedup response")?; Ok(()) }
+#[allow(clippy::too_many_arguments)] fn build_p080_readback_json( run_id: &str, stage_id: &str, work_item_id: &str, stale_class: &str, running_truth: &str,
+    repair_action: &str, hold_reason: &str, projection_updated_at: &str, rollout_disablement: &str, side_effect_status: &str, operator_message: &str,
+    evidence_marker_hash: Option<&str>, repair_idempotency_key: Option<&str>, ) -> serde_json::Value { serde_json::json!({ "schema_version": "p080_readback_v1",
+        "run_id": run_id, "stage_id": stage_id, "work_item_id": work_item_id, "stale_class": stale_class, "running_truth": running_truth,
+        "repair_action": repair_action, "hold_reason": hold_reason, "hold_age_seconds": null, "next_retry_or_backoff_time": null,
+        "projection_updated_at": projection_updated_at, "projection_integrity": "valid", "executor_reregistration_state": "expected",
+        "rollout_disablement": rollout_disablement, "side_effect_status": side_effect_status, "operator_message": operator_message,
+        "evidence_marker_hash": evidence_marker_hash, "repair_idempotency_key": repair_idempotency_key }) }
+fn p080_race_aborted_response_json( run_id: &str, stage_id: &str, work_item_id: &str, stale_class: &str, now_str: &str, predicate_hash: &str,
+) -> Result<String> { let response = serde_json::json!({ "schema_version": "p080_reconcile_response_v1", "decision": "race_aborted", "event_id": null,
+        "operator_message": "repair_if_safe found no stale running InvokeAgent to requeue", "readback": build_p080_readback_json(
+            run_id, stage_id, work_item_id, stale_class, "race_aborted", "none", "unknown", now_str, "none", "not_applicable",
+            "no stale running InvokeAgent was available at repair commit time", Some(predicate_hash), None, ) });
+    serde_json::to_string(&response).context("p080 serialize race-aborted response") }
 /// Insert a reconciliation event into the append-only event log.
 /// Uses `INSERT OR IGNORE` on the PK so idempotent retries are safe.
 /// `repair_idempotency_key` is NULL for diagnose_only/delegated/none actions
 /// (proposal §4.3: only set for real repair outcomes in Phase 3+).
-#[allow(clippy::too_many_arguments)]
-pub async fn insert_reconciliation_event(
-    pool: &PgPool,
-    id: &str,
-    run_id: &str,
-    stage_id: &str,
-    work_item_id: &str,
-    stale_class: &str,
-    repair_action: &str,
-    hold_reason: &str,
-    predicate_hash: &str,
-    recurrence_epoch: i64,
-    decision: &str,
-    event_source: &str,
-    created_at: &str,
-    initiating_principal_id: &str,
-    repair_idempotency_key: Option<&str>,
-) -> Result<()> {
-    let mut command_tx=crate::writer::begin_repository_transaction(pool,"p080.insert_reconciliation_event").await?;
-    insert_reconciliation_event_tx(
-        &mut **command_tx,
-        id,
-        run_id,
-        stage_id,
-        work_item_id,
-        stale_class,
-        repair_action,
-        hold_reason,
-        predicate_hash,
-        recurrence_epoch,
-        decision,
-        event_source,
-        created_at,
-        initiating_principal_id,
-        repair_idempotency_key,
-    ).await.context("p080 insert_reconciliation_event")?;
-    command_tx.commit().await?;
-    Ok(())
-}
-
+#[allow(clippy::too_many_arguments)] pub async fn insert_reconciliation_event( pool: &PgPool, id: &str, run_id: &str, stage_id: &str, work_item_id: &str,
+    stale_class: &str, repair_action: &str, hold_reason: &str, predicate_hash: &str, recurrence_epoch: i64, decision: &str, event_source: &str,
+    created_at: &str, initiating_principal_id: &str, repair_idempotency_key: Option<&str>, ) -> Result<()> {
+    let mut command_tx=crate::writer::begin_repository_transaction(pool,"p080.insert_reconciliation_event").await?; insert_reconciliation_event_tx(
+        &mut **command_tx, id, run_id, stage_id, work_item_id, stale_class, repair_action, hold_reason, predicate_hash, recurrence_epoch, decision,
+        event_source, created_at, initiating_principal_id, repair_idempotency_key, ).await.context("p080 insert_reconciliation_event")?;
+    command_tx.commit().await?; Ok(()) }
 /// Validate the public-safe format of `repair_idempotency_key`.
 ///
 /// Per proposal P080 §3.4, the key must be either JSON null, or the literal prefix
@@ -1217,72 +657,24 @@ pub async fn insert_reconciliation_event(
 ///
 /// SEC-P080-HIGH-001: centralized here so every readback lane (MCP, GraphQL,
 /// run-report, release-receipt, future surfaces) enforces the same shape.
-pub fn is_valid_p080_repair_idempotency_key(value: &serde_json::Value) -> bool {
-    match value {
-        serde_json::Value::Null => true,
-        serde_json::Value::String(s) => {
-            const PREFIX: &str = "p080-rik-";
-            s.len() == PREFIX.len() + 24
-                && s.starts_with(PREFIX)
-                && s[PREFIX.len()..].chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-        }
-        _ => false,
-    }
-}
-
+pub fn is_valid_p080_repair_idempotency_key(value: &serde_json::Value) -> bool { match value { serde_json::Value::Null => true,
+        serde_json::Value::String(s) => { const PREFIX: &str = "p080-rik-"; s.len() == PREFIX.len() + 24 && s.starts_with(PREFIX)
+                && s[PREFIX.len()..].chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) } _ => false, } }
 /// Closed allow-list of top-level keys permitted in a p080_readback_v1 JSON object.
 /// Matches the egress allow-list in mcp-server/src/tools/p080.rs. Enforced at the
 /// durable write boundary (SEC-MED-002) so forbidden keys never reach storage.
 const READBACK_WRITE_ALLOWED_KEYS: &[&str] = READBACK_EGRESS_ALLOWED_KEYS;
-
-const READBACK_ENUM_CHECKS: &[(&str, &[&str])] = &[
-    (
-        "stale_class",
-        &[
-            "warmup_pending",
-            "acp_startup_stale",
-            "scheduler_ownership_drift",
-            "acp_prompt_stale",
-            "helper_orphan_drift",
-            "release_side_effect_drift",
-            "ambiguous_owner",
-            "useful",
-            "unknown",
-        ],
-    ),
-    ("running_truth", &["useful", "warmup_pending", "stale_suspected", "needs_operator", "needs_effect_reconciliation", "stale_repaired", "unknown",],),
-    (
-        "hold_reason",
-        &[
-            "none",
-            "cooldown_active",
-            "permanent_hold_active",
-            "ambiguous_owner",
-            "side_effect_drift_unsafe",
-            "dependency_read_failure",
-            "gateway_saturated",
-            "live_disable",
-            "warmup_pending",
-            "rollout_disabled",
-            "unknown",
-        ],
-    ),
+const READBACK_ENUM_CHECKS: &[(&str, &[&str])] = &[ ( "stale_class", &[ "warmup_pending", "acp_startup_stale", "scheduler_ownership_drift", "acp_prompt_stale",
+            "helper_orphan_drift", "release_side_effect_drift", "ambiguous_owner", "useful", "unknown", ], ),
+    ("running_truth", &["useful", "warmup_pending", "stale_suspected", "needs_operator", "needs_effect_reconciliation", "stale_repaired", "unknown",],), (
+        "hold_reason", &[ "none", "cooldown_active", "permanent_hold_active", "ambiguous_owner", "side_effect_drift_unsafe", "dependency_read_failure",
+            "gateway_saturated", "live_disable", "warmup_pending", "rollout_disabled", "unknown", ], ),
     ("side_effect_status", &["not_applicable", "retry_safe", "unsafe", "unknown"],),
-    ("repair_outcome", &["success", "failed", "skipped", "not_attempted", "cooldown_active", "hold_active", "class_disabled", "rollout_disabled",],),
-];
-
-fn is_public_safe_readback_string(key: &str, stripped: &str) -> bool {
-    match key {
-        "evidence_marker_hash" => is_valid_sha256_hex_hash(stripped),
-        "repair_idempotency_key" => { is_valid_p080_repair_idempotency_key(&serde_json::Value::String(stripped.to_string())) }
-        _ => false,
-    }
-}
-
+    ("repair_outcome", &["success", "failed", "skipped", "not_attempted", "cooldown_active", "hold_active", "class_disabled", "rollout_disabled",],), ];
+fn is_public_safe_readback_string(key: &str, stripped: &str) -> bool { match key { "evidence_marker_hash" => is_valid_sha256_hex_hash(stripped),
+        "repair_idempotency_key" => { is_valid_p080_repair_idempotency_key(&serde_json::Value::String(stripped.to_string())) } _ => false, } }
 fn tamper_detected_readback(operator_message: &str) -> serde_json::Value {
-    serde_json::json!({ "schema_version": "p080_readback_v1", "projection_integrity": "tamper_detected", "operator_message": operator_message })
-}
-
+    serde_json::json!({ "schema_version": "p080_readback_v1", "projection_integrity": "tamper_detected", "operator_message": operator_message }) }
 /// Validate a p080_readback_v1 JSON string before persisting.
 ///
 /// SEC-MED-002: forbidden keys and nested objects must be rejected at the durable
@@ -1294,297 +686,107 @@ fn tamper_detected_readback(operator_message: &str) -> serde_json::Value {
 /// Object/Array values (all p080_readback_v1 values are scalar).
 fn validate_readback_json_for_write(readback_json: &str) -> Result<()> {
     let v: serde_json::Value = serde_json::from_str(readback_json).map_err(|e| anyhow::anyhow!("p080 readback_json is not valid JSON: {e}"))?;
-    let obj = match &v {
-        serde_json::Value::Object(m) => m,
-        _ => { return Err(anyhow::anyhow!("p080 readback_json must be a JSON object; got {}", v.type_name_for_error())) }
-    };
-    for key in obj.keys() {
-        if !READBACK_WRITE_ALLOWED_KEYS.contains(&key.as_str()) { return Err(anyhow::anyhow!("p080 readback_json contains forbidden key: {key:?}")); }
-    }
-    for (key, val) in obj {
-        if matches!(val, serde_json::Value::Object(_) | serde_json::Value::Array(_)) {
-            return Err(anyhow::anyhow!("p080 readback_json key {key:?} contains a nested object or array; all values must be scalar"));
-        }
+    let obj = match &v { serde_json::Value::Object(m) => m,
+        _ => { return Err(anyhow::anyhow!("p080 readback_json must be a JSON object; got {}", v.type_name_for_error())) } }; for key in obj.keys() {
+        if !READBACK_WRITE_ALLOWED_KEYS.contains(&key.as_str()) { return Err(anyhow::anyhow!("p080 readback_json contains forbidden key: {key:?}")); } }
+    for (key, val) in obj { if matches!(val, serde_json::Value::Object(_) | serde_json::Value::Array(_)) {
+            return Err(anyhow::anyhow!("p080 readback_json key {key:?} contains a nested object or array; all values must be scalar")); }
         // SEC-MED-002: reject secret-like string values at the durable write boundary.
         // Field-aware: evidence_marker_hash (sha256, 64 lower-hex) and
         // repair_idempotency_key (p080-rik-<24hex>, format-checked below) are
         // public-safe and must not be blocked by the general detector.
-        if let serde_json::Value::String(s) = val {
-            let stripped = strip_control_and_truncate(s, 4096);
-            if !is_public_safe_readback_string(key.as_str(), &stripped)
-                && looks_like_secret(&stripped)
-            { return Err(anyhow::anyhow!("p080 readback_json key {key:?} contains a secret-like string value; rejected at write time")); }
-        }
+        if let serde_json::Value::String(s) = val { let stripped = strip_control_and_truncate(s, 4096);
+            if !is_public_safe_readback_string(key.as_str(), &stripped) && looks_like_secret(&stripped)
+            { return Err(anyhow::anyhow!("p080 readback_json key {key:?} contains a secret-like string value; rejected at write time")); } }
         // SEC-P080-HIGH-001: enforce p080_readback_v1 repair_idempotency_key format
         // at the shared write boundary so GraphQL/run-report/release-receipt lanes
         // cannot persist arbitrary correlation/dedup material that bypasses the
         // MCP-local sanitizer.
-        if key == "repair_idempotency_key" && !is_valid_p080_repair_idempotency_key(val) {
-            return Err(anyhow::anyhow!(
-                "p080 readback_json repair_idempotency_key is not null and does not match p080-rik-[0-9a-f]{{24}}; rejected at write time"
-            ));
-        }
+        if key == "repair_idempotency_key" && !is_valid_p080_repair_idempotency_key(val) { return Err(anyhow::anyhow!(
+                "p080 readback_json repair_idempotency_key is not null and does not match p080-rik-[0-9a-f]{{24}}; rejected at write time" )); }
         // SEC-HIGH-001: enforce closed enum vocabularies for p080_readback_v1 fields.
         // This prevents arbitrary operator/provider text from being persisted and emitted on
         // diagnostics, run-report, and release-receipt egress lanes.
-        if let serde_json::Value::String(s) = val {
-            if let Some((_, allowed)) = READBACK_ENUM_CHECKS
-                .iter().find(|(field, _)| *field == key.as_str())
-            {
+        if let serde_json::Value::String(s) = val { if let Some((_, allowed)) = READBACK_ENUM_CHECKS .iter().find(|(field, _)| *field == key.as_str()) {
                 if !allowed.contains(&s.as_str()) {
-                    return Err(anyhow::anyhow!("p080 readback_json {key} {:?} is not in the allowed vocabulary; rejected at write time", s));
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-trait JsonTypeName {
-    fn type_name_for_error(&self) -> &'static str;
-}
-impl JsonTypeName for serde_json::Value {
-    fn type_name_for_error(&self) -> &'static str {
-        match self {
-            serde_json::Value::Null => "null",
-            serde_json::Value::Bool(_) => "bool",
-            serde_json::Value::Number(_) => "number",
-            serde_json::Value::String(_) => "string",
-            serde_json::Value::Array(_) => "array",
-            serde_json::Value::Object(_) => "object",
-        }
-    }
-}
-
+                    return Err(anyhow::anyhow!("p080 readback_json {key} {:?} is not in the allowed vocabulary; rejected at write time", s)); } } } } Ok(()) }
+trait JsonTypeName { fn type_name_for_error(&self) -> &'static str; } impl JsonTypeName for serde_json::Value { fn type_name_for_error(&self) -> &'static str {
+        match self { serde_json::Value::Null => "null", serde_json::Value::Bool(_) => "bool", serde_json::Value::Number(_) => "number",
+            serde_json::Value::String(_) => "string", serde_json::Value::Array(_) => "array", serde_json::Value::Object(_) => "object", } } }
 /// Upsert a readback heartbeat row, stamping it with a repaired running_truth.
-pub async fn upsert_readback_stale_repaired(
-    pool: &PgPool,
-    run_id: &str,
-    stage_id: &str,
-    work_item_id: &str,
-    stale_class: &str,
-    readback_json: &str,
-    now_str: &str,
-) -> Result<()> {
+pub async fn upsert_readback_stale_repaired( pool: &PgPool, run_id: &str, stage_id: &str, work_item_id: &str, stale_class: &str, readback_json: &str,
+    now_str: &str, ) -> Result<()> {
     // SEC-MED-002: validate at the durable write boundary before any SQL.
     validate_readback_json_for_write(readback_json).context("p080 upsert_readback_stale_repaired: readback_json validation failed")?;
     let mut command_tx=crate::writer::begin_repository_transaction(pool,"p080.upsert_readback_stale_repaired").await?;
     upsert_readback_heartbeat_tx(&mut **command_tx, run_id, stage_id, work_item_id, stale_class, now_str, readback_json,).await
-    .context("p080 upsert_readback_stale_repaired")?;
-    command_tx.commit().await?;
-    Ok(())
-}
-
+    .context("p080 upsert_readback_stale_repaired")?; command_tx.commit().await?; Ok(()) }
 /// Returns `true` if `s` is exactly 64 lowercase hexadecimal characters.
 ///
 /// SEC-MED-002: used as a field-specific exemption in the write-time secret detector
 /// and egress sanitizer so a SHA-256 predicate hash stored as `evidence_marker_hash`
 /// is not rejected as a high-entropy secret-like value.
 fn is_valid_sha256_hex_hash(s: &str) -> bool { s.len() == 64 && s.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')) }
-
 /// SEC-H-002 fix: Atomically insert a reconciliation event AND upsert the
 /// corresponding readback heartbeat in a single SQLite transaction.
 ///
 /// Either both writes commit or neither does, eliminating the window where a
 /// reconciliation event exists without an updated readback (or vice-versa).
 /// Callers should prefer this over calling the two functions independently.
-#[allow(clippy::too_many_arguments)]
-pub async fn insert_event_and_upsert_readback_atomic(
-    pool: &PgPool,
-    event_id: &str,
-    run_id: &str,
-    stage_id: &str,
-    work_item_id: &str,
-    stale_class: &str,
-    repair_action: &str,
-    hold_reason: &str,
-    predicate_hash: &str,
-    recurrence_epoch: i64,
-    decision: &str,
-    event_source: &str,
-    initiating_principal_id: &str,
-    repair_idempotency_key: Option<&str>,
-    readback_json: &str,
-    now_str: &str,
-) -> Result<()> {
+#[allow(clippy::too_many_arguments)] pub async fn insert_event_and_upsert_readback_atomic( pool: &PgPool, event_id: &str, run_id: &str, stage_id: &str,
+    work_item_id: &str, stale_class: &str, repair_action: &str, hold_reason: &str, predicate_hash: &str, recurrence_epoch: i64, decision: &str,
+    event_source: &str, initiating_principal_id: &str, repair_idempotency_key: Option<&str>, readback_json: &str, now_str: &str, ) -> Result<()> {
     // SEC-MED-002: validate readback at the durable write boundary before opening tx.
     validate_readback_json_for_write(readback_json).context("p080 atomic write: readback_json validation failed")?;
-
     let mut tx =
         crate::writer::begin_repository_transaction(pool, "p080.insert_event_and_upsert_readback_atomic").await.context("p080 atomic write: begin tx")?;
-
-    insert_reconciliation_event_tx(
-        &mut **tx,
-        event_id,
-        run_id,
-        stage_id,
-        work_item_id,
-        stale_class,
-        repair_action,
-        hold_reason,
-        predicate_hash,
-        recurrence_epoch,
-        decision,
-        event_source,
-        now_str,
-        initiating_principal_id,
-        repair_idempotency_key,
+    insert_reconciliation_event_tx( &mut **tx, event_id, run_id, stage_id, work_item_id, stale_class, repair_action, hold_reason, predicate_hash,
+        recurrence_epoch, decision, event_source, now_str, initiating_principal_id, repair_idempotency_key,
     ).await.context("p080 atomic write: insert reconciliation event")?;
-
     upsert_readback_heartbeat_tx(&mut **tx, run_id, stage_id, work_item_id, stale_class, now_str, readback_json,).await
     .context("p080 atomic write: upsert readback heartbeat")?;
-
-    tx.commit().await.context("p080 atomic write: commit")?;
-    Ok(())
-}
-
-#[derive(Debug, Clone)]
-pub struct P080RepairOutcome { pub event_id: String, pub repair_idempotency_key: String, pub readback: serde_json::Value, }
-
-#[derive(Debug, Clone)]
-pub enum P080RepairRequeueResult {
-    Repaired(P080RepairOutcome),
-    RaceAborted,
-    PredicateRevalidationFailed { expected: String, actual: String },
-    DedupAlreadyReserved,
-}
-
+    tx.commit().await.context("p080 atomic write: commit")?; Ok(()) }
+#[derive(Debug, Clone)] pub struct P080RepairOutcome { pub event_id: String, pub repair_idempotency_key: String, pub readback: serde_json::Value, }
+#[derive(Debug, Clone)] pub enum P080RepairRequeueResult { Repaired(P080RepairOutcome), RaceAborted,
+    PredicateRevalidationFailed { expected: String, actual: String }, DedupAlreadyReserved, }
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct P080AutoRepairCounts { pub repaired: usize, pub race_aborted: usize, pub failed: usize, pub skipped_not_promoted: usize, }
-
-impl P080AutoRepairCounts {
-    pub fn attempted(&self) -> usize { self.repaired + self.race_aborted + self.failed }
-
-    fn add(&mut self, other: P080AutoRepairCounts) {
-        self.repaired += other.repaired;
-        self.race_aborted += other.race_aborted;
-        self.failed += other.failed;
-        self.skipped_not_promoted += other.skipped_not_promoted;
-    }
-}
-
-fn p080_repair_phase_reached(stale_class: &str, phase: &str) -> bool {
-    match stale_class {
+impl P080AutoRepairCounts { pub fn attempted(&self) -> usize { self.repaired + self.race_aborted + self.failed }
+    fn add(&mut self, other: P080AutoRepairCounts) { self.repaired += other.repaired; self.race_aborted += other.race_aborted; self.failed += other.failed;
+        self.skipped_not_promoted += other.skipped_not_promoted; } }
+fn p080_repair_phase_reached(stale_class: &str, phase: &str) -> bool { match stale_class {
         "acp_startup_stale" => matches!(phase, "phase_2" | "phase_3" | "phase_4" | "phase_5"),
-        "scheduler_ownership_drift" => matches!(phase, "phase_3" | "phase_4" | "phase_5"),
-        _ => false,
-    }
-}
-
-async fn p080_repair_class_promoted(pool: &PgPool, stale_class: &str) -> Result<bool> {
-    let promoted = match get_rollout_control(pool, stale_class).await? {
-        Some(row) => row.enabled && p080_repair_phase_reached(stale_class, &row.phase),
-        None => false,
-    };
-    Ok(promoted)
-}
-
+        "scheduler_ownership_drift" => matches!(phase, "phase_3" | "phase_4" | "phase_5"), _ => false, } }
+async fn p080_repair_class_promoted(pool: &PgPool, stale_class: &str) -> Result<bool> { let promoted = match get_rollout_control(pool, stale_class).await? {
+        Some(row) => row.enabled && p080_repair_phase_reached(stale_class, &row.phase), None => false, }; Ok(promoted) }
 pub async fn auto_repair_promoted_stale_rows(pool: &PgPool, max_per_tick: usize, initiating_principal_id: &str,) -> Result<P080AutoRepairCounts> {
-    let mut counts = P080AutoRepairCounts::default();
-    for stale_class in ["acp_startup_stale", "scheduler_ownership_drift"] {
-        let remaining = max_per_tick.saturating_sub(counts.attempted());
-        if remaining == 0 { break; }
-        if !p080_repair_class_promoted(pool, stale_class).await? {
-            counts.skipped_not_promoted += 1;
-            continue;
-        }
-        let class_counts = auto_repair_promoted_stale_rows_for_class(pool, stale_class, remaining, initiating_principal_id,).await?;
-        counts.add(class_counts);
-    }
-    Ok(counts)
-}
-
-async fn auto_repair_promoted_stale_rows_for_class(
-    pool: &PgPool,
-    stale_class: &str,
-    max_per_tick: usize,
-    initiating_principal_id: &str,
-) -> Result<P080AutoRepairCounts> {
-    let mut counts = P080AutoRepairCounts::default();
+    let mut counts = P080AutoRepairCounts::default(); for stale_class in ["acp_startup_stale", "scheduler_ownership_drift"] {
+        let remaining = max_per_tick.saturating_sub(counts.attempted()); if remaining == 0 { break; } if !p080_repair_class_promoted(pool, stale_class).await? {
+            counts.skipped_not_promoted += 1; continue; }
+        let class_counts = auto_repair_promoted_stale_rows_for_class(pool, stale_class, remaining, initiating_principal_id,).await?; counts.add(class_counts); }
+    Ok(counts) }
+async fn auto_repair_promoted_stale_rows_for_class( pool: &PgPool, stale_class: &str, max_per_tick: usize, initiating_principal_id: &str,
+) -> Result<P080AutoRepairCounts> { let mut counts = P080AutoRepairCounts::default();
     let candidates = list_readback_page(pool, ReadbackFilter { stale_class: Some(stale_class.to_string()),..Default::default() }, max_per_tick,).await?;
-
-    for row in candidates {
-        let readback: serde_json::Value =
-            serde_json::from_str(&row.readback_json).unwrap_or_default();
-        if readback
-            .get("running_truth").and_then(serde_json::Value::as_str)
-            != Some("stale_suspected")
-        { continue; }
-
-        let result = match stale_class {
-            "acp_startup_stale" => {
-                repair_stale_invoke_agent_checked(
-                    pool,
-                    &row.run_id,
-                    &row.stage_id,
-                    &row.work_item_id,
-                    stale_class,
-                    "acp_session_reset",
-                    "p080_acp_startup_stale_repair",
-                    "acp startup stale execution was requeued for a fresh provider session",
-                    "live_loop",
-                    initiating_principal_id,
-                    None,
-                    None,
-                ).await
-            }
-            "scheduler_ownership_drift" => {
-                repair_stale_invoke_agent_checked(
-                    pool,
-                    &row.run_id,
-                    &row.stage_id,
-                    &row.work_item_id,
-                    stale_class,
-                    "scheduler_lease_reclaim",
-                    "p080_scheduler_ownership_drift_repair",
-                    "scheduler ownership drift was requeued for a fresh scheduler claim",
-                    "live_loop",
-                    initiating_principal_id,
-                    None,
-                    None,
-                ).await
-            }
-            _ => continue,
-        };
-
-        match result {
-            Ok(P080RepairRequeueResult::Repaired(_)) => counts.repaired += 1,
-            Ok(P080RepairRequeueResult::RaceAborted) => counts.race_aborted += 1,
-            Ok(P080RepairRequeueResult::PredicateRevalidationFailed { .. })
-            | Ok(P080RepairRequeueResult::DedupAlreadyReserved) => counts.failed += 1,
-            Err(err) => {
-                counts.failed += 1;
-                warn!(
-                    error = %err,
-                    run_id = %row.run_id,
-                    stage_id = %row.stage_id,
-                    work_item_id = %row.work_item_id,
-                    stale_class,
-                    "P080 live-loop auto repair failed for promoted stale row"
-                );
-            }
-        }
-    }
-
-    Ok(counts)
-}
-
+    for row in candidates { let readback: serde_json::Value = serde_json::from_str(&row.readback_json).unwrap_or_default(); if readback
+            .get("running_truth").and_then(serde_json::Value::as_str) != Some("stale_suspected") { continue; }
+        let result = match stale_class { "acp_startup_stale" => { repair_stale_invoke_agent_checked( pool, &row.run_id, &row.stage_id, &row.work_item_id,
+                    stale_class, "acp_session_reset", "p080_acp_startup_stale_repair", "acp startup stale execution was requeued for a fresh provider session",
+                    "live_loop", initiating_principal_id, None, None, ).await } "scheduler_ownership_drift" => { repair_stale_invoke_agent_checked( pool,
+                    &row.run_id, &row.stage_id, &row.work_item_id, stale_class, "scheduler_lease_reclaim", "p080_scheduler_ownership_drift_repair",
+                    "scheduler ownership drift was requeued for a fresh scheduler claim", "live_loop", initiating_principal_id, None, None, ).await }
+            _ => continue, };
+        match result { Ok(P080RepairRequeueResult::Repaired(_)) => counts.repaired += 1, Ok(P080RepairRequeueResult::RaceAborted) => counts.race_aborted += 1,
+            Ok(P080RepairRequeueResult::PredicateRevalidationFailed { .. }) | Ok(P080RepairRequeueResult::DedupAlreadyReserved) => counts.failed += 1,
+            Err(err) => { counts.failed += 1; warn!( error = %err, run_id = %row.run_id, stage_id = %row.stage_id, work_item_id = %row.work_item_id,
+                    stale_class, "P080 live-loop auto repair failed for promoted stale row" ); } } }
+    Ok(counts) }
 pub async fn compute_repair_predicate_hash(pool: &PgPool, run_id: &str, stage_id: &str, work_item_id: &str, stale_class: &str,) -> Result<String> {
-    let mut tx = pool.begin().await.context("p080 compute repair predicate: begin tx")?;
-    let hash =
+    let mut tx = pool.begin().await.context("p080 compute repair predicate: begin tx")?; let hash =
         compute_repair_predicate_hash_tx(&mut tx, run_id, stage_id, work_item_id, stale_class).await?;
-    tx.commit().await.context("p080 compute repair predicate: commit tx")?;
-    Ok(hash)
-}
-
-async fn compute_repair_predicate_hash_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    run_id: &str,
-    stage_id: &str,
-    work_item_id: &str,
-    stale_class: &str,
-) -> Result<String> {
-    let readback: Option<(i64, String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>,)> = sqlx::query_as(
+    tx.commit().await.context("p080 compute repair predicate: commit tx")?; Ok(hash) }
+async fn compute_repair_predicate_hash_tx( tx: &mut Transaction<'_, Postgres>, run_id: &str, stage_id: &str, work_item_id: &str, stale_class: &str,
+) -> Result<String> { let readback: Option<(i64, String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>,)> = sqlx::query_as(
         r#"SELECT projection_generation,
                   projection_integrity,
                   forge.field(readback_json,'$.running_truth'),
@@ -1599,9 +801,7 @@ async fn compute_repair_predicate_hash_tx(
              AND stale_class = $4"#,
     ).bind(run_id).bind(stage_id).bind(work_item_id).bind(stale_class).fetch_optional(&mut **tx).await
     .context("p080 compute repair predicate: read readback witness")?;
-
-    let work_item: Option<(Option<String>, Option<String>, Option<String>, Option<String>,)> = sqlx::query_as(
-        r#"SELECT status,
+    let work_item: Option<(Option<String>, Option<String>, Option<String>, Option<String>,)> = sqlx::query_as( r#"SELECT status,
                       kind,
                       forge.field(payload_json,'$.p058_claimed.agent_execution_id'),
                       forge.field(payload_json,'$.p080_reconciliation.reason')
@@ -1611,23 +811,16 @@ async fn compute_repair_predicate_hash_tx(
                  AND stage_id = $3"#,
     ).bind(work_item_id).bind(run_id).bind(stage_id).fetch_optional(&mut **tx).await.context("p080 compute repair predicate: read work item witness")?;
     let claimed_agent_execution_id = work_item.as_ref().and_then(|(_, _, claimed, _)| claimed.as_deref()).unwrap_or("");
-
-    let agent: Option<(Option<String>, Option<String>, Option<String>)> =
-        if claimed_agent_execution_id.is_empty() { None } else {
-            sqlx::query_as(
+    let agent: Option<(Option<String>, Option<String>, Option<String>)> = if claimed_agent_execution_id.is_empty() { None } else { sqlx::query_as(
                 r#"SELECT status, session_generation_id, stage_execution_id
                    FROM agent_executions
                    WHERE id = $1"#,
-            ).bind(claimed_agent_execution_id).fetch_optional(&mut **tx).await.context("p080 compute repair predicate: read agent witness")?
-        };
+            ).bind(claimed_agent_execution_id).fetch_optional(&mut **tx).await.context("p080 compute repair predicate: read agent witness")? };
     let session_generation_id = agent.as_ref().and_then(|(_, session_generation_id, _)| session_generation_id.as_deref()).unwrap_or("");
     let session_status: Option<String> = if session_generation_id.is_empty() { None } else {
         sqlx::query_scalar("SELECT status FROM session_generations WHERE id = $1").bind(session_generation_id).fetch_optional(&mut **tx).await
-            .context("p080 compute repair predicate: read session witness")?
-    };
-
-    let unresolved_side_effect_count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)
+            .context("p080 compute repair predicate: read session witness")? };
+    let unresolved_side_effect_count: i64 = sqlx::query_scalar( r#"SELECT COUNT(*)
            FROM side_effects side
            JOIN stage_executions se ON side.stage_execution_id = se.id
            WHERE side.run_id = $1
@@ -1639,10 +832,7 @@ async fn compute_repair_predicate_hash_tx(
              )"#,
     ).bind(run_id).bind(stage_id).bind(claimed_agent_execution_id).fetch_one(&mut **tx).await
     .context("p080 compute repair predicate: read side-effect witness")?;
-
-    let now_str = Utc::now().to_rfc3339();
-    let helper_counts: (i64, i64) = sqlx::query_as(
-        r#"SELECT COUNT(*),
+    let now_str = Utc::now().to_rfc3339(); let helper_counts: (i64, i64) = sqlx::query_as( r#"SELECT COUNT(*),
                   COALESCE(SUM(CASE WHEN expires_at IS NOT NULL AND expires_at <= $4 THEN 1 ELSE 0 END), 0)
            FROM p080_helper_leases_v1
            WHERE run_id = $1
@@ -1650,9 +840,7 @@ async fn compute_repair_predicate_hash_tx(
              AND work_item_id = $3
              AND terminated_at IS NULL"#,
     ).bind(run_id).bind(stage_id).bind(work_item_id).bind(&now_str).fetch_one(&mut **tx).await.context("p080 compute repair predicate: read helper witness")?;
-
-    let watchdog_states: Option<String> = sqlx::query_scalar(
-        r#"SELECT string_agg(part, '|')
+    let watchdog_states: Option<String> = sqlx::query_scalar( r#"SELECT string_agg(part, '|')
            FROM (
              SELECT agent_execution_id || ':' || reregistration_state || ':' || COALESCE(session_generation_id, '') AS part
              FROM p080_executor_registration_watchdog_v1
@@ -1662,225 +850,77 @@ async fn compute_repair_predicate_hash_tx(
              ORDER BY agent_execution_id, reregistration_state, COALESCE(session_generation_id, '')
            )"#,
     ).bind(run_id).bind(stage_id).bind(work_item_id).fetch_one(&mut **tx).await.context("p080 compute repair predicate: read watchdog witness")?;
-
-    let mut fields: Vec<(&str, String)> = vec![
-        ("version", "p080_repair_predicate_v2".to_string()),
-        ("run_id", run_id.to_string()),
-        ("stage_id", stage_id.to_string()),
-        ("work_item_id", work_item_id.to_string()),
-        ("stale_class", stale_class.to_string()),
-    ];
-    if let Some((generation, integrity, running_truth, repair_action, side_effect_status, executor_state, rollout_disablement,)) = readback
-    {
-        fields.extend([
-            ("readback_generation", generation.to_string()),
-            ("readback_integrity", integrity),
-            ("running_truth", running_truth.unwrap_or_default()),
-            ("repair_action", repair_action.unwrap_or_default()),
-            ("side_effect_status", side_effect_status.unwrap_or_default()),
-            ("executor_state", executor_state.unwrap_or_default()),
-            ("rollout_disablement", rollout_disablement.unwrap_or_default()),
-        ]);
-    } else { fields.push(("readback_generation", "missing".to_string())); }
-    if let Some((status, kind, claimed, reconciliation_reason)) = work_item {
-        fields.extend([
-            ("work_item_status", status.unwrap_or_default()),
-            ("work_item_kind", kind.unwrap_or_default()),
-            ("claimed_agent_execution_id", claimed.unwrap_or_default()),
-            ("prior_reconciliation_reason", reconciliation_reason.unwrap_or_default()),
-        ]);
-    } else { fields.push(("work_item_status", "missing".to_string())); }
-    if let Some((agent_status, session_generation_id, stage_execution_id)) = agent {
-        fields.extend([
-            ("agent_execution_status", agent_status.unwrap_or_default()),
-            ("agent_session_generation_id", session_generation_id.unwrap_or_default()),
-            ("agent_stage_execution_id", stage_execution_id.unwrap_or_default()),
-        ]);
-    } else { fields.push(("agent_execution_status", "missing".to_string())); }
-    fields.extend([
-        ("session_generation_status", session_status.unwrap_or_default()),
-        ("unresolved_side_effect_count", unresolved_side_effect_count.to_string()),
-        ("active_helper_lease_count", helper_counts.0.to_string()),
-        ("expired_helper_lease_count", helper_counts.1.to_string()),
-        ("watchdog_states", watchdog_states.unwrap_or_default()),
-    ]);
-
+    let mut fields: Vec<(&str, String)> = vec![ ("version", "p080_repair_predicate_v2".to_string()), ("run_id", run_id.to_string()),
+        ("stage_id", stage_id.to_string()), ("work_item_id", work_item_id.to_string()), ("stale_class", stale_class.to_string()), ];
+    if let Some((generation, integrity, running_truth, repair_action, side_effect_status, executor_state, rollout_disablement,)) = readback { fields.extend([
+            ("readback_generation", generation.to_string()), ("readback_integrity", integrity), ("running_truth", running_truth.unwrap_or_default()),
+            ("repair_action", repair_action.unwrap_or_default()), ("side_effect_status", side_effect_status.unwrap_or_default()),
+            ("executor_state", executor_state.unwrap_or_default()), ("rollout_disablement", rollout_disablement.unwrap_or_default()), ]);
+    } else { fields.push(("readback_generation", "missing".to_string())); } if let Some((status, kind, claimed, reconciliation_reason)) = work_item {
+        fields.extend([ ("work_item_status", status.unwrap_or_default()), ("work_item_kind", kind.unwrap_or_default()),
+            ("claimed_agent_execution_id", claimed.unwrap_or_default()), ("prior_reconciliation_reason", reconciliation_reason.unwrap_or_default()), ]);
+    } else { fields.push(("work_item_status", "missing".to_string())); } if let Some((agent_status, session_generation_id, stage_execution_id)) = agent {
+        fields.extend([ ("agent_execution_status", agent_status.unwrap_or_default()),
+            ("agent_session_generation_id", session_generation_id.unwrap_or_default()), ("agent_stage_execution_id", stage_execution_id.unwrap_or_default()),
+        ]); } else { fields.push(("agent_execution_status", "missing".to_string())); } fields.extend([
+        ("session_generation_status", session_status.unwrap_or_default()), ("unresolved_side_effect_count", unresolved_side_effect_count.to_string()),
+        ("active_helper_lease_count", helper_counts.0.to_string()), ("expired_helper_lease_count", helper_counts.1.to_string()),
+        ("watchdog_states", watchdog_states.unwrap_or_default()), ]);
     let canonical = fields.into_iter().map(|(key, value)| format!("{}:{key}={}:{}", key.len(), value.len(), value)).collect::<Vec<_>>().join("|");
-    Ok(lower_hex_sha256(&canonical))
-}
-
-#[allow(clippy::too_many_arguments)]
-pub async fn repair_acp_startup_stale_requeue_invoke_agent(
-    pool: &PgPool,
-    run_id: &str,
-    stage_id: &str,
-    work_item_id: &str,
-    initiating_principal_id: &str,
-) -> Result<Option<P080RepairOutcome>> {
-    match repair_acp_startup_stale_requeue_invoke_agent_checked(pool, run_id, stage_id, work_item_id, initiating_principal_id, None, None,)
-    .await?
-    { P080RepairRequeueResult::Repaired(outcome) => Ok(Some(outcome)), _ => Ok(None), }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub async fn repair_acp_startup_stale_requeue_invoke_agent_checked(
-    pool: &PgPool,
-    run_id: &str,
-    stage_id: &str,
-    work_item_id: &str,
-    initiating_principal_id: &str,
-    expected_predicate_hash: Option<&str>,
-    dedup_commit: Option<&P080OperatorDedupCommit>,
-) -> Result<P080RepairRequeueResult> {
-    repair_stale_invoke_agent_checked(
-        pool,
-        run_id,
-        stage_id,
-        work_item_id,
-        "acp_startup_stale",
-        "acp_session_reset",
-        "p080_acp_startup_stale_repair",
-        "acp startup stale execution was requeued for a fresh provider session",
-        "operator_request",
-        initiating_principal_id,
-        expected_predicate_hash,
-        dedup_commit,
-    ).await
-}
-
-#[allow(clippy::too_many_arguments)]
-pub async fn repair_scheduler_ownership_drift_requeue_invoke_agent_checked(
-    pool: &PgPool,
-    run_id: &str,
-    stage_id: &str,
-    work_item_id: &str,
-    initiating_principal_id: &str,
-    expected_predicate_hash: Option<&str>,
-    dedup_commit: Option<&P080OperatorDedupCommit>,
-) -> Result<P080RepairRequeueResult> {
-    repair_stale_invoke_agent_checked(
-        pool,
-        run_id,
-        stage_id,
-        work_item_id,
-        "scheduler_ownership_drift",
-        "scheduler_lease_reclaim",
-        "p080_scheduler_ownership_drift_repair",
-        "scheduler ownership drift was requeued for a fresh scheduler claim",
-        "operator_request",
-        initiating_principal_id,
-        expected_predicate_hash,
-        dedup_commit,
-    ).await
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn abort_repair_race_tx(
-    mut tx: crate::writer::QueuedTransaction,
-    dedup_commit: Option<&P080OperatorDedupCommit>,
-    run_id: &str,
-    stage_id: &str,
-    work_item_id: &str,
-    stale_class: &str,
-    now_str: &str,
-    predicate_hash: &str,
-    commit_context: String,
-) -> Result<P080RepairRequeueResult> {
-    if let Some(dedup) = dedup_commit {
+    Ok(lower_hex_sha256(&canonical)) }
+#[allow(clippy::too_many_arguments)] pub async fn repair_acp_startup_stale_requeue_invoke_agent( pool: &PgPool, run_id: &str, stage_id: &str,
+    work_item_id: &str, initiating_principal_id: &str, ) -> Result<Option<P080RepairOutcome>> {
+    match repair_acp_startup_stale_requeue_invoke_agent_checked(pool, run_id, stage_id, work_item_id, initiating_principal_id, None, None,) .await?
+    { P080RepairRequeueResult::Repaired(outcome) => Ok(Some(outcome)), _ => Ok(None), } }
+#[allow(clippy::too_many_arguments)] pub async fn repair_acp_startup_stale_requeue_invoke_agent_checked( pool: &PgPool, run_id: &str, stage_id: &str,
+    work_item_id: &str, initiating_principal_id: &str, expected_predicate_hash: Option<&str>, dedup_commit: Option<&P080OperatorDedupCommit>,
+) -> Result<P080RepairRequeueResult> { repair_stale_invoke_agent_checked( pool, run_id, stage_id, work_item_id, "acp_startup_stale", "acp_session_reset",
+        "p080_acp_startup_stale_repair", "acp startup stale execution was requeued for a fresh provider session", "operator_request", initiating_principal_id,
+        expected_predicate_hash, dedup_commit, ).await }
+#[allow(clippy::too_many_arguments)] pub async fn repair_scheduler_ownership_drift_requeue_invoke_agent_checked( pool: &PgPool, run_id: &str, stage_id: &str,
+    work_item_id: &str, initiating_principal_id: &str, expected_predicate_hash: Option<&str>, dedup_commit: Option<&P080OperatorDedupCommit>,
+) -> Result<P080RepairRequeueResult> { repair_stale_invoke_agent_checked( pool, run_id, stage_id, work_item_id, "scheduler_ownership_drift",
+        "scheduler_lease_reclaim", "p080_scheduler_ownership_drift_repair", "scheduler ownership drift was requeued for a fresh scheduler claim",
+        "operator_request", initiating_principal_id, expected_predicate_hash, dedup_commit, ).await }
+#[allow(clippy::too_many_arguments)] async fn abort_repair_race_tx( mut tx: crate::writer::QueuedTransaction, dedup_commit: Option<&P080OperatorDedupCommit>,
+    run_id: &str, stage_id: &str, work_item_id: &str, stale_class: &str, now_str: &str, predicate_hash: &str, commit_context: String,
+) -> Result<P080RepairRequeueResult> { if let Some(dedup) = dedup_commit {
         let response_json = p080_race_aborted_response_json(run_id, stage_id, work_item_id, stale_class, now_str, predicate_hash,)?;
-        update_reserved_dedup_response_tx(&mut tx, dedup, &response_json).await?;
-    }
-    tx.commit().await.context(commit_context)?;
-    Ok(P080RepairRequeueResult::RaceAborted)
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn repair_stale_invoke_agent_checked(
-    pool: &PgPool,
-    run_id: &str,
-    stage_id: &str,
-    work_item_id: &str,
-    stale_class: &str,
-    repair_action: &str,
-    requeue_reason: &str,
-    repaired_operator_message: &str,
-    event_source: &str,
-    initiating_principal_id: &str,
-    expected_predicate_hash: Option<&str>,
-    dedup_commit: Option<&P080OperatorDedupCommit>,
-) -> Result<P080RepairRequeueResult> {
-    let now = Utc::now();
+        update_reserved_dedup_response_tx(&mut tx, dedup, &response_json).await?; } tx.commit().await.context(commit_context)?;
+    Ok(P080RepairRequeueResult::RaceAborted) }
+#[allow(clippy::too_many_arguments)] async fn repair_stale_invoke_agent_checked( pool: &PgPool, run_id: &str, stage_id: &str, work_item_id: &str,
+    stale_class: &str, repair_action: &str, requeue_reason: &str, repaired_operator_message: &str, event_source: &str, initiating_principal_id: &str,
+    expected_predicate_hash: Option<&str>, dedup_commit: Option<&P080OperatorDedupCommit>, ) -> Result<P080RepairRequeueResult> { let now = Utc::now();
     let now_str = now.to_rfc3339();
-
     let mut tx = crate::writer::begin_repository_transaction(pool, "p080.repair_stale_invoke_agent_checked").await
         .with_context(|| format!("p080 repair_{stale_class}: begin tx"))?;
-
-    let predicate_hash =
-        compute_repair_predicate_hash_tx(&mut tx, run_id, stage_id, work_item_id, stale_class).await?;
-    if let Some(expected) = expected_predicate_hash {
-        if expected != predicate_hash {
-            return Ok(P080RepairRequeueResult::PredicateRevalidationFailed { expected: expected.to_string(), actual: predicate_hash, });
-        }
-    }
-
-    if let Some(dedup) = dedup_commit {
-        let reserved = reserve_dedup_entry_tx(&mut tx, dedup).await?;
-        if reserved == 0 {
+    let predicate_hash = compute_repair_predicate_hash_tx(&mut tx, run_id, stage_id, work_item_id, stale_class).await?;
+    if let Some(expected) = expected_predicate_hash { if expected != predicate_hash {
+            return Ok(P080RepairRequeueResult::PredicateRevalidationFailed { expected: expected.to_string(), actual: predicate_hash, }); } }
+    if let Some(dedup) = dedup_commit { let reserved = reserve_dedup_entry_tx(&mut tx, dedup).await?; if reserved == 0 {
             tx.commit().await.with_context(|| format!("p080 repair_{stale_class}: commit dedup race no-op"))?;
-            return Ok(P080RepairRequeueResult::DedupAlreadyReserved);
-        }
-    }
-
-    let existing: Option<String> = sqlx::query_scalar(
-        r#"SELECT forge.field(readback_json,'$.running_truth')
+            return Ok(P080RepairRequeueResult::DedupAlreadyReserved); } }
+    let existing: Option<String> = sqlx::query_scalar( r#"SELECT forge.field(readback_json,'$.running_truth')
            FROM p080_readback_heartbeats_v1
            WHERE run_id = $1
              AND stage_id = $2
              AND work_item_id = $3
              AND stale_class = $4"#,
     ).bind(run_id).bind(stage_id).bind(work_item_id).bind(stale_class).fetch_optional(&mut **tx).await
-    .with_context(|| format!("p080 repair_{stale_class}: load target readback"))?;
-    if existing.as_deref() != Some("stale_suspected") {
-        return abort_repair_race_tx(
-            tx,
-            dedup_commit,
-            run_id,
-            stage_id,
-            work_item_id,
-            stale_class,
-            &now_str,
-            &predicate_hash,
-            format!("p080 repair_{stale_class}: commit no-op"),
-        ).await;
-    }
-
+    .with_context(|| format!("p080 repair_{stale_class}: load target readback"))?; if existing.as_deref() != Some("stale_suspected") {
+        return abort_repair_race_tx( tx, dedup_commit, run_id, stage_id, work_item_id, stale_class, &now_str, &predicate_hash,
+            format!("p080 repair_{stale_class}: commit no-op"), ).await; }
     let requeued = super::work_items::p080_requeue_running_invoke_agent_by_id_tx(&mut tx, work_item_id, run_id, stage_id, now, requeue_reason, stale_class,)
-    .await?;
-    if !requeued {
-        return abort_repair_race_tx(
-            tx,
-            dedup_commit,
-            run_id,
-            stage_id,
-            work_item_id,
-            stale_class,
-            &now_str,
-            &predicate_hash,
-            format!("p080 repair_{stale_class}: commit race no-op"),
-        ).await;
-    }
-
-    let current_epoch: i64 = sqlx::query_scalar(
-        r#"SELECT COALESCE(epoch, 0)
+    .await?; if !requeued { return abort_repair_race_tx( tx, dedup_commit, run_id, stage_id, work_item_id, stale_class, &now_str, &predicate_hash,
+            format!("p080 repair_{stale_class}: commit race no-op"), ).await; }
+    let current_epoch: i64 = sqlx::query_scalar( r#"SELECT COALESCE(epoch, 0)
            FROM p080_recurrence_epoch_v1
            WHERE run_id = $1
              AND stage_id = $2
              AND work_item_id = $3
              AND stale_class = $4"#,
     ).bind(run_id).bind(stage_id).bind(work_item_id).bind(stale_class).fetch_optional(&mut **tx).await
-    .with_context(|| format!("p080 repair_{stale_class}: read recurrence epoch"))?.unwrap_or(0);
-    let next_epoch = current_epoch + 1;
-    sqlx::query(
+    .with_context(|| format!("p080 repair_{stale_class}: read recurrence epoch"))?.unwrap_or(0); let next_epoch = current_epoch + 1; sqlx::query(
         r#"WITH proposed AS MATERIALIZED (
     SELECT ($1)::text AS run_id, ($2)::text AS stage_id, ($3)::text AS work_item_id, ($4)::text AS stale_class, ($5)::bigint AS epoch, ('repaired')::text AS last_advance_reason, ($6)::text AS updated_at
 ), changed AS (
@@ -1894,196 +934,66 @@ async fn repair_stale_invoke_agent_checked(
 SELECT * FROM changed UNION ALL SELECT * FROM added"#,
     ).bind(run_id).bind(stage_id).bind(work_item_id).bind(stale_class).bind(next_epoch).bind(&now_str).execute(&mut **tx).await
     .with_context(|| format!("p080 repair_{stale_class}: update recurrence epoch"))?;
-
     let repair_idempotency_key = derive_p080_repair_idempotency_key(next_epoch, run_id, stage_id, work_item_id, stale_class, repair_action,)
     .with_context(|| format!("p080 repair_{stale_class}: derive repair idempotency key"))?;
     let event_id = format!("p080-repair-{}", repair_idempotency_key.trim_start_matches("p080-rik-"));
-
-    let readback = build_p080_readback_json(
-        run_id, stage_id, work_item_id, stale_class, "stale_repaired", repair_action, "none",
-        &now_str, "none", "not_applicable", repaired_operator_message,
-        Some(&predicate_hash), Some(&repair_idempotency_key),
-    );
+    let readback = build_p080_readback_json( run_id, stage_id, work_item_id, stale_class, "stale_repaired", repair_action, "none",
+        &now_str, "none", "not_applicable", repaired_operator_message, Some(&predicate_hash), Some(&repair_idempotency_key), );
     let readback_json = serde_json::to_string(&readback)?;
     validate_readback_json_for_write(&readback_json).with_context(|| format!("p080 repair_{stale_class}: readback validation failed"))?;
-
-    insert_reconciliation_event_tx(
-        &mut **tx,
-        &event_id,
-        run_id,
-        stage_id,
-        work_item_id,
-        stale_class,
-        repair_action,
-        "none",
-        &predicate_hash,
-        next_epoch,
-        "repaired",
-        event_source,
-        &now_str,
-        initiating_principal_id,
-        Some(&repair_idempotency_key),
+    insert_reconciliation_event_tx( &mut **tx, &event_id, run_id, stage_id, work_item_id, stale_class, repair_action, "none", &predicate_hash, next_epoch,
+        "repaired", event_source, &now_str, initiating_principal_id, Some(&repair_idempotency_key),
     ).await.with_context(|| format!("p080 repair_{stale_class}: insert repair event"))?;
-
     upsert_readback_heartbeat_tx(&mut **tx, run_id, stage_id, work_item_id, stale_class, &now_str, &readback_json,).await
     .with_context(|| format!("p080 repair_{stale_class}: upsert repaired readback"))?;
-
-    if let Some(dedup) = dedup_commit {
-        let public_readback = redact_readback_json(readback.clone());
-        let response_json = serde_json::json!({
-            "schema_version": "p080_reconcile_response_v1",
-            "decision": "repaired",
-            "event_id": event_id,
-            "operator_message": format!("repair_if_safe accepted for {stale_class}; request fingerprint was consumed"),
-            "readback": public_readback
-        }).to_string();
-        update_reserved_dedup_response_tx(&mut tx, dedup, &response_json).await?;
-    }
-
+    if let Some(dedup) = dedup_commit { let public_readback = redact_readback_json(readback.clone()); let response_json = serde_json::json!({
+            "schema_version": "p080_reconcile_response_v1", "decision": "repaired", "event_id": event_id,
+            "operator_message": format!("repair_if_safe accepted for {stale_class}; request fingerprint was consumed"), "readback": public_readback
+        }).to_string(); update_reserved_dedup_response_tx(&mut tx, dedup, &response_json).await?; }
     tx.commit().await.with_context(|| format!("p080 repair_{stale_class}: commit tx"))?;
-
     crate::metrics::increment_counter_with_label("stale_execution_repaired_total", &format!("class={stale_class},repair_action={repair_action}"),);
-
-    Ok(P080RepairRequeueResult::Repaired(P080RepairOutcome { event_id, repair_idempotency_key, readback, }))
-}
-
-pub fn derive_p080_repair_idempotency_key(
-    recurrence_epoch: i64,
-    run_id: &str,
-    stage_id: &str,
-    work_item_id: &str,
-    stale_class: &str,
-    repair_action: &str,
-) -> Result<String> {
-    let key = p080_repair_hmac_key_material()?;
+    Ok(P080RepairRequeueResult::Repaired(P080RepairOutcome { event_id, repair_idempotency_key, readback, })) }
+pub fn derive_p080_repair_idempotency_key( recurrence_epoch: i64, run_id: &str, stage_id: &str, work_item_id: &str, stale_class: &str, repair_action: &str,
+) -> Result<String> { let key = p080_repair_hmac_key_material()?;
     let message = canonical_p080_repair_key_message(recurrence_epoch, run_id, stage_id, work_item_id, stale_class, repair_action,);
-    let digest = hmac_sha256(&key, message.as_bytes());
-    let suffix: String = digest[..12].iter().map(|byte| format!("{byte:02x}")).collect();
-    Ok(format!("p080-rik-{suffix}"))
-}
-
-fn canonical_p080_repair_key_message(
-    recurrence_epoch: i64,
-    run_id: &str,
-    stage_id: &str,
-    work_item_id: &str,
-    stale_class: &str,
-    repair_action: &str,
-) -> String {
-    [
-        "p080_repair_idempotency_key_v1".to_string(),
-        recurrence_epoch.to_string(),
-        run_id.to_string(),
-        stage_id.to_string(),
-        work_item_id.to_string(),
-        stale_class.to_string(),
-        repair_action.to_string(),
-    ].into_iter().map(|field| format!("{}:{field}", field.len())).collect::<Vec<_>>().join("\0")
-}
-
-fn p080_repair_hmac_key_material() -> Result<Vec<u8>> {
-    if let Ok(value) = std::env::var("CHAINWORKS_P080_REPAIR_HMAC_KEY") {
-        if value.len() >= 32 { return Ok(value.into_bytes()); }
-        return Err(anyhow::anyhow!("CHAINWORKS_P080_REPAIR_HMAC_KEY must be at least 32 bytes"));
-    }
-
-    let path = p080_repair_hmac_key_path()?;
-    if let Ok(existing) = std::fs::read_to_string(&path) {
-        let trimmed = existing.trim();
+    let digest = hmac_sha256(&key, message.as_bytes()); let suffix: String = digest[..12].iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok(format!("p080-rik-{suffix}")) }
+fn canonical_p080_repair_key_message( recurrence_epoch: i64, run_id: &str, stage_id: &str, work_item_id: &str, stale_class: &str, repair_action: &str,
+) -> String { [ "p080_repair_idempotency_key_v1".to_string(), recurrence_epoch.to_string(), run_id.to_string(), stage_id.to_string(), work_item_id.to_string(),
+        stale_class.to_string(), repair_action.to_string(), ].into_iter().map(|field| format!("{}:{field}", field.len())).collect::<Vec<_>>().join("\0") }
+fn p080_repair_hmac_key_material() -> Result<Vec<u8>> { if let Ok(value) = std::env::var("CHAINWORKS_P080_REPAIR_HMAC_KEY") {
+        if value.len() >= 32 { return Ok(value.into_bytes()); } return Err(anyhow::anyhow!("CHAINWORKS_P080_REPAIR_HMAC_KEY must be at least 32 bytes")); }
+    let path = p080_repair_hmac_key_path()?; if let Ok(existing) = std::fs::read_to_string(&path) { let trimmed = existing.trim();
         if trimmed.len() >= 64 && trimmed.chars().all(|c| c.is_ascii_hexdigit()) { return Ok(trimmed.as_bytes().to_vec()); }
-        return Err(anyhow::anyhow!("P080 repair HMAC key file exists but is malformed: {}", path.display()));
-    }
-
+        return Err(anyhow::anyhow!("P080 repair HMAC key file exists but is malformed: {}", path.display())); }
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).with_context(|| { format!("create P080 repair HMAC key directory {}", parent.display()) })?;
-    }
-    let mut bytes = [0u8; 32];
-    rand::fill(&mut bytes);
-    let encoded: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-    write_p080_repair_hmac_key_file(&path, &encoded)?;
-    Ok(encoded.into_bytes())
-}
-
-fn p080_repair_hmac_key_path() -> Result<PathBuf> {
-    if let Ok(path) = std::env::var("CHAINWORKS_P080_REPAIR_HMAC_KEY_FILE") { return Ok(PathBuf::from(path)); }
+        std::fs::create_dir_all(parent).with_context(|| { format!("create P080 repair HMAC key directory {}", parent.display()) })?; }
+    let mut bytes = [0u8; 32]; rand::fill(&mut bytes); let encoded: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    write_p080_repair_hmac_key_file(&path, &encoded)?; Ok(encoded.into_bytes()) }
+fn p080_repair_hmac_key_path() -> Result<PathBuf> { if let Ok(path) = std::env::var("CHAINWORKS_P080_REPAIR_HMAC_KEY_FILE") { return Ok(PathBuf::from(path)); }
     let home = std::env::var_os("HOME").ok_or_else(|| { anyhow::anyhow!("HOME is not set and CHAINWORKS_P080_REPAIR_HMAC_KEY_FILE was not provided") })?;
-    Ok(PathBuf::from(home).join(".chainworks").join("p080-repair-hmac-key"))
-}
-
-#[cfg(unix)]
-fn write_p080_repair_hmac_key_file(path: &std::path::Path, contents: &str) -> Result<()> {
-    use std::io::Write;
+    Ok(PathBuf::from(home).join(".chainworks").join("p080-repair-hmac-key")) }
+#[cfg(unix)] fn write_p080_repair_hmac_key_file(path: &std::path::Path, contents: &str) -> Result<()> { use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
-
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)
         .with_context(|| format!("create P080 repair HMAC key file {}", path.display()))?;
     file.write_all(contents.as_bytes()).with_context(|| format!("write P080 repair HMAC key file {}", path.display()))?;
-    file.write_all(b"\n").with_context(|| format!("write P080 repair HMAC key file {}", path.display()))?;
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn write_p080_repair_hmac_key_file(path: &std::path::Path, contents: &str) -> Result<()> {
-    std::fs::write(path, format!("{contents}\n")).with_context(|| format!("write P080 repair HMAC key file {}", path.display()))
-}
-
-fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
-    const BLOCK_SIZE: usize = 64;
-    let mut key_block = [0u8; BLOCK_SIZE];
-    if key.len() > BLOCK_SIZE {
-        let digest = Sha256::digest(key);
-        key_block[..32].copy_from_slice(&digest);
-    } else { key_block[..key.len()].copy_from_slice(key); }
-
-    let mut ipad = [0x36u8; BLOCK_SIZE];
-    let mut opad = [0x5cu8; BLOCK_SIZE];
-    for i in 0..BLOCK_SIZE {
-        ipad[i] ^= key_block[i];
-        opad[i] ^= key_block[i];
-    }
-
-    let mut inner = Sha256::new();
-    inner.update(ipad);
-    inner.update(message);
-    let inner_digest = inner.finalize();
-
-    let mut outer = Sha256::new();
-    outer.update(opad);
-    outer.update(inner_digest);
-    outer.finalize().into()
-}
-
-fn lower_hex_sha256(input: &str) -> String {
-    let digest = Sha256::digest(input.as_bytes());
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
+    file.write_all(b"\n").with_context(|| format!("write P080 repair HMAC key file {}", path.display()))?; Ok(()) }
+#[cfg(not(unix))] fn write_p080_repair_hmac_key_file(path: &std::path::Path, contents: &str) -> Result<()> {
+    std::fs::write(path, format!("{contents}\n")).with_context(|| format!("write P080 repair HMAC key file {}", path.display())) }
+fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] { const BLOCK_SIZE: usize = 64; let mut key_block = [0u8; BLOCK_SIZE]; if key.len() > BLOCK_SIZE {
+        let digest = Sha256::digest(key); key_block[..32].copy_from_slice(&digest); } else { key_block[..key.len()].copy_from_slice(key); }
+    let mut ipad = [0x36u8; BLOCK_SIZE]; let mut opad = [0x5cu8; BLOCK_SIZE]; for i in 0..BLOCK_SIZE { ipad[i] ^= key_block[i]; opad[i] ^= key_block[i]; }
+    let mut inner = Sha256::new(); inner.update(ipad); inner.update(message); let inner_digest = inner.finalize();
+    let mut outer = Sha256::new(); outer.update(opad); outer.update(inner_digest); outer.finalize().into() }
+fn lower_hex_sha256(input: &str) -> String { let digest = Sha256::digest(input.as_bytes()); digest.iter().map(|byte| format!("{byte:02x}")).collect() }
 // ── Egress sanitization (HIGH-003): shared across all read lanes ─────────────
-
 /// Closed allow-list of keys emitted from `p080_readback_v1` objects on any
 /// output lane (MCP, GraphQL, run-report).  Keys not in this list are stripped
 /// before returning data to callers.
-pub const READBACK_EGRESS_ALLOWED_KEYS: &[&str] = &[
-    "schema_version",
-    "run_id",
-    "stage_id",
-    "work_item_id",
-    "stale_class",
-    "running_truth",
-    "repair_action",
-    "hold_reason",
-    "hold_age_seconds",
-    "next_retry_or_backoff_time",
-    "projection_updated_at",
-    "projection_integrity",
-    "executor_reregistration_state",
-    "rollout_disablement",
-    "side_effect_status",
-    "operator_message",
-    "evidence_marker_hash",
-    "repair_idempotency_key",
-];
-
+pub const READBACK_EGRESS_ALLOWED_KEYS: &[&str] = &[ "schema_version", "run_id", "stage_id", "work_item_id", "stale_class", "running_truth", "repair_action",
+    "hold_reason", "hold_age_seconds", "next_retry_or_backoff_time", "projection_updated_at", "projection_integrity", "executor_reregistration_state",
+    "rollout_disablement", "side_effect_status", "operator_message", "evidence_marker_hash", "repair_idempotency_key", ];
 /// Returns `true` if `s` matches a pattern that is likely a secret value that
 /// must not appear in operator-visible readback output.
 ///
@@ -2096,193 +1006,91 @@ pub const READBACK_EGRESS_ALLOWED_KEYS: &[&str] = &[
 /// operator_message values like "error: Authorization: Bearer sk-..." or
 /// "provider stderr: sk-..." are caught, not just strings that start with
 /// the secret prefix.  Aligned with the MCP `looks_like_secret` implementation.
-pub fn looks_like_secret(s: &str) -> bool {
-    let lower = s.to_ascii_lowercase();
-
+pub fn looks_like_secret(s: &str) -> bool { let lower = s.to_ascii_lowercase();
     // HTTP authorization header patterns — match anywhere in the string.
     if lower.contains("bearer ") || lower.contains("authorization:") { return true; }
-
     // Embedded key=value secret forms (colon or equals separator).
-    for fragment in &[
-        "api_key:",
-        "api_key=",
-        "apikey:",
-        "apikey=",
-        "api-key:",
-        "api-key=",
-        "secret:",
-        "secret=",
-        "password:",
-        "password=",
-        "passwd:",
-        "passwd=",
-        "access_token:",
-        "access_token=",
-        "refresh_token:",
-        "refresh_token=",
-        "client_secret:",
-        "client_secret=",
-        "auth_token:",
-        "auth_token=",
-        "session_token:",
-        "session_token=",
-        "credentials:",
-        "credentials=",
-        "private_key:",
-        "private_key=",
-        "token:",
-        "token=",
-    ] {
+    for fragment in &[ "api_key:", "api_key=", "apikey:", "apikey=", "api-key:", "api-key=", "secret:", "secret=", "password:", "password=", "passwd:",
+        "passwd=", "access_token:", "access_token=", "refresh_token:", "refresh_token=", "client_secret:", "client_secret=", "auth_token:", "auth_token=",
+        "session_token:", "session_token=", "credentials:", "credentials=", "private_key:", "private_key=", "token:", "token=", ] {
         if lower.contains(fragment) {
             // Require a non-trivially-short value after the separator.
-            if let Some(sep_idx) = lower.find(fragment) {
-                let after = &lower[sep_idx + fragment.len()..];
-                if after.len() >= 8 { return true; }
-            }
-        }
-    }
-
+            if let Some(sep_idx) = lower.find(fragment) { let after = &lower[sep_idx + fragment.len()..]; if after.len() >= 8 { return true; } } } }
     // Embedded OpenAI-style sk- token (match anywhere in the string).
-    if let Some(idx) = lower.find("sk-") {
-        let after = &s[idx + 3..];
-        if after
-            .chars().next().map(|c| c.is_ascii_alphanumeric()).unwrap_or(false)
-        { return true; }
-    }
-
+    if let Some(idx) = lower.find("sk-") { let after = &s[idx + 3..]; if after .chars().next().map(|c| c.is_ascii_alphanumeric()).unwrap_or(false)
+        { return true; } }
     // GitHub and Slack token prefixes — embedded anywhere.
-    if lower.contains("ghp_") || lower.contains("ghs_") || lower.contains("github_pat_") { return true; }
-    if lower.contains("xoxb-")
-        || lower.contains("xoxp-")
-        || lower.contains("xoxa-")
-        || lower.contains("xoxe-")
-    { return true; }
-
+    if lower.contains("ghp_") || lower.contains("ghs_") || lower.contains("github_pat_") { return true; } if lower.contains("xoxb-") || lower.contains("xoxp-")
+        || lower.contains("xoxa-") || lower.contains("xoxe-") { return true; }
     // AWS access key IDs (AKIA prefix, 20 chars total).
-    if let Some(idx) = lower.find("akia") {
-        let after = &lower[idx + 4..];
-        let run: usize = after.chars().take(16).filter(|c| c.is_ascii_alphanumeric()).count();
-        if run >= 12 { return true; }
-    }
-
+    if let Some(idx) = lower.find("akia") { let after = &lower[idx + 4..];
+        let run: usize = after.chars().take(16).filter(|c| c.is_ascii_alphanumeric()).count(); if run >= 12 { return true; } }
     // env-style: KEY_NAME=value (uppercase/mixed snake key, value >= 16 chars).
     // Match anywhere to catch embedded prose like "error: API_KEY=abc...".
-    {
-        let bytes = s.as_bytes();
-        let mut i = 0;
-        while i < bytes.len() {
-            if let Some(eq_off) = bytes[i..].iter().position(|&b| b == b'=') {
+    { let bytes = s.as_bytes(); let mut i = 0; while i < bytes.len() { if let Some(eq_off) = bytes[i..].iter().position(|&b| b == b'=') {
                 let eq_abs = i + eq_off;
                 let key_start = bytes[..eq_abs].iter().rposition(|&b| !b.is_ascii_alphanumeric() && b != b'_').map(|p| p + 1).unwrap_or(0);
-                let key_part = &s[key_start..eq_abs];
-                let val_part = &s[eq_abs + 1..];
-                if key_part.len() >= 3
-                    && key_part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                    && val_part.len() >= 16
-                { return true; }
-                i = eq_abs + 1;
-            } else { break; }
-        }
-    }
-
+                let key_part = &s[key_start..eq_abs]; let val_part = &s[eq_abs + 1..]; if key_part.len() >= 3
+                    && key_part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && val_part.len() >= 16 { return true; } i = eq_abs + 1;
+            } else { break; } } }
     // High-entropy base64/hex token (non-UUID, >=32 chars). Evaluate contiguous
     // token-like fragments only; whole prose strings contain many alphabetic
     // characters and would otherwise false-positive as base64-ish.
-    for token in
-        s.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '-' | '_' | '=')))
-    {
-        if token.len() < 32 { continue; }
+    for token in s.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '-' | '_' | '='))) { if token.len() < 32 { continue; }
         let is_uuid_like = token.len() == 36
             && token.chars().enumerate().all(|(i, c)| { if i == 8 || i == 13 || i == 18 || i == 23 { c == '-' } else { c.is_ascii_hexdigit() } });
-        if is_uuid_like { continue; }
-        if token.chars().all(|c| c.is_ascii_hexdigit()) { return true; }
-        if token
-            .chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '-' | '_' | '='))
-        { return true; }
-    }
-    false
-}
-
+        if is_uuid_like { continue; } if token.chars().all(|c| c.is_ascii_hexdigit()) { return true; } if token
+            .chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '-' | '_' | '=')) { return true; } } false }
 /// Maximum byte length for P080 identifier fields supplied by callers.
 /// Mirrors `MAX_IDENTIFIER_BYTES` in `mcp-server::tools::p080`.
 pub const MAX_P080_IDENTIFIER_BYTES: usize = 256;
-
 /// Validate and sanitize a caller-supplied identifier (run_id, stage_id,
 /// work_item_id) at the network boundary.
 ///
 /// SEC-P080-MED-001: shared with the GraphQL surface so both lanes reject
 /// empty, oversized, and control/bidi-bearing identifiers before any SQL
 /// or cursor-hash work. Returns `None` when the identifier is unsafe.
-pub fn sanitize_p080_identifier(s: &str) -> Option<String> {
-    if s.is_empty() || s.len() > MAX_P080_IDENTIFIER_BYTES { return None; }
-    if s.chars().any(is_control_or_bidi) { return None; }
-    Some(s.to_string())
-}
-
+pub fn sanitize_p080_identifier(s: &str) -> Option<String> { if s.is_empty() || s.len() > MAX_P080_IDENTIFIER_BYTES { return None; }
+    if s.chars().any(is_control_or_bidi) { return None; } Some(s.to_string()) }
 /// Closed vocabulary for P080 stale_class column values emitted on output lanes.
 ///
 /// SEC-MED-001: DB rows may contain stale or corrupt stale_class values if a
 /// future writer bypass stores unexpected strings.  This const-slice lets every
 /// output path (GraphQL, class_breakdown report) validate the value without
 /// risking unknown enum strings leaking to callers.
-const P080_KNOWN_STALE_CLASSES: &[&str] = &[
-    "useful",
-    "warmup_pending",
-    "acp_startup_stale",
-    "scheduler_ownership_drift",
-    "helper_orphan_drift",
-    "release_side_effect_drift",
-    "acp_prompt_stale",
-    "ambiguous_owner",
-];
-
+const P080_KNOWN_STALE_CLASSES: &[&str] = &[ "useful", "warmup_pending", "acp_startup_stale", "scheduler_ownership_drift", "helper_orphan_drift",
+    "release_side_effect_drift", "acp_prompt_stale", "ambiguous_owner", ];
 /// Validate a `stale_class` column value against the closed vocabulary.
 ///
 /// SEC-MED-001: returns the value unchanged if recognized, or "[unknown]" if not,
 /// so unrecognized DB strings do not leak verbatim on GraphQL/report output lanes.
 pub fn sanitize_stale_class_for_output(s: &str) -> &str { if P080_KNOWN_STALE_CLASSES.contains(&s) { s } else { "[unknown]" } }
-
 /// Sanitize a DB row identifier (run_id, stage_id, work_item_id) for output.
 ///
 /// SEC-MED-001: strips control/bidi characters and enforces length. Returns
 /// "[redacted]" for empty or oversized values so corrupt rows cannot inject
 /// unsafe strings onto GraphQL or report lanes.
-pub fn sanitize_identifier_for_output(s: &str) -> String {
-    if s.is_empty() || s.len() > MAX_P080_IDENTIFIER_BYTES { return "[redacted]".to_string(); }
-    let stripped = strip_control_and_truncate(s, MAX_P080_IDENTIFIER_BYTES);
-    if stripped.is_empty() { "[redacted]".to_string() } else { stripped }
-}
-
+pub fn sanitize_identifier_for_output(s: &str) -> String { if s.is_empty() || s.len() > MAX_P080_IDENTIFIER_BYTES { return "[redacted]".to_string(); }
+    let stripped = strip_control_and_truncate(s, MAX_P080_IDENTIFIER_BYTES); if stripped.is_empty() { "[redacted]".to_string() } else { stripped } }
 /// Returns `true` if `c` is a C0/C1 control character or a Unicode
 /// bidirectional override/isolate character that could mislead operators.
-pub fn is_control_or_bidi(c: char) -> bool {
-    c < '\x20'
-        || ('\u{7f}'..='\u{9f}').contains(&c)
-        || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
-}
-
+pub fn is_control_or_bidi(c: char) -> bool { c < '\x20' || ('\u{7f}'..='\u{9f}').contains(&c)
+        || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}') }
 /// Strip control/bidi characters from `s`, truncating to `max_bytes` UTF-8 bytes.
-pub fn strip_control_and_truncate(s: &str, max_bytes: usize) -> String {
-    s.chars().filter(|c| !is_control_or_bidi(*c)).collect::<String>().chars()
-        .take_while({ let mut bytes = 0usize; move |c| { bytes += c.len_utf8(); bytes <= max_bytes } }).collect()
-}
-
+pub fn strip_control_and_truncate(s: &str, max_bytes: usize) -> String { s.chars().filter(|c| !is_control_or_bidi(*c)).collect::<String>().chars()
+        .take_while({ let mut bytes = 0usize; move |c| { bytes += c.len_utf8(); bytes <= max_bytes } }).collect() }
 /// Sanitize a readback string field: strip control/bidi characters first,
 /// then redact if the normalized string looks like a secret.
 ///
 /// Stripping before detection prevents obfuscated tokens (with hidden control
 /// or bidi chars inserted in front of secret prefixes) from escaping redaction
 /// after normalization.  `operator_message` is truncated to 240 bytes.
-pub fn sanitize_readback_string(key: &str, s: &str) -> String {
-    let max_bytes = if key == "operator_message" { 240 } else { 4096 };
+pub fn sanitize_readback_string(key: &str, s: &str) -> String { let max_bytes = if key == "operator_message" { 240 } else { 4096 };
     let stripped = strip_control_and_truncate(s, max_bytes);
     // SEC-MED-002: field-aware exemption so public-safe hash fields are not redacted.
     // evidence_marker_hash is a sha256 predicate hash; repair_idempotency_key is
     // format-validated before reaching this path (tamper-sentinel returned if invalid).
-    if !is_public_safe_readback_string(key, &stripped) && looks_like_secret(&stripped) { return "[redacted]".to_string(); }
-    stripped
-}
-
+    if !is_public_safe_readback_string(key, &stripped) && looks_like_secret(&stripped) { return "[redacted]".to_string(); } stripped }
 /// Strip non-allow-listed keys from a `p080_readback_v1` JSON object and apply
 /// secret-pattern redaction to every string value.
 ///
@@ -2295,259 +1103,132 @@ pub fn redact_readback_json(v: serde_json::Value) -> serde_json::Value {
     // egress lanes (MCP, GraphQL, run-report, release-receipt). Missing schema_version
     // is treated as tamper_detected — a legitimate writer always sets the exact contract
     // value p080_readback_v1; absent is as suspicious as wrong.
-    match obj.get("schema_version") {
-        Some(sv) if sv.as_str() == Some("p080_readback_v1") => {}
-        _ => { return tamper_detected_readback("[tamper_detected: unsupported or absent schema_version in readback payload]",); }
-    }
+    match obj.get("schema_version") { Some(sv) if sv.as_str() == Some("p080_readback_v1") => {}
+        _ => { return tamper_detected_readback("[tamper_detected: unsupported or absent schema_version in readback payload]",); } }
     // Reject the entire row if any allowed key holds a non-scalar value.
-    for key in READBACK_EGRESS_ALLOWED_KEYS {
-        if let Some(val) = obj.get(*key) {
-            if matches!(val, serde_json::Value::Object(_) | serde_json::Value::Array(_)) {
-                return tamper_detected_readback("[tamper_detected: non-scalar value in allowed readback field]",);
-            }
-        }
-    }
+    for key in READBACK_EGRESS_ALLOWED_KEYS { if let Some(val) = obj.get(*key) { if matches!(val, serde_json::Value::Object(_) | serde_json::Value::Array(_)) {
+                return tamper_detected_readback("[tamper_detected: non-scalar value in allowed readback field]",); } } }
     // SEC-P080-HIGH-001: enforce repair_idempotency_key public-safe format on every
     // egress lane that uses this redactor (GraphQL, run-report, release-receipt).
     // A row whose stored key fails the shape check is replaced with a tamper sentinel
     // so a future/corrupted writer cannot leak operator dedup material on shared lanes.
     if let Some(val) = obj.get("repair_idempotency_key") {
-        if !is_valid_p080_repair_idempotency_key(val) { return tamper_detected_readback("[tamper_detected: invalid repair_idempotency_key format]",); }
-    }
+        if !is_valid_p080_repair_idempotency_key(val) { return tamper_detected_readback("[tamper_detected: invalid repair_idempotency_key format]",); } }
     // SEC-HIGH-001: fail closed on invalid enum vocabularies at every egress lane.
     // A stored row whose enum field does not match the closed vocabulary is replaced
     // with a tamper sentinel rather than emitting unvalidated text on MCP/GraphQL/
     // run-report/release-receipt lanes.
-    for (field, allowed) in READBACK_ENUM_CHECKS {
-        if let Some(serde_json::Value::String(s)) = obj.get(*field) {
-            if !allowed.contains(&s.as_str()) {
-                return tamper_detected_readback("[tamper_detected: enum field outside closed vocabulary in readback payload]",);
-            }
-        }
-    }
-    let mut out = serde_json::Map::new();
-    for key in READBACK_EGRESS_ALLOWED_KEYS {
-        if let Some(val) = obj.get(*key) {
-            let sanitized = match val {
+    for (field, allowed) in READBACK_ENUM_CHECKS { if let Some(serde_json::Value::String(s)) = obj.get(*field) { if !allowed.contains(&s.as_str()) {
+                return tamper_detected_readback("[tamper_detected: enum field outside closed vocabulary in readback payload]",); } } }
+    let mut out = serde_json::Map::new(); for key in READBACK_EGRESS_ALLOWED_KEYS { if let Some(val) = obj.get(*key) { let sanitized = match val {
                 serde_json::Value::String(s) => { serde_json::Value::String(sanitize_readback_string(key, s)) }
                 other => other.clone(), // number, bool, null — pass through as-is
-            };
-            out.insert(key.to_string(), sanitized);
-        }
-    }
-    serde_json::Value::Object(out)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::{json, Value};
-
-    async fn setup_db() -> PgPool {
-        let pool = crate::pg_fixture::open("").await.expect("in-memory pool");
+            }; out.insert(key.to_string(), sanitized); } } serde_json::Value::Object(out) }
+#[cfg(test)] mod tests { use super::*; use serde_json::{json, Value};
+    async fn setup_db() -> PgPool { let pool = crate::pg_fixture::open("").await.expect("in-memory pool");
         let writer = std::sync::Arc::new(crate::writer::DbWriter::new(pool.clone()));
-        crate::writer::register_shared_writer(&pool, writer).await.expect("register writer");
-        pool
-    }
-
-    async fn setup_seeded_db() -> PgPool {
-        let pool = setup_db().await;
-        seed_rollout_control_if_absent(&pool).await.unwrap();
-        pool
-    }
-
+        crate::writer::register_shared_writer(&pool, writer).await.expect("register writer"); pool }
+    async fn setup_seeded_db() -> PgPool { let pool = setup_db().await; seed_rollout_control_if_absent(&pool).await.unwrap(); pool }
     async fn scalar_i64(pool: &PgPool, sql: &'static str) -> i64 { sqlx::query_scalar(sql).fetch_one(pool).await.unwrap() }
-
     async fn enable_class_phase(pool: &PgPool, class: &str, phase: &str, principal: &str) {
         set_rollout_control(pool, class, true, "operator_change", principal).await.unwrap();
-        sqlx::query("UPDATE p080_rollout_control_v1 SET phase = $1 WHERE class = $2").bind(phase).bind(class).execute(pool).await.unwrap();
-    }
-
-    async fn insert_heartbeat(pool: &PgPool, run_id: &str, stage_id: &str, work_item_id: &str, stale_class: &str, readback_json: &str, ts: &str,) {
-        sqlx::query(
+        sqlx::query("UPDATE p080_rollout_control_v1 SET phase = $1 WHERE class = $2").bind(phase).bind(class).execute(pool).await.unwrap(); }
+    async fn insert_heartbeat(pool: &PgPool, run_id: &str, stage_id: &str, work_item_id: &str, stale_class: &str, readback_json: &str, ts: &str,) { sqlx::query(
             "INSERT INTO p080_readback_heartbeats_v1
              (run_id, stage_id, work_item_id, stale_class, projection_generation,
               projection_updated_at, projection_integrity, readback_json, updated_at)
              VALUES ($1, $2, $3, $4, 1, $5, 'valid', $6, $5)",
-        ).bind(run_id).bind(stage_id).bind(work_item_id).bind(stale_class).bind(ts).bind(readback_json).execute(pool).await.unwrap();
-    }
-
-    async fn insert_running_fixture(
-        pool: &PgPool,
-        prefix: &str,
-        suffix: &str,
-        at: &str,
-        with_claim_and_heartbeat: Option<&str>,
-    ) -> (String, String, String, String, String) {
-        let idea_id = format!("idea-{prefix}-{suffix}");
-        let run_id = format!("run-{prefix}-{suffix}");
-        let stage_exec_id = format!("stage-exec-{prefix}-{suffix}");
-        let stage_id = format!("stage-{prefix}-{suffix}");
-        let agent_exec_id = format!("agent-exec-{prefix}-{suffix}");
-        let work_item_id = format!("work-{prefix}-{suffix}");
-
+        ).bind(run_id).bind(stage_id).bind(work_item_id).bind(stale_class).bind(ts).bind(readback_json).execute(pool).await.unwrap(); }
+    async fn insert_running_fixture( pool: &PgPool, prefix: &str, suffix: &str, at: &str, with_claim_and_heartbeat: Option<&str>,
+    ) -> (String, String, String, String, String) { let idea_id = format!("idea-{prefix}-{suffix}"); let run_id = format!("run-{prefix}-{suffix}");
+        let stage_exec_id = format!("stage-exec-{prefix}-{suffix}"); let stage_id = format!("stage-{prefix}-{suffix}");
+        let agent_exec_id = format!("agent-exec-{prefix}-{suffix}"); let work_item_id = format!("work-{prefix}-{suffix}");
         sqlx::query("INSERT INTO ideas (id, title, body, status, created_at) VALUES ($1, $2, 'body', 'draft', $3)").bind(&idea_id)
-            .bind(format!("{prefix} {suffix}")).bind(at).execute(pool).await.unwrap();
-        sqlx::query(
+            .bind(format!("{prefix} {suffix}")).bind(at).execute(pool).await.unwrap(); sqlx::query(
             "INSERT INTO runs (id, idea_id, status, workflow_id, workflow_title, workspace_root, artifact_root, started_at)
              VALUES ($1, $2, 'running', 'wf', 'Workflow', '/tmp/ws', '/tmp/artifacts', $3)",
         ).bind(&run_id).bind(&idea_id).bind(at).execute(pool).await.unwrap();
         sqlx::query("INSERT INTO stage_executions (id, run_id, stage_id, label, status, started_at) VALUES ($1, $2, $3, 'Stage', 'running', $4)")
             .bind(&stage_exec_id).bind(&run_id).bind(&stage_id).bind(at).execute(pool).await.unwrap();
         sqlx::query("INSERT INTO agent_executions (id, stage_execution_id, agent_id, provider, model, status, started_at) VALUES ($1, $2, 'agent', 'codex', 'model', 'running', $3)")
-            .bind(&agent_exec_id).bind(&stage_exec_id).bind(at).execute(pool).await.unwrap();
-        let payload = if with_claim_and_heartbeat.is_some() {
-            json!({ "stage_execution_id": stage_exec_id, "p058_claimed": { "agent_execution_id": agent_exec_id } }).to_string()
-        } else { "{}".into() };
-        sqlx::query(
-            "INSERT INTO work_items (id, kind, payload_json, status, run_id, stage_id, created_at, scheduled_at, started_at)
+            .bind(&agent_exec_id).bind(&stage_exec_id).bind(at).execute(pool).await.unwrap(); let payload = if with_claim_and_heartbeat.is_some() {
+            json!({ "stage_execution_id": stage_exec_id, "p058_claimed": { "agent_execution_id": agent_exec_id } }).to_string() } else { "{}".into() };
+        sqlx::query( "INSERT INTO work_items (id, kind, payload_json, status, run_id, stage_id, created_at, scheduled_at, started_at)
              VALUES ($1, 'invoke_agent', $2, 'running', $3, $4, $5, $5, $5)",
         ).bind(&work_item_id).bind(&payload).bind(&run_id).bind(&stage_id).bind(at).execute(pool).await.unwrap();
-        if let Some(stale_class) = with_claim_and_heartbeat {
-            let stale_json = json!({
-                "schema_version": "p080_readback_v1",
-                "run_id": run_id,
-                "stage_id": stage_id,
-                "work_item_id": work_item_id,
-                "stale_class": stale_class,
-                "running_truth": "stale_suspected",
-                "repair_action": "diagnose_only",
-                "hold_reason": "rollout_disabled",
-            });
-            insert_heartbeat(pool, &run_id, &stage_id, &work_item_id, stale_class, &stale_json.to_string(), at).await;
-        }
-        (run_id, stage_id, stage_exec_id, agent_exec_id, work_item_id)
-    }
-
+        if let Some(stale_class) = with_claim_and_heartbeat { let stale_json = json!({ "schema_version": "p080_readback_v1", "run_id": run_id,
+                "stage_id": stage_id, "work_item_id": work_item_id, "stale_class": stale_class, "running_truth": "stale_suspected",
+                "repair_action": "diagnose_only", "hold_reason": "rollout_disabled", });
+            insert_heartbeat(pool, &run_id, &stage_id, &work_item_id, stale_class, &stale_json.to_string(), at).await; }
+        (run_id, stage_id, stage_exec_id, agent_exec_id, work_item_id) }
     async fn readback_json(pool: &PgPool, run: &str, stage: &str, wi: &str, class: &str) -> Value {
         let row = get_readback(pool, run, stage, wi, class).await.unwrap().unwrap_or_else(|| panic!("missing readback for {class}"));
-        serde_json::from_str(&row.readback_json).unwrap()
-    }
-
+        serde_json::from_str(&row.readback_json).unwrap() }
     // ── Pinned rollout-control & seed tests ──────────────────────────────────
-
-    #[tokio::test]
-    async fn p080_seed_rollout_control_inserts_all_classes() {
-        let pool = setup_db().await;
+    #[tokio::test] async fn p080_seed_rollout_control_inserts_all_classes() { let pool = setup_db().await;
         assert_eq!(seed_rollout_control_if_absent(&pool).await.unwrap(), ROLLOUT_CLASSES.len());
-        assert_eq!(scalar_i64(&pool, "SELECT COUNT(*) FROM p080_rollout_control_v1 WHERE enabled = 0").await, ROLLOUT_CLASSES.len() as i64);
-    }
-
-    #[tokio::test]
-    async fn p080_rollout_control_includes_detection_only_class() {
-        let pool = setup_seeded_db().await;
+        assert_eq!(scalar_i64(&pool, "SELECT COUNT(*) FROM p080_rollout_control_v1 WHERE enabled = 0").await, ROLLOUT_CLASSES.len() as i64); }
+    #[tokio::test] async fn p080_rollout_control_includes_detection_only_class() { let pool = setup_seeded_db().await;
         for class in ["detection_only", "live_disable", "permanent_hold_clear"] {
-            let row = get_rollout_control(&pool, class).await.unwrap().expect("seeded class");
-            assert!(!row.enabled, "class {class} must default to disabled");
-        }
-    }
-
-    #[tokio::test]
-    async fn p080_seed_rollout_control_is_idempotent() {
-        let pool = setup_seeded_db().await;
-        assert_eq!(seed_rollout_control_if_absent(&pool).await.unwrap(), 0);
-    }
-
-    #[tokio::test]
-    async fn p080_seed_rollout_control_partial_rows_fail_closed() {
-        let pool = setup_db().await;
-        sqlx::query(
+            let row = get_rollout_control(&pool, class).await.unwrap().expect("seeded class"); assert!(!row.enabled, "class {class} must default to disabled");
+        } }
+    #[tokio::test] async fn p080_seed_rollout_control_is_idempotent() { let pool = setup_seeded_db().await;
+        assert_eq!(seed_rollout_control_if_absent(&pool).await.unwrap(), 0); }
+    #[tokio::test] async fn p080_seed_rollout_control_partial_rows_fail_closed() { let pool = setup_db().await; sqlx::query(
             "INSERT INTO p080_rollout_control_v1
              (class, enabled, phase, generation, updated_at, updated_by_principal_id, reason)
              VALUES ('live_disable', 0, 'phase_0', 1, '2026-01-01T00:00:00Z', 'system', 'startup_seed')",
-        ).execute(&pool).await.unwrap();
-        let msg = seed_rollout_control_if_absent(&pool).await.unwrap_err().to_string();
-        assert!(msg.contains("partial row set"), "{msg}");
-    }
-
-    #[tokio::test]
-    async fn p080_validate_rollout_control_completeness_pass() {
-        let pool = setup_seeded_db().await;
-        validate_rollout_control_completeness(&pool).await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn p080_validate_rollout_control_completeness_missing_class_fails() {
-        let pool = setup_seeded_db().await;
+        ).execute(&pool).await.unwrap(); let msg = seed_rollout_control_if_absent(&pool).await.unwrap_err().to_string();
+        assert!(msg.contains("partial row set"), "{msg}"); }
+    #[tokio::test] async fn p080_validate_rollout_control_completeness_pass() { let pool = setup_seeded_db().await;
+        validate_rollout_control_completeness(&pool).await.unwrap(); }
+    #[tokio::test] async fn p080_validate_rollout_control_completeness_missing_class_fails() { let pool = setup_seeded_db().await;
         sqlx::query("DELETE FROM p080_rollout_control_v1 WHERE class = 'live_disable'").execute(&pool).await.unwrap();
-        let msg = validate_rollout_control_completeness(&pool).await.unwrap_err().to_string();
-        assert!(msg.contains("live_disable"), "{msg}");
-    }
-
-    #[tokio::test]
-    async fn p080_get_rollout_control_returns_seeded_row() {
-        let pool = setup_seeded_db().await;
-        let row = get_rollout_control(&pool, "acp_startup_stale").await.unwrap().unwrap();
-        assert_eq!(row.class, "acp_startup_stale");
-        assert!(!row.enabled);
-    }
-
-    #[tokio::test]
-    async fn p080_set_rollout_control_increments_generation() {
-        let pool = setup_seeded_db().await;
-        let before = get_rollout_control(&pool, "detection_only").await.unwrap().unwrap();
-        assert!(!before.enabled);
+        let msg = validate_rollout_control_completeness(&pool).await.unwrap_err().to_string(); assert!(msg.contains("live_disable"), "{msg}"); }
+    #[tokio::test] async fn p080_get_rollout_control_returns_seeded_row() { let pool = setup_seeded_db().await;
+        let row = get_rollout_control(&pool, "acp_startup_stale").await.unwrap().unwrap(); assert_eq!(row.class, "acp_startup_stale"); assert!(!row.enabled); }
+    #[tokio::test] async fn p080_set_rollout_control_increments_generation() { let pool = setup_seeded_db().await;
+        let before = get_rollout_control(&pool, "detection_only").await.unwrap().unwrap(); assert!(!before.enabled);
         let seed_audit = scalar_i64(&pool, "SELECT COUNT(*) FROM p080_rollout_control_audit_v1").await;
-
         let updated = set_rollout_control(&pool, "detection_only", true, "operator_change", "test-operator").await.unwrap();
         assert!(updated.enabled && updated.generation > before.generation);
         assert_eq!(scalar_i64(&pool, "SELECT COUNT(*) FROM p080_rollout_control_audit_v1").await - seed_audit, 1);
-
         let disabled = set_rollout_control(&pool, "detection_only", false, "live_disable", "test-operator").await.unwrap();
         assert!(!disabled.enabled && disabled.generation > updated.generation);
-        assert_eq!(scalar_i64(&pool, "SELECT COUNT(*) FROM p080_rollout_control_audit_v1").await - seed_audit, 2);
-    }
-
+        assert_eq!(scalar_i64(&pool, "SELECT COUNT(*) FROM p080_rollout_control_audit_v1").await - seed_audit, 2); }
     // ── Classifier tests ─────────────────────────────────────────────────────
-
-    #[tokio::test]
-    async fn p080_classify_empty_db_returns_zero() {
-        let pool = setup_db().await;
-        assert_eq!(classify_and_upsert_running_executions(&pool).await.unwrap().total, 0);
-    }
-
-    #[tokio::test]
-    async fn p080_classifier_projects_delegated_and_held_classes() {
+    #[tokio::test] async fn p080_classify_empty_db_returns_zero() { let pool = setup_db().await;
+        assert_eq!(classify_and_upsert_running_executions(&pool).await.unwrap().total, 0); }
+    #[tokio::test] async fn p080_classifier_projects_delegated_and_held_classes() {
         // Prompt stale -> P037 delegation
-        let pool = setup_db().await;
-        let started_at = (Utc::now() - chrono::Duration::seconds(120)).to_rfc3339();
-        let (run, stage, _, ae, wi) = insert_running_fixture(&pool, "p080-classifier", "prompt", &started_at, None).await;
-        sqlx::query(
+        let pool = setup_db().await; let started_at = (Utc::now() - chrono::Duration::seconds(120)).to_rfc3339();
+        let (run, stage, _, ae, wi) = insert_running_fixture(&pool, "p080-classifier", "prompt", &started_at, None).await; sqlx::query(
             "INSERT INTO agent_execution_runtime_facts (agent_execution_id, supervision_classification, created_at, updated_at)
              VALUES ($1, 'acp_prompt_stale', $2, $2)",
         ).bind(&ae).bind(&started_at).execute(&pool).await.unwrap();
         assert_eq!(classify_and_upsert_running_executions(&pool).await.unwrap().acp_prompt_stale, 1);
         let rb = readback_json(&pool, &run, &stage, &wi, "acp_prompt_stale").await;
         assert_eq!((rb["running_truth"].as_str(), rb["repair_action"].as_str(), rb["side_effect_status"].as_str()), (Some("needs_operator"), Some("delegated_to_p037"), Some("not_applicable")));
-
         // Unresolved side effect -> P076 delegation
-        let pool = setup_db().await;
-        let (run, stage, se, ae, wi) = insert_running_fixture(&pool, "p080-classifier", "se", &started_at, None).await;
-        sqlx::query(
-            "INSERT INTO side_effects
+        let pool = setup_db().await; let (run, stage, se, ae, wi) = insert_running_fixture(&pool, "p080-classifier", "se", &started_at, None).await;
+        sqlx::query( "INSERT INTO side_effects
              (id, run_id, stage_execution_id, agent_execution_id, effect_kind, target_key,
               idempotency_key, request_fingerprint, status, created_at, updated_at)
              VALUES ('side-effect-p080-classifier', $1, $2, NULL, 'git_push', 'target-p080-side-effect',
                      'idem-p080-side-effect', 'fingerprint-p080-side-effect', 'needs_reconciliation', $3, $3)",
-        ).bind(&run).bind(&se).bind(&started_at).execute(&pool).await.unwrap();
-        let visible: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM side_effects side
+        ).bind(&run).bind(&se).bind(&started_at).execute(&pool).await.unwrap(); let visible: i64 = sqlx::query_scalar( "SELECT COUNT(*) FROM side_effects side
              JOIN stage_executions se ON side.stage_execution_id = se.id
              JOIN agent_executions ae ON ae.stage_execution_id = se.id
              WHERE se.id = $1 AND ae.id = $2
                AND side.status IN ('prepared','executing','externally_observed','needs_reconciliation','conflict','unrecoverable')
                AND (side.agent_execution_id IS NULL OR side.agent_execution_id = ae.id)",
-        ).bind(&se).bind(&ae).fetch_one(&pool).await.unwrap();
-        assert_eq!(visible, 1);
+        ).bind(&se).bind(&ae).fetch_one(&pool).await.unwrap(); assert_eq!(visible, 1);
         assert_eq!(classify_and_upsert_running_executions(&pool).await.unwrap().release_side_effect_drift, 1);
         let rb = readback_json(&pool, &run, &stage, &wi, "release_side_effect_drift").await;
         assert_eq!((rb["running_truth"].as_str(), rb["repair_action"].as_str(), rb["hold_reason"].as_str(), rb["side_effect_status"].as_str()), (Some("needs_effect_reconciliation"), Some("delegated_to_p076"), Some("side_effect_drift_unsafe"), Some("unsafe")));
-
         // Expired helper lease -> operator held
-        let pool = setup_db().await;
-        let expired_at = (Utc::now() - chrono::Duration::seconds(30)).to_rfc3339();
-        let (run, stage, _, ae, wi) = insert_running_fixture(&pool, "p080-classifier", "helper", &started_at, None).await;
-        sqlx::query(
+        let pool = setup_db().await; let expired_at = (Utc::now() - chrono::Duration::seconds(30)).to_rfc3339();
+        let (run, stage, _, ae, wi) = insert_running_fixture(&pool, "p080-classifier", "helper", &started_at, None).await; sqlx::query(
             "INSERT INTO p080_helper_leases_v1
              (id, run_id, stage_id, work_item_id, helper_kind, process_group_id,
               owner_process_id, process_start_boottime_nanos, acquired_at, created_at, updated_at,
@@ -2559,283 +1240,132 @@ mod tests {
         let rb = readback_json(&pool, &run, &stage, &wi, "helper_orphan_drift").await;
         assert_eq!((rb["running_truth"].as_str(), rb["repair_action"].as_str(), rb["hold_reason"].as_str()), (Some("needs_operator"), Some("diagnose_only"), Some("ambiguous_owner")));
     }
-
-    #[tokio::test]
-    async fn p080_list_readback_page_empty_returns_empty() {
-        let pool = setup_db().await;
-        assert!(list_readback_page(&pool, ReadbackFilter::default(), 50).await.unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn p080_get_readback_missing_returns_none() {
-        let pool = setup_db().await;
-        assert!(get_readback(&pool, "run-1", "stage-1", "wi-1", "acp_startup_stale").await.unwrap().is_none());
-    }
-
+    #[tokio::test] async fn p080_list_readback_page_empty_returns_empty() { let pool = setup_db().await;
+        assert!(list_readback_page(&pool, ReadbackFilter::default(), 50).await.unwrap().is_empty()); }
+    #[tokio::test] async fn p080_get_readback_missing_returns_none() { let pool = setup_db().await;
+        assert!(get_readback(&pool, "run-1", "stage-1", "wi-1", "acp_startup_stale").await.unwrap().is_none()); }
     // ── Redaction & validation matrix ────────────────────────────────────────
-
-    #[test]
-    fn p080_redaction_catches_embedded_secret_matrix() {
-        for case in [
-            "error: Authorization: Bearer sk-live-token",
-            "provider stderr: sk-abcdefghijklmnopqrstuvwxyz",
-            "metadata API_KEY=abcdefghijklmnopqrstuvwxyz",
-            "aws AKIA1234567890ABCDEF leaked",
-            "github ghp_abcdefghijklmnopqrstuvwxyz",
-            "slack xoxb-1234567890-secret",
-            "bea\u{200b}rer 12345678901234567890",
-            "gh\u{202e}p_abcdefghijklmnopqrstuvwxyz",
-            "sk-\u{200c}abcdefghijklmnopqrstuvwxyz1234",
-        ] {
+    #[test] fn p080_redaction_catches_embedded_secret_matrix() { for case in [ "error: Authorization: Bearer sk-live-token",
+            "provider stderr: sk-abcdefghijklmnopqrstuvwxyz", "metadata API_KEY=abcdefghijklmnopqrstuvwxyz", "aws AKIA1234567890ABCDEF leaked",
+            "github ghp_abcdefghijklmnopqrstuvwxyz", "slack xoxb-1234567890-secret", "bea\u{200b}rer 12345678901234567890",
+            "gh\u{202e}p_abcdefghijklmnopqrstuvwxyz", "sk-\u{200c}abcdefghijklmnopqrstuvwxyz1234", ] {
             let redacted = redact_readback_json(json!({ "schema_version": "p080_readback_v1", "operator_message": case }));
-            assert_eq!(redacted["operator_message"], "[redacted]", "must redact: {case:?}");
-        }
-        let negative = redact_readback_json(json!({
-            "schema_version": "p080_readback_v1",
-            "operator_message": "diagnostic note without credential material",
-            "run_id": "018f4d9a-7cc1-7000-8000-000000000080",
-        }));
-        assert_eq!(negative["operator_message"], "diagnostic note without credential material");
-        assert_eq!(negative["run_id"], "018f4d9a-7cc1-7000-8000-000000000080");
-    }
-
-    #[test]
-    fn p080_redaction_and_sanitization_matrix() {
-        for bad in [
+            assert_eq!(redacted["operator_message"], "[redacted]", "must redact: {case:?}"); } let negative = redact_readback_json(json!({
+            "schema_version": "p080_readback_v1", "operator_message": "diagnostic note without credential material",
+            "run_id": "018f4d9a-7cc1-7000-8000-000000000080", })); assert_eq!(negative["operator_message"], "diagnostic note without credential material");
+        assert_eq!(negative["run_id"], "018f4d9a-7cc1-7000-8000-000000000080"); }
+    #[test] fn p080_redaction_and_sanitization_matrix() { for bad in [
             json!({ "schema_version": "p080_readback_v1", "operator_message": { "injected": "object" } }),
             json!({ "schema_version": "p080_readback_v1", "operator_message": ["injected", "array"] }),
             json!({ "schema_version": "p080_readback_v2", "operator_message": "some message" }),
-            json!({ "schema_version": "some_other_schema_v1", "operator_message": "some message" }),
-        ] {
-            let out = redact_readback_json(bad);
-            assert_eq!(out["projection_integrity"], "tamper_detected");
-            assert_eq!(out["schema_version"], "p080_readback_v1");
-        }
+            json!({ "schema_version": "some_other_schema_v1", "operator_message": "some message" }), ] { let out = redact_readback_json(bad);
+            assert_eq!(out["projection_integrity"], "tamper_detected"); assert_eq!(out["schema_version"], "p080_readback_v1"); }
         let valid = redact_readback_json(json!({ "schema_version": "p080_readback_v1", "operator_message": "valid message" }));
-        assert_eq!(valid["operator_message"], "valid message");
-        assert_ne!(valid["projection_integrity"].as_str().unwrap_or(""), "tamper_detected");
-
+        assert_eq!(valid["operator_message"], "valid message"); assert_ne!(valid["projection_integrity"].as_str().unwrap_or(""), "tamper_detected");
         // Write validation accepts lowercase hex SHA-256 and p080-rik-<24hex>, rejects uppercase hex / high-entropy msg.
-        let hash = "c3ab8ff13720e8ad9047dd39466b3c8974e592c2fa383d4a3960714caef0c4f2";
-        for (payload, ok) in [
+        let hash = "c3ab8ff13720e8ad9047dd39466b3c8974e592c2fa383d4a3960714caef0c4f2"; for (payload, ok) in [
             (json!({ "schema_version": "p080_readback_v1", "evidence_marker_hash": "a".repeat(64) }), true),
             (json!({ "schema_version": "p080_readback_v1", "repair_idempotency_key": format!("p080-rik-{}", "b".repeat(24)) }), true),
             (json!({ "schema_version": "p080_readback_v1", "operator_message": "d".repeat(64) }), false),
-            (json!({ "schema_version": "p080_readback_v1", "evidence_marker_hash": "A".repeat(64) }), false),
-        ] {
-            assert_eq!(validate_readback_json_for_write(&payload.to_string()).is_ok(), ok, "payload={payload}");
-        }
+            (json!({ "schema_version": "p080_readback_v1", "evidence_marker_hash": "A".repeat(64) }), false), ] {
+            assert_eq!(validate_readback_json_for_write(&payload.to_string()).is_ok(), ok, "payload={payload}"); }
         assert_eq!(sanitize_readback_string("evidence_marker_hash", hash), hash);
         assert_eq!(sanitize_readback_string("operator_message", &"e".repeat(64)), "[redacted]");
         for class in P080_KNOWN_STALE_CLASSES { assert_eq!(sanitize_stale_class_for_output(class), *class); }
         for unknown in ["injected_class", "", "SELECT * FROM secrets"] { assert_eq!(sanitize_stale_class_for_output(unknown), "[unknown]"); }
-        assert!(!sanitize_identifier_for_output("run-abc\x00def").contains('\x00'));
-        assert_eq!(sanitize_identifier_for_output(""), "[redacted]");
-    }
-
+        assert!(!sanitize_identifier_for_output("run-abc\x00def").contains('\x00')); assert_eq!(sanitize_identifier_for_output(""), "[redacted]"); }
     // ── Dedup, repair, live-loop, report, HMAC, atomic writer ────────────────
-
-    #[tokio::test]
-    async fn p080_dedup_entry_roundtrip() {
-        let pool = setup_db().await;
-        let now = Utc::now();
-        let now_str = now.to_rfc3339();
-        let expires_at = (now + chrono::Duration::hours(24)).to_rfc3339();
-        insert_dedup_entry(
-            &pool,
-            "principal-1",
-            "operator",
-            "p080.reconcile.request.v1",
-            "dedup-key-42",
-            "repair_if_safe",
-            "phase_2",
-            1,
-            "p080-phase_2-gen1",
-            "acp_startup_stale-enabled",
-            0i64,
-            "fingerprint-abc",
-            r#"{"schema_version":"p080_reconcile_response_v1","decision":"repaired"}"#,
-            &now_str,
-            &expires_at,
-        ).await.unwrap();
+    #[tokio::test] async fn p080_dedup_entry_roundtrip() { let pool = setup_db().await; let now = Utc::now(); let now_str = now.to_rfc3339();
+        let expires_at = (now + chrono::Duration::hours(24)).to_rfc3339(); insert_dedup_entry( &pool, "principal-1", "operator", "p080.reconcile.request.v1",
+            "dedup-key-42", "repair_if_safe", "phase_2", 1, "p080-phase_2-gen1", "acp_startup_stale-enabled", 0i64, "fingerprint-abc",
+            r#"{"schema_version":"p080_reconcile_response_v1","decision":"repaired"}"#, &now_str, &expires_at, ).await.unwrap();
         let resp = get_dedup_response(&pool, "principal-1", "p080.reconcile.request.v1", "dedup-key-42", &now_str).await.unwrap().unwrap();
-        assert_eq!(serde_json::from_str::<Value>(&resp).unwrap()["decision"], "repaired");
-    }
-
-    #[tokio::test]
-    async fn p080_repair_acp_startup_stale_requeues_running_invoke_agent() {
-        let pool = setup_seeded_db().await;
+        assert_eq!(serde_json::from_str::<Value>(&resp).unwrap()["decision"], "repaired"); }
+    #[tokio::test] async fn p080_repair_acp_startup_stale_requeues_running_invoke_agent() { let pool = setup_seeded_db().await;
         let now = Utc::now().to_rfc3339();
         let (run, stage, _, ae, wi) = insert_running_fixture(&pool, "p080-repair", "single", &now, Some("acp_startup_stale")).await;
         let outcome = repair_acp_startup_stale_requeue_invoke_agent(&pool, &run, &stage, &wi, "operator-p080").await.unwrap()
-            .expect("stale running invoke should be repaired");
-        assert_eq!(outcome.readback["running_truth"], "stale_repaired");
-        assert_eq!(outcome.readback["repair_action"], "acp_session_reset");
-        assert_eq!(outcome.readback["next_retry_or_backoff_time"], Value::Null);
-
+            .expect("stale running invoke should be repaired"); assert_eq!(outcome.readback["running_truth"], "stale_repaired");
+        assert_eq!(outcome.readback["repair_action"], "acp_session_reset"); assert_eq!(outcome.readback["next_retry_or_backoff_time"], Value::Null);
         let work_row: (String, String) = sqlx::query_as("SELECT status, payload_json FROM work_items WHERE id = $1").bind(&wi).fetch_one(&pool).await.unwrap();
-        assert_eq!(work_row.0, "pending");
-        let payload_after: Value = serde_json::from_str(&work_row.1).unwrap();
-        assert!(payload_after.get("p058_claimed").is_none());
-        assert_eq!(payload_after["p080_reconciliation"]["stale_class"], "acp_startup_stale");
+        assert_eq!(work_row.0, "pending"); let payload_after: Value = serde_json::from_str(&work_row.1).unwrap();
+        assert!(payload_after.get("p058_claimed").is_none()); assert_eq!(payload_after["p080_reconciliation"]["stale_class"], "acp_startup_stale");
         let agent_status: String = sqlx::query_scalar("SELECT status FROM agent_executions WHERE id = $1").bind(&ae).fetch_one(&pool).await.unwrap();
         assert_eq!(agent_status, "cancelled");
-        assert_eq!(scalar_i64(&pool, "SELECT COUNT(*) FROM p080_reconciliation_events_v1 WHERE decision = 'repaired'").await, 1);
-    }
-
-    #[tokio::test]
-    async fn p080_auto_repair_promoted_stale_rows_repairs_acp_and_scheduler() {
-        let pool = setup_seeded_db().await;
+        assert_eq!(scalar_i64(&pool, "SELECT COUNT(*) FROM p080_reconciliation_events_v1 WHERE decision = 'repaired'").await, 1); }
+    #[tokio::test] async fn p080_auto_repair_promoted_stale_rows_repairs_acp_and_scheduler() { let pool = setup_seeded_db().await;
         set_rollout_control(&pool, "detection_only", true, "operator_change", "test enable detection").await.unwrap();
         enable_class_phase(&pool, "acp_startup_stale", "phase_2", "test enable acp").await;
-        enable_class_phase(&pool, "scheduler_ownership_drift", "phase_3", "test enable scheduler").await;
-        let now = Utc::now().to_rfc3339();
+        enable_class_phase(&pool, "scheduler_ownership_drift", "phase_3", "test enable scheduler").await; let now = Utc::now().to_rfc3339();
         let acp = insert_running_fixture(&pool, "p080-auto", "acp", &now, Some("acp_startup_stale")).await;
         let sched = insert_running_fixture(&pool, "p080-auto", "scheduler", &now, Some("scheduler_ownership_drift")).await;
-
         let counts = auto_repair_promoted_stale_rows(&pool, 10, "system:p080_reconciler").await.unwrap();
         assert_eq!((counts.repaired, counts.race_aborted, counts.failed), (2, 0, 0));
         assert_eq!(scalar_i64(&pool, "SELECT COUNT(*) FROM p080_reconciliation_events_v1 WHERE event_source = 'live_loop' AND decision = 'repaired'").await, 2);
-
         let acp_rb = readback_json(&pool, &acp.0, &acp.1, &acp.4, "acp_startup_stale").await;
         assert_eq!((acp_rb["running_truth"].as_str(), acp_rb["repair_action"].as_str()), (Some("stale_repaired"), Some("acp_session_reset")));
         let sched_rb = readback_json(&pool, &sched.0, &sched.1, &sched.4, "scheduler_ownership_drift").await;
-        assert_eq!((sched_rb["running_truth"].as_str(), sched_rb["repair_action"].as_str()), (Some("stale_repaired"), Some("scheduler_lease_reclaim")));
-    }
-
-    #[tokio::test]
-    async fn p080_insert_reconciliation_event_basic() {
-        let pool = setup_db().await;
-        insert_reconciliation_event(
-            &pool, "event-id-001", "run-1", "stage-1", "wi-1", "acp_startup_stale",
-            "acp_session_reset", "none", "predicate-hash-abc", 0, "repaired",
-            "operator_request", &Utc::now().to_rfc3339(), "principal-1",
-            Some("p080-rik-abc123abc123abc123abc123"),
-        ).await.unwrap();
-        assert_eq!(scalar_i64(&pool, "SELECT COUNT(*) FROM p080_reconciliation_events_v1").await, 1);
-    }
-
-    #[tokio::test]
-    async fn p080_live_loop_repair_path_stale_suspected_to_repaired() {
-        let pool = setup_seeded_db().await;
-        enable_class_phase(&pool, "acp_startup_stale", "phase_2", "system").await;
-        let now_str = Utc::now().to_rfc3339();
-        let stale_json = json!({
-            "schema_version": "p080_readback_v1",
-            "run_id": "run-ll-01", "stage_id": "stage-ll-01", "work_item_id": "wi-ll-01",
-            "stale_class": "acp_startup_stale", "running_truth": "stale_suspected",
-            "repair_action": "diagnose_only", "hold_reason": "rollout_disabled",
-        }).to_string();
-        insert_heartbeat(&pool, "run-ll-01", "stage-ll-01", "wi-ll-01", "acp_startup_stale", &stale_json, &now_str).await;
+        assert_eq!((sched_rb["running_truth"].as_str(), sched_rb["repair_action"].as_str()), (Some("stale_repaired"), Some("scheduler_lease_reclaim"))); }
+    #[tokio::test] async fn p080_insert_reconciliation_event_basic() { let pool = setup_db().await; insert_reconciliation_event(
+            &pool, "event-id-001", "run-1", "stage-1", "wi-1", "acp_startup_stale", "acp_session_reset", "none", "predicate-hash-abc", 0, "repaired",
+            "operator_request", &Utc::now().to_rfc3339(), "principal-1", Some("p080-rik-abc123abc123abc123abc123"), ).await.unwrap();
+        assert_eq!(scalar_i64(&pool, "SELECT COUNT(*) FROM p080_reconciliation_events_v1").await, 1); }
+    #[tokio::test] async fn p080_live_loop_repair_path_stale_suspected_to_repaired() { let pool = setup_seeded_db().await;
+        enable_class_phase(&pool, "acp_startup_stale", "phase_2", "system").await; let now_str = Utc::now().to_rfc3339(); let stale_json = json!({
+            "schema_version": "p080_readback_v1", "run_id": "run-ll-01", "stage_id": "stage-ll-01", "work_item_id": "wi-ll-01",
+            "stale_class": "acp_startup_stale", "running_truth": "stale_suspected", "repair_action": "diagnose_only", "hold_reason": "rollout_disabled",
+        }).to_string(); insert_heartbeat(&pool, "run-ll-01", "stage-ll-01", "wi-ll-01", "acp_startup_stale", &stale_json, &now_str).await;
         assert!(get_rollout_control(&pool, "acp_startup_stale").await.unwrap().is_some_and(|r| r.enabled));
-
         let candidates = list_readback_page(&pool, ReadbackFilter { stale_class: Some("acp_startup_stale".into()), ..Default::default() }, 10).await.unwrap();
-        assert_eq!(candidates.len(), 1);
-        let row = &candidates[0];
+        assert_eq!(candidates.len(), 1); let row = &candidates[0];
         assert_eq!(serde_json::from_str::<Value>(&row.readback_json).unwrap()["running_truth"], "stale_suspected");
-
-        let repair_time = Utc::now().to_rfc3339();
-        let diagnosed_json = json!({
-            "schema_version": "p080_readback_v1",
+        let repair_time = Utc::now().to_rfc3339(); let diagnosed_json = json!({ "schema_version": "p080_readback_v1",
             "run_id": row.run_id, "stage_id": row.stage_id, "work_item_id": row.work_item_id,
-            "stale_class": "acp_startup_stale", "running_truth": "stale_suspected",
-            "repair_action": "diagnose_only", "hold_reason": "none",
-            "projection_updated_at": repair_time, "projection_integrity": "valid",
-            "operator_message": "phase=metadata-only", "repair_idempotency_key": null,
-        }).to_string();
-        insert_reconciliation_event(
-            &pool, "event-ll-001", &row.run_id, &row.stage_id, &row.work_item_id,
-            "acp_startup_stale", "diagnose_only", "none", "predicate-hash-live", 0,
-            "diagnosed", "live_loop", &repair_time, "system:p080_reconciler", None,
+            "stale_class": "acp_startup_stale", "running_truth": "stale_suspected", "repair_action": "diagnose_only", "hold_reason": "none",
+            "projection_updated_at": repair_time, "projection_integrity": "valid", "operator_message": "phase=metadata-only", "repair_idempotency_key": null,
+        }).to_string(); insert_reconciliation_event( &pool, "event-ll-001", &row.run_id, &row.stage_id, &row.work_item_id,
+            "acp_startup_stale", "diagnose_only", "none", "predicate-hash-live", 0, "diagnosed", "live_loop", &repair_time, "system:p080_reconciler", None,
         ).await.unwrap();
         upsert_readback_stale_repaired(&pool, &row.run_id, &row.stage_id, &row.work_item_id, "acp_startup_stale", &diagnosed_json, &repair_time).await.unwrap();
         assert_eq!(scalar_i64(&pool, "SELECT COUNT(*) FROM p080_reconciliation_events_v1 WHERE event_source = 'live_loop'").await, 1);
-
         let diagnosed_row = get_readback(&pool, "run-ll-01", "stage-ll-01", "wi-ll-01", "acp_startup_stale").await.unwrap().unwrap();
         let rb: Value = serde_json::from_str(&diagnosed_row.readback_json).unwrap();
         assert_eq!((rb["running_truth"].as_str(), rb["repair_action"].as_str()), (Some("stale_suspected"), Some("diagnose_only")));
-        assert!(rb["repair_idempotency_key"].is_null());
-        assert!(diagnosed_row.projection_generation >= 2);
-    }
-
-    #[tokio::test]
-    async fn p080_reconciliation_summary_counts_repaired_via_decision_column() {
-        let pool = setup_db().await;
-        let now_str = Utc::now().to_rfc3339();
-        for (id, run, stage, wi, pred, decision) in [
+        assert!(rb["repair_idempotency_key"].is_null()); assert!(diagnosed_row.projection_generation >= 2); }
+    #[tokio::test] async fn p080_reconciliation_summary_counts_repaired_via_decision_column() { let pool = setup_db().await;
+        let now_str = Utc::now().to_rfc3339(); for (id, run, stage, wi, pred, decision) in [
             ("event-rep-001", "run-r1", "stage-r1", "wi-r1", "pred-hash-r1", "repaired"),
-            ("event-rep-002", "run-r2", "stage-r2", "wi-r2", "pred-hash-r2", "diagnosed"),
-        ] {
-            insert_reconciliation_event(
-                &pool, id, run, stage, wi, "acp_startup_stale", "diagnose_only", "none",
-                pred, 0, decision, "live_loop", &now_str, "system", None,
-            ).await.unwrap();
-        }
-        let summary = p080_run_report_section_for_report(&pool, "run-r1").await;
-        assert_eq!(summary["schema_version"], "p080_run_report_section_v1");
-        assert!(summary["rows"].is_array());
-    }
-
-    #[tokio::test]
-    async fn p080_run_report_section_redacts_stored_readback_rows() {
-        let pool = setup_seeded_db().await;
-        set_rollout_control(&pool, "detection_only", true, "operator_change", "test-principal").await.unwrap();
-        let readback = json!({
-            "schema_version": "p080_readback_v1",
-            "run_id": "run-secret", "stage_id": "stage-secret", "work_item_id": "work-secret",
-            "stale_class": "acp_startup_stale", "running_truth": "stale_suspected",
-            "repair_action": "diagnose_only", "hold_reason": "rollout_disabled",
-            "hold_age_seconds": null, "next_retry_or_backoff_time": null,
-            "projection_updated_at": "2026-01-01T00:00:00Z", "projection_integrity": "valid",
+            ("event-rep-002", "run-r2", "stage-r2", "wi-r2", "pred-hash-r2", "diagnosed"), ] { insert_reconciliation_event(
+                &pool, id, run, stage, wi, "acp_startup_stale", "diagnose_only", "none", pred, 0, decision, "live_loop", &now_str, "system", None,
+            ).await.unwrap(); } let summary = p080_run_report_section_for_report(&pool, "run-r1").await;
+        assert_eq!(summary["schema_version"], "p080_run_report_section_v1"); assert!(summary["rows"].is_array()); }
+    #[tokio::test] async fn p080_run_report_section_redacts_stored_readback_rows() { let pool = setup_seeded_db().await;
+        set_rollout_control(&pool, "detection_only", true, "operator_change", "test-principal").await.unwrap(); let readback = json!({
+            "schema_version": "p080_readback_v1", "run_id": "run-secret", "stage_id": "stage-secret", "work_item_id": "work-secret",
+            "stale_class": "acp_startup_stale", "running_truth": "stale_suspected", "repair_action": "diagnose_only", "hold_reason": "rollout_disabled",
+            "hold_age_seconds": null, "next_retry_or_backoff_time": null, "projection_updated_at": "2026-01-01T00:00:00Z", "projection_integrity": "valid",
             "executor_reregistration_state": "expected", "rollout_disablement": "phase_not_reached",
             "side_effect_status": "not_applicable", "operator_message": "Bearer sk-proj-secret-token-1234567890",
-            "evidence_marker_hash": null, "repair_idempotency_key": null,
-            "absolutePath": "/tmp/secret", "rawPayload": "token=should-not-leak",
-        });
+            "evidence_marker_hash": null, "repair_idempotency_key": null, "absolutePath": "/tmp/secret", "rawPayload": "token=should-not-leak", });
         insert_heartbeat(&pool, "run-secret", "stage-secret", "work-secret", "acp_startup_stale", &readback.to_string(), "2026-01-01T00:00:00Z").await;
-
-        let summary = p080_run_report_section_for_report(&pool, "run-secret").await;
-        let row = &summary["rows"][0];
-        assert_eq!(row["operator_message"], "[redacted]");
-        assert!(row.get("absolutePath").is_none() && row.get("rawPayload").is_none());
-        let s = summary.to_string();
-        assert!(!s.contains("sk-proj-secret") && !s.contains("should-not-leak") && !s.contains("/tmp/secret"));
-    }
-
-    #[test]
-    fn p080_repair_idempotency_key_uses_daemon_hmac_tuple() {
+        let summary = p080_run_report_section_for_report(&pool, "run-secret").await; let row = &summary["rows"][0];
+        assert_eq!(row["operator_message"], "[redacted]"); assert!(row.get("absolutePath").is_none() && row.get("rawPayload").is_none());
+        let s = summary.to_string(); assert!(!s.contains("sk-proj-secret") && !s.contains("should-not-leak") && !s.contains("/tmp/secret")); }
+    #[test] fn p080_repair_idempotency_key_uses_daemon_hmac_tuple() {
         std::env::set_var("CHAINWORKS_P080_REPAIR_HMAC_KEY", "test-p080-hmac-key-material-32-bytes-minimum");
         let first = derive_p080_repair_idempotency_key(7, "run-1", "stage-1", "work-1", "acp_startup_stale", "acp_session_reset").unwrap();
         let replay = derive_p080_repair_idempotency_key(7, "run-1", "stage-1", "work-1", "acp_startup_stale", "acp_session_reset").unwrap();
         let diff_epoch = derive_p080_repair_idempotency_key(8, "run-1", "stage-1", "work-1", "acp_startup_stale", "acp_session_reset").unwrap();
         let diff_action = derive_p080_repair_idempotency_key(7, "run-1", "stage-1", "work-1", "acp_startup_stale", "scheduler_lease_reclaim").unwrap();
-        let unkeyed = lower_hex_sha256("run-1:stage-1:work-1:acp_startup_stale");
-        assert_eq!(first, replay);
-        assert_ne!(first, diff_epoch);
-        assert_ne!(first, diff_action);
-        assert!(is_valid_p080_repair_idempotency_key(&Value::String(first.clone())));
-        assert_ne!(&first["p080-rik-".len()..], &unkeyed[..24]);
-    }
-
-    #[tokio::test]
-    async fn p080_atomic_writer_accepts_evidence_marker_hash() {
-        let pool = setup_seeded_db().await;
-        let predicate_hash = "c3ab8ff13720e8ad9047dd39466b3c8974e592c2fa383d4a3960714caef0c4f2".to_string();
-        assert_eq!(predicate_hash.len(), 64);
-        let readback_json = json!({
-            "schema_version": "p080_readback_v1",
-            "run_id": "run-1", "stage_id": "stage-1", "work_item_id": "wi-1",
-            "stale_class": "acp_startup_stale", "running_truth": "stale_suspected",
-            "repair_action": "diagnose_only", "hold_reason": "none",
+        let unkeyed = lower_hex_sha256("run-1:stage-1:work-1:acp_startup_stale"); assert_eq!(first, replay); assert_ne!(first, diff_epoch);
+        assert_ne!(first, diff_action); assert!(is_valid_p080_repair_idempotency_key(&Value::String(first.clone())));
+        assert_ne!(&first["p080-rik-".len()..], &unkeyed[..24]); }
+    #[tokio::test] async fn p080_atomic_writer_accepts_evidence_marker_hash() { let pool = setup_seeded_db().await;
+        let predicate_hash = "c3ab8ff13720e8ad9047dd39466b3c8974e592c2fa383d4a3960714caef0c4f2".to_string(); assert_eq!(predicate_hash.len(), 64);
+        let readback_json = json!({ "schema_version": "p080_readback_v1", "run_id": "run-1", "stage_id": "stage-1", "work_item_id": "wi-1",
+            "stale_class": "acp_startup_stale", "running_truth": "stale_suspected", "repair_action": "diagnose_only", "hold_reason": "none",
             "projection_updated_at": "2026-01-01T00:00:00Z", "projection_integrity": "valid",
-            "rollout_disablement": "class_disabled", "side_effect_status": "not_applicable",
-            "operator_message": "test", "evidence_marker_hash": predicate_hash,
-            "repair_idempotency_key": null,
-        }).to_string();
-        assert!(insert_event_and_upsert_readback_atomic(
-            &pool, "event-hash-test", "run-1", "stage-1", "wi-1", "acp_startup_stale",
-            "diagnose_only", "none", &predicate_hash, 0, "diagnosed", "live_loop",
-            "system:p080_reconciler", None, &readback_json, "2026-01-01T00:00:00Z",
-        ).await.is_ok());
-    }
-}
+            "rollout_disablement": "class_disabled", "side_effect_status": "not_applicable", "operator_message": "test", "evidence_marker_hash": predicate_hash,
+            "repair_idempotency_key": null, }).to_string(); assert!(insert_event_and_upsert_readback_atomic(
+            &pool, "event-hash-test", "run-1", "stage-1", "wi-1", "acp_startup_stale", "diagnose_only", "none", &predicate_hash, 0, "diagnosed", "live_loop",
+            "system:p080_reconciler", None, &readback_json, "2026-01-01T00:00:00Z", ).await.is_ok()); } }
