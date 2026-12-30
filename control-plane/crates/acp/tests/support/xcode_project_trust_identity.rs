@@ -53,11 +53,24 @@ fn runtime_pins_accepted_current_boot_instead_of_reusing_the_grant_boot() {
     f.store.grant(&f.project, "operator").unwrap();
     let boot_a = boot_observer("bff3189b-e088-45c2-88ee-c63941ba0ddb");
     let boot_b = boot_observer("e561ac49-a1e6-45e9-bf99-dfae044a627a");
-    assert!(f.store.check_observing(&f.project, &boot_a).is_ok());
-    assert!(
-        f.store.check_observing(&f.project, &boot_b).is_err(),
+    f.store.check_observing(&f.project, &boot_a).unwrap();
+    assert_eq!(
+        f.store.check_observing(&f.project, &boot_b).unwrap_err().to_string(),
+        "project_trust_identity_changed",
         "a running store cannot survive a boot transition"
     );
+}
+
+#[test]
+fn closed_store_releases_its_lock_while_a_forked_child_still_shares_it() {
+    let f = Fixture::new();
+    let store = f.store.open_store(true, true).unwrap();
+    // Until it execs, a child forked by another thread shares the open file
+    // description of the lock, exactly like this duplicate.
+    let inherited = store.lock.try_clone().unwrap();
+    drop(store);
+    f.store.open_store(false, true).unwrap();
+    drop(inherited);
 }
 
 #[test]

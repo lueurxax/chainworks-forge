@@ -680,7 +680,8 @@ fn env_nonempty(name: &str) -> Option<String> { std::env::var(name).ok().filter(
         spec.attach_xcode_shim_runtime(XcodeShimLaunchRuntime { token_id: "token-live".into(), token_secret: "secret-live".into(),
             lease_id: "lease-live".into(), socket_path: "/tmp/xcode-shim.sock".into(), shim_dir: "/tmp/xcode-shims".into(), workspace_root: "/tmp".into(),
             agent_execution_id: None, store: store.clone(),});
-        let mut child = tokio::process::Command::new("/bin/sh").args(["-c", "sleep 5"]).spawn().unwrap(); let child_pid = child.id().unwrap();
+        // Not through a shell: `sh -c` execs its last command, so the executable would change between the two inspections.
+        let mut child = tokio::process::Command::new("/bin/sleep").arg("5").spawn().unwrap(); let child_pid = child.id().unwrap();
         let cleanup = spec.register_xcode_shim_grant_for_child(&child).unwrap().unwrap();
         let record = store.inserted.lock().expect("inserted poisoned").last().cloned().expect("grant record");
         let expected = crate::inspect_xcode_shim_process_binding(child_pid, crate::current_process_uid()).unwrap();

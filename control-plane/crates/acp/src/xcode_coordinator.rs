@@ -169,9 +169,16 @@ enum AuthorityRecord { Legacy(LegacyAuthorityRecord), Durable(DurableAuthorityRe
         inspect_recovery(authority, database, inventory_digest) } pub fn enroll_current_database(
         authority: &Path, database: &Path, approved_plan_digest: &str, operator: &str, maintenance: impl FnMut(&Path) -> Result<String, CoordinatorError>,
     ) -> Result<AuthorityRecoveryReceipt, CoordinatorError> { enroll_current_database(authority, database, approved_plan_digest, operator, maintenance,) }}
-struct AuthorityFiles { root: PathBuf, directory: File, lock: File, record_file: File, record_bytes: Vec<u8>, } impl AuthorityFiles {
+/// Releases its flock when dropped. Closing the descriptor is not enough: until
+/// it execs, a child forked by another thread shares the open file description
+/// and keeps the lock held, so the next owner would find it busy.
+pub(crate) struct LockFile(File);
+impl LockFile { pub(crate) fn new(file: File) -> Self { Self(file) } }
+impl std::ops::Deref for LockFile { type Target = File; fn deref(&self) -> &File { &self.0 } }
+impl Drop for LockFile { fn drop(&mut self) { unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN); } } }
+struct AuthorityFiles { root: PathBuf, directory: File, lock: LockFile, record_file: File, record_bytes: Vec<u8>, } impl AuthorityFiles {
     fn read(root: &Path, exclusive: bool) -> Result<Self, CoordinatorError> { no_symlink_directories(root).map_err(existing_authority_error)?;
-        let directory = open_directory(root)?; let lock = open_at(&directory, "coordinator.lock", false, false)?;
+        let directory = open_directory(root)?; let lock = LockFile::new(open_at(&directory, "coordinator.lock", false, false)?);
         check_node(&root.join("coordinator.lock"), &lock, false)?; if exclusive { lock_exclusive(&lock)?; }
         let record_file = open_at(&directory, "authority.json", false, false)?; check_node(&root.join("authority.json"), &record_file, false)?;
         let record_bytes = read_bounded(&record_file, 8192)?; let files = Self { root: root.into(), directory, lock, record_file, record_bytes, };
@@ -290,7 +297,7 @@ struct Authority { files: AuthorityFiles, expected: AuthorityRecord,
         root: &Path, database: &Path, allow_bootstrap: bool, durable_bootstrap: bool, bootstrap_check: impl FnOnce(&Path) -> Result<(), CoordinatorError>,
     ) -> Result<Self, CoordinatorError> { let legacy_identity = database_identity(database)?;
         let fresh = if allow_bootstrap { create_private_directory(root)? } else { no_symlink_directories(root).map_err(existing_authority_error)?; false };
-        if fresh { no_symlink_directories(root)?; let directory = open_directory(root)?; let lock = open_at(&directory, "coordinator.lock", true, true)?;
+        if fresh { no_symlink_directories(root)?; let directory = open_directory(root)?; let lock = LockFile::new(open_at(&directory, "coordinator.lock", true, true)?);
             check_node(&root.join("coordinator.lock"), &lock, false)?; lock_exclusive(&lock)?; lock.sync_all().map_err(authority_io)?;
             directory.sync_all().map_err(authority_io)?;
             // The original zero-uncertainty bootstrap proof is unchanged.
@@ -381,4 +388,11 @@ fn production_root(allow_bootstrap: bool) -> Result<PathBuf, CoordinatorError> {
         // the host. The persisted old boot would accept either observation.
         authority.opened_observation.as_mut().unwrap().device += 2; filesystem_identity::accepts_observation(&older_boot, &current).unwrap();
         filesystem_identity::accepts_observation(&older_boot, authority.opened_observation.as_ref().unwrap(),).unwrap();
-        assert_eq!(authority.check(), Err(CoordinatorError::AuthorityMismatch)); }}
+        assert_eq!(authority.check(), Err(CoordinatorError::AuthorityMismatch)); } #[test]
+    fn closed_authority_releases_its_lock_while_a_forked_child_still_shares_it() { let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap(); let database = root.join("fixture.sqlite"); fs::write(&database, b"isolated fixture").unwrap();
+        let directory = root.join("authority"); let authority = Authority::open(&directory, &database, true, false, |_| Ok(())).unwrap();
+        // Until it execs, a child forked by another thread shares the open file
+        // description of the lock, exactly like this duplicate.
+        let inherited = authority.files.lock.try_clone().unwrap(); drop(authority);
+        Authority::open(&directory, &database, false, false, |_| unreachable!()).map(drop).unwrap(); drop(inherited); }}

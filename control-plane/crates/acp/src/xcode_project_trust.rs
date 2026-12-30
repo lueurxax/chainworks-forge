@@ -2,6 +2,7 @@
 
 use crate::xcode_coordinator::{
     check_node, create_private_directory, no_symlink_directories, open_at, CoordinatorError,
+    LockFile,
 };
 use crate::xcode_filesystem_identity::{
     self as filesystem, FilesystemObservation, IdentityError, IdentityKind,
@@ -167,7 +168,7 @@ impl ProjectTrustStore {
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
             .open(&self.directory)?;
         check_node(&self.directory, &directory, true)?;
-        let lock = open_at(&directory, "trust.lock", fresh, write)?;
+        let lock = LockFile::new(open_at(&directory, "trust.lock", fresh, write)?);
         check_node(&self.directory.join("trust.lock"), &lock, false)?;
         let mode = if write { libc::LOCK_EX } else { libc::LOCK_SH };
         ensure!(
@@ -198,7 +199,7 @@ impl HeadlessProjectTrust for ProjectTrustStore {
 struct LockedStore {
     path: PathBuf,
     directory: File,
-    lock: File,
+    lock: LockFile,
 }
 
 impl LockedStore {
