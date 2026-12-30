@@ -1,5 +1,6 @@
 // boundary-no-op: deduplicate orchestrator test builders and helper logic; no auth or policy change.
 // boundary-no-op: wavey-y3 prod internal deduplication
+// boundary-no-op: waveat-at3 restores internal P039 gate binding & repair path; external boundary contracts unchanged.
 use anyhow::{Context, Result};
 use chrono::Utc;
 use md5::Md5;
@@ -621,7 +622,9 @@ impl Orchestrator {
             // P044 refinement: When all enqueued InvokeAgent items for the
             // stage are settled (Completed/Failed), we must NOT skip — phase
             // advancement and stage settlement happen in the match block below.
-            if !stage_is_stale && stage.status == StageStatus::WaitingApproval {
+            if !stage_is_stale && stage.status == StageStatus::WaitingApproval
+                && !crate::run_carry_forward::approval::is_declared_gate(&self.pool, run_id, &current_state_id).await?
+            {
                 return Ok(AdvanceProgress::Required);
             }
 
@@ -1205,6 +1208,7 @@ impl Orchestrator {
                 && current_state_id == plan.initial_state && all_stages.is_empty()
                 && state.state_type.as_deref() == Some("manual_gate")
                 && current_state_id != "state_9_blocker_boundary_approval"
+                && !crate::run_carry_forward::approval::is_declared_gate(&self.pool, run_id, &current_state_id).await?
             {
                 let initial = Self::planned_stage(run_id, &current_state_id, state, 1, Utc::now());
                 if let Some(approval) = stages::enter_initial_gate(&self.pool, run, &initial).await? {
@@ -4652,9 +4656,28 @@ impl Orchestrator {
             expires_at: None,
         };
         let mut published = false;
+        let is_p039_gate = !(plan.versioned_outputs && stage.stage_id == "state_9_blocker_boundary_approval")
+            && crate::run_carry_forward::approval::is_declared_gate(&self.pool, run_id, &stage.stage_id).await?;
         let approval =
             if plan.versioned_outputs && stage.stage_id == "state_9_blocker_boundary_approval" {
                 versioned_boundary::enter_approval(self, stage, approval).await?
+            } else if is_p039_gate {
+                stages::update_status(&self.pool, stage.id, StageStatus::WaitingApproval).await?;
+                crate::run_carry_forward::approval::create(&self.pool, &approval, stage.id).await?;
+                if stage.stage_id == "state_9_blocker_boundary_approval" {
+                    self.link_p094_boundary_approval_request(&approval, stage.id).await?;
+                }
+                let mut tx = self.begin_orchestrator_transaction("approval.enter_manual_gate", format!("gate:{}:{}", run_id, stage.id)).await?;
+                if !plan.versioned_outputs {
+                    sqlx::query("INSERT INTO workflow_gate_approval_attempts(approval_id,stage_execution_id) VALUES ($1,$2) ON CONFLICT DO NOTHING")
+                        .bind(approval.id.to_string()).bind(stage.id.to_string()).execute(&mut **tx).await?;
+                }
+                if run.status != RunStatus::WaitingApproval {
+                    runs::update_status_tx(&mut tx, run_id, RunStatus::WaitingApproval).await?;
+                }
+                projections::refresh_approval_resolution_tx(&mut tx, run_id, &stage.stage_id, approval.requested_at).await?;
+                tx.commit().await?;
+                approval
             } else if stage.stage_id != "state_9_blocker_boundary_approval"
                 && stages::enter_claimed_gate(&self.pool,run,stage,&approval).await?
             {

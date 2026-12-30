@@ -88,8 +88,9 @@ impl Fixture {
         // redundant wakeups so process_next_item claims the ordinary InvokeAgent.
         pg_test_support::execute!(
             &self.pool,
-            "UPDATE work_items SET status='completed' WHERE run_id=$1 AND kind='advance_run'",
+            "UPDATE work_items SET status='completed', completed_at=$2 WHERE run_id=$1 AND kind='advance_run' AND status IN ('pending','running')",
             self.run.id.to_string(),
+            Utc::now().to_rfc3339(),
         );
         let provider: String = sqlx::query_scalar("SELECT forge.field(payload_json,'$.provider') FROM work_items WHERE run_id=$1 AND kind='invoke_agent' AND status='pending' ORDER BY created_at LIMIT 1")
             .bind(self.run.id.to_string()).fetch_one(&self.pool).await.unwrap();
@@ -152,8 +153,7 @@ for line in sys.stdin:
     }
 
     async fn restarted_orchestrator(&self) -> Orchestrator {
-        let (pool, _writer) = repository::open_pool(&fs::canonicalize(self._temp.path()).unwrap().join("fixture.db")).await;
-        Orchestrator::new(pool.clone(), engine::event_bus::new_bus(32), WorkQueue::new(pool))
+        Orchestrator::new(self.pool.clone(), engine::event_bus::new_bus(32), WorkQueue::new(self.pool.clone()))
     }
 
     async fn new() -> Self {
@@ -551,7 +551,7 @@ async fn successor_with_ordinary_fresh_grant_can_preview_a_linear_fork_from_its_
     assert_eq!(run.current_state.as_deref(), Some(PREPARE));
     let seed = db::repos::run_continuation_inputs::execution_seed(&f.pool, run.id, "proposal_current").await.unwrap().unwrap();
     let incoming = continuations::links(&f.pool, &run.id.to_string()).await.unwrap().incoming.unwrap();
-    pg_test_support::execute!(&f.pool, "UPDATE work_items SET status='completed' WHERE run_id=$1", run.id.to_string());
+    pg_test_support::execute!(&f.pool, "UPDATE work_items SET status='completed', completed_at=$2 WHERE run_id=$1 AND status IN ('pending','running')", run.id.to_string(), Utc::now().to_rfc3339());
     pg_test_support::execute!(&f.pool, "UPDATE stage_executions SET status='blocked' WHERE run_id=$1 AND stage_id=$2", run.id.to_string(), PREPARE);
     runs::update_status(&f.pool, run.id, domain::run::RunStatus::Blocked).await.unwrap();
     let before: i64 = pg_test_support::scalar!(&f.pool, "SELECT COUNT(*) FROM artifacts");

@@ -112,6 +112,13 @@ async fn latest_stage(
         .last())
 }
 
+/// Returns true when `logical_stage` is the declared P039 approval gate for `run`.
+pub async fn is_declared_gate(pool: &PgPool, run: RunId, logical_stage: &str) -> Result<bool> {
+    Ok(context(pool, run)
+        .await?
+        .is_some_and(|(_, _, manifest)| manifest.target.profile.approval_state == logical_stage))
+}
+
 /// All ordinary gates keep their existing behavior except the declared P039 gate.
 pub async fn create(pool: &PgPool, approval: &Approval, stage: StageExecutionId) -> Result<()> {
     if let Some((run, operation, manifest)) = context(pool, approval.run_id).await? {

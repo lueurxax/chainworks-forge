@@ -606,7 +606,7 @@ struct Carried {
     content_sha256: String,
     target_logical_name: String,
     target_relative_path: String,
-    installed: bool,
+    installed: i64,
     historical_relation_json: String,
 }
 
@@ -617,7 +617,7 @@ async fn carried(pool: &PgPool, id: &str, owner: &str) -> anyhow::Result<Carried
         .await?
         .context("artifact_provenance_invalid: missing carried input")?;
     ensure!(
-        input.installed && input.successor_run_id.as_deref() == Some(owner),
+        input.installed != 0 && input.successor_run_id.as_deref() == Some(owner),
         "artifact_provenance_invalid: immediate carried owner"
     );
     let op: Option<(String, String, String)> = sqlx::query_as("SELECT source_run_id,successor_run_id,manifest_sha256 FROM run_continuations WHERE operation_id=$1 AND phase='activated'")

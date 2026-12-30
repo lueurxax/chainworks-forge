@@ -140,7 +140,11 @@ async fn implementation_run_start_rollout_contract_preflight_inner(
         return Ok(evaluate_terminal_check(check));
     }
 
-    let current_identity = current_contract_identity(pool, run, approved_proposal).await?;
+    let verified = verified_p039_approved_proposal(pool, run, approved_proposal).await?;
+    let current_identity = match (&verified, approved_proposal) {
+        (Some((path, data)), Some(artifact)) => contract_identity_from_data(run, artifact, path, data)?,
+        _ => current_contract_identity(pool, run, approved_proposal).await?,
+    };
     if let Some(check) = rollout_contract_checks::find_terminal_rollout_contract_check_for_run(pool, run.id.inner()).await?
     {
         if approved_proposal.is_some() && terminal_check_can_be_recomputed_after_repair(pool, run, &check).await?
@@ -522,7 +526,14 @@ async fn upsert_linted_contract_check(
     policy: &EffectivePreflightPolicy, retry_count: i64,
 ) -> Result<Option<StoredRolloutContractCheck>> {
     let now = Utc::now();
-    let metadata = proposal_metadata_from_artifact(pool, run, Some(approved_proposal)).await?.unwrap_or_else(ProposalMetadata::unknown);
+    let verified = verified_p039_approved_proposal(pool, run, Some(approved_proposal)).await?;
+    let metadata = match &verified {
+        Some((_, bytes)) => {
+            let value: serde_json::Value = serde_json::from_slice(bytes).unwrap_or(serde_json::Value::Null);
+            proposal_metadata_from_value(approved_proposal, &value)
+        }
+        None => proposal_metadata_from_artifact(pool, run, Some(approved_proposal)).await?.unwrap_or_else(ProposalMetadata::unknown),
+    };
     let invalid_artifact = |reason: &str, diagnostic: String| {
         let reasons = vec![reason.to_string()];
         let diagnostics = vec![bounded_diagnostic(diagnostic)];
@@ -533,20 +544,26 @@ async fn upsert_linted_contract_check(
             ).await.map(Some)
         }
     };
-    let proposal_path = match rollout_input_path(run, approved_proposal) {
-        Ok(path) => path,
-        Err(error) => {
-            return invalid_artifact("unsafe_approved_proposal_artifact_path", format!("approved proposal artifact path rejected: {error}")).await;
-        }
-    };
-    let data = match read_proposal_input(pool, run, approved_proposal, &proposal_path).await {
-        Ok(data) => data,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => {
-            return invalid_artifact(
-                "invalid_approved_proposal_artifact",
-                format!("read approved proposal artifact {}: {error}", proposal_path.display()),
-            ).await;
+    let (proposal_path, data) = match verified {
+        Some(pair) => pair,
+        None => {
+            let proposal_path = match rollout_input_path(run, approved_proposal) {
+                Ok(path) => path,
+                Err(error) => {
+                    return invalid_artifact("unsafe_approved_proposal_artifact_path", format!("approved proposal artifact path rejected: {error}")).await;
+                }
+            };
+            let data = match read_proposal_input(pool, run, approved_proposal, &proposal_path).await {
+                Ok(data) => data,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => {
+                    return invalid_artifact(
+                        "invalid_approved_proposal_artifact",
+                        format!("read approved proposal artifact {}: {error}", proposal_path.display()),
+                    ).await;
+                }
+            };
+            (proposal_path, data)
         }
     };
     let proposal_value: serde_json::Value = match serde_json::from_slice(&data) {
@@ -1922,16 +1939,64 @@ async fn current_contract_identity(pool: &PgPool, run: &Run, artifact: Option<&A
     let path = match rollout_input_path(run, artifact) { Ok(path) => path, Err(_) => return Ok(None) };
     if !artifact.file_path.starts_with("chainworks://") && !path.exists() { return Ok(None); }
     let data = match read_proposal_input(pool, run, artifact, &path).await { Ok(data) => data, Err(_) => return Ok(None) };
-    let value: serde_json::Value = match serde_json::from_slice(&data) { Ok(value) => value, Err(_) => return Ok(None) };
+    contract_identity_from_data(run, artifact, &path, &data)
+}
+
+fn contract_identity_from_data(run: &Run, artifact: &Artifact, path: &std::path::Path, data: &[u8]) -> Result<Option<CurrentContractIdentity>> {
+    let value: serde_json::Value = match serde_json::from_slice(data) { Ok(value) => value, Err(_) => return Ok(None) };
     let metadata = proposal_metadata_from_value(artifact, &value);
-    let contract_object_hash = match extract_rollout_contract_source(&value, &path, &run.workspace_root)? {
+    let contract_object_hash = match extract_rollout_contract_source(&value, path, &run.workspace_root)? {
             Some(source) => hash_json_value(&source.contract), None => DEFAULT_CONTRACT_OBJECT_HASH.to_string(),
         };
     Ok(Some(CurrentContractIdentity {
         proposal_id: metadata.proposal_id, proposal_revision_id: metadata.proposal_revision_id,
-        proposal_content_hash: proposal_content_hash(artifact, &data),
+        proposal_content_hash: proposal_content_hash(artifact, data),
         contract_object_hash, content_snapshot_id: artifact.id.to_string(),
     }))
+}
+
+/// Activated P039 metadata is outside the repository by design. Only the canonical
+/// registered engine snapshot can supply bytes via the manifest-bound input reader.
+async fn verified_p039_approved_proposal(
+    pool: &PgPool,
+    run: &Run,
+    artifact: Option<&Artifact>,
+) -> Result<Option<(std::path::PathBuf, Vec<u8>)>> {
+    use crate::run_carry_forward::{inputs, read_manifest};
+    use std::path::{Path, PathBuf};
+    let Some(op) = db::repos::run_continuations::links(pool, &run.id.to_string()).await?.incoming else {
+        return Ok(None);
+    };
+    let Some(artifact) = artifact else { return Ok(None) };
+    let canonical = db::repos::runs::find_by_id(pool, run.id).await?.context("artifact_provenance_invalid: successor missing")?;
+    let manifest = read_manifest(&op).await?;
+    anyhow::ensure!(
+        canonical.workspace_root == run.workspace_root
+            && canonical.artifact_root == run.artifact_root
+            && canonical.worktree_root == run.worktree_root
+            && canonical.chainworks_meta_root == run.chainworks_meta_root
+            && Path::new(&canonical.artifact_root) == manifest.workspace.metadata_root,
+        "artifact_provenance_invalid: approved proposal roots"
+    );
+    let inputs::OutputResolution::Output(output) =
+        inputs::output_for_predicate(pool, &canonical, &manifest.target.plan, "approved_proposal").await?
+    else {
+        anyhow::bail!("artifact_provenance_invalid: approved snapshot missing");
+    };
+    anyhow::ensure!(
+        output.origin == inputs::InputOrigin::ApprovalSnapshot && output.artifact_id == Some(artifact.id),
+        "artifact_provenance_invalid: approved snapshot authority"
+    );
+    let stored = db::repos::artifacts::find_by_id(pool, artifact.id)
+        .await?
+        .context("artifact_provenance_invalid: approved snapshot registration")?;
+    anyhow::ensure!(
+        serde_json::to_value(&stored)? == serde_json::to_value(artifact)?
+            && stored.run_id == run.id
+            && output.content.len() as u64 <= MAX_ROLLOUT_CONTRACT_INPUT_BYTES,
+        "artifact_provenance_invalid: approved snapshot metadata"
+    );
+    Ok(Some((PathBuf::from(output.display_path), output.content.into_bytes())))
 }
 
 fn proposal_metadata_from_value(artifact: &Artifact, value: &serde_json::Value) -> ProposalMetadata {
@@ -1960,7 +2025,13 @@ fn rollout_input_path(run: &Run, artifact: &Artifact) -> Result<std::path::PathB
 }
 
 async fn read_proposal_input(pool: &PgPool, run: &Run, artifact: &Artifact, path: &std::path::Path) -> std::io::Result<Vec<u8>> {
-    if !artifact.file_path.starts_with("chainworks://") { return read_bounded_rollout_contract_input(path); }
+    if !artifact.file_path.starts_with("chainworks://") {
+        if let Some((_, bytes)) = verified_p039_approved_proposal(pool, run, Some(artifact))
+            .await.map_err(|error| std::io::Error::other(error.to_string()))? {
+            return Ok(bytes);
+        }
+        return read_bounded_rollout_contract_input(path);
+    }
     let record = crate::workflow_bundle::read_artifact_uri(pool, run.id, &artifact.file_path).await
         .map_err(|error| std::io::Error::other(error.to_string()))?;
     if record.content.len() as u64 > MAX_ROLLOUT_CONTRACT_INPUT_BYTES {
