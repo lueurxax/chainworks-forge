@@ -257,12 +257,14 @@ mod tests {
             });
             failed_tx.send(()).unwrap();
             resume_rx.recv().unwrap();
-            worker.run_one(|plan, _| {
-                assert!(crate::p114_lifetime::tree_is_empty(plan.label, unsafe {
-                    libc::geteuid()
-                }));
-                Ok(())
-            });
+            // Unrelated processes that keep starting can leave an inventory
+            // unsettled, so one attempt may not be enough. Like the real
+            // worker, repeat the real attempt until the drain is complete.
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !worker.statuses().is_empty() {
+                assert!(Instant::now() < deadline, "{:?}", worker.statuses());
+                worker.run_one(DrainPlan::attempt);
+            }
         });
         supervisor.schedule(&plan, false);
         failed_rx.recv_timeout(Duration::from_secs(3)).unwrap();
@@ -276,5 +278,6 @@ mod tests {
         resume_tx.send(()).unwrap();
         thread.join().unwrap();
         assert!(supervisor.statuses().is_empty());
+        assert!(plan.empty.load(Ordering::Acquire), "a real inventory must confirm the empty tree");
     }
 }
