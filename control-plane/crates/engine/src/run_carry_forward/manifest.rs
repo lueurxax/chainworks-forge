@@ -25,7 +25,7 @@ use workflow::carry_forward::ContinuationTargetV1;
 use super::{
     budget::Deadline,
     finalize::{build_successor, seed_path},
-    git,
+    git, records,
     safe_files::{identity, validate_relative, SafeRoot},
     PreparationContext, PreviewOptions, WorkspacePlanner,
 };
@@ -107,6 +107,8 @@ impl FileBindingV1 {
 pub struct InputProvenanceV1 {
     pub input_id: Uuid,
     /// Historical locator only; never used as authority or opened on restart.
+    /// An accepted version is the exception: it has no installed copy, and its
+    /// readers check the content against `content_sha256`.
     pub source_root: PathBuf,
     pub source_relative_path: String,
     pub logical_name: String,
@@ -118,6 +120,15 @@ pub struct InputProvenanceV1 {
     pub source_mode: u32,
     pub installed_mode: u32,
     pub mandatory: bool,
+}
+
+impl InputProvenanceV1 {
+    pub(super) fn is_record(&self) -> bool {
+        records::is_record(&self.source_root)
+    }
+    pub(super) fn source_path(&self) -> PathBuf {
+        self.source_root.join(&self.source_relative_path)
+    }
 }
 
 /// Read-only, 120-second verification with blocking I/O isolation. Only the
@@ -408,7 +419,7 @@ async fn verify(
     let meta = SafeRoot::open(&workspace.metadata_root)?;
     let mut meta_paths = BTreeSet::new();
     for (input, provenance) in m.inputs.iter().zip(&m.input_provenance) {
-        if !verify_successor && input.role == EntryRole::ExecutionSeed {
+        if provenance.is_record() || !verify_successor && input.role == EntryRole::ExecutionSeed {
             continue;
         }
         let path = &input.target_relative_path;
@@ -665,7 +676,13 @@ fn validate_bindings(m: &ManifestV1, op: &Continuation) -> Result<()> {
                 && i.source_schema == p.source_contract
                 && p.ancestor_manifest_sha256.len() <= 32
                 && p.bytes <= MAX_FILE
-                && p.installed_mode == 0o600
+                && if p.is_record() {
+                    m.target.plan.versioned_outputs
+                        && p.source_root == records::root(p.original_run_id)
+                        && p.installed_mode == records::MODE
+                } else {
+                    p.installed_mode == 0o600
+                }
                 && ["artifact", "carried_input"].contains(&i.source_kind.as_str()),
             "artifact_provenance_invalid: input binding"
         );
@@ -786,7 +803,8 @@ async fn verify_sources(
     let expected: (u64, u64) = serde_json::from_value(
         m.plan["source_witness"]["directory_identities"]["metadata"].clone(),
     )?;
-    for p in &m.input_provenance {
+    // A version cannot change. Activation rechecks the witness of its index row.
+    for p in m.input_provenance.iter().filter(|p| !p.is_record()) {
         guard(deadline, context).await?;
         let root = SafeRoot::open(&p.source_root)?;
         let directory = root.file.metadata()?;

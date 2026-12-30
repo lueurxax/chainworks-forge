@@ -443,7 +443,7 @@ impl CarryForwardService {
         let verified = tokio::time::timeout(std::time::Duration::from_secs(120), async {
             let manifest = super::read_verified_manifest(&op).await?;
             preview::verify_current_target(&self.pool, &manifest).await?;
-            verify_rollout(&manifest).await?;
+            verify_rollout(&self.pool, &manifest).await?;
             // Verification above is read-only and may race external writers. The
             // final material check plus transaction-local canonical witness is the
             // last admission check; operator-owned external writers must be quiet.
@@ -594,7 +594,7 @@ impl CarryForwardService {
         tokio::time::timeout(std::time::Duration::from_secs(120), async {
             let manifest = super::read_verified_manifest(&candidate).await?;
             preview::verify_current_target(&self.pool, &manifest).await?;
-            verify_rollout(&manifest).await?;
+            verify_rollout(&self.pool, &manifest).await?;
             super::read_verified_manifest(&candidate).await?;
             Ok::<_, anyhow::Error>(())
         })
@@ -813,33 +813,24 @@ fn commit_error(error: anyhow::Error) -> anyhow::Error {
         error
     }
 }
-async fn verify_rollout(manifest: &super::ManifestV1) -> Result<()> {
-    let m = manifest.clone();
+async fn verify_rollout(pool: &PgPool, manifest: &super::ManifestV1) -> Result<()> {
+    let (input, provenance) = manifest
+        .inputs
+        .iter()
+        .zip(&manifest.input_provenance)
+        .find(|(i, _)| i.role == domain::run_carry_forward::EntryRole::ExecutionSeed)
+        .context("artifact_provenance_invalid")?;
+    let version = if provenance.is_record() {
+        Some(super::records::carried(pool, provenance).await?)
+    } else {
+        None
+    };
+    let (m, input) = (manifest.clone(), input.clone());
     tokio::task::spawn_blocking(move || {
-        let input = m
-            .inputs
-            .iter()
-            .find(|i| i.role == domain::run_carry_forward::EntryRole::ExecutionSeed)
-            .context("artifact_provenance_invalid")?;
-        let root = super::safe_files::SafeRoot::open(&m.workspace.metadata_root)?;
-        let file = root.open_file(&input.target_relative_path)?;
-        anyhow::ensure!(
-            file.metadata()?.len() <= 256 * 1024 * 1024,
-            "continuation_budget_exceeded"
-        );
-        let mut bytes = Vec::new();
-        std::io::Read::read_to_end(
-            &mut std::io::Read::take(file, 256 * 1024 * 1024 + 1),
-            &mut bytes,
-        )?;
-        anyhow::ensure!(
-            bytes.len() <= 256 * 1024 * 1024,
-            "continuation_budget_exceeded"
-        );
-        anyhow::ensure!(
-            ContentDigest::of(&bytes) == input.content_sha256,
-            "prepared_material_changed"
-        );
+        let bytes = match version {
+            Some(version) => version.content.into_bytes(),
+            None => installed_seed(&m, &input)?,
+        };
         let failures =
             crate::rollout_contract_preflight::approved_proposal_rollout_contract_lint_failures(
                 &bytes,
@@ -850,4 +841,30 @@ async fn verify_rollout(manifest: &super::ManifestV1) -> Result<()> {
         Ok(())
     })
     .await?
+}
+
+fn installed_seed(
+    m: &super::ManifestV1,
+    input: &db::repos::run_continuation_inputs::PreparedInput,
+) -> Result<Vec<u8>> {
+    let root = super::safe_files::SafeRoot::open(&m.workspace.metadata_root)?;
+    let file = root.open_file(&input.target_relative_path)?;
+    anyhow::ensure!(
+        file.metadata()?.len() <= 256 * 1024 * 1024,
+        "continuation_budget_exceeded"
+    );
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(
+        &mut std::io::Read::take(file, 256 * 1024 * 1024 + 1),
+        &mut bytes,
+    )?;
+    anyhow::ensure!(
+        bytes.len() <= 256 * 1024 * 1024,
+        "continuation_budget_exceeded"
+    );
+    anyhow::ensure!(
+        ContentDigest::of(&bytes) == input.content_sha256,
+        "prepared_material_changed"
+    );
+    Ok(bytes)
 }

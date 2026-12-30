@@ -11,6 +11,7 @@ pub mod manifest;
 mod materialize;
 pub mod preview;
 pub mod readback;
+mod records;
 mod safe_files;
 mod service;
 mod worker;

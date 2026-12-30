@@ -16,7 +16,8 @@ use workflow::plan::{CompiledTask, RunPlan};
 
 use super::{
     budget::Deadline,
-    manifest::read_manifest,
+    manifest::{read_manifest, InputProvenanceV1},
+    records,
     safe_files::{identity, validate_relative, SafeRoot},
 };
 
@@ -344,6 +345,22 @@ async fn read_bound(
     .await
     .context("continuation_budget_exceeded: input deadline")?
     .context("input read task failed")?
+}
+
+/// The body of an installed input and the address its readers are shown.
+async fn installed_content(
+    pool: &PgPool,
+    root: &Path,
+    relative: &str,
+    provenance: &InputProvenanceV1,
+) -> Result<(String, String)> {
+    if provenance.is_record() {
+        let address = provenance.source_path().to_string_lossy().into_owned();
+        return Ok((records::carried(pool, provenance).await?.content, address));
+    }
+    let (sha256, bytes) = (provenance.content_sha256.clone(), provenance.bytes);
+    let content = read_bound(root.into(), relative.into(), sha256, Some(bytes)).await?;
+    Ok((content, root.join(relative).to_string_lossy().into_owned()))
 }
 
 /// The existing active contract index remains authoritative for structured outputs.
@@ -1149,19 +1166,12 @@ async fn collect_inputs(
                 .get(&row.target_logical_name)
                 .is_none_or(Option::is_none)
         {
+            let (content, display_path) =
+                installed_content(pool, &root, &row.target_relative_path, provenance).await?;
             let input = ResolvedInput {
                 name: row.target_logical_name.clone(),
-                content: read_bound(
-                    root.clone(),
-                    row.target_relative_path.clone(),
-                    descriptor.content_sha256.clone(),
-                    Some(provenance.bytes),
-                )
-                .await?,
-                display_path: root
-                    .join(&row.target_relative_path)
-                    .to_string_lossy()
-                    .into_owned(),
+                content,
+                display_path,
                 origin,
                 artifact_id: None,
             };
@@ -1171,13 +1181,8 @@ async fn collect_inputs(
                 .insert(row.target_logical_name.clone(), Some(input));
         }
         if origin == InputOrigin::ReferenceOnly && include_references {
-            let content = read_bound(
-                root.clone(),
-                row.target_relative_path.clone(),
-                descriptor.content_sha256.clone(),
-                Some(provenance.bytes),
-            )
-            .await?;
+            let (content, display_path) =
+                installed_content(pool, &root, &row.target_relative_path, provenance).await?;
             total += content.len();
             context.references.push(ResolvedInput {
                 name: format!(
@@ -1185,10 +1190,7 @@ async fn collect_inputs(
                     row.input_id, row.target_logical_name
                 ),
                 content,
-                display_path: root
-                    .join(&row.target_relative_path)
-                    .to_string_lossy()
-                    .into_owned(),
+                display_path,
                 origin,
                 artifact_id: None,
             });

@@ -32,6 +32,7 @@ use workflow::{carry_forward::ContinuationTargetV1, plan::RunPlan};
 
 use super::{
     budget::Deadline,
+    records,
     safe_files::{hash_file, identity, validate_relative, SafeRoot},
     InventoryLimits, PreviewOptions, WorkspacePlanner, WorkspacePreview,
 };
@@ -499,6 +500,11 @@ async fn build(
         deadline,
     )
     .await?;
+    // A file workflow hands its agents paths, and a version has none.
+    ensure!(
+        target.plan.versioned_outputs || !inputs.iter().any(CanonicalSourceInput::is_record),
+        "target_policy_incompatible: API documents require an API workflow"
+    );
     let options = PreviewOptions {
         limits: InventoryLimits::default(),
         exclusions: input.selection.excluded_workspace_paths.clone(),

@@ -2,6 +2,9 @@
 #[path = "p039_fixture/repository.rs"]
 #[allow(dead_code)]
 mod repository;
+#[path = "p039_fixture/successor.rs"]
+#[allow(dead_code)]
+mod successor;
 use repository::{git, git_commit, write_mk as write_file_mk};
 
 use domain::agent::{AgentExecutionRuntimeFacts, AgentFailureKind, AgentOutputSettlement};
@@ -658,6 +661,30 @@ async fn p039_schemas_backlog_and_dynamic_reviewer_references() {
     pg_test_support::execute!(&f.pool, "UPDATE work_items SET payload_json=$1 WHERE id=$2", changed.to_string(), &work);
     pg_test_support::execute!(&f.pool, "UPDATE artifacts SET file_path=$1 WHERE id=$2", arbitrary.to_str().unwrap(), id.to_string());
     f.held(None).await;
+}
+
+/// The reader that recognised a plan or a backlog names itself in the preview.
+/// The manifest must keep the contract that their producer declared.
+#[tokio::test]
+async fn p039_implementation_documents_of_a_file_run_can_be_prepared() {
+    let f = Fixture::new().await;
+    let documents = ["implementation_plan", "implementation_backlog"];
+    f.produced(documents[0], PREPARE, b"# Historical plan\n", false).await;
+    f.produced(documents[1], PREPARE, HISTORICAL_BACKLOG, false).await;
+    let owned = f.root.parent().unwrap().join("not-created");
+    fs::create_dir(&owned).unwrap();
+    let (_, prepared) = f.page().await;
+    let expected = documents.map(|name| {
+        let input = prepared.inputs().iter().find(|i| i.logical_name == name).unwrap();
+        (input.source_contract.clone(), input.sha256.clone())
+    });
+    let op = successor::prepare(&f.pool, f.input.source_run_id, prepared, owned, "preview-test", "fixture").await;
+    let manifest = engine::run_carry_forward::read_verified_manifest(&op).await.unwrap();
+    let carried = documents.map(|name| {
+        let input = manifest.inputs.iter().find(|i| i.target_logical_name == name).unwrap();
+        (input.source_schema.clone(), input.content_sha256.clone())
+    });
+    assert_eq!(carried, expected);
 }
 
 #[tokio::test]

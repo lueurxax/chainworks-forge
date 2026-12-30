@@ -35,6 +35,11 @@ A blocked run status or terminal stage does not by itself reconcile those
 records. Preserve the source and establish lifecycle evidence before re-preview;
 do not clear historical statuses through bulk SQL or infer missing process IDs.
 
+This hold currently applies to every run whose agents have worked, in both
+transports. The daemon records that a provider session is live, but does not
+record the ordinary exit of its process, and an escalation record stays `active`
+after its agent succeeds. Preview therefore returns `source_busy`.
+
 Persisted source fences protect ordinary command, dispatch, recovery and SQL
 write paths. Activation makes the original run historical without rewriting its
 blocked status or deleting its evidence. Fences do not expire by timeout.
@@ -99,9 +104,16 @@ transition. Agents receive current records and the historical references as
 separate, labelled inputs. An input that only states before the review produce,
 such as `idea_brief`, is reported as absent instead of blocking the agent.
 
-A source run whose own outputs are in the workflow output store cannot be
-continued yet. Source evidence must still have a canonical file, so preview
-returns an `artifact_provenance_invalid` hold.
+A source run whose own outputs are in the workflow output store is continued
+from its accepted versions. The store never changes a version, so the manifest
+carries its `chainworks://` address, digest and size, and nothing is copied: the
+successor's metadata root receives no input files. Selection proves that the
+version belongs to the run and matches the indexed name, producer, digest and
+size. Every later read checks the digest and size again. A version that is
+carried through several successors stays at its original address. Content that
+does not match its index entry returns an `artifact_provenance_invalid` hold. A
+file workflow hands its agents paths, so it cannot continue such a run: preview
+returns `target_policy_incompatible`.
 
 Historical structured declarations resolve through retained, hash-verified
 original catalogs, not the current catalog or a hash of a schema name. Removed
