@@ -7273,7 +7273,10 @@ impl BackgroundExecutor {
                     let mut inputs = if let Some(handoff) = payload.get("p113_review_context") {
                         let handoff = serde_json::from_value(handoff.clone())?;
                         review_context_measurements::verify_inputs(&self.pool, run_id, &handoff, package.as_ref()).await?
-                    } else { crate::workflow_records::inputs(&self.pool, run_id, generation, &task_inputs, &task_name,).await? };
+                    } else {
+                        let plan = frozen_plan.as_ref().context("versioned workflow plan missing")?;
+                        crate::run_carry_forward::inputs::task_records(&self.pool, &run, plan, generation, &task_inputs, &task_name).await?
+                    };
                     let mut retry_diagnostic = None;
                     if stage_attempt_number > 1 && p114_refinement {
                         let current_basis = crate::workflow_records::draft_basis(

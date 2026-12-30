@@ -138,6 +138,16 @@ pub(crate) async fn freeze_approved_proposal(
     let source = pinned_record(pool, run.id, "proposal_current", pinned)
         .await?
         .context("presented proposal version unavailable")?;
+    // A continued run may freeze only what its consumed grant was bound to.
+    if let Some(proof) =
+        crate::run_carry_forward::approval::consumed_entry_evidence(pool, run.id).await?
+    {
+        ensure!(
+            domain::run_carry_forward::ContentDigest::of(source.content.as_bytes())
+                == proof.proposal_sha256,
+            "stale_approval_binding: snapshot proposal"
+        );
+    }
     let proposal_path = std::path::Path::new("proposal_current");
     let data = source.content.as_bytes();
     let failures =

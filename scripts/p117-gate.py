@@ -66,6 +66,7 @@ TESTS = [
     ('legacy-transport-recovery', ['-p', 'engine', '--test', 'integration', 'p117_snapshotless']),
     ('rollback', ['-p', 'engine', '--test', 'integration', 'p117_rollback']),
     ('receiver-delivery', ['-p', 'engine', '--test', 'p117_receiver']),
+    ('run-continuation', ['-p', 'engine', '--test', 'proposal_039_approval_runtime', 'versioned_']),
     ('release-recovery', ['-p', 'engine', '--test', 'release', 'versioned_']),
     ('mcp-versioned-read-write', ['-p', 'mcp-server', '--lib', 'p114_workflow_outputs_mcp']),
     ('mcp-live-p117-readback', ['-p', 'mcp-server', '--lib', 'p117_readback']),

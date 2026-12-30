@@ -21,6 +21,7 @@ use super::{
 };
 
 const MAX_CONTEXT_BYTES: u64 = 64 * 1024 * 1024;
+const SEED: &str = "proposal_current";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputOrigin {
@@ -198,6 +199,32 @@ mod reference_context_tests {
     }
 }
 
+#[cfg(test)]
+mod skipped_output_tests {
+    use super::skipped_output;
+
+    #[test]
+    fn only_outputs_of_states_before_the_review_are_skipped() {
+        let examples = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../examples");
+        let catalog = format!("{examples}/agents/agents.yaml");
+        let plan = workflow::compiler::compile_for_new_run_v1(
+            &format!("{examples}/workflows/workflow.yaml"),
+            &catalog,
+        )
+        .unwrap()
+        .into_plan();
+        // An ordinary run starts at the idea and must deliver its own brief.
+        assert!(!skipped_output(&plan, "idea_brief"));
+        let successor = workflow::carry_forward::freeze_continuation_target_v1(plan, &catalog)
+            .unwrap()
+            .plan;
+        assert!(skipped_output(&successor, "idea_brief"));
+        for required in ["proposal_current", "score_lift_backlog", "approved_proposal", "typo"] {
+            assert!(!skipped_output(&successor, required), "{required}");
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum OutputResolution {
     OrdinaryRun,
@@ -327,6 +354,9 @@ async fn active_output(
     plan: &RunPlan,
     name: &str,
 ) -> Result<Option<ResolvedInput>> {
+    if plan.versioned_outputs {
+        return accepted_record(pool, run, name).await;
+    }
     let Some(relative) = canonical_relative(run, plan, name)? else {
         return Ok(None);
     };
@@ -440,6 +470,162 @@ async fn active_output(
         origin: InputOrigin::ProviderOutput,
         artifact_id: Some(row.try_get::<String, _>("id")?.parse()?),
     }))
+}
+
+/// An API successor has no canonical output files. Only validated outputs enter
+/// the store, so the producer of the newest record decides what it proves.
+async fn accepted_record(pool: &PgPool, run: &Run, name: &str) -> Result<Option<ResolvedInput>> {
+    let snapshot = crate::workflow_records::ReadSnapshot::pin_latest(pool, run.id).await?;
+    let Some(record) = snapshot.read(pool, name).await? else {
+        return Ok(None);
+    };
+    let uri = format!(
+        "chainworks://runs/{}/workflow-outputs/{}/{name}",
+        run.id, record.generation
+    );
+    let (origin, artifact_id) = match (name, &record.agent_execution_id) {
+        ("approved_proposal", _) => (
+            InputOrigin::ApprovalSnapshot,
+            Some(approved_record(pool, run, &record, &uri).await?),
+        ),
+        (SEED, None) => (InputOrigin::ExecutionSeed, None),
+        _ => (InputOrigin::ProviderOutput, None),
+    };
+    Ok(Some(ResolvedInput {
+        name: name.into(),
+        content: record.content,
+        display_path: uri,
+        origin,
+        artifact_id,
+    }))
+}
+
+/// The frozen record counts only for the consumed grant of this exact proposal.
+async fn approved_record(
+    pool: &PgPool,
+    run: &Run,
+    record: &db::repos::workflow_outputs::OutputVersion,
+    uri: &str,
+) -> Result<domain::ids::ArtifactId> {
+    let proof = Box::pin(super::approval::consumed_entry_evidence(pool, run.id))
+        .await?
+        .context("stale_approval_binding: snapshot authority")?;
+    let op = incoming(pool, run)
+        .await?
+        .context("artifact_provenance_invalid: snapshot operation")?;
+    let manifest = read_manifest(&op).await?;
+    let id: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM artifacts WHERE run_id=$1 AND file_path=$2 AND name='approved_proposal' AND agent_id='system'
+         AND provider='control_plane' AND is_pinned=1 AND agent_execution_id IS NULL AND stage_id=$3 AND checksum_sha256=$4",
+    )
+    .bind(run.id.to_string())
+    .bind(uri)
+    .bind(&manifest.target.profile.preparation_state)
+    .bind(&record.sha256)
+    .fetch_optional(pool)
+    .await?;
+    ensure!(
+        record.agent_execution_id.is_none()
+            && ContentDigest::of(record.content.as_bytes()) == proof.proposal_sha256,
+        "artifact_provenance_invalid: approval snapshot binding"
+    );
+    id.context("artifact_provenance_invalid: approval snapshot binding")?
+        .parse()
+        .map_err(Into::into)
+}
+
+/// Accept the verified seed as the successor's first proposal record, so its
+/// fresh review has an exact version. Provider versions supersede it.
+/// Returns false for an ordinary run, which must produce its own proposal.
+pub(crate) async fn install_seed_record(
+    pool: &PgPool,
+    run: &Run,
+    plan: &RunPlan,
+    stage: &domain::stage::StageExecution,
+    expected_generation: i64,
+) -> Result<bool> {
+    use db::repos::workflow_outputs::{self, CommitOutputs};
+    let Some(op) = incoming(pool, run).await? else {
+        return Ok(false);
+    };
+    let seed = resolve_execution_input(pool, run, plan, SEED)
+        .await?
+        .context("artifact_provenance_invalid: execution seed missing")?;
+    let outputs = BTreeMap::from([(SEED.to_owned(), seed.content)]);
+    let (stage_id, key) = (stage.id.to_string(), format!("carry-forward:{}:seed", op.operation_id));
+    let request = CommitOutputs {
+        run_id: run.id,
+        stage_execution_id: &stage_id,
+        agent_execution_id: None,
+        expected_generation,
+        idempotency_key: &key,
+        inputs: &[],
+        outputs: &outputs,
+    };
+    let prepared = workflow_outputs::prepare(pool, &request).await?;
+    let mut tx = db::writer::begin_repository_transaction(pool, "workflow_outputs.commit").await?;
+    let generation = workflow_outputs::commit_prepared_tx(&mut tx, &prepared).await?;
+    let listed = crate::contracts::DeclaredOutput {
+        output_name: SEED.into(),
+        target_path: format!("chainworks://runs/{}/workflow-outputs/{generation}/{SEED}", run.id),
+        schema: None,
+        reuse_policy: None,
+        companion_output_name: None,
+        companion_path: None,
+    };
+    crate::workflow_records::index_accepted(&mut tx, &request, generation, &[listed]).await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// The accepted inputs of one API task, with the installed history of a
+/// continued run beside them.
+pub(crate) async fn task_records(
+    pool: &PgPool,
+    run: &Run,
+    plan: &RunPlan,
+    generation: i64,
+    names: &[String],
+    task: &str,
+) -> Result<Vec<acp::input_context::WorkflowInput>> {
+    let Some(context) = tokio::time::timeout(
+        Duration::from_secs(120),
+        collect_inputs(pool, run, plan, &[], true),
+    )
+    .await
+    .context("continuation_budget_exceeded: input deadline")??
+    else {
+        return crate::workflow_records::inputs(pool, run.id, generation, names, task).await;
+    };
+    let names: Vec<_> = names.iter().filter(|name| !skipped_output(plan, name)).cloned().collect();
+    let mut records =
+        crate::workflow_records::inputs(pool, run.id, generation, &names, task).await?;
+    for (name, content, _) in reference_prompt_sources(&context.references)? {
+        records.push(acp::input_context::WorkflowInput {
+            name,
+            generation,
+            sha256: db::evidence_spool::sha256_hex(content.as_bytes()),
+            content,
+        });
+    }
+    Ok(records)
+}
+
+/// A successor starts at its review. Outputs of the states before it are
+/// historical at most, and no later state can supply them.
+fn skipped_output(plan: &RunPlan, name: &str) -> bool {
+    let mut pending = vec![plan.initial_state.as_str()];
+    let mut reachable = std::collections::BTreeSet::new();
+    while let Some(id) = pending.pop() {
+        if let Some(state) = plan.states.get(id).filter(|_| reachable.insert(id)) {
+            pending.extend(state.transitions.iter().map(|next| next.to.as_str()));
+        }
+    }
+    let mut producers = plan.states.iter().filter(|(_, state)| {
+        state.tasks.iter().chain(&state.post_approval_tasks)
+            .any(|task| task.outputs.iter().any(|output| output == name))
+    }).peekable();
+    producers.peek().is_some() && producers.all(|(id, _)| !reachable.contains(id.as_str()))
 }
 
 /// An alternate provider is evidence only when the exact claimed invocation records
@@ -818,8 +1004,10 @@ pub async fn output_for_predicate(
         return Ok(OutputResolution::OrdinaryRun);
     }
     Ok(match active_output(pool, run, plan, name).await? {
-        Some(input) => OutputResolution::Output(input),
-        None => OutputResolution::Missing,
+        Some(input) if input.origin != InputOrigin::ExecutionSeed => {
+            OutputResolution::Output(input)
+        }
+        _ => OutputResolution::Missing,
     })
 }
 

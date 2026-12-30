@@ -91,6 +91,18 @@ does not fabricate successful provider artifact rows. Fresh outputs require the
 exact frozen producer and settled output evidence; fallback outputs also require
 their bound authorized fallback decision.
 
+When the current definition uses `artifact_transport: versioned_api`, the
+successor reads its inputs from the workflow output store instead of canonical
+files. The first review transition commits the verified seed there once, as a
+system record rather than a provider output. Altered seed bytes stop the
+transition. Agents receive current records and the historical references as
+separate, labelled inputs. An input that only states before the review produce,
+such as `idea_brief`, is reported as absent instead of blocking the agent.
+
+A source run whose own outputs are in the workflow output store cannot be
+continued yet. Source evidence must still have a canonical file, so preview
+returns an `artifact_provenance_invalid` hold.
+
 Historical structured declarations resolve through retained, hash-verified
 original catalogs, not the current catalog or a hash of a schema name. Removed
 current declarations do not redefine stored inputs. Missing mandatory older
@@ -131,6 +143,11 @@ Legitimate later implementation writes do not retroactively invalidate that
 started entry. A later review/gate requires a new binding, not reuse of the old
 grant. Engine-owned preparation snapshots are recognized only through the exact
 activated profile and pinned artifact identity, never by task name alone.
+
+In API mode the frozen proposal must have the same content hash that the
+operator approved. A continued run never uses the direct grant path of ordinary
+API runs, because that path does not check this binding: a grant given before
+the reviewed code changed is refused.
 
 Headless project trust and native consent remain separate requirements. There is
 no copied trust, implicit native consent or IDE fallback. See

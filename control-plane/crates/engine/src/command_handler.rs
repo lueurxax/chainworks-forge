@@ -3488,7 +3488,8 @@ impl CommandHandler {
                 };
 
                 let tx_started = Instant::now();
-                let direct = if fresh_request && journal.mcp_idempotency_key.is_none() && journal.mcp_idempotency_request_hash.is_none() {
+                // The direct grant cannot check a continuation's approval binding.
+                let direct = if p039.is_none() && fresh_request && journal.mcp_idempotency_key.is_none() && journal.mcp_idempotency_request_hash.is_none() {
                     post_approval.prepared.as_ref().and_then(|plan| plan.plain_manual_gate(c.run_id, &c.stage_id))
                 } else { None };
                 if let Some((workflow, catalog, path)) = direct {
