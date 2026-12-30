@@ -895,6 +895,25 @@ async fn p039_holds_busy_witness_and_path_safety_matrix() {
     assert_ne!(before, db::repos::run_continuation_witness::observe(&mut conn, f.input.source_run_id, Some(&op)).await.unwrap());
 }
 
+/// Preparing a previewed plan closes the idle agents of its source.
+#[tokio::test]
+async fn p039_ordinary_end_of_an_agent_keeps_the_previewed_source() {
+    let f = Fixture::new().await;
+    pg_test_support::execute!(&f.pool, "INSERT INTO provider_sessions(provider_session_id,run_id,provider,lifecycle_state,process_fate,created_at,updated_at) VALUES ('agent',$1,'fixture','live','running','2026-09-20','2026-09-20')", f.input.source_run_id.to_string());
+    let live = source_semantic_witness(&f.pool, f.input.source_run_id).await.unwrap();
+    for (state, fate, same) in [
+        ("terminated_graceful", "absent_verified", true),
+        ("terminated_by_kill", "absent_verified", true),
+        ("self_exit_observed", "absent_verified", true),
+        ("orphan_settled", "absent_verified", false),
+        ("live", "identity_ambiguous", false),
+    ] {
+        pg_test_support::execute!(&f.pool, "UPDATE provider_sessions SET lifecycle_state=$1,process_fate=$2,process_fate_updated_at='2026-09-21' WHERE provider_session_id='agent'", state, fate);
+        let ended = source_semantic_witness(&f.pool, f.input.source_run_id).await.unwrap();
+        assert_eq!(ended == live, same, "{state} {fate}");
+    }
+}
+
 #[tokio::test]
 async fn p039_workspace_deletions_renames_and_preimages() {
     // Large streaming blob and empty-file deletion preimages.

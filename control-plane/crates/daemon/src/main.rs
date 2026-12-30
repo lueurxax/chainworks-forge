@@ -659,9 +659,9 @@ async fn run_daemon(wiring: DaemonWiring) -> Result<()> {
     db::repos::run_continuations::recover_preparations(&pool).await.context("P039 recovery failed before runtime admission")?;
     let continuation_setting = std::env::var("CHAINWORKS_RUN_CARRY_FORWARD_ENABLED").map(Some)
         .or_else(|error| match error { std::env::VarError::NotPresent => Ok(None), other => Err(other), })?;
-    let continuation_service = Arc::new(engine::run_carry_forward::CarryForwardService::new(pool.clone(),
+    let continuation_service = engine::run_carry_forward::CarryForwardService::new(pool.clone(),
         continuation_config(continuation_setting.as_deref(), paths.app_support_dir.join("run-carry-forward"),)?,
-    ));
+    );
     let continuation_readback = engine::run_carry_forward::readback::ReadbackConfig { enabled: continuation_service.enabled(), reconcile_available: true, };
 
     // The executing process verifies the admitted owner after its durable
@@ -695,6 +695,7 @@ async fn run_daemon(wiring: DaemonWiring) -> Result<()> {
     let source_pins = std::env::var_os("CHAINWORKS_SOURCE_PROVIDER_PINS").map(|s| s.into_string().map_err(|_| anyhow::anyhow!("source_provider_pins_not_utf8")))
         .transpose()?;
     let acp = Arc::new(source_dispatch::manager(source_pins.as_deref())?);
+    let continuation_service = Arc::new(continuation_service.with_agents(acp.clone()));
     let previously_scoped = db::repos::execution_source_scopes::ScopeController::requires_cleanup(&pool).await?;
     let mut source_cleanup = None;
     let source_dispatch = if source_pins.is_some() || previously_scoped {
@@ -759,6 +760,12 @@ async fn run_daemon(wiring: DaemonWiring) -> Result<()> {
     match engine::shutdown_service::dispatch_planned_shutdown_signals(&pool).await {
         Ok(dispatched) => { if dispatched > 0 { info!(dispatched, "P083 shutdown signal dispatch on startup complete"); } }
         Err(err) => { warn!(err = %err, "P083 shutdown signal dispatch failed (non-fatal)"); }
+    }
+    // Look before this daemon starts agents: these belong to an earlier one.
+    reporter.set_startup_phase("orphaned_agents");
+    match engine::orphaned_agents::OrphanedAgents::find(&pool).await {
+        Ok(agents) => { tokio::spawn(agents.follow(pool.clone())); }
+        Err(err) => { warn!(err = %err, "the agents of an earlier daemon were not read (non-fatal)"); }
     }
     // P083 MISSING-007: insert a durable_monotonic_clock_samples baseline sample on startup.
     // Per durable_monotonic_clock_contract: records wall_clock_ms and boot_id at startup so
@@ -1516,6 +1523,16 @@ mod tests {
         assert!(recovery < startup.find("AcpRuntimeManager::new()").unwrap());
         assert_eq!(startup.matches("CarryForwardService::new(").count(), 1);
         assert_eq!(startup.matches(".with_continuation_service(continuation_service.clone())").count(), 2);
+        assert_eq!(startup.matches("continuation_service.with_agents(acp.clone())").count(), 1);
+    }
+
+    /// Later it could not tell the agents of an earlier daemon from its own.
+    #[test]
+    fn startup_looks_for_orphaned_agents_before_it_starts_agents() {
+        let source = include_str!("main.rs");
+        let startup = source.split("async fn run_daemon").nth(1).unwrap();
+        let orphans = startup.find("OrphanedAgents::find(&pool)").unwrap();
+        assert!(orphans < startup.find("start_executor_and_mark_ready(").unwrap());
     }
 
     /// P089 §6.1: the daemon startup path must materialize the redaction key

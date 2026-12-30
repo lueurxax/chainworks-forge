@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 
@@ -543,6 +543,12 @@ impl AcpRuntimeManager {
             bail!("No live ACP session registered for generation id '{session_generation_id}'");
         };
         Ok(Some((session, lease_cleanup)))
+    }
+
+    /// Provider sessions kept open between prompts, by session generation.
+    pub async fn idle_provider_sessions(&self) -> BTreeMap<String, String> {
+        let sessions = self.live_sessions.lock().await;
+        sessions.iter().filter_map(|(generation, session)| Some((generation.clone(), session.idle_provider_session_id()?))).collect()
     }
 
     /// Close and remove a live ACP session.

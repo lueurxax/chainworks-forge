@@ -25,6 +25,8 @@ use domain::ids::AgentExecutionId;
 pub struct AcpSession {
     transport: AcpTransportSession, cleanup_paths: Vec<CleanupPathSpec>,
     xcode_shim_grants: Vec<XcodeShimGrantCleanup>, restricted_evidence: bool,
+    /// Stays set if a prompt was abandoned: its agent can still be at work.
+    prompt_open: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -84,7 +86,7 @@ impl AcpSession {
         Ok(Self {
             transport,
             cleanup_paths: if restricted { cleanup_paths.into_iter().map(|spec| CleanupPathSpec::delete(spec.path)).collect() } else { cleanup_paths },
-            xcode_shim_grants, restricted_evidence: restricted,
+            xcode_shim_grants, restricted_evidence: restricted, prompt_open: false,
         })
     }
 
@@ -703,7 +705,11 @@ impl AcpSessionHandle {
     /// Send a prompt through the live session and publish transport progress.
     pub async fn prompt_with_progress_sink(&self, req: &ExecutionRequest, progress_sink: Arc<dyn AcpPromptProgressSink>,) -> Result<ExecutionResult> {
         let mut close_rx = self.close_tx.subscribe();
-        self.inner.lock().await.prompt_with_optional_close_signal(req, Some(&mut close_rx), progress_sink).await
+        let mut session = self.inner.lock().await;
+        session.prompt_open = true;
+        let result = session.prompt_with_optional_close_signal(req, Some(&mut close_rx), progress_sink).await;
+        session.prompt_open = false;
+        result
     }
 
     pub(crate) fn is_source_confined(&self)->bool { self.source_confined }
@@ -734,6 +740,12 @@ impl AcpSessionHandle {
     pub async fn child_pid(&self) -> Option<u32> { self.inner.lock().await.transport.child_pid() }
 
     pub async fn is_live(&self) -> bool { self.inner.lock().await.is_live() }
+
+    /// The provider session, if its agent is alive and waits for a prompt.
+    pub(crate) fn idle_provider_session_id(&self) -> Option<String> {
+        let mut session = self.inner.try_lock().ok()?;
+        (!session.prompt_open && session.is_live()).then(|| session.transport.session_id().to_string())
+    }
 }
 
 #[cfg(test)]

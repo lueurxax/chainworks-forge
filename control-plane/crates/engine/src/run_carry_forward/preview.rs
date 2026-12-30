@@ -320,7 +320,17 @@ fn stale() -> PreviewOutcome {
 /// This function performs only bounded reads; it never opens a writer transaction or a live provider.
 pub async fn preview(
     pool: &PgPool,
+    input: PreviewInput,
+) -> Result<PreviewOutcome, PreviewError> {
+    preview_with_idle(pool, input, &BTreeSet::new()).await
+}
+
+/// A preview for a caller that can close the provider sessions in `idle`. Any
+/// other agent process of the source holds it.
+pub async fn preview_with_idle(
+    pool: &PgPool,
     mut input: PreviewInput,
+    idle: &BTreeSet<String>,
 ) -> Result<PreviewOutcome, PreviewError> {
     let encoded = serde_json::to_vec(&input).map_err(|_| PreviewError::InvalidInput("request"))?;
     if encoded.len() > REQUEST_LIMIT {
@@ -365,7 +375,7 @@ pub async fn preview(
         return Ok(stale());
     }
     let deadline = Deadline::after(Duration::from_secs(120));
-    let result = tokio::time::timeout(Duration::from_secs(120), build(pool, input, deadline)).await;
+    let result = tokio::time::timeout(Duration::from_secs(120), build(pool, input, idle, deadline)).await;
     let prepared = match result {
         Ok(Ok(plan)) => plan,
         Ok(Err(error)) => {
@@ -461,6 +471,7 @@ fn classify(error: &anyhow::Error) -> HoldCode {
 async fn build(
     pool: &PgPool,
     input: PreviewInput,
+    idle: &BTreeSet<String>,
     deadline: Deadline,
 ) -> anyhow::Result<PreparedPlan> {
     ensure!(input.profile == PROFILE, "target_profile_invalid");
@@ -485,7 +496,7 @@ async fn build(
         .context("source_not_blocked")?;
     ensure!(source.status == RunStatus::Blocked, "source_not_blocked");
     let semantic_before = observation.semantic_sha256.clone();
-    witness::check_admission(pool, &source).await?;
+    witness::check_admission(pool, &source, idle).await?;
     let roots = Roots::derive(&source)?;
     let source_plan = legacy::compile_source(&source)?;
     let (stage_id, cursor) =

@@ -39,6 +39,7 @@ use tokio::time::{timeout, Instant};
 use tracing::{debug, error, info, warn};
 
 use crate::adapters::claude::claude_sdk_debug_file_path;
+use crate::provider_process::{ExitRecord, ProviderProcess};
 use crate::{ AcpClaudeRuntimeDiagnostics, AcpCloseDiagnostic, AcpCompletionAbsenceReason,
     AcpCompletionCaptureSource, AcpCompletionCaptureStatus, AcpCompletionTextCaptureMetadata,
     AcpMcpServerPayload, AcpPromptProgressKind, AcpPromptProgressSink, AcpPromptProgressUpdate,
@@ -1693,7 +1694,7 @@ fn normalize_jsonrpc_id(value: &Value) -> Option<String> {
 // ---------------------------------------------------------------------------
 
 pub struct AcpTransportSession {
-    pub(crate) source_gate: Option<crate::source_confinement::PromptGate>, child: Child, stdin: tokio::process::ChildStdin,
+    pub(crate) source_gate: Option<crate::source_confinement::PromptGate>, process: ProviderProcess, stdin: tokio::process::ChildStdin,
     reader: BufReader<tokio::process::ChildStdout>, session_id: String, mcp_observation: Option<McpActualObservation>,
     mcp_session_startup_latency_ms: Option<i64>, acp_pre_initialize_local_latency_ms: u64, acp_initialize_latency_ms: u64, acp_session_new_latency_ms: u64,
     snapshot_root: String, baseline_files: Option<LegacyBroadDiscoverySnapshot>, discovery_filesystem: Box<dyn DiscoveryFilesystem>, request_counter: u64,
@@ -2613,7 +2614,8 @@ impl AcpTransportSession {
             req.xcode_shim_injection_signal, req.requires_xcode_host_execution, "session_ready", None,
         ));
 
-        Ok(Self { child, stdin, reader, session_id, mcp_observation, mcp_session_startup_latency_ms,
+        let process = ProviderProcess::follow(child).context("ACP subprocess exited during startup")?;
+        Ok(Self { process, stdin, reader, session_id, mcp_observation, mcp_session_startup_latency_ms,
             acp_pre_initialize_local_latency_ms, acp_initialize_latency_ms, acp_session_new_latency_ms,
             snapshot_root, baseline_files: None, discovery_filesystem, request_counter: req_counter,
             closed: false, provider: req.provider.clone(), model: req.model.clone(), xcode_shim_injected: req.xcode_shim_injection_signal,
@@ -2623,9 +2625,9 @@ impl AcpTransportSession {
     }
 
     pub fn session_id(&self) -> &str { &self.session_id }
-    pub fn child_pid(&self) -> Option<u32> { self.child.id() }
+    pub fn child_pid(&self) -> Option<u32> { self.process.id() }
     pub fn is_closed(&self) -> bool { self.closed }
-    pub fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> { self.child.try_wait() }
+    pub fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> { self.process.try_status() }
     pub fn mcp_observation(&self) -> Option<McpActualObservation> { self.mcp_observation.clone() }
     pub fn mcp_session_startup_latency_ms(&self) -> Option<i64> { self.mcp_session_startup_latency_ms }
     pub fn acp_pre_initialize_local_latency_ms(&self) -> u64 { self.acp_pre_initialize_local_latency_ms }
@@ -2635,7 +2637,7 @@ impl AcpTransportSession {
 
     pub fn is_alive(&mut self) -> bool {
         if self.closed { return false; }
-        match self.child.try_wait() {
+        match self.process.try_status() {
             Ok(None) => true,
             Ok(Some(status)) => {
                 self.closed = true;
@@ -2737,7 +2739,10 @@ impl AcpTransportSession {
         } else { ProviderLocalActivityMonitors::default() };
         let packet = serde_json::json!({ "jsonrpc": "2.0", "id": prompt_id, "method": "session/prompt",
             "params": {"sessionId": self.session_id, "prompt": crate::input_context::prompt_blocks(req)}});
-        progress_sink.prepare_prompt(req, &self.session_id).await?;
+        let prepared = progress_sink.prepare_prompt(req, &self.session_id, self.child_pid()).await;
+        // Even a refused binding can have been stored.
+        self.process.record_in(ExitRecord { sink: progress_sink.clone(), run_id: req.run_id, provider_session_id: self.session_id.clone() });
+        prepared?;
         let send_result = if let Some(gate) = &self.source_gate {
             let (line, offset) = gate.handoff_prefix(req, &self.stdin, &packet).await?;
             self.stdin.write_all(&line[offset..]).await.context("write confined ACP prompt")
@@ -2813,7 +2818,7 @@ impl AcpTransportSession {
                             _ = &mut sleep => AcpPromptReadOutcome::PollElapsed, }, };
 
                     if matches!(&read_outcome, AcpPromptReadOutcome::PollElapsed) {
-                        match self.child.try_wait() {
+                        match self.process.try_status() {
                             Ok(Some(status)) => {
                                 failure_phase = Some("provider_subprocess_exit".to_string());
                                 break Err(anyhow::anyhow!("ACP provider subprocess exited during active prompt: {status} (session={session_id})"));
@@ -3067,6 +3072,7 @@ impl AcpTransportSession {
     pub async fn close(&mut self) -> Result<Option<AcpCloseDiagnostic>> {
         if self.closed { return Ok(None); }
         let mut close_diagnostic = None;
+        self.process.expect_exit();
 
         self.request_counter += 1;
         let close_id = format_client_request_id("session-close", self.request_counter);
@@ -3074,16 +3080,17 @@ impl AcpTransportSession {
 
         let _ = AsyncWriteExt::shutdown(&mut self.stdin).await;
 
-        let exit_success = match timeout(SHUTDOWN_WAIT, self.child.wait()).await {
-            Ok(Ok(status)) => { debug!(exit_status = ?status, session_id = %self.session_id, "ACP subprocess exited"); status.success() }
-            Ok(Err(error)) => {
+        let exit_success = match timeout(SHUTDOWN_WAIT, self.process.exited()).await {
+            Ok(Some(status)) => { debug!(exit_status = ?status, session_id = %self.session_id, "ACP subprocess exited"); status.success() }
+            Ok(None) => {
                 merge_close_diagnostic(&mut close_diagnostic,
-                    Some(format!("ACP subprocess wait failed during close: {error}")), transport_error_code_from_message(&error.to_string()), None,);
+                    Some("ACP subprocess wait failed during close".into()), None, None,);
                 false
             }
             Err(_) => {
                 debug!(session_id = %self.session_id, "ACP subprocess did not exit within {}s — force-killing", SHUTDOWN_WAIT.as_secs());
-                force_kill_child(&mut self.child).await;
+                self.process.terminate();
+                self.process.exited().await;
                 merge_close_diagnostic(&mut close_diagnostic,
                     Some(format!("ACP subprocess did not exit within {}s during close", SHUTDOWN_WAIT.as_secs())), None, None,);
                 false
@@ -3091,6 +3098,7 @@ impl AcpTransportSession {
         };
 
         self.closed = true;
+        self.process.recorded().await;
         if !exit_success { warn!(session_id = %self.session_id, "ACP subprocess exited with non-zero status"); }
         Ok(close_diagnostic)
     }
@@ -3139,13 +3147,7 @@ pub async fn run_acp_session(child: Child,
 
 impl Drop for AcpTransportSession {
     fn drop(&mut self) {
-        if self.closed { return; }
-
-        #[cfg(unix)]
-        if let Some(pid) = self.child.id() { signal_process_group(pid, libc::SIGTERM); }
-        if let Err(error) = self.child.start_kill() {
-            warn!(session_id = %self.session_id, error = %error, "Failed to start-kill unclosed ACP subprocess during drop");
-        }
+        if !self.closed { self.process.terminate(); }
     }
 }
 

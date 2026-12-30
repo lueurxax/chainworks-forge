@@ -238,7 +238,7 @@ impl Fixture {
     }
 
     async fn prepare_err(&self, run: &str, provider: &str) -> Result<()> {
-        assert!(session_store::prepare_prompt(&self.pool, run, Some("gen"), "provider", None, provider).await.is_err());
+        assert!(session_store::prepare_prompt(&self.pool, run, Some("gen"), "provider", None, provider, None).await.is_err());
         Ok(())
     }
 
@@ -393,7 +393,7 @@ async fn identical_seed_rows_keep_distinct_sessions_and_provider_authority() -> 
     f.prepare_err("foreign", "claude").await?;
     f.prepare_err(&f.run, "codex").await?;
     assert_eq!(f.generation("gen").await?.last_activity_at, Some(AT.parse::<DateTime<Utc>>()?));
-    session_store::prepare_prompt(&f.pool, &f.run, Some("gen"), "provider", None, "claude").await?;
+    session_store::prepare_prompt(&f.pool, &f.run, Some("gen"), "provider", None, "claude", None).await?;
     f.restart().await?;
     assert_eq!(providers::find_by_id(&f.pool, "new").await?.unwrap().lifecycle_state, "live");
     other.check_copy().await?;
@@ -597,7 +597,7 @@ async fn generation_activation_and_turn_commit_are_atomic() -> Result<()> {
         (false, f.run.as_str(), "claude", false),
     ] {
         if prepare_now {
-            session_store::prepare_prompt(&f.pool, &f.run, Some("second"), "live", Some("execution"), "claude").await?;
+            session_store::prepare_prompt(&f.pool, &f.run, Some("second"), "live", Some("execution"), "claude", None).await?;
         }
         let result = sessions::complete_turn(
             &f.pool, "second", "live", 1, 15, 2, 100, None, None, None, Utc::now(), "line", run, "execution", provider,

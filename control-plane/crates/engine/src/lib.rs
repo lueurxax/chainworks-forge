@@ -19,6 +19,7 @@ pub mod main_sync_fixtures;
 pub mod mcp;
 pub mod mediation;
 pub mod orchestrator;
+pub mod orphaned_agents;
 pub mod p058_deadline_resume;
 #[cfg(test)]
 pub mod parity_control;

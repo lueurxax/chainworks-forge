@@ -143,6 +143,32 @@ one-way transitions such as approval resolution are not automatically retried,
 while safe retry/requeue or identity-recovery commands use bounded retry or
 cooldown behavior.
 
+### Agent process end
+
+`provider_sessions` stores the number and the start time of the agent process
+before each prompt. One supervisor per process follows it from the opened session
+until the process and its process group are gone, whatever ended the session, and
+then sets `process_fate='absent_verified'` and one lifecycle state:
+
+| Lifecycle state | What happened |
+|---|---|
+| `terminated_graceful` | The agent left after the daemon closed its session |
+| `terminated_by_kill` | The daemon killed it: it did not leave in 5 seconds, or its prompt was abandoned |
+| `self_exit_observed` | It left without a request |
+| `orphan_settled` | An earlier daemon started it, and this daemon found it gone |
+
+A command that the agent left in its process group delays the record until it
+ends. Only a killed agent has its group killed too. The first record stands, a
+record from another run or process is ignored, and `identity_ambiguous` is never
+overwritten.
+
+At startup the daemon lists the processes still recorded as running and repeats
+the check, at most a minute apart, until all of them are gone. A process number
+that now belongs to a process with another start time counts as gone.
+
+Limits: a record without a stored process number is never settled this way. A
+command that detached itself into its own process group is not observed.
+
 ### Shutdown and manual identity recovery
 
 Provider shutdown persists cancellation intent and planned signal side-effect

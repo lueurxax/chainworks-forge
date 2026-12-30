@@ -323,13 +323,29 @@ impl DbXcodeRuntimeObservationSink {
 
 struct DbAcpPromptProgressSink { pool: PgPool, events: EventSender }
 
+fn process_end(end: acp::AcpProviderEnd) -> provider_sessions::ProcessEnd {
+    match end {
+        acp::AcpProviderEnd::SelfExit => provider_sessions::ProcessEnd::SelfExit,
+        acp::AcpProviderEnd::Closed => provider_sessions::ProcessEnd::Closed,
+        acp::AcpProviderEnd::Killed => provider_sessions::ProcessEnd::Killed,
+    }
+}
+
 #[async_trait::async_trait]
 impl acp::AcpPromptProgressSink for DbAcpPromptProgressSink {
-    async fn prepare_prompt(&self, req: &acp::ExecutionRequest, session_id: &str) -> Result<()> {
+    async fn prepare_prompt(&self, req: &acp::ExecutionRequest, session_id: &str, process_id: Option<u32>) -> Result<()> {
+        let process = process_id.and_then(|id| crate::shutdown_service::process_identity(id.into()));
         db::session_store::prepare_prompt(
             &self.pool, &req.run_id.to_string(), req.session_generation_id.as_deref(),
-            session_id, req.agent_execution_id.map(|id| id.to_string()).as_deref(), &req.provider,
+            session_id, req.agent_execution_id.map(|id| id.to_string()).as_deref(), &req.provider, process.as_ref(),
         ).await
+    }
+
+    async fn record_provider_exit(&self, exit: acp::AcpProviderExit) -> Result<()> {
+        provider_sessions::record_process_end(
+            &self.pool, &exit.provider_session_id, &exit.run_id.to_string(), exit.process_id.into(), process_end(exit.end),
+        ).await?;
+        Ok(())
     }
 
     async fn record_acp_prompt_progress(&self, update: acp::AcpPromptProgressUpdate) -> Result<()> {

@@ -15,7 +15,7 @@ use domain::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::PgPool;
-use std::{path::PathBuf, sync::Arc};
+use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
 
 #[derive(Debug, Clone)]
 pub struct ServiceConfig {
@@ -39,6 +39,7 @@ pub enum ServiceError {
 pub struct CarryForwardService {
     pool: PgPool,
     config: ServiceConfig,
+    agents: Option<Arc<acp::AcpRuntimeManager>>,
     lane: PreparationLane,
     // Reserve + enqueue is one local admission sequence. Durable DB constraints
     // separately serialize all service instances and survive process loss.
@@ -51,8 +52,14 @@ impl CarryForwardService {
             lane: PreparationLane::new(pool.clone()),
             pool,
             config,
+            agents: None,
             admission: tokio::sync::Mutex::new(()),
         }
+    }
+    /// The runtime whose idle agents a continued source gives up.
+    pub fn with_agents(mut self, agents: Arc<acp::AcpRuntimeManager>) -> Self {
+        self.agents = Some(agents);
+        self
     }
     pub fn enabled(&self) -> bool {
         self.config.enabled
@@ -106,7 +113,7 @@ impl CarryForwardService {
                 self.read_source(principal, request.run_id.as_uuid().to_string())
                     .await?;
                 let source = request.run_id;
-                match preview::preview(&self.pool, preview_input(request)?)
+                match preview::preview_with_idle(&self.pool, preview_input(request)?, &self.idle_agents().await)
                     .await
                     .map_err(|_| ServiceError::InvalidParams)?
                 {
@@ -233,6 +240,35 @@ impl CarryForwardService {
         }
     }
 
+    /// Provider sessions that this daemon keeps open between prompts.
+    async fn idle_agents(&self) -> BTreeSet<String> {
+        match &self.agents {
+            Some(agents) => agents.idle_provider_sessions().await.into_values().collect(),
+            None => BTreeSet::new(),
+        }
+    }
+
+    /// Close the idle agents of a source that is about to be continued. The
+    /// reservation still demands the recorded end of every agent process.
+    async fn release_agents(&self, source: &str) -> Result<()> {
+        let Some(agents) = &self.agents else { return Ok(()) };
+        let idle = agents.idle_provider_sessions().await;
+        let sessions: Vec<_> = idle.values().cloned().collect();
+        let owned: BTreeSet<String> = sqlx::query_scalar("SELECT provider_session_id FROM provider_sessions WHERE run_id=$1 AND provider_session_id=ANY($2)")
+            .bind(source).bind(&sessions).fetch_all(&self.pool).await?.into_iter().collect();
+        let mut closing = tokio::task::JoinSet::new();
+        for (generation, _) in idle.into_iter().filter(|(_, session)| owned.contains(session)) {
+            let agents = agents.clone();
+            closing.spawn(async move { (agents.close_session(&generation).await, generation) });
+        }
+        while let Some(closed) = closing.join_next().await {
+            if let (Err(error), generation) = closed? {
+                tracing::warn!(session_generation_id=%generation,error=%error,"idle agent of a continued source was not closed");
+            }
+        }
+        Ok(())
+    }
+
     async fn read_source(&self, principal: &Principal, source: String) -> Result<()> {
         if !can_read(principal, &source) {
             return Err(ServiceError::Unauthorized.into());
@@ -326,7 +362,7 @@ impl CarryForwardService {
             value.as_object_mut().expect("object").remove(field);
         }
         let input = preview_input(decode(value)?)?;
-        let prepared = match preview::preview(&self.pool, input)
+        let prepared = match preview::preview_with_idle(&self.pool, input, &self.idle_agents().await)
             .await
             .map_err(|_| ServiceError::InvalidParams)?
         {
@@ -360,6 +396,7 @@ impl CarryForwardService {
                 .deny(id, &source, None, api::ContinuationReasonCode::UnsafePath)
                 .await;
         }
+        self.release_agents(&source).await?;
         let witness = bare(&prepared.source_witness().semantic_sha256).to_owned();
         let finalizer = Arc::new(CarryForwardFinalizer::new(prepared)?);
         let guard = self.admission.lock().await;

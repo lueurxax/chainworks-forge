@@ -175,6 +175,7 @@ pub async fn observe_details(
                 };
                 value.insert(name.into(), field);
             }
+            if table == "provider_sessions" { expect_ordinary_end(&mut value); }
             values.push(serde_json::to_value(value)?);
         }
         values.sort_by_cached_key(|v| serde_json::to_string(v).expect("JSON Value serialization"));
@@ -212,4 +213,21 @@ pub async fn observe_details(
         approval_ids: ids("approvals", "id")?,
         artifact_generation_ids: ids("artifact_contract_generations", "generation_id")?,
     })
+}
+
+/// Closing an idle agent does not change its source, so a live session counts
+/// as already ended. The quiescence check of the same transaction proves the
+/// end itself. A fate that needs an operator stays part of the evidence.
+fn expect_ordinary_end(session: &mut BTreeMap<String, Value>) {
+    let state = (session["process_fate"].as_str(), session["lifecycle_state"].as_str());
+    let ordinary = matches!(
+        state,
+        (Some("running"), Some("live"))
+            | (Some("absent_verified"), Some("self_exit_observed" | "terminated_graceful" | "terminated_by_kill"))
+    );
+    if ordinary {
+        session.insert("process_fate".into(), json!("absent_verified"));
+        session.insert("lifecycle_state".into(), json!("self_exit_observed"));
+        session.insert("process_fate_updated_at_present".into(), json!(true));
+    }
 }

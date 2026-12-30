@@ -292,6 +292,33 @@ async fn reservation_denies_canonical_active_and_unknown_owners_atomically() {
     );
 }
 
+/// Every attempt opens an active ledger, and nothing rewrites it when the
+/// attempt succeeds. It describes current work only while its stage can move.
+#[tokio::test]
+async fn admission_holds_an_active_ledger_unless_its_stage_has_ended() {
+    for (status, stage, ended, allowed) in [
+        ("active", "'stage'", "completed", true),
+        ("active", "'stage'", "blocked", true),
+        ("active", "'stage'", "running", false),
+        ("active", "'missing'", "completed", false),
+        ("active", "NULL", "completed", false),
+        ("future_status", "'stage'", "completed", false),
+        ("paused", "NULL", "completed", true),
+    ] {
+        let pool = pool().await;
+        execute(&pool, &format!("UPDATE stage_executions SET status='{ended}' WHERE id='stage'")).await;
+        execute(&pool, &format!("INSERT INTO escalation_ledger(id,run_id,stage_id,stage_execution_id,agent_id,policy_id,policy_hash,status_raw,created_at,updated_at) VALUES ('row','source','s',{stage},'a','policy','hash','{status}','now','now')")).await;
+        let case = format!("{status} ledger of stage {stage} ({ended})");
+        let result = c::reserve(&pool, &request()).await;
+        if allowed {
+            result.unwrap_or_else(|error| panic!("{case}: {error:#}"));
+        } else {
+            assert_err_contains(result.unwrap_err(), "source_busy", &case);
+        }
+        pool.close().await;
+    }
+}
+
 #[tokio::test]
 async fn admission_uses_canonical_approval_decisions_and_holds_unknowns() {
     for (decision, allowed) in [

@@ -1,6 +1,6 @@
 //! Single-owner mutations. Distinct sessions can commit in parallel. Keep
 //! publication of a committed row ordered with respect to the same key.
-use super::{catalog, get, Store};
+use super::{catalog, get, ProcessIdentity, Store};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use sqlx::{AssertSqlSafe, PgPool};
@@ -162,6 +162,7 @@ pub(crate) fn register_provider(
     run: &str,
     execution: Option<&str>,
     provider: &str,
+    process: Option<&ProcessIdentity>,
     live: bool,
     allow_reuse: bool,
 ) -> Mutation {
@@ -171,14 +172,21 @@ pub(crate) fn register_provider(
         json!({
             "provider_session_id":id,"run_id":run,"agent_execution_id":execution,"provider":provider,
             "lifecycle_state":if live{"live"}else{"registered"},"process_fate":"running",
+            "process_id":process.map(|p|p.id),"process_start_identity":process.map(|p|&p.start),
             "created_at":now,"updated_at":now
         }),
     );
     if allow_reuse {
         m.mode = Mode::Insert(if live {
-            "ON CONFLICT(store_id,provider_session_id) DO UPDATE SET lifecycle_state='live',updated_at=EXCLUDED.updated_at
-             WHERE t.run_id=EXCLUDED.run_id AND t.provider=EXCLUDED.provider AND t.process_fate='running'
-               AND t.lifecycle_state IN ('registered','launch_handshake','live')"
+            // A session whose process ended can be opened again by a new one.
+            // A held process fate is not overwritten.
+            "ON CONFLICT(store_id,provider_session_id) DO UPDATE SET lifecycle_state='live',updated_at=EXCLUDED.updated_at,
+               process_fate='running',process_fate_updated_at=NULL,
+               process_id=EXCLUDED.process_id,process_start_identity=EXCLUDED.process_start_identity
+             WHERE t.run_id=EXCLUDED.run_id AND t.provider=EXCLUDED.provider AND (
+               (t.process_fate='running' AND t.lifecycle_state IN ('registered','launch_handshake','live')) OR
+               (t.process_fate='absent_verified' AND t.lifecycle_state IN
+                 ('self_exit_observed','terminated_graceful','terminated_by_kill','orphan_settled')))"
         } else {
             "ON CONFLICT(store_id,provider_session_id) DO UPDATE SET provider=t.provider
              WHERE t.run_id=EXCLUDED.run_id AND t.provider=EXCLUDED.provider"

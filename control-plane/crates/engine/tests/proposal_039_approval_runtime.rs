@@ -46,6 +46,8 @@ struct Source {
     seed: String,
     proposal: InputReference,
     versioned: bool,
+    /// Agents that finished their turn but can be reused.
+    idle: std::collections::BTreeSet<String>,
 }
 
 impl Source {
@@ -104,11 +106,11 @@ impl Source {
             }
             id
         };
-        Self { temp, pool, run, owned, delivery, seed, proposal: InputReference::Artifact { id: proposal }, versioned }
+        Self { temp, pool, run, owned, delivery, seed, proposal: InputReference::Artifact { id: proposal }, versioned, idle: Default::default() }
     }
 
     async fn preview(&self) -> PreviewOutcome {
-        preview(&self.pool, repository::preview_input(self.run, self.delivery.clone(), self.proposal.clone(), None)).await.unwrap()
+        preview_types::preview_with_idle(&self.pool, repository::preview_input(self.run, self.delivery.clone(), self.proposal.clone(), None), &self.idle).await.unwrap()
     }
 
     async fn prepared(&self) -> preview_types::PreparedPlan {
@@ -213,6 +215,13 @@ impl Fixture {
     }
 
     async fn execute_next(&mut self, fail_session_new: bool, replies: Value) -> PathBuf {
+        let (marker, acp) = Box::pin(self.execute_open(fail_session_new, replies)).await;
+        acp.close_all_sessions().await;
+        marker
+    }
+
+    /// Run one queued agent and leave its session as the executor left it.
+    async fn execute_open(&mut self, fail_session_new: bool, replies: Value) -> (PathBuf, Arc<acp::AcpRuntimeManager>) {
         // Prior transitions were driven through advance_run. Drain only their
         // redundant wakeups so process_next_item claims the ordinary InvokeAgent.
         pg_test_support::execute!(
@@ -279,7 +288,6 @@ for line in sys.stdin:
                 }
             }
         }).await;
-        acp.close_all_sessions().await;
         let processed = processed.expect("ordinary InvokeAgent must finish the local protocol within sixty seconds");
         match processed {
             Ok(processed) => assert!(processed),
@@ -288,7 +296,7 @@ for line in sys.stdin:
                 assert!(detail.contains("stale_approval_binding") || detail.contains("artifact_provenance_invalid") || (fail_session_new && detail.contains("fixture interrupted before prompt")), "unexpected executor failure: {detail}");
             }
         }
-        marker
+        (marker, acp)
     }
 
     async fn restart(&mut self) {
@@ -455,24 +463,21 @@ for line in sys.stdin:
         pg_test_support::scalar!(i64; &self.pool, query, self.run.id.to_string())
     }
 
-    /// Stop this run in implementation and activate its own continuation.
-    async fn continued(self) -> Self {
+    /// Stop this run in implementation, before anyone continues it.
+    async fn blocked(self) -> Source {
         let run = runs::find_by_id(&self.pool, self.run.id).await.unwrap().unwrap();
         let state = run.current_state.clone().unwrap();
         pg_test_support::execute!(&self.pool, "UPDATE work_items SET status='completed',completed_at=$2 WHERE status IN ('running','pending') AND run_id=$1", run.id.to_string(), Utc::now().to_rfc3339());
         pg_test_support::execute!(&self.pool, "UPDATE stage_executions SET status='blocked' WHERE run_id=$1 AND stage_id=$2", run.id.to_string(), state);
         runs::update_status(&self.pool, run.id, domain::run::RunStatus::Blocked).await.unwrap();
-        // Nothing records the ordinary end of an agent process yet, so every run
-        // with agents is held as busy. Supply the evidence that admission needs.
-        pg_test_support::execute!(&self.pool, "UPDATE provider_sessions SET process_fate='absent_verified',lifecycle_state='self_exit_observed' WHERE run_id=$1", run.id.to_string());
-        pg_test_support::execute!(&self.pool, "UPDATE escalation_ledger SET status_raw='cancelled' WHERE run_id=$1", run.id.to_string());
         let seed = db::repos::run_continuation_inputs::execution_seed(&self.pool, run.id, "proposal_current").await.unwrap().unwrap();
-        Self::activated(Source {
+        Source {
             owned: fs::canonicalize(self._temp.path()).unwrap().join("operations"),
             temp: self._temp, pool: self.pool, run: run.id, seed: self.seed, versioned: self.versioned,
             delivery: run.delivery_configuration_json.unwrap(),
             proposal: InputReference::CarriedInput { id: Uuid::parse_str(&seed.input_id).unwrap() },
-        }).await
+            idle: Default::default(),
+        }
     }
 
     async fn grant_and_prepare(&self) -> domain::approval::Approval {
@@ -988,9 +993,11 @@ async fn versioned_successor_of_an_api_run_is_continued_with_its_own_findings() 
     Box::pin(continue_with_own_findings("versioned_api")).await;
 }
 
-async fn continue_with_own_findings(origin: &str) {
-    const PLAN: &str = "Implement the approved proposal.";
-    const BACKLOG: &str = "schema_version: implementation_backlog_v1\nproposal_revision_id: '1'\nstatus: ready\nbacklog_items:\n- {id: I1, title: Finish, owner_class: code, description: Finish it, state: open}\n";
+const PLAN: &str = "Implement the approved proposal.";
+const BACKLOG: &str = "schema_version: implementation_backlog_v1\nproposal_revision_id: '1'\nstatus: ready\nbacklog_items:\n- {id: I1, title: Finish, owner_class: code, description: Finish it, state: open}\n";
+
+/// A continuation that has reached its implementation, and its review output.
+async fn implementing(origin: &str) -> (Fixture, String) {
     let mut f = Fixture::activated(Source::new(origin, "versioned_api").await).await;
     let (review, ..) = f.first_review().await;
     f.settle_versioned_review().await;
@@ -998,7 +1005,16 @@ async fn continue_with_own_findings(origin: &str) {
     f.resolve(&approval).await.unwrap();
     f.orchestrator.advance_run(f.run.id).await.unwrap();
     Box::pin(f.orchestrator.advance_run(f.run.id)).await.unwrap();
-    f.exchange(json!({"implementation_plan":PLAN,"implementation_backlog":BACKLOG,"run_state":"{}"})).await;
+    (f, review)
+}
+
+fn implementation_plan() -> Value {
+    json!({"implementation_plan":PLAN,"implementation_backlog":BACKLOG,"run_state":"{}"})
+}
+
+async fn continue_with_own_findings(origin: &str) {
+    let (mut f, review) = Box::pin(implementing(origin)).await;
+    f.exchange(implementation_plan()).await;
     // The code writer needs the Xcode broker, so its verdict is accepted here.
     let assessment = json!({"implementation_complete":false,"verification_green":false,"remaining_code_tasks":["finish"],"handoff_tasks":[],"known_risks":[],"tests_run":[],"docs_impacted":[]}).to_string();
     accept_records(&f.pool, f.run.id, &[("implementation_self_assessment", "implementation_self_assessment_v2", &assessment)]).await;
@@ -1009,7 +1025,7 @@ async fn continue_with_own_findings(origin: &str) {
         expected.insert(name.into(), f.record(name).await.unwrap_or_else(|| panic!("{name} must be accepted")).content);
     }
     let seed = f.seed.clone();
-    let mut next = f.continued().await;
+    let mut next = Fixture::activated(f.blocked().await).await;
     let (_, received, _) = next.first_review().await;
     assert_eq!(received.iter().find(|block| block["name"] == "proposal_current").unwrap()["content"], seed);
     assert_eq!(carried_history(&received), expected);
@@ -1017,6 +1033,25 @@ async fn continue_with_own_findings(origin: &str) {
     next.enter_open_gate().await;
     let evidence: domain::run_carry_forward::ApprovalEvidenceV1 = serde_json::from_str(&next.binding().await.evidence_json).unwrap();
     assert_eq!(evidence.proposal_sha256, ContentDigest::of(seed.as_bytes()));
+}
+
+/// An agent that can be reused keeps its process after its turn, and nothing
+/// but a reuse or the end of the daemon would close it.
+#[tokio::test]
+async fn versioned_source_releases_its_idle_agent_when_it_is_continued() {
+    let (mut f, _) = Box::pin(implementing("versioned_api")).await;
+    let (_, acp) = Box::pin(f.execute_open(false, implementation_plan())).await;
+    let mut source = f.blocked().await;
+    let idle = acp.idle_provider_sessions().await;
+    assert_eq!(idle.len(), 1, "the planning agent stays available");
+    let PreviewOutcome::Held { holds } = source.preview().await else { panic!("a process that nobody can release must hold") };
+    assert_eq!(holds[0].code, preview_types::HoldCode::SourceBusy);
+
+    source.idle = idle.into_values().collect();
+    let config = ServiceConfig { enabled: true, owned_parent: source.owned.clone() };
+    let service = CarryForwardService::new(source.pool.clone(), config).with_agents(acp.clone());
+    Box::pin(continue_by_commands(&source, &service)).await;
+    assert!(acp.idle_provider_sessions().await.is_empty(), "the source no longer needs its agent");
 }
 
 #[tokio::test]
@@ -1040,13 +1075,18 @@ async fn versioned_source_is_held_unless_each_document_is_its_own_accepted_versi
     source.prepared().await;
 }
 
-/// Outside tests a continuation starts only with these commands.
 #[tokio::test]
 async fn versioned_source_is_continued_through_the_operator_commands() {
-    use domain::CapabilityToolId::{RunsContinuationActivate, RunsContinuationGet, RunsContinuationPreview, RunsContinueBlocked};
     let source = Source::new("versioned_api", "versioned_api").await;
     let config = ServiceConfig { enabled: true, owned_parent: source.owned.clone() };
     let service = CarryForwardService::new(source.pool.clone(), config);
+    let run = Box::pin(continue_by_commands(&source, &service)).await;
+    assert_eq!(files_under(Path::new(&run.artifact_root)), Vec::<PathBuf>::new());
+}
+
+/// Outside tests a continuation starts only with these commands.
+async fn continue_by_commands(source: &Source, service: &CarryForwardService) -> Run {
+    use domain::CapabilityToolId::{RunsContinuationActivate, RunsContinuationGet, RunsContinuationPreview, RunsContinueBlocked};
     let mut operator = auth::Principal::new("versioned-source", auth::PrincipalClass::Operator);
     operator.tool_capabilities.extend([RunsContinuationPreview, RunsContinueBlocked, RunsContinuationGet, RunsContinuationActivate]);
     let target = source.prepared().await.plan().summary.target.clone();
@@ -1082,8 +1122,7 @@ async fn versioned_source_is_continued_through_the_operator_commands() {
     })).await.unwrap();
     assert_eq!(activation["status"], "accepted", "{activation:#}");
     let successor = continuations::find(&source.pool, id).await.unwrap().unwrap().successor_run_id.unwrap();
-    let run = runs::find_by_id(&source.pool, successor.parse().unwrap()).await.unwrap().unwrap();
-    assert_eq!(files_under(Path::new(&run.artifact_root)), Vec::<PathBuf>::new());
+    runs::find_by_id(&source.pool, successor.parse().unwrap()).await.unwrap().unwrap()
 }
 
 #[tokio::test]

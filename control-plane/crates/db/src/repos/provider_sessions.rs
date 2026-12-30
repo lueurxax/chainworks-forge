@@ -102,6 +102,7 @@ pub async fn insert(
                 run_id,
                 agent_execution_id,
                 provider,
+                None,
                 false,
                 false,
             )],
@@ -330,6 +331,87 @@ pub async fn set_process_identity(
     .context("provider_sessions: set_process_identity")?;
     command_tx.commit().await?;
     Ok(rows.rows_affected() > 0)
+}
+
+/// How the process of a provider session was found to have ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProcessEnd {
+    /// It exited on its own.
+    SelfExit,
+    /// It exited after its session was closed.
+    Closed,
+    /// It was terminated by signals.
+    Killed,
+    /// It was gone when a later daemon looked for it.
+    Orphan,
+}
+
+impl ProcessEnd {
+    fn lifecycle_state(self) -> &'static str {
+        match self {
+            Self::SelfExit => "self_exit_observed",
+            Self::Closed => "terminated_graceful",
+            Self::Killed => "terminated_by_kill",
+            Self::Orphan => "orphan_settled",
+        }
+    }
+}
+
+/// Record that nothing is left of the process that served this session.
+/// Returns false if the session now belongs to another process, or if its fate
+/// was already decided: an unproven identity needs an operator, not an exit.
+pub async fn record_process_end(
+    pool: &PgPool,
+    provider_session_id: &str,
+    run_id: &str,
+    process_id: i64,
+    end: ProcessEnd,
+) -> Result<bool> {
+    const CONTEXT: &str = "provider_sessions: record_process_end";
+    let mut tx = begin_repository_transaction(pool, "provider_sessions.record_process_end")
+        .await
+        .context(CONTEXT)?;
+    let rows = sqlx::query(
+        "UPDATE provider_sessions
+            SET lifecycle_state=$4,process_fate='absent_verified',process_fate_updated_at=$5,updated_at=$5
+          WHERE provider_session_id=$1 AND run_id=$2 AND process_fate='running'
+            AND (process_id IS NULL OR process_id=$3)",
+    )
+    .bind(provider_session_id)
+    .bind(run_id)
+    .bind(process_id)
+    .bind(end.lifecycle_state())
+    .bind(Utc::now().to_rfc3339())
+    .execute(&mut **tx)
+    .await
+    .context(CONTEXT)?;
+    tx.commit().await.context(CONTEXT)?;
+    Ok(rows.rows_affected() > 0)
+}
+
+#[derive(Clone, Debug)]
+pub struct RunningProcess {
+    pub provider_session_id: String,
+    pub run_id: String,
+    pub process: session_store::ProcessIdentity,
+}
+
+/// Sessions whose process is known and was not yet seen to end.
+pub async fn find_running_processes(pool: &PgPool) -> Result<Vec<RunningProcess>> {
+    let rows: Vec<(String, String, i64, String)> = sqlx::query_as(
+        "SELECT provider_session_id,run_id,process_id,process_start_identity FROM provider_sessions
+          WHERE process_fate='running' AND process_id IS NOT NULL AND process_start_identity<>''
+          ORDER BY provider_session_id",
+    )
+    .fetch_all(pool)
+    .await
+    .context("provider_sessions: find_running_processes")?;
+    let running = |(provider_session_id, run_id, id, start)| RunningProcess {
+        provider_session_id,
+        run_id,
+        process: session_store::ProcessIdentity { id, start },
+    };
+    Ok(rows.into_iter().map(running).collect())
 }
 
 // ── provider_cancellation_intents ────────────────────────────────────────────
@@ -679,5 +761,7 @@ pub async fn find_requested_intents_null_shutdown_epoch(
     Ok(rows.into_iter().map(map_intent).collect())
 }
 
+#[cfg(test)]
+mod process_end_tests;
 #[cfg(test)]
 mod writer_admission_tests;

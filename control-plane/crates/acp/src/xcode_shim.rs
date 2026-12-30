@@ -565,7 +565,7 @@ impl GateOutput {
 }
 
 #[cfg(target_os = "macos")]
-fn gate_group_has_children(leader: u32) -> std::io::Result<bool> {
+pub(crate) fn gate_group_has_children(leader: u32) -> std::io::Result<bool> {
     unsafe extern "C" {
         fn proc_listpids(kind: u32, info: u32, buffer: *mut libc::c_void, size: libc::c_int,) -> libc::c_int;
     }
@@ -579,7 +579,7 @@ fn gate_group_has_children(leader: u32) -> std::io::Result<bool> {
 }
 
 #[cfg(target_os = "linux")]
-fn gate_group_has_children(leader: u32) -> std::io::Result<bool> {
+pub(crate) fn gate_group_has_children(leader: u32) -> std::io::Result<bool> {
     for (index, entry) in std::fs::read_dir("/proc")?.enumerate() {
         if index > 65536 { return Err(std::io::Error::other("xcode_gate_group_inspection_limit")); }
         let entry = entry?;
@@ -600,7 +600,7 @@ fn gate_group_has_children(leader: u32) -> std::io::Result<bool> {
 }
 
 #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
-fn gate_group_has_children(_leader: u32) -> std::io::Result<bool> { Err(std::io::Error::other("xcode_gate_group_inspection_unsupported",)) }
+pub(crate) fn gate_group_has_children(_leader: u32) -> std::io::Result<bool> { Err(std::io::Error::other("xcode_gate_group_inspection_unsupported",)) }
 
 #[cfg(unix)]
 async fn wait_gate_group_terminal(leader: u32) -> std::io::Result<()> {

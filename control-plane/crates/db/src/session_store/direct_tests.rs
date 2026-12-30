@@ -9,7 +9,7 @@ const ID: &str = "provider";
 async fn registered_provider() -> Result<PgPool> {
     let db = pg_fixture::registered("").await?;
     let run = domain::ids::RunId::new().to_string();
-    let added = register_provider(ID, &run, None, "claude", true, false);
+    let added = register_provider(ID, &run, None, "claude", None, true, false);
     anyhow::ensure!(write(&db, vec![added]).await?, "provider was not registered");
     Ok(db)
 }

@@ -2,6 +2,7 @@ pub mod adapters;
 pub mod input_context;
 pub mod manager;
 pub mod prompt_observation;
+mod provider_process;
 pub mod session;
 pub mod storage_credentials;
 pub mod source_confinement;
@@ -266,12 +267,43 @@ pub struct AcpPromptProgressUpdate {
 
 #[async_trait::async_trait]
 pub trait AcpPromptProgressSink: Send + Sync {
-    /// Fail before the final source release if the session cannot be bound.
-    async fn prepare_prompt(&self, _request: &ExecutionRequest, _session_id: &str) -> Result<()> {
+    /// Fail before the final source release if the session cannot be bound
+    /// to the agent process that serves it.
+    async fn prepare_prompt(
+        &self,
+        _request: &ExecutionRequest,
+        _session_id: &str,
+        _process_id: Option<u32>,
+    ) -> Result<()> {
         Ok(())
     }
 
     async fn record_acp_prompt_progress(&self, update: AcpPromptProgressUpdate) -> Result<()>;
+
+    /// Called once for every agent process that was sent a prompt, however its
+    /// session ended. Repeated after an error.
+    async fn record_provider_exit(&self, _exit: AcpProviderExit) -> Result<()> {
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AcpProviderEnd {
+    /// The process exited on its own.
+    SelfExit,
+    /// The process exited after its session was closed.
+    Closed,
+    /// The process was terminated by signals.
+    Killed,
+}
+
+/// Nothing is left of an agent process or of its process group.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AcpProviderExit {
+    pub run_id: RunId,
+    pub provider_session_id: String,
+    pub process_id: u32,
+    pub end: AcpProviderEnd,
 }
 
 pub struct NoopAcpPromptProgressSink;

@@ -29,16 +29,29 @@ stage/agent/session owners, pending approvals and unsettled provider, repair,
 release, cancellation or headless effects prevent admission. Unknown ownership
 is not absence. The same idea cannot acquire a second runnable head.
 
-Legacy provider records without a verified process fate and unsettled escalation
-ownership remain admission holds even when the live session manager is empty.
-A blocked run status or terminal stage does not by itself reconcile those
-records. Preserve the source and establish lifecycle evidence before re-preview;
-do not clear historical statuses through bulk SQL or infer missing process IDs.
+Every agent process of the source must have a recorded end. The daemon records
+it when the process and its process group are gone; see
+[Agent process end](execution-truth-and-recovery.md#agent-process-end). Provider
+records without that proof remain admission holds even when the live session
+manager is empty: records made before the daemon stored process numbers, a
+process that is still running, and an `identity_ambiguous` fate. A blocked run
+status or terminal stage does not reconcile them. Preserve the source and
+establish lifecycle evidence before re-preview; do not clear historical statuses
+through bulk SQL or infer missing process IDs.
 
-This hold currently applies to every run whose agents have worked, in both
-transports. The daemon records that a provider session is live, but does not
-record the ordinary exit of its process, and an escalation record stays `active`
-after its agent succeeds. Preview therefore returns `source_busy`.
+An agent session that can be reused stays open after its turn. Preview accepts
+such a session of the source if this daemon holds it and no prompt is open.
+Prepare closes it after the plan hash is confirmed and before the reservation.
+Reservation, the end of preparation and activation accept no open session. If the
+end is not recorded in time, prepare returns `source_busy`; repeat it with a new
+`caller_request_id`. An idle session of another run on the same checkout still
+holds the source.
+
+An escalation record stays `active` after its agent succeeds. It does not hold
+the source once its stage has ended (`completed`, `failed`, `cancelled`,
+`blocked` or `skipped`): a transfer can only start work through its stage, and
+the same check covers stages, agent executions and queued work. A record without
+a known stage, or with an unknown status, still holds.
 
 Persisted source fences protect ordinary command, dispatch, recovery and SQL
 write paths. Activation makes the original run historical without rewriting its
