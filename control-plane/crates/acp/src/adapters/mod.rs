@@ -1,4 +1,5 @@
 pub mod antigravity;
+mod cargo_target;
 pub mod claude;
 pub mod codex;
 pub mod ollama_text;
@@ -36,7 +37,8 @@ pub struct CleanupPathSpec { pub path: PathBuf, pub policy: CleanupPathPolicy, }
 #[derive(Clone)] pub struct AcpLaunchSpec { pub binary_path: String, pub args: Vec<String>, pub env: Vec<(String, String)>, removed_env: Vec<&'static str>,
     pub cleanup_paths: Vec<CleanupPathSpec>, pub current_dir_override: Option<PathBuf>, pub provider_launch_gate: Option<Arc<dyn AcpProviderLaunchGate>>,
     pub xcode_shim_runtime: Option<XcodeShimLaunchRuntime>, pub provider_runtime_home: Option<PathBuf>,
-    restricted_provider_initial_mode: Option<&'static str>, expected_capability_fingerprint: Option<CapabilitySliceFingerprint>, }
+    restricted_provider_initial_mode: Option<&'static str>, expected_capability_fingerprint: Option<CapabilitySliceFingerprint>,
+    cargo_target: Option<cargo_target::CargoTarget>, }
 impl std::fmt::Debug for AcpLaunchSpec { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AcpLaunchSpec").field("binary_path", &self.binary_path).field("args", &self.args)
             .field("env_names", &self.env.iter().map(|(name, _)| name).collect::<Vec<_>>()).field("removed_env", &self.removed_env)
@@ -58,7 +60,7 @@ pub struct XcodeShimGrantCleanup { token_id: String, store: std::sync::Arc<dyn X
             binary_path, args: Vec::new(), env: vec![("PATH".to_string(), default_provider_path_value())],
             removed_env: Vec::new(), cleanup_paths: Vec::new(), current_dir_override: None,
             provider_launch_gate: None, xcode_shim_runtime: None, provider_runtime_home: None,
-            expected_capability_fingerprint: None, restricted_provider_initial_mode: None, }}
+            expected_capability_fingerprint: None, restricted_provider_initial_mode: None, cargo_target: None, }}
     pub fn with_arg(mut self, arg: impl Into<String>) -> Self { self.args.push(arg.into()); self }
     pub(crate) fn restrict_provider_environment(&mut self, initial_mode: &'static str) { self.restricted_provider_initial_mode = Some(initial_mode); }
     fn provider_environment(&self) -> Result<Vec<(std::ffi::OsString, std::ffi::OsString)>> {
@@ -80,15 +82,18 @@ pub struct XcodeShimGrantCleanup { token_id: String, store: std::sync::Arc<dyn X
     fn has_recorded_capability_fingerprint(&self) -> bool { self.expected_capability_fingerprint.is_some() }
     pub fn apply_chainworks_meta_root_env(&mut self, req: &ExecutionRequest) { if let Some(meta_root) = chainworks_meta_root_env_value(req) {
             self.env.retain(|(name, _)| name != "CHAINWORKS_META_ROOT"); self.env.push(("CHAINWORKS_META_ROOT".to_string(), meta_root)); }}
-    pub fn apply_chainworks_rust_cache_env(&mut self) { let shared_target = chainworks_shared_cargo_target_dir();
-        upsert_env(&mut self.env, "CARGO_TARGET_DIR", shared_target.clone());
-        upsert_env(&mut self.env, "CHAINWORKS_SHARED_CARGO_TARGET_DIR", shared_target.clone(),);
-        upsert_env(&mut self.env, "CHAINWORKS_GATE_CARGO_TARGET_ROOT", chainworks_gate_cargo_target_root(&shared_target),);
+    /// Call before recording the capability fingerprint: the Cargo folders of the checkout are part of it.
+    pub fn apply_chainworks_rust_cache_env(&mut self, req: &ExecutionRequest) -> Result<()> { let shared_root = chainworks_shared_cargo_target_dir();
+        let target = cargo_target::CargoTarget::for_request(req, &shared_root)?;
+        for (name, dir) in [("CARGO_TARGET_DIR", target.dir()), ("CHAINWORKS_SHARED_CARGO_TARGET_DIR", &shared_root),
+            // The daemon's own gate root belongs to one checkout, so agents never inherit it.
+            ("CHAINWORKS_GATE_CARGO_TARGET_ROOT", &target.dir().join("gates")),] { upsert_env(&mut self.env, name, dir.to_string_lossy().into_owned()); }
+        self.cargo_target = Some(target);
         if !has_env(&self.env, "SCCACHE_DIR") { self.env.push(("SCCACHE_DIR".to_string(), chainworks_sccache_dir())); }
         if !has_env(&self.env, "SCCACHE_CACHE_SIZE") { self.env.push(("SCCACHE_CACHE_SIZE".to_string(), "20G".to_string())); }
         if !has_env(&self.env, "RUSTC_WRAPPER") { if let Some(sccache) = find_sccache_binary() {self.env.push(("RUSTC_WRAPPER".to_string(), sccache));} }
         if let Some(real_cargo) = find_cargo_binary() { upsert_env(&mut self.env, "CHAINWORKS_REAL_CARGO", real_cargo); }
-        if let Some(wrapper_dir) = ensure_chainworks_cargo_wrapper_dir() { prepend_path_env(&mut self.env, &wrapper_dir); }}
+        if let Some(wrapper_dir) = ensure_chainworks_cargo_wrapper_dir() { prepend_path_env(&mut self.env, &wrapper_dir); } Ok(()) }
     fn verify_capability_fingerprint(&self) -> Result<()> { let Some(expected) = &self.expected_capability_fingerprint else { return Ok(()); };
         let actual = self.capability_fingerprint(expected.runtime_profile_id.as_deref(), Some(&expected.adapter_settings_sha256),);
         if &actual != expected { bail!("provider_launch_spec_capability_drift: launch spec changed after capability preflight"); } Ok(()) }
@@ -272,7 +277,7 @@ pub struct AcpLaunchedProcess { pub child_pid: u32, pub process_group_id: u32, }
                 effective_req = Some({let mut req = req.clone(); req.provider_runtime_home = Some(runtime_home.to_string_lossy().into_owned()); req});
                 effective_req.as_ref().expect("effective request just set") } else { req }} else { req };
         if !launch_spec.has_recorded_capability_fingerprint() { launch_spec.apply_chainworks_meta_root_env(req);
-            launch_spec.apply_chainworks_rust_cache_env(); } ensure_chainworks_meta_root_launch_dir(req)?; self.preflight_launch(req, &mut launch_spec)?;
+            launch_spec.apply_chainworks_rust_cache_env(req)?; } ensure_chainworks_meta_root_launch_dir(req)?; self.preflight_launch(req, &mut launch_spec)?;
         if let Some(gate) = launch_spec.provider_launch_gate.as_ref() { gate.before_provider_launch(req).await?; }
         let execution_root = match launch_spec.current_dir_override.as_ref() { Some(path) => path.clone(), None => provider_execution_root(req)?, };
         ensure_provider_execution_root(&execution_root)?; launch_spec.verify_capability_fingerprint()?; let mut command = launch_spec.command()?;
@@ -281,7 +286,10 @@ pub struct AcpLaunchedProcess { pub child_pid: u32, pub process_group_id: u32, }
         let args = if launch_spec.args.is_empty() { String::new() } else { format!(" {}", launch_spec.args.join(" ")) };
         let spawn_context = format!("spawn {} ACP subprocess: {}{}", self.provider_name(), launch_spec.binary_path, args);
         let mut child = match command.spawn() { Ok(child) => child, Err(err) => { drain_cleanup_paths(&mut launch_spec.cleanup_paths);
-                return Err(err).with_context(|| spawn_context); }}; if let Some(observer) = launch_observer {
+                return Err(err).with_context(|| spawn_context); }};
+        if let (Some(target), Some(child_pid)) = (&launch_spec.cargo_target, child.id()) { if let Err(error) = target.record_use(child_pid) {
+                tracing::warn!(dir = %target.dir().display(), %error, "failed to record the user of a Cargo target folder"); }}
+        if let Some(observer) = launch_observer {
             let observe_result: Result<()> = match child.id() {
                 Some(child_pid) => observer.provider_process_launched(AcpLaunchedProcess {child_pid, process_group_id: child_pid,}).await
                     .context("persist provider process launch binding"),
@@ -298,7 +306,7 @@ pub struct AcpLaunchedProcess { pub child_pid: u32, pub process_group_id: u32, }
     /// capability cache.
     async fn open_session_with_capability_cache(&self, req: &ExecutionRequest, capability_cache: &ProviderCapabilityCache,) -> Result<AcpSessionHandle> {
         let mut resources = LaunchResourceGuard::default(); let mut launch_spec = self.prepare_launch_spec(req, &mut resources)?;
-        launch_spec.apply_chainworks_meta_root_env(req); launch_spec.apply_chainworks_rust_cache_env(); launch_spec.record_capability_fingerprint(None, None);
+        launch_spec.apply_chainworks_meta_root_env(req); launch_spec.apply_chainworks_rust_cache_env(req)?; launch_spec.record_capability_fingerprint(None, None);
         self.ensure_brokered_xcode_http_capability(req, &launch_spec, capability_cache).await?; self.reject_unconverted_broker_intents(req)?;
         let session_new_spec = self.prepare_session_new_spec(req)?; launch_spec.cleanup_paths.extend(resources.commit());
         self.open_session_with_specs(req, launch_spec, session_new_spec).await }
@@ -392,14 +400,12 @@ fn ensure_provider_execution_root(path: &Path) -> Result<()> {
 fn has_env(env: &[(String, String)], key: &str) -> bool { env.iter().any(|(name, _)| name == key) }
 fn upsert_env(env: &mut Vec<(String, String)>, key: &str, value: String) {
     if let Some((_, existing)) = env.iter_mut().find(|(name, _)| name == key) { *existing = value; } else { env.push((key.to_string(), value)); }}
-pub(crate) fn chainworks_shared_cargo_target_dir() -> String {
+fn chainworks_shared_cargo_target_dir() -> PathBuf {
     env_nonempty("CHAINWORKS_AGENT_CARGO_TARGET_DIR").or_else(|| env_nonempty("CHAINWORKS_SHARED_CARGO_TARGET_DIR")).map(PathBuf::from)
-        .unwrap_or_else(|| chainworks_cache_root().join("cargo-target").join("agents")).to_string_lossy().into_owned() }
+        .unwrap_or_else(|| chainworks_cache_root().join("cargo-target").join("agents")) }
 pub(crate) fn chainworks_sccache_dir() -> String {
     env_nonempty("SCCACHE_DIR").map(PathBuf::from).unwrap_or_else(|| chainworks_cache_root().join("sccache")).to_string_lossy().into_owned() }
-fn chainworks_gate_cargo_target_root(shared_target: &str) -> String {
-    env_nonempty("CHAINWORKS_GATE_CARGO_TARGET_ROOT").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(shared_target).join("gates")).to_string_lossy()
-        .into_owned() } pub(crate) fn find_sccache_binary() -> Option<String> {
+pub(crate) fn find_sccache_binary() -> Option<String> {
     if matches!(env_nonempty("CHAINWORKS_CARGO_SCCACHE").unwrap_or_else(|| "auto".to_string()).to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no") {
         return None; } if let Some(explicit) = env_nonempty("CHAINWORKS_SCCACHE_BINARY") { return Path::new(&explicit).is_file().then_some(explicit); }
     if let Some(existing) = env_nonempty("RUSTC_WRAPPER") { return Some(existing); }
@@ -411,8 +417,10 @@ fn chainworks_gate_cargo_target_root(shared_target: &str) -> String {
 /// `control_plane_cache` root_kind at the same path this module writes cargo
 /// target/sccache/wrapper caches to — single source of truth for the location.
 pub fn chainworks_cache_root() -> PathBuf { dirs::home_dir().map(|home| home.join("Library").join("Caches").join("Chainworks Forge"))
-        .unwrap_or_else(|| std::env::temp_dir().join("chainworks-forge-cache")) } fn chainworks_cargo_wrapper_dir() -> PathBuf {
-    env_nonempty("CHAINWORKS_CARGO_WRAPPER_DIR").map(PathBuf::from).unwrap_or_else(|| chainworks_cache_root().join("bin")) }
+        .unwrap_or_else(|| std::env::temp_dir().join("chainworks-forge-cache")) }
+/// `scripts/cargo-cache-env.sh` writes its own `cargo` to the parent folder. The two scripts must not replace each other.
+fn chainworks_cargo_wrapper_dir() -> PathBuf {
+    env_nonempty("CHAINWORKS_CARGO_WRAPPER_DIR").map(PathBuf::from).unwrap_or_else(|| chainworks_cache_root().join("bin")).join("agents") }
 fn find_cargo_binary() -> Option<String> {
     if let Some(explicit) = env_nonempty("CHAINWORKS_REAL_CARGO") { return Path::new(&explicit).is_file().then_some(explicit); }
     std::env::var_os("PATH").into_iter().flat_map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>()).map(|dir| dir.join("cargo"))
@@ -439,6 +447,42 @@ real_cargo="${CHAINWORKS_REAL_CARGO:-}"
 if [[ -z "$real_cargo" || ! -x "$real_cargo" ]]; then
   echo "chainworks cargo wrapper: CHAINWORKS_REAL_CARGO is not executable" >&2
   exit 127
+fi
+
+# The agent may build a checkout other than the one it was started for. Take the
+# folder of the checkout that is built. The paths and the marker files are those
+# of scripts/cargo-cache-env.sh.
+build_dir="$PWD"
+previous=""
+for arg in "$@"; do
+  [[ "$arg" != "--" ]] || break
+  [[ "$previous" != "--manifest-path" ]] || build_dir="$(dirname "$arg")"
+  [[ "$arg" != --manifest-path=* ]] || build_dir="$(dirname "${arg#*=}")"
+  previous="$arg"
+done
+checkout="$(cd "$build_dir" >/dev/null 2>&1 && pwd -P || true)"
+while [[ -n "$checkout" && ! -e "$checkout/.git" ]]; do
+  checkout="${checkout%/*}"
+done
+shared_root="${CHAINWORKS_SHARED_CARGO_TARGET_DIR:-}"
+shared_root="${shared_root%/}"
+checkout_target=""
+if [[ -n "$shared_root" && -n "$checkout" ]]; then
+  digest="$(printf '%s' "$checkout" | { shasum -a 256 || sha256sum || cksum; } 2>/dev/null | tr -cd '[:alnum:]' | cut -c1-12)"
+  name="$(basename "$checkout" | LC_ALL=C tr -c 'A-Za-z0-9._\n-' '-' | cut -c1-40)"
+  checkout_target="${shared_root}/worktrees/${name}-${digest}"
+  case "${CARGO_TARGET_DIR:-}" in
+    "$shared_root"/worktrees/*)
+      subfolder="${CARGO_TARGET_DIR#"$shared_root"/worktrees/}/"
+      CARGO_TARGET_DIR="${checkout_target}/${subfolder#*/}"
+      export CARGO_TARGET_DIR="${CARGO_TARGET_DIR%/}"
+      ;;
+  esac
+  case "${CHAINWORKS_GATE_CARGO_TARGET_ROOT:-}" in
+    ""|"$shared_root"/*)
+      export CHAINWORKS_GATE_CARGO_TARGET_ROOT="${checkout_target}/gates"
+      ;;
+  esac
 fi
 
 if [[ ! "${CHAINWORKS_ALLOW_LOCAL_CARGO_TARGET_DIR:-0}" =~ ^(1|true|TRUE|yes|YES)$ ]]; then
@@ -480,6 +524,11 @@ if [[ ! "${CHAINWORKS_ALLOW_LOCAL_CARGO_TARGET_DIR:-0}" =~ ^(1|true|TRUE|yes|YES
     export CARGO_TARGET_DIR="${gate_root}/${safe_suffix}"
     mkdir -p "$CARGO_TARGET_DIR"
   fi
+fi
+
+if [[ -n "$checkout_target" && "${CARGO_TARGET_DIR:-}/" == "$checkout_target"/* ]]; then
+  { mkdir -p "$checkout_target/.users" && printf '%s\n' "$checkout" > "$checkout_target/.checkout" &&
+    : > "$checkout_target/.users/$$"; } 2>/dev/null || true
 fi
 
 exec "$real_cargo" "$@"
@@ -595,15 +644,17 @@ fn env_nonempty(name: &str) -> Option<String> { std::env::var(name).ok().filter(
             ("CHAINWORKS_SHARED_CARGO_TARGET_DIR", &target_dir), ("CHAINWORKS_CARGO_WRAPPER_DIR", &wrapper_dir),
             ("CHAINWORKS_SCCACHE_BINARY", &fake_sccache), ("CHAINWORKS_REAL_CARGO", &fake_cargo),];
         let prev: Vec<_> = vars.iter().map(|(k, v)| {let old = std::env::var_os(k); std::env::set_var(k, v); (*k, old)}).collect();
-        let mut spec = AcpLaunchSpec::new("provider-acp"); spec.apply_chainworks_rust_cache_env();
-        let expected = spec.record_capability_fingerprint(Some("profile-a"), None);
+        let mut spec = AcpLaunchSpec::new("provider-acp"); let req = meta_req("claude", tmp.path());
+        spec.apply_chainworks_rust_cache_env(&req).unwrap(); let expected = spec.record_capability_fingerprint(Some("profile-a"), None);
         for (k, old) in prev { match old {Some(v) => std::env::set_var(k, v), None => std::env::remove_var(k)} }
         let has = |k: &str, v: &Path| spec.env.iter().any(|(n, val)| n == k && val == v.to_string_lossy().as_ref());
-        assert!(has("CARGO_TARGET_DIR", &target_dir)); assert!(has("CHAINWORKS_SHARED_CARGO_TARGET_DIR", &target_dir));
+        assert!(has("CHAINWORKS_SHARED_CARGO_TARGET_DIR", &target_dir)); let wrapper_dir = wrapper_dir.join("agents");
         assert!(has("CHAINWORKS_REAL_CARGO", &fake_cargo)); assert!(has("RUSTC_WRAPPER", &fake_sccache));
         assert!(spec.env.iter().any(|(n, v)| n == "PATH" && v.split(':').next() == Some(wrapper_dir.to_string_lossy().as_ref())));
         assert!(wrapper_dir.join("cargo").is_file()); assert_eq!(expected, spec.capability_fingerprint(Some("profile-a"), None));
-        spec.verify_capability_fingerprint().expect("cache env must be part of the recorded fingerprint"); } #[cfg(unix)] #[test]
+        spec.verify_capability_fingerprint().expect("cache env must be part of the recorded fingerprint");
+        super::upsert_env(&mut spec.env, "CARGO_TARGET_DIR", target_dir.to_string_lossy().into_owned());
+        assert!(spec.verify_capability_fingerprint().unwrap_err().to_string().contains("provider_launch_spec_capability_drift")); } #[cfg(unix)] #[test]
     fn cargo_wrapper_is_replaced_by_rename() { use std::os::unix::fs::{MetadataExt, PermissionsExt}; let tmp = tempfile::tempdir().unwrap();
         let wrapper = tmp.path().join("cargo"); super::replace_cargo_wrapper(&wrapper).unwrap(); let old = std::fs::File::open(&wrapper).unwrap();
         super::replace_cargo_wrapper(&wrapper).unwrap(); let current = std::fs::metadata(&wrapper).unwrap();

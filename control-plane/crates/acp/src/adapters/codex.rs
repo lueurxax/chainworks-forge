@@ -8,7 +8,7 @@ use tracing::info;
 use uuid::Uuid;
 
 use crate::adapters::{
-    chainworks_sccache_dir, chainworks_shared_cargo_target_dir, find_sccache_binary, AcpAdapter,
+    chainworks_sccache_dir, find_sccache_binary, AcpAdapter,
     AcpLaunchSpec, AcpSessionNewSpec, CleanupPathSpec, LaunchResourceGuard,
 };
 use crate::ExecutionRequest;
@@ -352,6 +352,7 @@ fn configured_toolchain_home() -> PathBuf {
 }
 
 /// Build environment variables matching Swift `makeSessionEnvironment`.
+/// `apply_chainworks_rust_cache_env` adds the Cargo target folder of the checkout.
 fn make_session_environment(runtime_home: &Path) -> Vec<(String, String)> {
     let home = runtime_home.to_string_lossy().to_string();
     let bin = runtime_home.join("bin").to_string_lossy().to_string();
@@ -362,14 +363,13 @@ fn make_session_environment(runtime_home: &Path) -> Vec<(String, String)> {
     let shared_rust_root = configured_toolchain_home().join("providers").join("codex").join("shared").join("rust");
     let rustup_home = shared_rust_root.join("rustup");
     let cargo_home = shared_rust_root.join("cargo");
-    let cargo_target_dir = PathBuf::from(chainworks_shared_cargo_target_dir());
     let sccache_dir = PathBuf::from(chainworks_sccache_dir());
 
     // Keep toolchain caches outside CODEX_HOME: provider tool calls may run
     // under a sandbox where the isolated runtime home is readable but not a
     // writable root. The top-level contract is language-neutral; concrete
     // toolchain variables below are adapters for tools that require them.
-    for dir in [&toolchain_root, &tmp, &rustup_home, &cargo_home, &cargo_target_dir, &sccache_dir,] {
+    for dir in [&toolchain_root, &tmp, &rustup_home, &cargo_home, &sccache_dir,] {
         std::fs::create_dir_all(dir).with_context(|| format!("create {} directory", dir.display())).unwrap_or_else(|error| {
                 tracing::warn!(dir = % dir.display(), error = % error, "Codex session environment: failed to create toolchain cache dir");
             });
@@ -380,7 +380,6 @@ fn make_session_environment(runtime_home: &Path) -> Vec<(String, String)> {
     let tmp = tmp.to_string_lossy().to_string();
     let rustup_home = rustup_home.to_string_lossy().to_string();
     let cargo_home = cargo_home.to_string_lossy().to_string();
-    let cargo_target_dir = cargo_target_dir.to_string_lossy().to_string();
     let sccache_dir = sccache_dir.to_string_lossy().to_string();
 
     let mut env = vec![
@@ -389,7 +388,7 @@ fn make_session_environment(runtime_home: &Path) -> Vec<(String, String)> {
         ("TOOLCHAIN_HOME".into(), toolchain_home), ("TMPDIR".into(), tmp.clone()),
         ("TMP".into(), tmp.clone()), ("TEMP".into(), tmp), ("PATH".into(), path),
         ("XDG_CACHE_HOME".into(), cache), ("RUSTUP_HOME".into(), rustup_home),
-        ("CARGO_HOME".into(), cargo_home), ("CARGO_TARGET_DIR".into(), cargo_target_dir),
+        ("CARGO_HOME".into(), cargo_home),
         ("SCCACHE_DIR".into(), sccache_dir), ("SCCACHE_CACHE_SIZE".into(), "20G".into()),];
     if let Some(sccache) = find_sccache_binary() { env.push(("RUSTC_WRAPPER".into(), sccache)); }
     env
@@ -425,13 +424,15 @@ mod tests {
         env.iter().find_map(|(k, v)| (k == key).then_some(v.as_str())).unwrap_or_else(|| panic!("missing env key {key}"))
     }
 
-    struct EnvGuard(Vec<(&'static str, Option<std::ffi::OsString>)>);
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    struct EnvGuard(Vec<(&'static str, Option<std::ffi::OsString>)>, #[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
     impl EnvGuard {
         fn apply(vars: &[(&'static str, Option<&std::ffi::OsStr>)]) -> Self {
+            let lock = ENV_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             let prev = vars.iter()
                 .map(|(k, v)| {let old = std::env::var_os(k); match v {Some(val) => std::env::set_var(k, val), None => std::env::remove_var(k),}(*k, old)})
                 .collect();
-            Self(prev)
+            Self(prev, lock)
         }
     }
     impl Drop for EnvGuard {
@@ -721,18 +722,16 @@ multi_agent = true
         assert!(env_val(&env, "TMPDIR").starts_with(env_val(&env, "TOOLCHAIN_HOME")));
         assert!(env_val(&env, "RUSTUP_HOME").contains("/providers/codex/shared/rust/rustup"));
         assert!(env_val(&env, "CARGO_HOME").contains("/providers/codex/shared/rust/cargo"));
-        assert!(!env_val(&env, "CARGO_TARGET_DIR").contains("/.forge-codex-acp/session-1/"));
-        for k in ["TOOLCHAIN_HOME", "RUSTUP_HOME", "CARGO_HOME", "CARGO_TARGET_DIR"] {
+        for k in ["TOOLCHAIN_HOME", "RUSTUP_HOME", "CARGO_HOME"] {
             assert!(!env_val(&env, k).starts_with(rh.as_ref()), "{k} inside runtime home");
         }
-        for k in ["TOOLCHAIN_HOME", "TMPDIR", "RUSTUP_HOME", "CARGO_HOME", "CARGO_TARGET_DIR"] { assert!(Path::new(env_val(&env, k)).is_dir(), "{k} missing"); }
+        for k in ["TOOLCHAIN_HOME", "TMPDIR", "RUSTUP_HOME", "CARGO_HOME"] { assert!(Path::new(env_val(&env, k)).is_dir(), "{k} missing"); }
     }
 
     #[test]
-    fn session_environment_uses_shared_cargo_target_and_sccache_when_available() {
+    fn session_environment_uses_sccache_when_available() {
         let tmp = tempfile::tempdir().unwrap();
         let runtime_home = tmp.path().join(".forge-codex-acp").join("session-1");
-        let shared_target = tmp.path().join("shared-cargo-target");
         let fake_bin = tmp.path().join("bin");
         let fake_sccache = fake_bin.join("sccache");
         std::fs::create_dir_all(&runtime_home).unwrap();
@@ -747,16 +746,13 @@ multi_agent = true
         }
         let env = {
             let _guard = EnvGuard::apply(&[
-                ("CHAINWORKS_SHARED_CARGO_TARGET_DIR", Some(shared_target.as_os_str())),
                 ("RUSTC_WRAPPER", None), ("CHAINWORKS_SCCACHE_BINARY", None),
                 ("PATH", Some(fake_bin.as_os_str())),
             ]);
             make_session_environment(&runtime_home)
         };
-        assert_eq!(env_val(&env, "CARGO_TARGET_DIR"), shared_target.to_string_lossy());
         assert_eq!(env_val(&env, "RUSTC_WRAPPER"), fake_sccache.to_string_lossy());
         assert_eq!(env_val(&env, "SCCACHE_CACHE_SIZE"), "20G");
-        assert!(Path::new(env_val(&env, "CARGO_TARGET_DIR")).is_dir());
         assert!(Path::new(env_val(&env, "SCCACHE_DIR")).is_dir());
     }
 

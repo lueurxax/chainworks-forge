@@ -32,7 +32,7 @@ chainworks_worktree_cargo_target_dir() {
     local root digest name
     root="$(cd "${chainworks_cargo_cache_repo_root}" && pwd -P)"
     digest="$(printf '%s' "${root}" | { shasum -a 256 || sha256sum || cksum; } 2>/dev/null | tr -cd '[:alnum:]' | cut -c1-12)"
-    name="$(basename "${root}" | tr -c 'A-Za-z0-9._\n-' '-' | cut -c1-40)"
+    name="$(basename "${root}" | LC_ALL=C tr -c 'A-Za-z0-9._\n-' '-' | cut -c1-40)"
     printf '%s/worktrees/%s-%s\n' "${CHAINWORKS_SHARED_CARGO_TARGET_DIR%/}" "${name}" "${digest}"
 }
 
