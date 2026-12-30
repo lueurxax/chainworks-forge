@@ -420,11 +420,15 @@ fn find_cargo_binary() -> Option<String> {
 fn ensure_chainworks_cargo_wrapper_dir() -> Option<String> { let wrapper_dir = chainworks_cargo_wrapper_dir();
     if let Err(err) = fs::create_dir_all(&wrapper_dir) {
         tracing::warn!(path = % wrapper_dir.display(), error = % err, "failed to create Chainworks Cargo wrapper directory"); return None; }
-    let wrapper_path = wrapper_dir.join("cargo"); if let Err(err) = fs::write(&wrapper_path, CHAINWORKS_CARGO_WRAPPER_SCRIPT) {
-        tracing::warn!(path = % wrapper_path.display(), error = % err, "failed to write Chainworks Cargo wrapper"); return None; } #[cfg(unix)] {
-        use std::os::unix::fs::PermissionsExt; if let Err(err) = fs::set_permissions(&wrapper_path, fs::Permissions::from_mode(0o755)) {
-            tracing::warn!(path = % wrapper_path.display(), error = % err, "failed to make Chainworks Cargo wrapper executable"); return None; }}
-    Some(wrapper_dir.to_string_lossy().into_owned()) } fn prepend_path_env(env: &mut Vec<(String, String)>, path: &str) {
+    let wrapper_path = wrapper_dir.join("cargo"); if let Err(err) = replace_cargo_wrapper(&wrapper_path) {
+        tracing::warn!(path = % wrapper_path.display(), error = % err, "failed to write Chainworks Cargo wrapper"); return None; }
+    Some(wrapper_dir.to_string_lossy().into_owned()) }
+/// Gates and agents run this file while it is replaced, so write a complete executable copy next to it and rename.
+fn replace_cargo_wrapper(wrapper_path: &Path) -> std::io::Result<()> {
+    let staged = wrapper_path.with_file_name(format!(".cargo.{}", uuid::Uuid::new_v4()));
+    let result = fs::write(&staged, CHAINWORKS_CARGO_WRAPPER_SCRIPT).and_then(|()| { #[cfg(unix)] {
+            use std::os::unix::fs::PermissionsExt; fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))?; }
+        fs::rename(&staged, wrapper_path) }); if result.is_err() { let _ = fs::remove_file(&staged); } result } fn prepend_path_env(env: &mut Vec<(String, String)>, path: &str) {
     let existing = env.iter().find(|(name, _)| name == "PATH").map(|(_, value)| value.clone()).unwrap_or_else(default_provider_path_value);
     let already_present = std::env::split_paths(&OsString::from(&existing)).any(|candidate| candidate == Path::new(path));
     if already_present { upsert_env(env, "PATH", existing); } else { upsert_env(env, "PATH", format!("{path}:{existing}")); }}
@@ -599,7 +603,13 @@ fn env_nonempty(name: &str) -> Option<String> { std::env::var(name).ok().filter(
         assert!(has("CHAINWORKS_REAL_CARGO", &fake_cargo)); assert!(has("RUSTC_WRAPPER", &fake_sccache));
         assert!(spec.env.iter().any(|(n, v)| n == "PATH" && v.split(':').next() == Some(wrapper_dir.to_string_lossy().as_ref())));
         assert!(wrapper_dir.join("cargo").is_file()); assert_eq!(expected, spec.capability_fingerprint(Some("profile-a"), None));
-        spec.verify_capability_fingerprint().expect("cache env must be part of the recorded fingerprint"); } #[test]
+        spec.verify_capability_fingerprint().expect("cache env must be part of the recorded fingerprint"); } #[cfg(unix)] #[test]
+    fn cargo_wrapper_is_replaced_by_rename() { use std::os::unix::fs::{MetadataExt, PermissionsExt}; let tmp = tempfile::tempdir().unwrap();
+        let wrapper = tmp.path().join("cargo"); super::replace_cargo_wrapper(&wrapper).unwrap(); let old = std::fs::File::open(&wrapper).unwrap();
+        super::replace_cargo_wrapper(&wrapper).unwrap(); let current = std::fs::metadata(&wrapper).unwrap();
+        assert_ne!(current.ino(), old.metadata().unwrap().ino()); assert_eq!(current.permissions().mode() & 0o777, 0o755);
+        assert_eq!(std::io::read_to_string(old).unwrap(), super::CHAINWORKS_CARGO_WRAPPER_SCRIPT);
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1); } #[test]
     fn launch_preflight_creates_missing_chainworks_meta_root_directories() { let tmp = tempfile::tempdir().unwrap();
         let workspace_root = tmp.path().canonicalize().unwrap(); let req = meta_req("antigravity", &workspace_root);
         let meta_root = workspace_root.join(".chainworks/run-meta"); assert!(!meta_root.exists()); ensure_chainworks_meta_root_launch_dir(&req).unwrap();

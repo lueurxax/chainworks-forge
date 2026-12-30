@@ -26,9 +26,31 @@ fail-open, and throttled to once every 15 minutes by default. The underlying
 `scripts/clean-build-caches.sh` preserves active Cargo/Xcode paths and enforces
 these default pressure budgets:
 
-- shared Cargo target: 32 GiB
+- shared Cargo target root, all checkouts together: 32 GiB
 - repository-local Cargo target: 8 GiB
 - each worktree-local Cargo target: 8 GiB
+
+Each checkout builds in its own folder,
+`~/Library/Caches/Chainworks Forge/cargo-target/worktrees/<name>-<hash>`. The
+hash comes from the checkout path. Named gate targets are in its `gates`
+subfolder. Checkouts must not share a target folder: Cargo names workspace
+crates by their path inside the workspace and compares file times, so it
+accepts another checkout's build as fresh.
+
+`CHAINWORKS_SHARED_CARGO_TARGET_DIR` moves the root and keeps the
+per-checkout folders inside it. The scripts replace a
+`CHAINWORKS_GATE_CARGO_TARGET_ROOT` inside that root, because it comes from the
+daemon or from another checkout's environment.
+`CHAINWORKS_XCODE_CARGO_TARGET_DIR` and a gate root outside the shared root are
+used unchanged, so give each checkout its own path. After sourcing
+`scripts/cargo-cache-env.sh` in one checkout, source it again in the next one
+before running plain `cargo` there.
+
+Cleanup removes the folders of deleted checkouts first. Above the budget it
+then removes the folders that belong to no checkout (`debug`, `release`,
+`gates` and their `agents` counterparts), the least recently used checkout
+folders, and last the caller's own folder. It keeps a folder while a gate or a
+managed Cargo command that uses it is alive.
 
 Managed builds default `CARGO_INCREMENTAL=0` because `sccache` is the canonical
 cross-run compiler cache. Set `CHAINWORKS_CARGO_INCREMENTAL=1` only for a
@@ -46,10 +68,12 @@ Manual inspection and cleanup remain available:
 Automatic maintenance skips Cargo target deletion when process visibility is
 unavailable or another artifact-writing Cargo command is active.
 
-Local test gates keep compiler intermediates, default Cargo targets and
-temporary files in a private directory for the duration of the gate. The
-launcher removes that directory after success or failure. Each gate prints its
-report directory under `~/Library/Application Support/Chainworks Forge/test-reports`.
+A gate started directly builds in the checkout folder described above and
+leaves it for the next run. A gate started through
+`scripts/with-build-scratch gate` keeps compiler intermediates, default Cargo
+targets and temporary files in a private directory for the duration of the
+gate. The launcher removes that directory after success or failure and prints
+the report directory under `~/Library/Application Support/Chainworks Forge/test-reports`.
 Use `CHAINWORKS_GATE_REPORT_ROOT` to choose another location. Xcode result
 bundles and gate logs stay in the report directory. `script/build_and_run.sh`
 requests a reusable application output directory through
@@ -1219,8 +1243,8 @@ granting permissions, opening projects, or running local UI tests:
   fixtures; this is not live cold-start evidence.
 
 All use managed, locked, offline Cargo and disable automatic cache cleanup for
-the run. `CHAINWORKS_XCODE_CARGO_TARGET_DIR` can select an existing shared gate
-cache. Canonical `build`, `fast`, `full` and remote UI gates retain their existing
+the run. `CHAINWORKS_XCODE_CARGO_TARGET_DIR` can select an existing gate cache of
+the same checkout. Canonical `build`, `fast`, `full` and remote UI gates retain their existing
 semantics; none of these offline gates substitutes for packaged-host acceptance.
 The implemented route is described in [headless runtime](xcode-headless-runtime.md).
 

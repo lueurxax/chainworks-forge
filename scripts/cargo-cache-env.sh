@@ -2,16 +2,22 @@
 # Shared Cargo cache policy for Chainworks Forge build scripts.
 #
 # Source this file from scripts that invoke Cargo from Xcode, test gates,
-# or agent worktrees. It keeps Rust build products in one stable bounded
-# cache instead of multiplying `control-plane/target` per worktree, and
-# enables sccache when it is installed without making it a hard dependency.
+# or agent worktrees. It keeps Rust build products under one bounded cache
+# root, in a separate folder for each checkout, and enables sccache when it is
+# installed without making it a hard dependency.
+#
+# Checkouts must not share a target folder. Cargo names workspace crates by
+# their path inside the workspace and compares file times, so it accepts
+# another checkout's build of the same crate as fresh.
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
     echo "error: scripts/cargo-cache-env.sh must be sourced, not executed" >&2
     exit 64
 fi
 
-chainworks_cargo_cache_repo_root="${CHAINWORKS_CARGO_CACHE_REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+# Always this file's checkout: an inherited root may belong to another one.
+# zsh has no BASH_SOURCE and names the sourced file in $0.
+chainworks_cargo_cache_repo_root="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." && pwd)"
 export CHAINWORKS_CARGO_CACHE_REPO_ROOT="$chainworks_cargo_cache_repo_root"
 
 chainworks_default_cargo_target_dir() {
@@ -20,6 +26,25 @@ chainworks_default_cargo_target_dir() {
     else
         printf '%s\n' "${chainworks_cargo_cache_repo_root}/control-plane/target/xcode-shared"
     fi
+}
+
+chainworks_worktree_cargo_target_dir() {
+    local root digest name
+    root="$(cd "${chainworks_cargo_cache_repo_root}" && pwd -P)"
+    digest="$(printf '%s' "${root}" | { shasum -a 256 || sha256sum || cksum; } 2>/dev/null | tr -cd '[:alnum:]' | cut -c1-12)"
+    name="$(basename "${root}" | tr -c 'A-Za-z0-9._\n-' '-' | cut -c1-40)"
+    printf '%s/worktrees/%s-%s\n' "${CHAINWORKS_SHARED_CARGO_TARGET_DIR%/}" "${name}" "${digest}"
+}
+
+# Tells clean-build-caches.sh which checkout owns the folder, when it was last
+# used and which processes still use it. An interactive shell is not recorded:
+# it would hold the folder for as long as the terminal stays open.
+chainworks_claim_worktree_cargo_target_dir() {
+    local dir="$1"
+    mkdir -p "${dir}/.users" 2>/dev/null || return 0
+    [[ -s "${dir}/.checkout" ]] || (cd "${chainworks_cargo_cache_repo_root}" && pwd -P) > "${dir}/.checkout"
+    touch "${dir}/.checkout"
+    [[ $- == *i* ]] || : > "${dir}/.users/$$"
 }
 
 chainworks_default_sccache_dir() {
@@ -124,19 +149,13 @@ chainworks_sccache_can_wrap_rustc() {
 }
 
 chainworks_gate_cargo_target_root() {
-    if [[ -n "${CHAINWORKS_GATE_CARGO_TARGET_ROOT:-}" ]]; then
-        printf '%s\n' "${CHAINWORKS_GATE_CARGO_TARGET_ROOT}"
-    elif [[ -n "${CHAINWORKS_SHARED_CARGO_TARGET_DIR:-}" ]]; then
-        printf '%s\n' "${CHAINWORKS_SHARED_CARGO_TARGET_DIR}/gates"
-    else
-        printf '%s\n' "$(chainworks_default_cargo_target_dir)/gates"
-    fi
+    printf '%s\n' "${CHAINWORKS_GATE_CARGO_TARGET_ROOT:-$(chainworks_worktree_cargo_target_dir)/gates}"
 }
 
 chainworks_gate_cargo_target_dir() {
     local requested="${1:-}"
     if [[ -z "${requested}" ]]; then
-        chainworks_default_cargo_target_dir
+        chainworks_worktree_cargo_target_dir
         return 0
     fi
     if [[ "${CHAINWORKS_ALLOW_LOCAL_CARGO_TARGET_DIR:-0}" =~ ^(1|true|TRUE|yes|YES)$ ]]; then
@@ -197,8 +216,11 @@ chainworks_install_cargo_wrapper() {
     export CHAINWORKS_CARGO_WRAPPER_DIR="${CHAINWORKS_CARGO_WRAPPER_DIR:-$(chainworks_default_cargo_wrapper_dir)}"
     mkdir -p "$CHAINWORKS_CARGO_WRAPPER_DIR" 2>/dev/null || return 0
 
-    local wrapper_path="${CHAINWORKS_CARGO_WRAPPER_DIR%/}/cargo"
-    cat > "$wrapper_path" <<'CHAINWORKS_CARGO_WRAPPER'
+    # Other processes run this file while it is replaced: write a complete copy
+    # next to it and rename.
+    local wrapper_path="${CHAINWORKS_CARGO_WRAPPER_DIR%/}/cargo" wrapper_tmp
+    wrapper_tmp="$(mktemp "${CHAINWORKS_CARGO_WRAPPER_DIR%/}/.cargo.XXXXXX" 2>/dev/null)" || return 0
+    cat > "$wrapper_tmp" <<'CHAINWORKS_CARGO_WRAPPER'
 #!/usr/bin/env bash
 set -euo pipefail
 
@@ -256,36 +278,49 @@ fi
 
 exec "$real_cargo" "$@"
 CHAINWORKS_CARGO_WRAPPER
-    chmod +x "$wrapper_path" 2>/dev/null || return 0
+    if ! chmod 755 "$wrapper_tmp" || ! mv -f "$wrapper_tmp" "$wrapper_path"; then
+        rm -f "$wrapper_tmp"
+        return 0
+    fi
 
     if ! chainworks_path_has_dir "$CHAINWORKS_CARGO_WRAPPER_DIR"; then
         export PATH="${CHAINWORKS_CARGO_WRAPPER_DIR}:${PATH:-}"
     fi
 }
 
-# Worktrees used to default to a local `control-plane/target`, which made
-# every active run allocate tens of GiB. The default is now shared. A local
-# target remains available as an explicit escape hatch for one-off diagnosis.
+# CHAINWORKS_SHARED_CARGO_TARGET_DIR is the cache root shared by all checkouts.
+# Nothing is built in the root itself. A local target remains available as an
+# explicit escape hatch for one-off diagnosis.
 _chainworks_effective_root="${SRCROOT:-${chainworks_cargo_cache_repo_root}}"
 _chainworks_is_worktree=0
 if [[ "${_chainworks_effective_root}" == *"/.chainworks/worktrees/"* ]]; then
     _chainworks_is_worktree=1
 fi
+_chainworks_shared_root_given="${CHAINWORKS_SHARED_CARGO_TARGET_DIR:-}"
+export CHAINWORKS_SHARED_CARGO_TARGET_DIR="${CHAINWORKS_SHARED_CARGO_TARGET_DIR:-$(chainworks_default_cargo_target_dir)}"
+_chainworks_worktree_target="$(chainworks_worktree_cargo_target_dir)"
 
 if [[ -n "${CHAINWORKS_XCODE_CARGO_TARGET_DIR:-}" ]]; then
     export CARGO_TARGET_DIR="${CHAINWORKS_XCODE_CARGO_TARGET_DIR}"
-elif [[ -n "${CHAINWORKS_SHARED_CARGO_TARGET_DIR:-}" ]]; then
-    export CARGO_TARGET_DIR="${CHAINWORKS_SHARED_CARGO_TARGET_DIR}"
+elif [[ -n "${_chainworks_shared_root_given}" ]]; then
+    export CARGO_TARGET_DIR="${_chainworks_worktree_target}"
 elif [[ "${_chainworks_is_worktree}" == "1" && "${CHAINWORKS_WORKTREE_LOCAL_CARGO_TARGET:-0}" =~ ^(1|true|TRUE|yes|YES)$ ]]; then
-    # Escape hatch only. This is intentionally not the default because it
-    # recreates the per-worktree disk blow-up this policy is meant to prevent.
+    # Escape hatch only. This is intentionally not the default because the
+    # bounded cleanup of the shared root does not reach it.
     export CARGO_TARGET_DIR="${_chainworks_effective_root}/control-plane/target/xcode-local"
 elif [[ -z "${CARGO_TARGET_DIR:-}" ]]; then
-    export CARGO_TARGET_DIR="$(chainworks_default_cargo_target_dir)"
+    export CARGO_TARGET_DIR="${_chainworks_worktree_target}"
 fi
 
-export CHAINWORKS_SHARED_CARGO_TARGET_DIR="${CHAINWORKS_SHARED_CARGO_TARGET_DIR:-$(chainworks_default_cargo_target_dir)}"
-export CHAINWORKS_GATE_CARGO_TARGET_ROOT="${CHAINWORKS_GATE_CARGO_TARGET_ROOT:-${CHAINWORKS_SHARED_CARGO_TARGET_DIR}/gates}"
+# A gate root inside the shared root comes from the daemon or from another
+# checkout's environment. Only a root outside it is a caller's own choice.
+case "${CHAINWORKS_GATE_CARGO_TARGET_ROOT:-}" in
+    ""|"${CHAINWORKS_SHARED_CARGO_TARGET_DIR%/}"/*)
+        export CHAINWORKS_GATE_CARGO_TARGET_ROOT="${_chainworks_worktree_target}/gates"
+        ;;
+esac
+chainworks_claim_worktree_cargo_target_dir "${_chainworks_worktree_target}" || true
+unset _chainworks_shared_root_given _chainworks_worktree_target
 export CARGO_INCREMENTAL="${CHAINWORKS_CARGO_INCREMENTAL:-${CARGO_INCREMENTAL:-0}}"
 mkdir -p "${CARGO_TARGET_DIR}"
 
