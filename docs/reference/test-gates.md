@@ -46,11 +46,23 @@ used unchanged, so give each checkout its own path. After sourcing
 `scripts/cargo-cache-env.sh` in one checkout, source it again in the next one
 before running plain `cargo` there.
 
+Agents of the daemon use the same layout under `cargo-target/agents`.
+`CHAINWORKS_AGENT_CARGO_TARGET_DIR` moves that root. At launch the daemon sets
+`CARGO_TARGET_DIR` to the folder of the checkout that the agent builds and the
+gate root to its `gates` subfolder. `CHAINWORKS_SHARED_CARGO_TARGET_DIR` stays
+the root, so gates and `cargo-managed` started by the agent resolve the same
+folder. Plain `cargo` runs through the daemon's own wrapper in
+`~/Library/Caches/Chainworks Forge/bin/agents`. When the working directory or
+`--manifest-path` is in another checkout, the wrapper switches to the folder of
+that checkout. It leaves `--target-dir` and a `CARGO_TARGET_DIR` outside the
+root unchanged. A source copy without `.git`, and Cargo started by its absolute
+path, use the folder chosen at launch.
+
 Cleanup removes the folders of deleted checkouts first. Above the budget it
 then removes the folders that belong to no checkout (`debug`, `release`,
 `gates` and their `agents` counterparts), the least recently used checkout
-folders, and last the caller's own folder. It keeps a folder while a gate or a
-managed Cargo command that uses it is alive.
+folders, and last the caller's own folder. It keeps a folder while a gate, a
+managed Cargo command or a provider process that uses it is alive.
 
 Managed builds default `CARGO_INCREMENTAL=0` because `sccache` is the canonical
 cross-run compiler cache. Set `CHAINWORKS_CARGO_INCREMENTAL=1` only for a

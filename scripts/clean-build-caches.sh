@@ -243,8 +243,8 @@ else
         "$TARGET_ROOT/debug" "$TARGET_ROOT/release"
 
     clean_target_pressure "$SHARED_CARGO_TARGET_DIR" "$SHARED_TARGET_MAX_GB" "shared"
-    # Folders that belonged to no particular checkout. Raw agent Cargo commands
-    # and checkouts with older scripts still build there.
+    # Folders that belonged to no particular checkout. Older daemons and
+    # checkouts with older scripts still build there.
     prune_child_dirs_until_budget "$SHARED_CARGO_TARGET_DIR" "$SHARED_CARGO_TARGET_DIR/gates" "$SHARED_TARGET_MAX_GB" "shared Cargo target"
     prune_specific_dirs_until_budget "$SHARED_CARGO_TARGET_DIR" "$SHARED_TARGET_MAX_GB" "shared Cargo target" \
         "$SHARED_CARGO_TARGET_DIR/agents/debug" "$SHARED_CARGO_TARGET_DIR/agents/release" \

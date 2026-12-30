@@ -187,7 +187,7 @@ impl AcpRuntimeManager {
         &self, adapter: Arc<dyn AcpAdapter>, req: &ExecutionRequest, launch_observer: Option<Arc<dyn AcpLaunchObserver>>,) -> Result<OpenedAcpSession> {
         let mut resources = LaunchResourceGuard::default(); let mut launch_spec = adapter.prepare_launch_spec(req, &mut resources)?;
         launch_spec.provider_launch_gate = Some(self.provider_launch_gate()); launch_spec.apply_chainworks_meta_root_env(req);
-        launch_spec.apply_chainworks_rust_cache_env();
+        launch_spec.apply_chainworks_rust_cache_env(req)?;
         let runtime_profile_id = req.brokered_xcode_intents().into_iter().find_map(|intent| intent.runtime_profile_id.as_deref());
         launch_spec.record_capability_fingerprint(runtime_profile_id, None);
         adapter.ensure_brokered_xcode_http_capability(req, &launch_spec, &self.provider_capability_cache).await?;
