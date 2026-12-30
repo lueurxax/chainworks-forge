@@ -27,122 +27,64 @@ use serde::{Deserialize, Serialize};
 
 /// Canonical required fixture ids for P041 parity evidence (Section 6.1).
 /// Authoritative source of truth — tests and gate scripts must import from here.
-pub const REQUIRED_FIXTURES: &[&str] = &[
-    "proposal-loop-basic",
-    "implementation-refine-review",
-    "approval-pause-resume",
-    "retry-recovery-flow",
-    "cancelled-or-blocked-run",
-    "terminal-report-evidence",
-    "projection-readback-surface",
-];
+pub const REQUIRED_FIXTURES: &[&str] = &["proposal-loop-basic",
+    "implementation-refine-review", "approval-pause-resume", "retry-recovery-flow", "cancelled-or-blocked-run", "terminal-report-evidence",
+    "projection-readback-surface",];
 
 /// Canonical required comparison surface ids for P041 parity evidence (Section 6.5).
 /// Fixed order matches the summary-grid column order in Section 5.1.
-pub const REQUIRED_COMPARISON_SURFACES: &[&str] = &[
-    "canonical_domain_state",
-    "projections",
-    "graphql_readback",
-    "mcp_report_readback",
-    "artifact_identity",
-    "operator_summary",
-];
+pub const REQUIRED_COMPARISON_SURFACES: &[&str] = &["canonical_domain_state",
+    "projections", "graphql_readback", "mcp_report_readback", "artifact_identity", "operator_summary",];
 
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
+fn now_unix_ms() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64 }
 
 /// Root of the cleanup-safe parity-control directory.
 ///
 /// This directory is never removed by the gate, even after a successful run.
 /// All control files inside are written via the atomic write contract.
-pub struct ParityControlRoot {
-    root: PathBuf,
-}
+pub struct ParityControlRoot { root: PathBuf, }
 
 impl ParityControlRoot {
-    pub fn new(parity_control_dir: impl Into<PathBuf>) -> Self {
-        Self {
-            root: parity_control_dir.into(),
-        }
-    }
+    pub fn new(parity_control_dir: impl Into<PathBuf>) -> Self { Self { root: parity_control_dir.into(), } }
 
     /// Create the parity-control directory and place `.metadata_never_index`
     /// so Spotlight does not race the first replay writes.
     pub fn init(&self) -> Result<()> {
-        fs::create_dir_all(&self.root)
-            .with_context(|| format!("create parity-control root {}", self.root.display()))?;
+        fs::create_dir_all(&self.root).with_context(|| format!("create parity-control root {}", self.root.display()))?;
         let never_index = self.root.join(".metadata_never_index");
-        if !never_index.exists() {
-            fs::write(&never_index, b"").with_context(|| {
-                format!("write .metadata_never_index in {}", self.root.display())
-            })?;
-        }
+        if !never_index.exists() { fs::write(&never_index, b"").with_context(|| { format!("write .metadata_never_index in {}", self.root.display()) })?; }
         Ok(())
     }
 
-    pub fn root(&self) -> &Path {
-        &self.root
-    }
+    pub fn root(&self) -> &Path { &self.root }
 
-    pub fn lease_path(&self) -> PathBuf {
-        self.root.join("lease.json")
-    }
+    pub fn lease_path(&self) -> PathBuf { self.root.join("lease.json") }
 
-    pub fn current_step_path(&self) -> PathBuf {
-        self.root.join("current-step.json")
-    }
+    pub fn current_step_path(&self) -> PathBuf { self.root.join("current-step.json") }
 
-    pub fn reclaim_marker_path(&self) -> PathBuf {
-        self.root.join("reclaim-marker.json")
-    }
+    pub fn reclaim_marker_path(&self) -> PathBuf { self.root.join("reclaim-marker.json") }
 
-    pub fn interruption_marker_path(&self) -> PathBuf {
-        self.root.join("interruption-marker.json")
-    }
+    pub fn interruption_marker_path(&self) -> PathBuf { self.root.join("interruption-marker.json") }
 
-    pub fn timeout_marker_path(&self) -> PathBuf {
-        self.root.join("timeout-marker.json")
-    }
+    pub fn timeout_marker_path(&self) -> PathBuf { self.root.join("timeout-marker.json") }
 
-    pub fn release_marker_path(&self) -> PathBuf {
-        self.root.join("release-marker.json")
-    }
+    pub fn release_marker_path(&self) -> PathBuf { self.root.join("release-marker.json") }
 
-    pub fn write_lease(&self, lease: &LeaseRecord) -> Result<()> {
-        write_atomic_json(&self.lease_path(), lease)
-    }
+    pub fn write_lease(&self, lease: &LeaseRecord) -> Result<()> { write_atomic_json(&self.lease_path(), lease) }
 
-    pub fn read_lease(&self) -> Result<Option<LeaseRecord>> {
-        read_optional_json(&self.lease_path())
-    }
+    pub fn read_lease(&self) -> Result<Option<LeaseRecord>> { read_optional_json(&self.lease_path()) }
 
-    pub fn write_current_step(&self, step: &CurrentStepRecord) -> Result<()> {
-        write_atomic_json(&self.current_step_path(), step)
-    }
+    pub fn write_current_step(&self, step: &CurrentStepRecord) -> Result<()> { write_atomic_json(&self.current_step_path(), step) }
 
-    pub fn write_reclaim_marker(&self, marker: &ReclaimMarker) -> Result<()> {
-        write_atomic_json(&self.reclaim_marker_path(), marker)
-    }
+    pub fn write_reclaim_marker(&self, marker: &ReclaimMarker) -> Result<()> { write_atomic_json(&self.reclaim_marker_path(), marker) }
 
-    pub fn read_reclaim_marker(&self) -> Result<Option<ReclaimMarker>> {
-        read_optional_json(&self.reclaim_marker_path())
-    }
+    pub fn read_reclaim_marker(&self) -> Result<Option<ReclaimMarker>> { read_optional_json(&self.reclaim_marker_path()) }
 
-    pub fn write_interruption_marker(&self, marker: &InterruptionMarker) -> Result<()> {
-        write_atomic_json(&self.interruption_marker_path(), marker)
-    }
+    pub fn write_interruption_marker(&self, marker: &InterruptionMarker) -> Result<()> { write_atomic_json(&self.interruption_marker_path(), marker) }
 
-    pub fn write_timeout_marker(&self, marker: &TimeoutMarker) -> Result<()> {
-        write_atomic_json(&self.timeout_marker_path(), marker)
-    }
+    pub fn write_timeout_marker(&self, marker: &TimeoutMarker) -> Result<()> { write_atomic_json(&self.timeout_marker_path(), marker) }
 
-    pub fn write_release_marker(&self, marker: &ReleaseMarker) -> Result<()> {
-        write_atomic_json(&self.release_marker_path(), marker)
-    }
+    pub fn write_release_marker(&self, marker: &ReleaseMarker) -> Result<()> { write_atomic_json(&self.release_marker_path(), marker) }
 }
 
 // ─── Lease record ────────────────────────────────────────────────────────────
@@ -177,39 +119,20 @@ pub struct LeaseRecord {
 }
 
 impl LeaseRecord {
-    pub fn new(
-        pid: u32,
-        process_birth_unix_ms: u64,
-        hostname: impl Into<String>,
-        commit_sha: impl Into<String>,
-        tree_id: impl Into<String>,
+    pub fn new(pid: u32,
+        process_birth_unix_ms: u64, hostname: impl Into<String>, commit_sha: impl Into<String>, tree_id: impl Into<String>,
         publication_generation_id: impl Into<String>,
     ) -> Self {
-        Self {
-            schema_version: "parity-control-lease.v1".to_string(),
-            pid,
-            process_birth_unix_ms,
-            pgid: 0,
-            hostname: hostname.into(),
-            commit_sha: commit_sha.into(),
-            tree_id: tree_id.into(),
-            heartbeat_unix_ms: now_unix_ms(),
-            publication_generation_id: publication_generation_id.into(),
-            control_sequence: 0,
-        }
+        Self { schema_version: "parity-control-lease.v1".to_string(),
+            pid, process_birth_unix_ms, pgid: 0, hostname: hostname.into(), commit_sha: commit_sha.into(), tree_id: tree_id.into(),
+            heartbeat_unix_ms: now_unix_ms(), publication_generation_id: publication_generation_id.into(), control_sequence: 0, }
     }
 
     /// Advance heartbeat and increment `control_sequence`. Call periodically.
-    pub fn heartbeat(&mut self) {
-        self.heartbeat_unix_ms = now_unix_ms();
-        self.control_sequence += 1;
-    }
+    pub fn heartbeat(&mut self) { self.heartbeat_unix_ms = now_unix_ms(); self.control_sequence += 1; }
 
     /// Set the process-group identity after subprocesses are spawned.
-    pub fn set_pgid(&mut self, pgid: u32) {
-        self.pgid = pgid;
-        self.control_sequence += 1;
-    }
+    pub fn set_pgid(&mut self, pgid: u32) { self.pgid = pgid; self.control_sequence += 1; }
 }
 
 // ─── Current-step record ─────────────────────────────────────────────────────
@@ -232,16 +155,8 @@ pub struct CurrentStepRecord {
 
 impl CurrentStepRecord {
     pub fn new(generation: impl Into<String>, step: impl Into<String>, elapsed_ms: u64) -> Self {
-        Self {
-            schema_version: "parity-control-current-step.v1".to_string(),
-            generation: generation.into(),
-            fixture: None,
-            step: step.into(),
-            surface: None,
-            mode: None,
-            elapsed_ms,
-            heartbeat_unix_ms: now_unix_ms(),
-        }
+        Self { schema_version: "parity-control-current-step.v1".to_string(),
+            generation: generation.into(), fixture: None, step: step.into(), surface: None, mode: None, elapsed_ms, heartbeat_unix_ms: now_unix_ms(), }
     }
 }
 
@@ -286,55 +201,26 @@ impl ReclaimMarker {
     /// - `freshness_window_ms`: the freshness window used during stale-owner
     ///   observation. Per proposal Section 6.3 this is
     ///   `min(120_000, gate_deadline_remaining_ms / 4)`.
-    fn from_lease(
-        overall_status: &str,
-        abandoned_lease: &LeaseRecord,
-        missing_pgid_metadata: bool,
-        observable_descendants: bool,
-        preserved_generation_root: Option<String>,
-        observation_count: u32,
-        freshness_window_ms: u64,
-        diagnostic_message: impl Into<String>,
+    fn from_lease(overall_status: &str,
+        abandoned_lease: &LeaseRecord, missing_pgid_metadata: bool, observable_descendants: bool, preserved_generation_root: Option<String>,
+        observation_count: u32, freshness_window_ms: u64, diagnostic_message: impl Into<String>,
     ) -> Self {
-        Self {
-            schema_version: "parity-control-reclaim-marker.v1".to_string(),
-            overall_status: overall_status.to_string(),
-            abandoned_generation_id: abandoned_lease.publication_generation_id.clone(),
-            preserved_generation_root,
-            owner_pid: abandoned_lease.pid,
-            owner_process_birth_unix_ms: abandoned_lease.process_birth_unix_ms,
-            owner_pgid: (abandoned_lease.pgid > 0).then_some(abandoned_lease.pgid),
-            owner_hostname: abandoned_lease.hostname.clone(),
-            owner_last_heartbeat_unix_ms: abandoned_lease.heartbeat_unix_ms,
-            owner_last_control_sequence: abandoned_lease.control_sequence,
-            observation_count,
-            freshness_window_ms,
-            missing_pgid_metadata,
-            observable_descendants,
-            written_at_unix_ms: now_unix_ms(),
-            diagnostic_message: diagnostic_message.into(),
-        }
+        Self { schema_version: "parity-control-reclaim-marker.v1".to_string(),
+            overall_status: overall_status.to_string(), abandoned_generation_id: abandoned_lease.publication_generation_id.clone(), preserved_generation_root,
+            owner_pid: abandoned_lease.pid, owner_process_birth_unix_ms: abandoned_lease.process_birth_unix_ms,
+            owner_pgid: (abandoned_lease.pgid > 0).then_some(abandoned_lease.pgid), owner_hostname: abandoned_lease.hostname.clone(),
+            owner_last_heartbeat_unix_ms: abandoned_lease.heartbeat_unix_ms, owner_last_control_sequence: abandoned_lease.control_sequence, observation_count,
+            freshness_window_ms, missing_pgid_metadata, observable_descendants, written_at_unix_ms: now_unix_ms(),
+            diagnostic_message: diagnostic_message.into(), }
     }
 
-    pub fn blocked_manual_recovery(
-        abandoned_lease: &LeaseRecord,
-        missing_pgid_metadata: bool,
-        observable_descendants: bool,
-        preserved_generation_root: Option<String>,
-        observation_count: u32,
-        freshness_window_ms: u64,
+    pub fn blocked_manual_recovery(abandoned_lease: &LeaseRecord,
+        missing_pgid_metadata: bool, observable_descendants: bool, preserved_generation_root: Option<String>, observation_count: u32, freshness_window_ms: u64,
         diagnostic_message: impl Into<String>,
     ) -> Self {
-        Self::from_lease(
-            "blocked_manual_recovery",
-            abandoned_lease,
-            missing_pgid_metadata,
-            observable_descendants,
-            preserved_generation_root,
-            observation_count,
-            freshness_window_ms,
-            diagnostic_message,
-        )
+        Self::from_lease("blocked_manual_recovery",
+            abandoned_lease, missing_pgid_metadata, observable_descendants, preserved_generation_root, observation_count, freshness_window_ms,
+            diagnostic_message,)
     }
 
     /// Build a `reclaim_allowed` marker (Case D: PID gone, pgid metadata
@@ -342,20 +228,9 @@ impl ReclaimMarker {
     ///
     /// `preserved_generation_root` may be `None` when the generation root is
     /// not yet tracked (e.g., before generation-scoped layout lands).
-    pub fn reclaim_allowed(
-        abandoned_lease: &LeaseRecord,
-        preserved_generation_root: Option<String>,
-    ) -> Self {
-        Self::from_lease(
-            "reclaim_allowed",
-            abandoned_lease,
-            false,
-            false,
-            preserved_generation_root,
-            1,
-            120_000,
-            "PID gone, pgid metadata present, descendant absence proven.",
-        )
+    pub fn reclaim_allowed(abandoned_lease: &LeaseRecord, preserved_generation_root: Option<String>,) -> Self {
+        Self::from_lease("reclaim_allowed",
+            abandoned_lease, false, false, preserved_generation_root, 1, 120_000, "PID gone, pgid metadata present, descendant absence proven.",)
     }
 }
 
@@ -376,15 +251,9 @@ pub struct InterruptionMarker {
 
 impl InterruptionMarker {
     pub fn new(generation_id: impl Into<String>, signal: impl Into<String>) -> Self {
-        Self {
-            schema_version: "parity-control-interruption-marker.v1".to_string(),
-            overall_status: "blocked_interrupted".to_string(),
-            generation_id: generation_id.into(),
-            signal: signal.into(),
-            descendant_pgid: None,
-            descendant_absent: false,
-            written_at_unix_ms: now_unix_ms(),
-        }
+        Self { schema_version: "parity-control-interruption-marker.v1".to_string(),
+            overall_status: "blocked_interrupted".to_string(), generation_id: generation_id.into(), signal: signal.into(), descendant_pgid: None,
+            descendant_absent: false, written_at_unix_ms: now_unix_ms(), }
     }
 }
 
@@ -406,16 +275,9 @@ pub struct TimeoutMarker {
 
 impl TimeoutMarker {
     pub fn new(generation_id: impl Into<String>, descendant_absent: bool) -> Self {
-        Self {
-            schema_version: "parity-control-timeout-marker.v1".to_string(),
-            overall_status: "blocked_timeout".to_string(),
-            generation_id: generation_id.into(),
-            active_fixture: None,
-            active_surface: None,
-            descendant_pgid: None,
-            descendant_absent,
-            written_at_unix_ms: now_unix_ms(),
-        }
+        Self { schema_version: "parity-control-timeout-marker.v1".to_string(),
+            overall_status: "blocked_timeout".to_string(), generation_id: generation_id.into(), active_fixture: None, active_surface: None,
+            descendant_pgid: None, descendant_absent, written_at_unix_ms: now_unix_ms(), }
     }
 }
 
@@ -434,13 +296,9 @@ pub struct ReleaseMarker {
 
 impl ReleaseMarker {
     pub fn ready(generation_id: impl Into<String>) -> Self {
-        Self {
-            schema_version: "parity-control-release-marker.v1".to_string(),
-            overall_status: "ready_same_tree_verified".to_string(),
-            generation_id: generation_id.into(),
-            descendant_quiescent: true,
-            written_at_unix_ms: now_unix_ms(),
-        }
+        Self { schema_version: "parity-control-release-marker.v1".to_string(),
+            overall_status: "ready_same_tree_verified".to_string(), generation_id: generation_id.into(), descendant_quiescent: true,
+            written_at_unix_ms: now_unix_ms(), }
     }
 }
 
@@ -451,24 +309,15 @@ impl ReleaseMarker {
 /// The temp file is created in the same directory as `target` to satisfy the
 /// same-volume rule for atomic `rename` on APFS.
 pub fn write_atomic_json<T: Serialize>(target: &Path, value: &T) -> Result<()> {
-    let parent = target.parent().ok_or_else(|| {
-        anyhow::anyhow!(
-            "atomic write target has no parent directory: {}",
-            target.display()
-        )
-    })?;
-    fs::create_dir_all(parent)
-        .with_context(|| format!("create dir for atomic write {}", parent.display()))?;
+    let parent = target.parent().ok_or_else(|| { anyhow::anyhow!("atomic write target has no parent directory: {}", target.display()) })?;
+    fs::create_dir_all(parent).with_context(|| format!("create dir for atomic write {}", parent.display()))?;
 
     let json = serde_json::to_string_pretty(value).context("serialize value for atomic write")?;
 
     // Temp file in the same directory (same-volume rule).
     // PID + thread-id hash + sub-second nanos ensure no two concurrent writers
     // in the same process collide on the temp path even when wall-clock nanos agree.
-    let tmp_nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .subsec_nanos();
+    let tmp_nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().subsec_nanos();
     let thread_discriminant: u64 = {
         use std::collections::hash_map::DefaultHasher;
         use std::hash::{Hash, Hasher};
@@ -476,15 +325,8 @@ pub fn write_atomic_json<T: Serialize>(target: &Path, value: &T) -> Result<()> {
         std::thread::current().id().hash(&mut h);
         h.finish()
     };
-    let tmp_path = parent.join(format!(
-        ".{}.{}.{:016x}.{}.tmp",
-        target
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("ctrl"),
-        std::process::id(),
-        thread_discriminant,
-        tmp_nanos,
+    let tmp_path = parent.join(format!(".{}.{}.{:016x}.{}.tmp",
+        target.file_name().and_then(|n| n.to_str()).unwrap_or("ctrl"), std::process::id(), thread_discriminant, tmp_nanos,
     ));
 
     {
@@ -493,28 +335,14 @@ pub fn write_atomic_json<T: Serialize>(target: &Path, value: &T) -> Result<()> {
         // shared target directories. mode(0o600) prevents leaking lease/pid/host
         // metadata to other users on shared hosts.
         use std::os::unix::fs::OpenOptionsExt;
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .custom_flags(libc::O_NOFOLLOW as i32)
-            .mode(0o600)
-            .open(&tmp_path)
+        let mut f = fs::OpenOptions::new().write(true).create_new(true).custom_flags(libc::O_NOFOLLOW as i32).mode(0o600).open(&tmp_path)
             .with_context(|| format!("create temp file {}", tmp_path.display()))?;
-        f.write_all(json.as_bytes())
-            .with_context(|| format!("write temp file {}", tmp_path.display()))?;
-        f.flush()
-            .with_context(|| format!("flush temp file {}", tmp_path.display()))?;
-        durable_flush(&f)
-            .with_context(|| format!("durable flush temp file {}", tmp_path.display()))?;
+        f.write_all(json.as_bytes()).with_context(|| format!("write temp file {}", tmp_path.display()))?;
+        f.flush().with_context(|| format!("flush temp file {}", tmp_path.display()))?;
+        durable_flush(&f).with_context(|| format!("durable flush temp file {}", tmp_path.display()))?;
     }
 
-    fs::rename(&tmp_path, target).with_context(|| {
-        format!(
-            "atomic rename {} → {}",
-            tmp_path.display(),
-            target.display()
-        )
-    })?;
+    fs::rename(&tmp_path, target).with_context(|| { format!("atomic rename {} → {}", tmp_path.display(), target.display()) })?;
 
     // Best-effort parent-directory durability barrier.
     let _ = sync_dir(parent);
@@ -531,9 +359,7 @@ fn durable_flush(file: &fs::File) -> io::Result<()> {
         let fd = file.as_raw_fd();
         // F_FULLFSYNC = 51 on Darwin; forces drive barrier flush.
         let ret = unsafe { libc::fcntl(fd, libc::F_FULLFSYNC) };
-        if ret == 0 {
-            return Ok(());
-        }
+        if ret == 0 { return Ok(()); }
         // Fall through to sync_all if F_FULLFSYNC fails (e.g. network fs).
     }
     file.sync_all()
@@ -557,33 +383,16 @@ pub fn get_process_birth_unix_ms(pid: u32) -> Option<u64> {
     unsafe {
         let mut info: libc::proc_bsdinfo = mem::zeroed();
         let expected = mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
-        let ret = libc::proc_pidinfo(
-            pid as libc::c_int,
-            libc::PROC_PIDTBSDINFO,
-            0,
-            &mut info as *mut _ as *mut libc::c_void,
-            expected,
-        );
-        if ret < expected {
-            return None;
-        }
+        let ret = libc::proc_pidinfo(pid as libc::c_int, libc::PROC_PIDTBSDINFO, 0, &mut info as *mut _ as *mut libc::c_void, expected,);
+        if ret < expected { return None; }
         // pbi_start_tvsec = seconds, pbi_start_tvusec = microseconds
-        let ms = info
-            .pbi_start_tvsec
-            .saturating_mul(1000)
-            .saturating_add(info.pbi_start_tvusec / 1000);
-        if ms == 0 {
-            None
-        } else {
-            Some(ms)
-        }
+        let ms = info.pbi_start_tvsec.saturating_mul(1000).saturating_add(info.pbi_start_tvusec / 1000);
+        if ms == 0 { None } else { Some(ms) }
     }
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn get_process_birth_unix_ms(_pid: u32) -> Option<u64> {
-    None
-}
+pub fn get_process_birth_unix_ms(_pid: u32) -> Option<u64> { None }
 
 // ─── WAL-safe readback ────────────────────────────────────────────────────────
 /// Readback on a primary with synchronous commit observes the preceding
@@ -601,12 +410,10 @@ pub async fn wal_checkpoint_before_readback(pool:&sqlx::PgPool)->Result<()> {
 ///
 /// Used in `runtime_detail_path` fields so consumers always receive a stable
 /// repo-relative path rather than an absolute filesystem path.
-pub const P041_RUNTIME_DETAIL_CANONICAL_PATH: &str =
-    "control-plane/target/parity/publication/current/p031-p041-parity-evidence.json";
+pub const P041_RUNTIME_DETAIL_CANONICAL_PATH: &str = "control-plane/target/parity/publication/current/p031-p041-parity-evidence.json";
 
 /// Canonical repo-relative path for the P041 promoted reference snapshot.
-pub const P041_REFERENCE_DETAIL_CANONICAL_PATH: &str =
-    "docs/reference/p031-p041-parity-evidence.json";
+pub const P041_REFERENCE_DETAIL_CANONICAL_PATH: &str = "docs/reference/p031-p041-parity-evidence.json";
 
 /// Write pre-cleanup `blocked_in_progress` / `revoked_for_rerun` publication artifacts.
 ///
@@ -623,76 +430,36 @@ pub const P041_REFERENCE_DETAIL_CANONICAL_PATH: &str =
 ///
 /// Both `p031-p041-parity-evidence.json` and `p031-phase-0-manifest-row.json` are written
 /// using the standard same-directory temp-file → durable-flush → atomic-rename contract.
-pub fn write_pre_cleanup_publication(
-    pub_current_dir: &Path,
-    generation_id: &str,
-    commit_sha: &str,
-    tree_id: &str,
-    tree_clean: bool,
-    status_snapshot_sha256: &str,
-    status_snapshot_line_count: u64,
+pub fn write_pre_cleanup_publication(pub_current_dir: &Path,
+    generation_id: &str, commit_sha: &str, tree_id: &str, tree_clean: bool, status_snapshot_sha256: &str, status_snapshot_line_count: u64,
 ) -> Result<()> {
     let now = chrono::Utc::now().to_rfc3339();
-    let provenance = serde_json::json!({
-        "commit_sha": commit_sha,
-        "tree_id": tree_id,
-        "tree_clean": tree_clean,
-        "status_snapshot_sha256": status_snapshot_sha256,
-        "status_snapshot_line_count": status_snapshot_line_count,
-        "generated_at": now,
-        "gate": "./scripts/test-gate.sh proposal-041"
-    });
+    let provenance = serde_json::json!({ "commit_sha": commit_sha,
+        "tree_id": tree_id, "tree_clean": tree_clean, "status_snapshot_sha256": status_snapshot_sha256,
+        "status_snapshot_line_count": status_snapshot_line_count, "generated_at": now,
+        "gate": "./scripts/test-gate.sh proposal-041"});
     // Build fixture skeleton entries so the blocked_in_progress detail satisfies the
     // Section 6.2 requirement that required_fixtures and required_surfaces are fully
     // populated even for non-ready publications.
-    let fixture_entries: Vec<serde_json::Value> = REQUIRED_FIXTURES
-        .iter()
-        .map(|fid| serde_json::json!({
-            "fixture_id": fid,
+    let fixture_entries: Vec<serde_json::Value> = REQUIRED_FIXTURES.iter().map(|fid| serde_json::json!({ "fixture_id": fid,
             "report_path": format!("control-plane/target/parity/reports/{generation_id}/{fid}/behavioral-diff-report.json"),
             "replay_path": format!("control-plane/target/parity/work/{generation_id}/{fid}/server-replay.json"),
-            "shadow_report_path": format!("control-plane/target/parity/shadow/{generation_id}/{fid}/live-shadow-report.json"),
-            "verdict": "blocked_in_progress",
-        }))
-        .collect();
-    let detail = serde_json::json!({
-        "schema_version": "p031-p041-parity-evidence.v1",
-        "overall_status": "blocked_in_progress",
-        "publication_generation_id": generation_id,
-        "publication_state": "revoked_for_rerun",
-        "required_fixtures": REQUIRED_FIXTURES,
-        "required_surfaces": REQUIRED_COMPARISON_SURFACES,
-        "fixtures": fixture_entries,
-        "blocking_reasons": ["rerun_in_progress"],
-        "missing_evidence": [],
-        "provenance": provenance.clone()
-    });
-    let row = serde_json::json!({
-        "schema_version": "p031-phase-0-runtime-manifest-row.v1",
-        "id": "p041_parity_evidence",
-        "runtime_detail_path": P041_RUNTIME_DETAIL_CANONICAL_PATH,
-        "reference_detail_path": P041_REFERENCE_DETAIL_CANONICAL_PATH,
-        "validation_status": "blocked_in_progress",
-        "publication_state": "revoked_for_rerun",
-        "publication_generation_id": generation_id,
+            "shadow_report_path": format!("control-plane/target/parity/shadow/{generation_id}/{fid}/live-shadow-report.json"), "verdict": "blocked_in_progress",
+        })).collect();
+    let detail = serde_json::json!({ "schema_version": "p031-p041-parity-evidence.v1",
+        "overall_status": "blocked_in_progress", "publication_generation_id": generation_id, "publication_state": "revoked_for_rerun",
+        "required_fixtures": REQUIRED_FIXTURES, "required_surfaces": REQUIRED_COMPARISON_SURFACES, "fixtures": fixture_entries,
+        "blocking_reasons": ["rerun_in_progress"], "missing_evidence": [],
+        "provenance": provenance.clone()});
+    let row = serde_json::json!({ "schema_version": "p031-phase-0-runtime-manifest-row.v1",
+        "id": "p041_parity_evidence", "runtime_detail_path": P041_RUNTIME_DETAIL_CANONICAL_PATH, "reference_detail_path": P041_REFERENCE_DETAIL_CANONICAL_PATH,
+        "validation_status": "blocked_in_progress", "publication_state": "revoked_for_rerun", "publication_generation_id": generation_id,
         "detail_schema_version": "p031-p041-parity-evidence.v1",
-        "provenance": provenance
-    });
+        "provenance": provenance});
 
-    fs::create_dir_all(pub_current_dir).with_context(|| {
-        format!(
-            "create publication/current dir {}",
-            pub_current_dir.display()
-        )
-    })?;
-    write_atomic_json(
-        &pub_current_dir.join("p031-p041-parity-evidence.json"),
-        &detail,
-    )?;
-    write_atomic_json(
-        &pub_current_dir.join("p031-phase-0-manifest-row.json"),
-        &row,
-    )?;
+    fs::create_dir_all(pub_current_dir).with_context(|| { format!("create publication/current dir {}", pub_current_dir.display()) })?;
+    write_atomic_json(&pub_current_dir.join("p031-p041-parity-evidence.json"), &detail,)?;
+    write_atomic_json(&pub_current_dir.join("p031-phase-0-manifest-row.json"), &row,)?;
     Ok(())
 }
 
@@ -700,45 +467,31 @@ fn read_optional_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Optio
     // 64 KiB cap: control files are small JSON objects; reject oversized files to
     // avoid unbounded memory pressure from corrupted or adversarially crafted files.
     const MAX_CONTROL_FILE_BYTES: u64 = 64 * 1024;
-    let mut file = match fs::File::open(path) {
-        Ok(file) => file,
+    let mut file = match fs::File::open(path) { Ok(file) => file,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => {
-            return Err(err).with_context(|| format!("open control file {}", path.display()))
-        }
+        Err(err) => { return Err(err).with_context(|| format!("open control file {}", path.display())) }
     };
-    let metadata = file
-        .metadata()
-        .with_context(|| format!("stat opened control file {}", path.display()))?;
+    let metadata = file.metadata().with_context(|| format!("stat opened control file {}", path.display()))?;
     if metadata.len() > MAX_CONTROL_FILE_BYTES {
         return Err(anyhow::anyhow!(
             "control file {} is {} bytes, exceeding the {} byte limit; \
              file may be corrupted — remove it and rerun the gate",
-            path.display(),
-            metadata.len(),
-            MAX_CONTROL_FILE_BYTES,
+            path.display(), metadata.len(), MAX_CONTROL_FILE_BYTES,
         ));
     }
     let mut raw = String::new();
-    let bytes_read = Read::by_ref(&mut file)
-        .take(MAX_CONTROL_FILE_BYTES + 1)
-        .read_to_string(&mut raw)
+    let bytes_read = Read::by_ref(&mut file).take(MAX_CONTROL_FILE_BYTES + 1).read_to_string(&mut raw)
         .with_context(|| format!("read control file {}", path.display()))?;
     if bytes_read as u64 > MAX_CONTROL_FILE_BYTES {
-        return Err(anyhow::anyhow!(
-            "control file {} exceeds the {} byte limit; file may be corrupted — remove it and rerun the gate",
-            path.display(),
-            MAX_CONTROL_FILE_BYTES,
+        return Err(anyhow::anyhow!("control file {} exceeds the {} byte limit; file may be corrupted — remove it and rerun the gate",
+            path.display(), MAX_CONTROL_FILE_BYTES,
         ));
     }
-    let value: T = serde_json::from_str(&raw)
-        .with_context(|| format!("parse control file {}", path.display()))?;
+    let value: T = serde_json::from_str(&raw).with_context(|| format!("parse control file {}", path.display()))?;
     Ok(Some(value))
 }
 
-fn sync_dir(dir: &Path) -> io::Result<()> {
-    fs::File::open(dir)?.sync_all()
-}
+fn sync_dir(dir: &Path) -> io::Result<()> { fs::File::open(dir)?.sync_all() }
 
 // ─── Stale-owner freshness evaluation ────────────────────────────────────────
 
@@ -747,31 +500,18 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
 ///
 /// Returns `true` (escalate) when both heartbeat and `control_sequence` are
 /// unchanged across both observations, as required by proposal Section 6.3.
-pub fn is_owner_stalled(
-    obs1_heartbeat_ms: u64,
-    obs1_sequence: u64,
-    obs2_heartbeat_ms: u64,
-    obs2_sequence: u64,
-) -> bool {
-    obs1_heartbeat_ms == obs2_heartbeat_ms && obs1_sequence == obs2_sequence
-}
+pub fn is_owner_stalled(obs1_heartbeat_ms: u64,
+    obs1_sequence: u64, obs2_heartbeat_ms: u64, obs2_sequence: u64,
+) -> bool { obs1_heartbeat_ms == obs2_heartbeat_ms && obs1_sequence == obs2_sequence }
 
 /// Determine the reclaim decision for a successor inspecting an abandoned lease.
 ///
 /// Maps directly to the four-case reclaim matrix in proposal Section 6.3.
 /// No OS calls — the caller supplies liveness and descendant-absence facts.
-pub fn evaluate_reclaim_decision(
-    pid_alive: bool,
-    pgid_metadata_available: bool,
-    descendant_absence_proven: bool,
-) -> &'static str {
-    if pid_alive {
-        "blocked_in_progress"
-    } else if !pgid_metadata_available || !descendant_absence_proven {
+pub fn evaluate_reclaim_decision(pid_alive: bool, pgid_metadata_available: bool, descendant_absence_proven: bool,) -> &'static str {
+    if pid_alive { "blocked_in_progress" } else if !pgid_metadata_available || !descendant_absence_proven {
         "blocked_manual_recovery"
-    } else {
-        "reclaim_allowed"
-    }
+    } else { "reclaim_allowed" }
 }
 
 #[cfg(test)]
@@ -787,14 +527,7 @@ mod tests {
         let ctrl = ParityControlRoot::new(dir.path().join("parity-control"));
         ctrl.init()?;
 
-        let lease = LeaseRecord::new(
-            std::process::id(),
-            1_700_000_000_000,
-            "testhost",
-            "abc123",
-            "def456",
-            "gen-test-001",
-        );
+        let lease = LeaseRecord::new(std::process::id(), 1_700_000_000_000, "testhost", "abc123", "def456", "gen-test-001",);
         ctrl.write_lease(&lease)?;
 
         let read_back = ctrl.read_lease()?.expect("lease should be readable");
@@ -812,10 +545,7 @@ mod tests {
         let dir = tempdir()?;
         let ctrl = ParityControlRoot::new(dir.path().join("parity-control"));
         ctrl.init()?;
-        assert!(
-            ctrl.root().join(".metadata_never_index").is_file(),
-            ".metadata_never_index must exist after init"
-        );
+        assert!(ctrl.root().join(".metadata_never_index").is_file(), ".metadata_never_index must exist after init");
         Ok(())
     }
 
@@ -826,28 +556,20 @@ mod tests {
         ctrl.init()?;
 
         let lease = LeaseRecord::new(9999, 1_000_000, "h", "c", "t", "gen-abandoned");
-        let marker = ReclaimMarker::blocked_manual_recovery(
-            &lease,
+        let marker = ReclaimMarker::blocked_manual_recovery(&lease,
             true,  // missing_pgid_metadata
             false, // observable_descendants
             Some("/tmp/parity-gen-abandoned".to_string()),
             1, // observation_count (Case B: no pgid metadata, no wait)
-            120_000,
-            "missing pgid metadata",
-        );
+            120_000, "missing pgid metadata",);
         ctrl.write_reclaim_marker(&marker)?;
 
-        let read_back = ctrl
-            .read_reclaim_marker()?
-            .expect("reclaim marker readable");
+        let read_back = ctrl.read_reclaim_marker()?.expect("reclaim marker readable");
         assert_eq!(read_back.schema_version, "parity-control-reclaim-marker.v1");
         assert_eq!(read_back.overall_status, "blocked_manual_recovery");
         assert_eq!(read_back.abandoned_generation_id, "gen-abandoned");
         assert!(read_back.missing_pgid_metadata);
-        assert_eq!(
-            read_back.preserved_generation_root,
-            Some("/tmp/parity-gen-abandoned".to_string())
-        );
+        assert_eq!(read_back.preserved_generation_root, Some("/tmp/parity-gen-abandoned".to_string()));
         assert_eq!(read_back.observation_count, 1);
         Ok(())
     }
@@ -860,44 +582,22 @@ mod tests {
 
         assert!(target.is_file(), "target must exist after atomic write");
         // Verify no .tmp files remain in the directory
-        let leftover_tmp: Vec<_> = fs::read_dir(dir.path())?
-            .filter_map(|e| e.ok())
-            .filter(|e| {
-                e.file_name()
-                    .to_str()
-                    .map(|n| n.ends_with(".tmp"))
-                    .unwrap_or(false)
-            })
-            .collect();
-        assert!(
-            leftover_tmp.is_empty(),
-            "no .tmp files should remain after atomic write"
-        );
+        let leftover_tmp: Vec<_> = fs::read_dir(dir.path())?.filter_map(|e| e.ok())
+            .filter(|e| { e.file_name().to_str().map(|n| n.ends_with(".tmp")).unwrap_or(false) }).collect();
+        assert!(leftover_tmp.is_empty(), "no .tmp files should remain after atomic write");
         Ok(())
     }
 
     #[test]
     fn reclaim_decision_covers_all_four_cases() {
         // Case A: pid alive
-        assert_eq!(
-            evaluate_reclaim_decision(true, true, true),
-            "blocked_in_progress"
-        );
+        assert_eq!(evaluate_reclaim_decision(true, true, true), "blocked_in_progress");
         // Case B: pid gone, no pgid metadata
-        assert_eq!(
-            evaluate_reclaim_decision(false, false, false),
-            "blocked_manual_recovery"
-        );
+        assert_eq!(evaluate_reclaim_decision(false, false, false), "blocked_manual_recovery");
         // Case C: pid gone, pgid present, descendants observable
-        assert_eq!(
-            evaluate_reclaim_decision(false, true, false),
-            "blocked_manual_recovery"
-        );
+        assert_eq!(evaluate_reclaim_decision(false, true, false), "blocked_manual_recovery");
         // Case D: pid gone, pgid present, absence proven
-        assert_eq!(
-            evaluate_reclaim_decision(false, true, true),
-            "reclaim_allowed"
-        );
+        assert_eq!(evaluate_reclaim_decision(false, true, true), "reclaim_allowed");
     }
 
     #[test]
@@ -914,18 +614,9 @@ mod tests {
     #[test]
     fn get_process_birth_unix_ms_returns_nonzero_for_self() {
         let birth_ms = get_process_birth_unix_ms(std::process::id());
-        assert!(
-            birth_ms.is_some(),
-            "get_process_birth_unix_ms must succeed for own PID on Darwin"
-        );
-        assert!(
-            birth_ms.unwrap() > 0,
-            "process birth time must be a nonzero Unix ms timestamp"
-        );
-        assert!(
-            birth_ms.unwrap() > 1_000_000_000_000,
-            "process birth time must be after 2001-09-09 (sanity check)"
-        );
+        assert!(birth_ms.is_some(), "get_process_birth_unix_ms must succeed for own PID on Darwin");
+        assert!(birth_ms.unwrap() > 0, "process birth time must be a nonzero Unix ms timestamp");
+        assert!(birth_ms.unwrap() > 1_000_000_000_000, "process birth time must be after 2001-09-09 (sanity check)");
     }
 
     #[cfg(target_os = "macos")]
@@ -935,24 +626,14 @@ mod tests {
         let result = get_process_birth_unix_ms(0);
         // Either None (permission denied / PID not found) or valid — either is acceptable,
         // but non-None must still be a plausible Unix ms value.
-        if let Some(ms) = result {
-            assert!(ms > 0, "birth ms for PID 0 must be nonzero if returned");
-        }
+        if let Some(ms) = result { assert!(ms > 0, "birth ms for PID 0 must be nonzero if returned"); }
     }
 
     #[test]
     fn write_pre_cleanup_publication_emits_full_required_fields() -> Result<()> {
         let dir = tempdir()?;
         let pub_current = dir.path().join("publication/current");
-        write_pre_cleanup_publication(
-            &pub_current,
-            "gen-test-001",
-            "abc123",
-            "def456",
-            false,
-            "pending",
-            0,
-        )?;
+        write_pre_cleanup_publication(&pub_current, "gen-test-001", "abc123", "def456", false, "pending", 0,)?;
 
         let detail_bytes = fs::read_to_string(pub_current.join("p031-p041-parity-evidence.json"))?;
         let detail: serde_json::Value = serde_json::from_str(&detail_bytes)?;
@@ -961,70 +642,29 @@ mod tests {
         let row: serde_json::Value = serde_json::from_str(&row_bytes)?;
 
         // required_fixtures must list all seven fixture ids in fixed order.
-        let detail_fixtures: Vec<&str> = detail["required_fixtures"]
-            .as_array()
-            .expect("required_fixtures must be an array")
-            .iter()
-            .filter_map(|v| v.as_str())
+        let detail_fixtures: Vec<&str> = detail["required_fixtures"].as_array().expect("required_fixtures must be an array").iter().filter_map(|v| v.as_str())
             .collect();
-        assert_eq!(
-            detail_fixtures, REQUIRED_FIXTURES,
-            "write_pre_cleanup_publication must emit the full REQUIRED_FIXTURES list"
-        );
+        assert_eq!(detail_fixtures, REQUIRED_FIXTURES, "write_pre_cleanup_publication must emit the full REQUIRED_FIXTURES list");
 
         // required_surfaces must list all six surfaces in fixed order.
-        let detail_surfaces: Vec<&str> = detail["required_surfaces"]
-            .as_array()
-            .expect("required_surfaces must be an array")
-            .iter()
-            .filter_map(|v| v.as_str())
+        let detail_surfaces: Vec<&str> = detail["required_surfaces"].as_array().expect("required_surfaces must be an array").iter().filter_map(|v| v.as_str())
             .collect();
-        assert_eq!(
-            detail_surfaces, REQUIRED_COMPARISON_SURFACES,
-            "write_pre_cleanup_publication must emit the full REQUIRED_COMPARISON_SURFACES list"
-        );
+        assert_eq!(detail_surfaces, REQUIRED_COMPARISON_SURFACES, "write_pre_cleanup_publication must emit the full REQUIRED_COMPARISON_SURFACES list");
         let first_fixture = &detail["fixtures"][0];
-        assert_eq!(
-            first_fixture["report_path"],
-            "control-plane/target/parity/reports/gen-test-001/proposal-loop-basic/behavioral-diff-report.json"
-        );
-        assert_eq!(
-            first_fixture["replay_path"],
-            "control-plane/target/parity/work/gen-test-001/proposal-loop-basic/server-replay.json"
-        );
-        assert_eq!(
-            first_fixture["shadow_report_path"],
-            "control-plane/target/parity/shadow/gen-test-001/proposal-loop-basic/live-shadow-report.json"
-        );
+        assert_eq!(first_fixture["report_path"], "control-plane/target/parity/reports/gen-test-001/proposal-loop-basic/behavioral-diff-report.json");
+        assert_eq!(first_fixture["replay_path"], "control-plane/target/parity/work/gen-test-001/proposal-loop-basic/server-replay.json");
+        assert_eq!(first_fixture["shadow_report_path"], "control-plane/target/parity/shadow/gen-test-001/proposal-loop-basic/live-shadow-report.json");
 
         // runtime_detail_path must be the canonical repo-relative path (never absolute).
         let runtime_detail_path = row["runtime_detail_path"].as_str().unwrap_or("");
-        assert!(
-            !runtime_detail_path.is_empty(),
-            "runtime_detail_path must be non-empty"
-        );
-        assert!(
-            !runtime_detail_path.starts_with('/'),
-            "runtime_detail_path must be repo-relative, not absolute; got: {runtime_detail_path}"
-        );
-        assert_eq!(
-            runtime_detail_path, P041_RUNTIME_DETAIL_CANONICAL_PATH,
-            "runtime_detail_path must equal the canonical constant"
-        );
+        assert!(!runtime_detail_path.is_empty(), "runtime_detail_path must be non-empty");
+        assert!(!runtime_detail_path.starts_with('/'), "runtime_detail_path must be repo-relative, not absolute; got: {runtime_detail_path}");
+        assert_eq!(runtime_detail_path, P041_RUNTIME_DETAIL_CANONICAL_PATH, "runtime_detail_path must equal the canonical constant");
 
         // Cross-artifact invariants must hold for blocked_in_progress too.
-        assert_eq!(
-            row["detail_schema_version"], detail["schema_version"],
-            "row.detail_schema_version must equal detail.schema_version"
-        );
-        assert_eq!(
-            row["validation_status"], detail["overall_status"],
-            "row.validation_status must equal detail.overall_status"
-        );
-        assert_eq!(
-            row["publication_generation_id"], detail["publication_generation_id"],
-            "publication_generation_id must be consistent"
-        );
+        assert_eq!(row["detail_schema_version"], detail["schema_version"], "row.detail_schema_version must equal detail.schema_version");
+        assert_eq!(row["validation_status"], detail["overall_status"], "row.validation_status must equal detail.overall_status");
+        assert_eq!(row["publication_generation_id"], detail["publication_generation_id"], "publication_generation_id must be consistent");
         Ok(())
     }
 
@@ -1035,12 +675,8 @@ mod tests {
         let db_url = format!("{}", db_path.to_string_lossy());
         let pool = crate::pg_fixture::registered(&db_url).await?;
         // Write a row so the WAL has at least one frame
-        sqlx::query("CREATE TABLE IF NOT EXISTS _wal_ckpt_sentinel (v INTEGER)")
-            .execute(&pool)
-            .await?;
-        sqlx::query("INSERT INTO _wal_ckpt_sentinel VALUES (1)")
-            .execute(&pool)
-            .await?;
+        sqlx::query("CREATE TABLE IF NOT EXISTS _wal_ckpt_sentinel (v INTEGER)").execute(&pool).await?;
+        sqlx::query("INSERT INTO _wal_ckpt_sentinel VALUES (1)").execute(&pool).await?;
         // Checkpoint must succeed with an open write pool
         wal_checkpoint_before_readback(&pool).await?;
         Ok(())
