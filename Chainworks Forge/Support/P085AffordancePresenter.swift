@@ -186,6 +186,9 @@ enum P085AffordancePresenter {
   }
 
   private nonisolated static func actionAvailability(action: String, approval: P031ApprovalReadModel) -> P085ApprovalActionAvailability {
+    if approval.requiresVerifiedMaterial {
+      return .disabled(reasonCode: .unsupportedAction, helpText: "Open and verify the saved material in Approvals.")
+    }
     if let code = approval.disabledReasonCode { return .disabled(reasonCode: code, helpText: disabledHelpText(for: code)) }
     if let d = approval.decision, d != "pending", d != "requested" {
       return .disabled(reasonCode: .unsupportedAction, helpText: "Approval is already resolved.")

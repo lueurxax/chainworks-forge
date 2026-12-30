@@ -272,6 +272,12 @@ fn redact_p081_operator_alerts_for_observer( alerts: &mut serde_json::Value, aut
                 redact_key(lifecycle, "clearCondition", vec!["operatorAlerts", &idx_s, "lifecycle", "clearCondition"]); } } } }
 #[derive(Debug, Clone)] struct GraphqlReadAuthorization { caller_class: String, row_id: Option<String>, }
 pub(super) async fn require_operator_read(ctx: &Context<'_>) -> Result<()> { require_graphql_read(ctx, None).await.map(|_| ()) }
+async fn require_operator_class<'a>(ctx: &'a Context<'_>) -> Result<&'a auth::Principal> {
+    require_operator_read(ctx).await?;
+    let principal = ctx.data::<auth::Principal>()?;
+    if principal.class == auth::PrincipalClass::Operator { Ok(principal) } else { Err(Error::new("not_found")) }
+}
+
 async fn require_observer_opt_in_read(ctx: &Context<'_>) -> Result<GraphqlReadAuthorization> { let principal = ctx .data::<auth::Principal>()
         .map_err(|_| Error::new("unauthorized"))?; let caller_class = auth::derive_caller_class(principal);
     record_p081_caller_class_diagnostics(principal, &caller_class, "graphql_query");
@@ -526,7 +532,22 @@ async fn p080_authorize_scope_and_gate<'a>(ctx: &'a Context<'_>, pool: &PgPool, 
     let principal = require_principal(ctx)?; if let Err(_scope_err) = auth::check_p080_run_scope(principal, filter_run_id) { return Err(p080_gql_error(
             "p080: run-scope authorization required; run_scope must include filter.runId", "unauthorized_missing_capability", None,
             "p080_diagnostics_get_request_v1", )); } p080_check_graphql_gate(pool).await?; Ok(principal) }
-#[Object] impl QueryRoot { async fn report_metadata(&self,ctx:&Context<'_>,run_id:ID)->Result<Vec<crate::human_files::ReportMetadata>> {
+#[Object] impl QueryRoot {
+    /// The caller's own identity. A client keys saved decisions by it.
+    async fn operator_principal_id(&self,ctx:&Context<'_>)->Result<String> {
+        Ok(require_operator_class(ctx).await?.id.clone())
+    }
+
+    /// Which execution store answers. Request versions of another store must
+    /// not be mistaken for those of this one.
+    async fn execution_store_id(&self,ctx:&Context<'_>)->Result<String> {
+        require_operator_class(ctx).await?;
+        db::session_store::store_id(ctx.data::<PgPool>()?).ok_or_else(|| Error::new("execution_store_unavailable"))
+    }
+
+    async fn run_diagnostic_summary(&self,ctx:&Context<'_>,run_id:ID)->Result<crate::run_diagnostic::Summary> {
+        crate::run_diagnostic::read(ctx,run_id).await
+    } async fn report_metadata(&self,ctx:&Context<'_>,run_id:ID)->Result<Vec<crate::human_files::ReportMetadata>> {
         crate::human_files::reports(ctx,run_id).await }
     async fn human_files(&self,ctx:&Context<'_>,run_id:ID)->Result<Vec<crate::human_files::HumanFileRow>> { crate::human_files::list(ctx,run_id).await }
     async fn human_file(&self,ctx:&Context<'_>,version_id:ID)->Result<Option<crate::human_files::HumanFile>> { crate::human_files::open(ctx,version_id).await }
@@ -599,12 +620,34 @@ async fn p080_authorize_scope_and_gate<'a>(ctx: &'a Context<'_>, pool: &PgPool, 
                 if let Ok(policy) = ctx.data::<Arc<auth::boundary::BoundaryPolicy>>() { let caller_class = auth::derive_caller_class(principal);
                     let decision = policy.evaluate(caller_class.as_str(), "graphql_mutation", None); Some((caller_class, decision)) } else { None } } else {
                 None };
-        Ok(items .into_iter() .filter(|row| { run_id.as_ref().map_or(true, |requested_run_id| { row.run_id == requested_run_id.as_str() }) }) .map(|row| {
-                let approval = GqlApproval::from(row); if let Some((ref caller_class, ref decision)) = boundary_decision {
-                    approval.with_boundary_actionability(caller_class.as_str(), decision) } else { approval } }) .collect()) }
-    async fn artifacts(&self, ctx: &Context<'_>, run_id: ID) -> Result<Vec<GqlArtifact>> { require_operator_read(ctx).await?; let pool = ctx.data::<PgPool>()?;
-        let parsed_run_id: RunId = parse_id(&run_id)?; let run = runs::find_by_id(pool, parsed_run_id).await?;
-        let items = projections::list_artifacts_projection(pool, run_id.as_str()).await?;
+
+        let mut visible = Vec::new();
+        for row in items .into_iter() .filter(|row| run_id.as_ref().is_none_or( |run| row.run_id == run.as_str())) {
+                let mut approval = GqlApproval::from(row); if let Some((ref caller_class, ref decision)) = boundary_decision {
+                    approval = approval.with_boundary_actionability(caller_class.as_str(), decision); }
+            visible.extend(approval.visible(ctx).await?);
+        }
+        Ok(visible)
+    }
+
+    /// Decided gates of one run with the version each decision was made on.
+    async fn approval_history(&self, ctx: &Context<'_>, run_id: ID) -> Result<Vec<GqlApproval>> {
+        use domain:: approval::ApprovalDecision::{Granted, Rejected };
+        require_operator_read(ctx).await?;
+        let run: RunId = run_id.parse().map_err(|_| Error::new("not_found"))?;
+        auth::review_context::require_run(ctx.data::<auth::Principal>()?, run).map_err(Error::new)?;
+        let mut decided = approvals::list_by_run(ctx.data::<PgPool>()?, run).await?;
+        decided.retain(|a| matches!(a.decision, Granted | Rejected));
+        decided.sort_by_key(|a| std::cmp::Reverse((a.decided_at, a.id.to_string())));
+        let mut visible = Vec::new();
+        for approval in decided {
+            visible.extend(GqlApproval::from(approval).visible(ctx).await?); }
+        Ok(visible) }
+    async fn artifacts(&self, ctx: &Context<'_>, run_id: ID, stage_id: Option<String>) -> Result<Vec<GqlArtifact>> { require_operator_read(ctx).await?; let pool = ctx.data::<PgPool>()?;
+        let parsed_run_id: RunId = parse_id(&run_id)?;
+        auth::review_context::require_run(ctx.data::<auth::Principal>()?, parsed_run_id).map_err(Error::new)?; let run = runs::find_by_id(pool, parsed_run_id).await?;
+        let mut items = projections::list_artifacts_projection(pool, run_id.as_str()).await?;
+        items.retain(|row| stage_id.as_ref().is_none_or(|stage| row.stage_id == *stage));
         let should_attach_payload = ctx.look_ahead().field("payloadText").exists();
         debug!(run_id = %run_id.as_str(), artifact_count = items.len(), payload_requested = should_attach_payload, "P031 artifacts query");
         if should_attach_payload { info!(run_id = %run_id.as_str(), artifact_count = items.len(), "P031 bulk artifact payload requested"); }
@@ -1646,9 +1689,19 @@ fn idempotency_conflict_gql_error(request_id: &Option<String>) -> Error { let mu
     gql_err = gql_err.extend_with(|_, ext| ext.set("code", "IDEMPOTENCY_CONFLICT"));
     gql_err = gql_err.extend_with(|_, ext| ext.set("reasonCode", "IDEMPOTENCY_CONFLICT")); if let Some(ref rid) = request_id {
         gql_err = gql_err.extend_with(|_, ext| ext.set("requestId", rid.clone())); } gql_err }
+
+/// A typed refusal tells the client what to open or retry, never why a source
+/// is hidden.
+fn presentation_gql_error(error: &anyhow::Error) -> Option<Error> {
+    let message = error.downcast_ref::<domain::human_presentations::PresentationError>()?.to_string();
+    let code = message.split(':').next().unwrap_or_default().to_owned();
+    Some(Error::new(message).extend_with(|_, ext| ext.set("code", code)))
+}
 // All three approval surfaces settle the same command and re-read its authoritative row.
 async fn resolve_approval( ctx: &Context<'_>, approval_id: ID, rationale: Option<String>, request_id: String, mutation: MutationName,
-    decision: ApprovalResolutionDecision, ) -> Result<ApprovalsResolveSuccess> { let pool = ctx.data::<PgPool>()?;
+    decision: ApprovalResolutionDecision,
+    request_version: Option<i64>,
+    bundle_sha256: Option<String>, ) -> Result<ApprovalsResolveSuccess> { let pool = ctx.data::<PgPool>()?;
     let cmd_handler = ctx.data::<Arc<CommandHandler>>()?;
     let principal = ctx .data::<auth::Principal>() .map_err(|_| async_graphql::Error::new("unauthorized: no principal in context"))? .clone();
     mutation_allowed(ctx, &principal, mutation).await?;
@@ -1662,13 +1715,19 @@ async fn resolve_approval( ctx: &Context<'_>, approval_id: ID, rationale: Option
     let aid: domain::ids::ApprovalId = parse_id(&approval_id)?;
     // Server-resolve run_id and stage_id from the approval record.
     let approval = db::repos::command_journal::approval(pool, aid) .await? .ok_or_else(|| Error::new(format!("Approval {aid} not found")))?;
-    let cmd = Command::ResolveApproval(ResolveApprovalCmd { approval_id: aid, decision, rationale, run_id: approval.run_id, stage_id: approval.stage_id.clone(),
-        idempotency_key: None, request_id: Some(request_id.clone()), });
-    let result = cmd_handler.handle(cmd, caller).await; match result { Ok(commanded) => { let jid = ID::from(commanded.journal_id);
+    auth::review_context::require_run(&principal, approval.run_id)
+        .map_err(|_| Error::new(format!("Approval {aid} not found")))?;
+    let cmd =ResolveApprovalCmd { approval_id: aid, decision, rationale, run_id: approval.run_id, stage_id: approval.stage_id.clone(),
+        idempotency_key: None, request_id: Some(request_id.clone()),
+        request_version,
+        bundle_sha256, };
+    let result = cmd_handler.handle_approval_resolution(cmd, caller, &principal).await; match result { Ok(commanded) => { let jid = ID::from(commanded.journal_id);
             // Re-fetch for authoritative readback.
             let updated = db::repos::command_journal::approval(pool, aid) .await? .ok_or_else(|| Error::new("Approval not found after update"))?;
             Ok(ApprovalsResolveSuccess { approval: GqlApproval::from(updated), journal_id: jid, conflict_result_code: None }) } Err(e) => {
-            if let Some((journal_id, conflict_result_code)) = approval_resolution_conflict_code(&e) {
+            if let Some(error) = presentation_gql_error(&e) {
+                Err(error)
+            } else if let Some((journal_id, conflict_result_code)) = approval_resolution_conflict_code(&e) {
                 let current = db::repos::command_journal::approval(pool, aid) .await? .ok_or_else(|| Error::new(format!("Approval {aid} not found")))?;
                 Ok(ApprovalsResolveSuccess { approval: GqlApproval::from(current), journal_id, conflict_result_code: Some(conflict_result_code) })
             } else if e.to_string().contains("IDEMPOTENCY_CONFLICT") {
@@ -1682,19 +1741,22 @@ async fn resolve_approval( ctx: &Context<'_>, approval_id: ID, rationale: Option
 #[Object] impl MutationRoot {
     /// P072/P083: Approve a stage approval by approval_id.
     /// P083: request_id is a required lowercase UUIDv4 (CallerRequestId, TTL=300s).
-    async fn approve_approval( &self, ctx: &Context<'_>, approval_id: ID, comment: Option<String>, request_id: String, ) -> Result<ApproveApprovalPayload> {
-        resolve_approval(ctx, approval_id, comment, request_id, MutationName::ApproveApproval, ApprovalResolutionDecision::Approved)
+    async fn approve_approval( &self, ctx: &Context<'_>, approval_id: ID, comment: Option<String>, request_id: String,
+        request_version: Option<i64>, bundle_sha256: Option<String>, ) -> Result<ApproveApprovalPayload> {
+        resolve_approval(ctx, approval_id, comment, request_id, MutationName::ApproveApproval, ApprovalResolutionDecision::Approved, request_version, bundle_sha256)
             .await.map(|r| ApproveApprovalPayload { approval: r.approval, journal_id: r.journal_id, conflict_result_code: r.conflict_result_code }) }
     /// P072/P083: Reject a stage approval by approval_id with a required reason.
     /// P083: request_id is a required lowercase UUIDv4 (CallerRequestId, TTL=300s).
-    async fn reject_approval(&self, ctx: &Context<'_>, approval_id: ID, reason: String, request_id: String) -> Result<RejectApprovalPayload> {
-        resolve_approval(ctx, approval_id, Some(reason), request_id, MutationName::RejectApproval, ApprovalResolutionDecision::Rejected)
+    async fn reject_approval(&self, ctx: &Context<'_>, approval_id: ID, reason: String, request_id: String,
+        request_version: Option<i64>, bundle_sha256: Option<String>,) -> Result<RejectApprovalPayload> {
+        resolve_approval(ctx, approval_id, Some(reason), request_id, MutationName::RejectApproval, ApprovalResolutionDecision::Rejected, request_version, bundle_sha256)
             .await.map(|r| RejectApprovalPayload { approval: r.approval, journal_id: r.journal_id, conflict_result_code: r.conflict_result_code }) }
     /// P083 R70: Unified approval resolver routing through durable `approvals.resolve`.
     async fn approvals_resolve( &self, ctx: &Context<'_>, approval_id: ID, resolution: ApprovalResolution,
-        caller_request_id: CallerRequestId, comment: Option<String>, ) -> Result<ApprovalsResolvePayload> { let decision = match resolution {
+        caller_request_id: CallerRequestId, comment: Option<String>,
+        request_version: Option<i64>, bundle_sha256: Option<String>, ) -> Result<ApprovalsResolvePayload> { let decision = match resolution {
             ApprovalResolution::Approve => ApprovalResolutionDecision::Approved, ApprovalResolution::Reject => ApprovalResolutionDecision::Rejected, };
-        resolve_approval(ctx, approval_id, comment, caller_request_id.to_string(), MutationName::ApprovalsResolve, decision)
+        resolve_approval(ctx, approval_id, comment, caller_request_id.to_string(), MutationName::ApprovalsResolve, decision, request_version, bundle_sha256)
             .await.map(ApprovalsResolvePayload::Success) }
     /// P083: Cancel a run through the lifecycle authority.
     async fn runs_cancel(&self, ctx: &Context<'_>, run_id: ID, caller_request_id: CallerRequestId) -> Result<GqlRunsCancelPayload> { dispatch_p083_mutation(

@@ -198,6 +198,29 @@ async fn test_post_approval_tasks_enqueued_after_approval() {
         "at least one InvokeAgent must target the commit_and_push post-approval task");
 }
 
+/// A real gate leaves the run waiting. Its follow-up task can be claimed only
+/// once the run is running again, and another open approval must hold it.
+#[tokio::test]
+async fn test_post_approval_tasks_resume_the_waiting_run() {
+    for other_wait in [false, true] {
+        let pool = test_pool().await;
+        let (run_id, stage_exec_id) = ar_seed_release_run(&pool, RunStatus::WaitingApproval, Some("state_11_manual_release")).await;
+        seed_pending_approval(&pool, run_id, stage_exec_id, "state_11_manual_release", Some("manual_gate")).await;
+        approve_manual_release(&make_command_handler(pool.clone()), run_id).await;
+        if other_wait {
+            sqlx::query("INSERT INTO approvals(id,run_id,stage_id,decision,requested_at) VALUES($1,$2,'other','requested',$3)")
+                .bind(ApprovalId::new().to_string()).bind(run_id.to_string()).bind(Utc::now().to_rfc3339())
+                .execute(&pool).await.unwrap();
+        }
+        test_orchestrator(&pool).advance_run(run_id).await.unwrap();
+        assert!(!ar_invoke_items(&pool, run_id).await.is_empty());
+        let expected = if other_wait { RunStatus::WaitingApproval } else { RunStatus::Running };
+        assert_eq!(runs::find_by_id(&pool, run_id).await.unwrap().unwrap().status, expected);
+        let claimed = engine::executor::claim_next_invoke_agent_with_start(&pool).await.unwrap();
+        assert_eq!(claimed.is_some(), !other_wait);
+    }
+}
+
 #[tokio::test]
 async fn test_end_state_with_tasks_does_not_short_circuit() {
     let pool = test_pool().await; let (run_id, _) = ar_seed_release_run(&pool, RunStatus::Running, Some("state_12_workflow_complete")).await;

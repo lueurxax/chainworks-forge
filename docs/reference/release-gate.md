@@ -46,7 +46,7 @@ It does not replace:
 
 When the command handler processes a granted approval on a `manual_gate`:
 
-- **With `post_approval_tasks`**: the stage transitions to `Running` instead of immediately settling as `Completed`. The orchestrator then enqueues phase 0 of the effective (post-approval) task list.
+- **With `post_approval_tasks`**: the stage transitions to `Running` instead of immediately settling as `Completed`. The orchestrator then enqueues phase 0 of the effective (post-approval) task list. The run leaves `waiting_approval` when those tasks are queued, because only a `running` run can have its tasks claimed. Another open approval keeps it waiting.
 - **Without `post_approval_tasks`** (simple gates): the stage settles as `Completed` and transitions evaluate normally.
 
 ### Post-approval task ownership

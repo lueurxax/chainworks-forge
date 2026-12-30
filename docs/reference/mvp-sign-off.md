@@ -123,7 +123,7 @@ The sign-off layer does not create a second shell.
 
 Canonical owner path:
 
-1. `RunsHomeView` (GraphQL-only reads)
+1. `RunsHomeView` (workflow state over GraphQL, [saved material](immutable-human-approval-presentations.md#reads) over authenticated HTTP)
 2. `RecoverySheet` / `BlockedRunRecoveryView` (Diagnostic-only identifiers)
 3. `RunReportView` (Read-only artifacts)
 4. `CompletedRunExportHub` (Read-only)

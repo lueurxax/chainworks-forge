@@ -28,6 +28,7 @@ tokio::task_local! {
         &'static str, std::sync::Arc<tokio::sync::Notify>, std::sync::Arc<tokio::sync::Notify>
     );
     pub(crate) static COHORT_READ_TRACE: std::sync::Arc<std::sync::Mutex<Vec<acp::input_context::WorkflowInput>>>;
+    static PAUSE_AFTER_APPROVED_MATERIAL: (std::sync::Arc<tokio::sync::Notify>, std::sync::Arc<tokio::sync::Notify>);
 }
 
 impl ReadSnapshot {
@@ -115,12 +116,44 @@ pub(crate) async fn freeze_approved_proposal(
     stage: &domain::stage::StageExecution,
     gates: &[&str],
 ) -> Result<Option<domain::artifact::Artifact>> {
-    let decision: Option<(String, i64, i64)> = sqlx::query_as(
-        "SELECT a.id,v.generation,COALESCE(v.observed_generation,v.generation)
-         FROM approvals a JOIN workflow_approval_versions v ON v.approval_id=a.id
-         WHERE a.run_id=$1 AND a.decision='granted' AND a.stage_id IN (SELECT value FROM forge.entries($2))
-         ORDER BY a.decided_at DESC,a.rowid DESC LIMIT 1"
-    ).bind(run.id.to_string()).bind(serde_json::to_string(&gates)?).fetch_optional(pool).await?;
+    use crate::human_presentations as approved;
+    use db::repos::human_presentations::approvals::require_current_pins_conn;
+    let strict = approved::approved_material(pool, run.id)
+        .await?
+        .filter(|material| gates.contains(&material.manifest.stage_id.as_str()));
+    #[cfg(test)]
+    if strict.is_some() {
+        if let Ok((checked, release)) = PAUSE_AFTER_APPROVED_MATERIAL.try_with(Clone::clone) {
+            checked.notify_one();
+            release.notified().await;
+        }
+    }
+    let decision: Option<(String, i64, i64)> = if let Some(material) = &strict {
+        let approval = material.manifest.approval_id.clone();
+        Some((
+            approval.context("approved presentation has no approval")?,
+            material.proposal_generation()?,
+            material.generation,
+        ))
+    } else {
+        // An immutable gate that was never approved cannot fall back to the
+        // version the approval row happened to observe.
+        if approved::requires_approved_material(pool, run.id).await?
+            && gates.contains(&domain::human_presentations::IMMUTABLE_GATE)
+        {
+            return Ok(None);
+        }
+        sqlx::query_as(
+            "SELECT a.id,v.generation,COALESCE(v.observed_generation,v.generation)
+             FROM approvals a JOIN workflow_approval_versions v ON v.approval_id=a.id
+             WHERE a.run_id=$1 AND a.decision='granted' AND a.stage_id IN (SELECT value FROM forge.entries($2))
+             ORDER BY a.decided_at DESC,a.rowid DESC LIMIT 1",
+        )
+        .bind(run.id.to_string())
+        .bind(serde_json::to_string(&gates)?)
+        .fetch_optional(pool)
+        .await?
+    };
     let Some((approval, pinned, observed)) = decision else {
         return Ok(None);
     };
@@ -132,11 +165,30 @@ pub(crate) async fn freeze_approved_proposal(
          WHERE g.run_id=$1 AND g.idempotency_key=$2",
     ).bind(run.id.to_string()).bind(&key).fetch_optional(pool).await?;
     if let Some(id) = existing {
-        return db::repos::artifacts::find_by_id(pool, id.parse()?).await;
+        let artifact = db::repos::artifacts::find_by_id(pool, id.parse()?).await?;
+        if let Some(material) = &strict {
+            let frozen = artifact.as_ref().context("frozen artifact metadata missing")?;
+            approved::verify_artifact(pool, run, frozen, material).await?;
+            let mut tx = db::writer::begin_repository_transaction(pool, "workflow_outputs.commit").await?;
+            require_current_pins_conn(&mut tx, run.id, &material.manifest.inputs).await?;
+            tx.commit().await?;
+        }
+        return Ok(artifact);
     }
-    let source = pinned_record(pool, run.id, "proposal_current", pinned)
-        .await?
-        .context("presented proposal version unavailable")?;
+    let source = if let Some(material) = &strict {
+        let mut source = workflow_outputs::read_at_metadata(pool, run.id, "proposal_current", pinned)
+            .await?
+            .context("presented proposal metadata unavailable")?;
+        let version = &material.summary.version_id;
+        let saved = db::repos::human_presentations::read_component(pool, run.id, version, "proposal_current").await?;
+        approved::verify_bytes(&saved, material)?;
+        source.content = String::from_utf8(saved)?;
+        source
+    } else {
+        pinned_record(pool, run.id, "proposal_current", pinned)
+            .await?
+            .context("presented proposal version unavailable")?
+    };
     let proposal_path = std::path::Path::new("proposal_current");
     let data = source.content.as_bytes();
     let failures =
@@ -151,17 +203,22 @@ pub(crate) async fn freeze_approved_proposal(
     let bytes = data.len() as i64;
     let outputs = BTreeMap::from([("approved_proposal".into(), source.content)]);
     let stage_id = stage.id.to_string();
+    // The saved material names every input the approval was based on.
+    let basis: Vec<String> = strict.iter().flat_map(|m| &m.manifest.inputs).map(|pin| pin.name.clone()).collect();
     let req = CommitOutputs {
         run_id: run.id,
         stage_execution_id: &stage_id,
         agent_execution_id: None,
         expected_generation: observed,
         idempotency_key: &key,
-        inputs: &[],
+        inputs: &basis,
         outputs: &outputs,
     };
     let prepared = workflow_outputs::prepare(pool, &req).await?;
     let mut tx = db::writer::begin_repository_transaction(pool, "workflow_outputs.commit").await?;
+    if let Some(material) = &strict {
+        require_current_pins_conn(&mut tx, run.id, &material.manifest.inputs).await?;
+    }
     let generation = workflow_outputs::commit_prepared_tx(&mut tx, &prepared).await?;
     let uri = format!(
         "chainworks://runs/{}/workflow-outputs/{generation}/approved_proposal",
@@ -722,3 +779,5 @@ pub(crate) async fn index_system_json(
 
 #[cfg(test)]
 mod assignment_retry_tests;
+#[cfg(test)]
+mod p116_tests;

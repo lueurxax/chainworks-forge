@@ -246,6 +246,8 @@ for line in sys.stdin:
             Command::ResolveApproval(ResolveApprovalCmd {
                 run_id: self.run.id, stage_id: GATE.into(), approval_id: approval.id, decision,
                 rationale: Some("Fresh review accepted".into()), idempotency_key: None, request_id: Some(Uuid::new_v4().to_string()),
+                request_version: None,
+                bundle_sha256: None,
             }),
             CallerContext::mcp("operator", &domain::PrincipalClass::Operator, "approvals.resolve"),
         ).await

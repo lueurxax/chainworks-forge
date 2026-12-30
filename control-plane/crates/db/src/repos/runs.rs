@@ -230,6 +230,41 @@ pub async fn resume_granted_gate_tx(
     Ok(result.rows_affected() == 1)
 }
 
+/// An approved gate with follow-up tasks keeps its stage running. The run must
+/// leave the approval wait too, because only a running run can have its tasks claimed.
+pub async fn resume_approved_gate_tasks(
+    pool: &PgPool,
+    run: RunId,
+    stage: domain::ids::StageExecutionId,
+) -> Result<bool> {
+    let mut tx =
+        crate::writer::begin_repository_transaction(pool, "runs.resume_approved_gate_tasks").await?;
+    let result = sqlx::query(
+        "UPDATE runs SET status='running'
+         WHERE id=$1 AND status='waiting_approval' AND completed_at IS NULL
+           AND cancellation_requested_at IS NULL AND cancellation_settled_at IS NULL
+           AND EXISTS (
+             SELECT 1 FROM stage_executions s
+             JOIN approvals a ON a.run_id=s.run_id AND a.stage_id=s.stage_id
+             LEFT JOIN workflow_gate_approval_attempts l ON l.approval_id=a.id
+             WHERE s.run_id=runs.id AND s.stage_id=runs.current_state AND s.id=$2
+               AND s.stage_type='manual_gate' AND s.status='running' AND s.completed_at IS NULL
+               AND a.decision='granted' AND a.decided_at IS NOT NULL
+               AND (l.approval_id IS NULL OR l.stage_execution_id=s.id))
+           AND NOT EXISTS (SELECT 1 FROM stage_executions t WHERE t.run_id=runs.id
+                           AND t.status='waiting_approval')
+           AND NOT EXISTS (SELECT 1 FROM approvals p WHERE p.run_id=runs.id
+                           AND p.decision IN ('pending','requested'))",
+    )
+    .bind(run.to_string())
+    .bind(stage.to_string())
+    .execute(&mut **tx)
+    .await
+    .context("resume approved gate tasks")?;
+    tx.commit().await?;
+    Ok(result.rows_affected() == 1)
+}
+
 pub async fn update_status(pool: &PgPool, id: RunId, status: RunStatus) -> Result<()> {
     let mut tx = crate::writer::begin_repository_transaction(pool, "runs.update_status").await?;
     update_status_tx(&mut tx, id, status).await?;

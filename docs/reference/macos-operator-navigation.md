@@ -48,7 +48,7 @@ Runs is the canonical operator workbench for run lifecycle inspection. It owns:
 - selected run summary and freshness/readback state;
 - stage topology and stage occurrence cards;
 - inline approval rows with fail-closed P085 actionability;
-- artifacts and reports with authorized payload state;
+- material published for people in Files, machine artifacts in Stages and report metadata in Reports;
 - recovery/evidence rows and daemon/system readiness context;
 - stage-grouped Timeline readback with parallel agent execution lanes.
 
@@ -75,6 +75,8 @@ Raw PID and similar technical diagnostics remain hidden behind an explicit diagn
 ## Approval and Payload Affordances
 
 Approval rows use P085 freshness and disabled reason state before enabling any action. Stale, projection-lag, unauthorized, redacted, unavailable, unsupported, conflict, duplicate, already-resolved, and ambiguous states render explicit deferred rows and disable approval buttons.
+
+An immutable approval has no inline buttons. The operator [opens the current saved version](immutable-human-approval-presentations.md#files-and-approval-ui) in Approvals and decides there. An older version that is already open stays readable without actions.
 
 Redacted approval rows suppress body text, copy items, follow-up identifiers, and upstream accessibility labels that may contain sensitive detail. VoiceOver receives a generic restricted label instead of the raw server text.
 
@@ -225,7 +227,7 @@ mutation path, execution identity scrambling, inspection focus theft,
 synthetic watchdog status, or conflation of stream loss with agent silence.
 The four-lane operator-readback fixture covers `run_report`, `mcp`,
 `release_receipt`, and `graphql`; these are rollout evidence lanes, not four UI
-columns or extra UI transports. Swift remains GraphQL-only.
+columns or extra UI transports. The Timeline reads workflow state over GraphQL.
 
 Rollback is a code revert to the prior flat Timeline rendering
 (`revert_to_p036_flat_timeline_rendering`), not a new runtime switch. It changes

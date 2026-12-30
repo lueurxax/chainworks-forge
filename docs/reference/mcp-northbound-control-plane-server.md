@@ -142,11 +142,14 @@ The P089 inventory tool (`temp_artifacts.inventory.preview`) has a typed `Capabi
 
 The `approvals.resolve` tool supports additive evolution to handle both legacy stage approvals and new lead mediation confirmations.
 
-**Legacy Stage Approval (subject_kind implicitly stage_approval):**
+**Stage approval (omit `subject_kind` or use `stage_approval`):**
 - `approval_id` (preferred) or (`run_id` + `stage_id`)
-- `decision`: `"granted"` | `"rejected"`
-- `idempotency_key`: UUIDv7 string (required; P081 SEC-003). Per-attempt key enables safe retry without double settlement. Malformed (non-UUIDv7) keys are rejected before dispatch.
-- `comment`: String (optional)
+- `resolution`: `"approve"` | `"reject"`
+- `caller_request_id`: lowercase UUIDv4 (P083). Retry the complete original command with the same key.
+- `comment`: String (optional). `reason` is an alias for stage approvals, at most 2,048 characters. Send only one of them.
+- `request_version` and `bundle_sha256`: required for an [immutable approval](immutable-human-approval-presentations.md#decisions-and-retries), not allowed for a legacy one. `request_version` is a positive integer. `bundle_sha256` is 64 lowercase hexadecimal digits. Take both from the version that was opened and verified.
+
+`approvals.list` shows which contract applies in `presentation_contract`. For an immutable approval that is `ready`, `readback_ref` names the manifest resource. The same complete command with the same `caller_request_id` returns success again without a second decision. A new ID for a decided immutable approval returns `APPROVAL_NOT_ACTIONABLE` (`-32009`). Unknown fields and wrong types return `APPROVAL_INVALID_PARAMS` (`-32602`) before any write.
 
 **Lead Mediation Confirmation:**
 - `subject_kind`: `"lead_mediation_confirmation"` (required)
@@ -156,7 +159,7 @@ The `approvals.resolve` tool supports additive evolution to handle both legacy s
 - `idempotency_key`: UUIDv7 string (required; validated per P081 SEC-003)
 - `comment`: String (optional)
 
-Both subtypes route through `ResolveApprovalCmd` so the approval-mutation idempotency contract enforced by `approval_mutation_idempotency` applies uniformly to MCP and GraphQL approval surfaces.
+MCP and GraphQL stage decisions use the same `ResolveApprovalCmd`. A mediation confirmation uses `ResolveLeadMediationConfirmationCmd` and its UUIDv7 key. The [input](mcp/p083/approvals.resolve.input.schema.json) and [output](mcp/p083/approvals.resolve.output.schema.json) schemas match the server's definitions, with a `$id` and `title` added. `tools/list` publishes only the input schema of this tool.
 
 #### Side-effect refusals
 
@@ -190,6 +193,8 @@ If `effects.clear_after_manual_verification` cannot verify the receiver of a ver
 | `ChainworksRunStages` | `chainworks://runs/{run_id}/stages` |
 | `ChainworksRunArtifacts` | `chainworks://runs/{run_id}/artifacts` |
 | `ChainworksRunTempArtifactInventory` | `chainworks://runs/{run_id}/temp-artifact-inventory` (Operator-only; read-only advisory inventory, disabled by default — see [managed-temporary-artifact-inventory.md](managed-temporary-artifact-inventory.md)) |
+
+The `RunEntity` capability also covers [saved approval material](immutable-human-approval-presentations.md#reads) at `run://{run_id}/human-files` and its manifest and chunk resources. These reads are for `Operator` principals and check run and source access each time.
 
 ### Execution-truth report readback
 
@@ -563,7 +568,7 @@ Implementation: `control-plane/crates/engine/src/command_journal_redact.rs` (bot
 
 ### MCP command tools
 
-The five MCP command tools (`runs.start`, `runs.cancel`, `approvals.resolve`, `stages.retry`, `steward.run_analysis`) include `journal_id` inside their `tools/call` response. The value lives at `result.content[0].text` as stringified JSON, alongside the tool's existing result fields:
+The result of a command tool is stringified JSON in `result.content[0].text`. `runs.start`, `runs.cancel`, `steward.run_analysis` and a mediation decision include `journal_id` beside their other fields:
 
 ```json
 {
@@ -598,13 +603,14 @@ Command mutations return dedicated payload objects so that `journalId` lives on 
 | `p083SetEnforcementMode` | `GqlP083SetEnforcementModePayload { committed: Boolean!, enforcementMode: String!, journalId: String!, requestId: String! }` |
 | `runsRetry` | `GqlRetryRunPayload { queued: Boolean!, runId: String!, journalId: String!, requestId: String! }` |
 
-Clients select the field via normal GraphQL syntax:
+Clients select the field in the payload. This example decides an immutable approval. For a legacy approval, leave out the version and the digest. Send the same variables again on retry.
 
 ```graphql
-mutation {
-  approveApproval(approvalId: "...") {
+mutation ApproveSavedMaterial($id: ID!, $key: String!, $version: Int!, $digest: String!) {
+  approveApproval(approvalId: $id, requestId: $key, requestVersion: $version, bundleSha256: $digest) {
     approval { id decision decidedAt }
     journalId
+    conflictResultCode
   }
 }
 ```
@@ -617,7 +623,9 @@ Compatibility note: the compiled schema may still contain older `startRun`-famil
 
 ### Absent `journal_id`
 
-A command tool call that errors out before `CommandHandler::handle` is reached (capability denial, argument-validation failure) returns only the error variant; no `journal_id` is included, because no `command_journal` row was written. Clients that observe a response without `journal_id` should treat the result as having no audit trail in `command_journal`.
+A command that fails before `CommandHandler::handle` (capability denial, argument validation) returns only the error. It has no `journal_id`, because no `command_journal` row was written.
+
+A successful `stages.retry` or stage decision through [`approvals.resolve`](#approvalsresolve) does have a journal row, but its response does not name it. The response is `p083_lifecycle_response_v1` with `status` and the caller's `request_id`. Use that ID to find the result or to retry. For a stage decision, GraphQL returns the journal ID.
 
 Implementation: `control-plane/crates/mcp-server/src/tools/runs.rs` and sibling tool modules (journal-id insertion inside `content[0].text`), `control-plane/crates/graphql-server/src/schema.rs` (approval payload wrapper types and explicitly quarantined legacy compatibility resolvers).
 

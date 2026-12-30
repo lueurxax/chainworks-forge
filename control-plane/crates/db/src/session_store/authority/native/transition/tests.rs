@@ -626,7 +626,7 @@ async fn manual_grant_commits_operator_receipts_and_wake_without_a_local_connect
     drop(permit); let req = uuid::Uuid::new_v4().to_string(); let mut caller = CallerContext::graphql("operator", &PrincipalClass::Operator, "approveApproval");
     caller.request_id = Some(req.clone()); caller.caller_class = Some("ui_operator".into());
     let command = ResolveApprovalCmd { approval_id: approval.id, run_id: f.run.id, stage_id: stage.stage_id.clone(),
-        decision: ApprovalResolutionDecision::Approved, rationale: Some("checked".into()), request_id: Some(req.clone()), idempotency_key: None,
+        decision: ApprovalResolutionDecision::Approved, rationale: Some("checked".into()), request_id: Some(req.clone()), idempotency_key: None, request_version: None, bundle_sha256: None,
     };
     let mut body = serde_json::to_value(Command::ResolveApproval(command.clone()))?; body["ResolveApproval"]["rationale"] = "[REDACTED]".into();
     let payload = body.to_string(); let journal = uuid::Uuid::new_v4().to_string();

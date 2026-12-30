@@ -436,6 +436,16 @@ pub async fn claim_for_continuation_worker( pool: &PgPool, continuation_id: &str
         .context("claim_worker: load continuation")? else { return Ok(ContinuationClaimOutcome::Missing); }; let record = row_to_record(&row);
     if status_is_terminal(&record.status) { return Ok(ContinuationClaimOutcome::Terminal(Box::new(record))); }
     if status_is_prompt_sent_or_later(&record.status) { return Ok(ContinuationClaimOutcome::PromptAlreadySent(Box::new(record,))); }
+
+    // A recorded send without a worker cannot be sent again. Reconcile it.
+    let (active_worker, send_reserved): (bool, bool) = sqlx::query_as(
+        "SELECT EXISTS(SELECT 1 FROM supervised_workers_continuation
+                       WHERE continuation_id=$1 AND released_at IS NULL),
+                EXISTS(SELECT 1 FROM agent_external_side_effect_ledger
+                       WHERE continuation_id=$1 AND side_effect_kind='provider_send')",
+    ).bind(continuation_id).fetch_one(&mut **tx).await.context("claim_worker: check active owner and provider-send reservation")?;
+    if active_worker { return Ok(ContinuationClaimOutcome::AlreadyActive(Box::new(record))); }
+    if send_reserved && record.status != "cancelling" { return Ok(ContinuationClaimOutcome::PromptAlreadySent(Box::new(record))); }
     if!matches!(record.status.as_str(), "accepted"|"queued"|"starting") { return Ok(ContinuationClaimOutcome::AlreadyActive(Box::new(record))); }
     let now = chrono::Utc::now().to_rfc3339(); let changed = sqlx::query( "UPDATE agent_work_continuations
          SET status = 'starting', updated_at = $1

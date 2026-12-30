@@ -71,17 +71,45 @@ pub(super) async fn read(
     store: &Store,
     run: RunId,
 ) -> Result<Option<WorkflowConflictRecord>> {
-    // The operator reads only committed state. A single statement verifies
-    // both the token and sequence in the same snapshot as the conflict.
     // The caller already resolved this pool to its admitted authority.
     ensure!(!pool.is_closed(), "conflict_owner_missing");
+    // An open writer has published nothing yet, so the committed blocker still
+    // stands and the read does not wait for it. Only a commit that moves the
+    // frontier under the read sends it to the publication barrier. It joins
+    // the barrier before borrowing a connection, like the transition cursor.
+    if let Some(found) = at_frontier(pool, store, run).await? {
+        return Ok(found);
+    }
+    let _admission = tokio::time::timeout(
+        crate::review_storage::REMOTE_DEADLINE,
+        store.publication_read(),
+    )
+    .await
+    .context("conflict_read_timeout")?;
     native::require_confirmed(store)?;
+    at_frontier(pool, store, run)
+        .await?
+        .context("conflict_frontier_changed")
+}
+
+/// Read once at the confirmed frontier. The outer `None` means that the
+/// frontier was unconfirmed or moved, so nothing was decided.
+async fn at_frontier(
+    pool: &PgPool,
+    store: &Store,
+    run: RunId,
+) -> Result<Option<Option<WorkflowConflictRecord>>> {
+    // The operator reads only committed state. A single statement verifies
+    // both the token and sequence in the same snapshot as the conflict.
+    if native::require_confirmed(store).is_err() {
+        return Ok(None);
+    }
     let frontier = store.execution_confirmed();
     let token = store.execution_token();
     let statuses = current_blocking_statuses().map(|status| status.to_string());
     // The historical selector orders by the stored timestamp strings, not
     // their parsed instants. A damaged status must not hide a live blocker.
-    let (id, raw, rules) = bounded(
+    let row = bounded(
         sqlx::query_as::<_, (Option<String>, Option<String>, Option<String>)>(
             r#"SELECT c.identity,c.facts::text,a.facts->>'rules_json'
                FROM public.session_stores s JOIN public.execution_frontiers f USING(store_id)
@@ -141,15 +169,20 @@ pub(super) async fn read(
         .bind(run.to_string())
         .bind(statuses.as_slice())
         .bind(&token)
-        .fetch_one(&store.pg),
+        .fetch_optional(&store.pg),
     )
     .await
     .context("read_postgresql_workflow_conflict")?;
-    native::require_confirmed(store)?;
-    ensure!(
-        !pool.is_closed() && store.execution_confirmed() == frontier && store.execution_token() == token,
-        "conflict_frontier_changed"
-    );
+    ensure!(!pool.is_closed(), "conflict_owner_missing");
+    if native::require_confirmed(store).is_err()
+        || store.execution_confirmed() != frontier
+        || store.execution_token() != token
+    {
+        return Ok(None);
+    }
+    let Some((id, raw, rules)) = row else {
+        return Ok(None);
+    };
     if let Some(rules) = rules {
         let rules: Vec<PolicyRule> =
             serde_json::from_str(&rules).context("conflict_policy_invalid")?;
@@ -164,8 +197,8 @@ pub(super) async fn read(
         }
     }
     match (id, raw) {
-        (None, None) => Ok(None),
-        (Some(id), Some(raw)) => Ok(Some(decode(run, &id, &raw)?)),
+        (None, None) => Ok(Some(None)),
+        (Some(id), Some(raw)) => Ok(Some(Some(decode(run, &id, &raw)?))),
         _ => anyhow::bail!("conflict_identity_mismatch"),
     }
 }

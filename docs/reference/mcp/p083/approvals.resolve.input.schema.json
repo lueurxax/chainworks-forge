@@ -2,33 +2,147 @@
   "$id": "https://chainworks.local/schemas/mcp/p083/approvals.resolve.input.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
+  "else": {
+    "anyOf": [
+      {
+        "required": [
+          "approval_id"
+        ]
+      },
+      {
+        "required": [
+          "run_id",
+          "stage_id"
+        ]
+      }
+    ],
+    "not": {
+      "required": [
+        "comment",
+        "reason"
+      ]
+    },
+    "properties": {
+      "conflict_fingerprint": false,
+      "decision": false,
+      "idempotency_key": false,
+      "subject_id": false
+    },
+    "required": [
+      "resolution",
+      "caller_request_id"
+    ]
+  },
+  "if": {
+    "properties": {
+      "subject_kind": {
+        "const": "lead_mediation_confirmation"
+      }
+    },
+    "required": [
+      "subject_kind"
+    ]
+  },
   "properties": {
     "approval_id": {
+      "description": "P072: Canonical approval identifier for stage approvals. Preferred over run_id+stage_id.",
       "maxLength": 128,
       "minLength": 1,
       "type": "string"
     },
+    "bundle_sha256": {
+      "description": "P116: SHA-256 of the exact manifest bytes of that version.",
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+    },
     "caller_request_id": {
+      "description": "CallerRequestId: lowercase UUIDv4 for command_idempotency_contract_v1 (TTL=300s)",
       "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
       "type": "string"
     },
+    "comment": {
+      "description": "Complete rationale of the decision.",
+      "type": "string"
+    },
+    "conflict_fingerprint": {
+      "description": "Required for lead_mediation_confirmation",
+      "maxLength": 512,
+      "type": "string"
+    },
+    "decision": {
+      "description": "Decision for a lead mediation confirmation.",
+      "enum": [
+        "confirm",
+        "manual_fallback"
+      ],
+      "type": "string"
+    },
+    "idempotency_key": {
+      "description": "UUIDv7 required for a lead mediation confirmation.",
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+      "type": "string"
+    },
     "reason": {
+      "description": "Stage approval alias of comment. Supply only one of them.",
       "maxLength": 2048,
       "type": "string"
     },
+    "request_version": {
+      "description": "P116: the presentation version that was opened and verified. Required when presentation_contract is immutable_v1.",
+      "maximum": 9223372036854775807,
+      "minimum": 1,
+      "type": "integer"
+    },
     "resolution": {
+      "description": "P083 approval resolution",
       "enum": [
         "approve",
         "reject"
       ],
       "type": "string"
+    },
+    "run_id": {
+      "description": "Required for mediation and for stage approval routing without approval_id. Otherwise an optional provenance hint.",
+      "minLength": 1,
+      "type": "string"
+    },
+    "stage_id": {
+      "description": "Required for stage approval routing without approval_id. Otherwise an optional provenance hint.",
+      "minLength": 1,
+      "type": "string"
+    },
+    "subject_id": {
+      "description": "Subject identifier (confirmation id for mediation)",
+      "minLength": 1,
+      "type": "string"
+    },
+    "subject_kind": {
+      "description": "Omit or use 'stage_approval' for any stage approval.",
+      "enum": [
+        "stage_approval",
+        "lead_mediation_confirmation"
+      ],
+      "type": "string"
     }
   },
-  "required": [
-    "approval_id",
-    "resolution",
-    "caller_request_id"
-  ],
+  "then": {
+    "properties": {
+      "approval_id": false,
+      "bundle_sha256": false,
+      "caller_request_id": false,
+      "reason": false,
+      "request_version": false,
+      "resolution": false,
+      "stage_id": false
+    },
+    "required": [
+      "run_id",
+      "subject_id",
+      "decision",
+      "conflict_fingerprint",
+      "idempotency_key"
+    ]
+  },
   "title": "approvals.resolve input",
   "type": "object"
 }

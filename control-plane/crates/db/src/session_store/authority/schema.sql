@@ -361,6 +361,19 @@ CREATE INDEX IF NOT EXISTS control_mcp_request ON public.publication_guards
 CREATE INDEX IF NOT EXISTS human_file_publications_page ON public.publication_guards
     (store_id,(facts->>'run_id'),(facts->>'published_at') DESC,(facts->>'version_id'))
     WHERE relation='record_human_file_publications';
+-- Saved material is read by content address and by owner. Without these a
+-- lookup would detoast every chunk body of the store.
+CREATE INDEX IF NOT EXISTS human_file_chunk_address ON public.publication_guards
+    (store_id,(facts->>'object_sha256'),((facts->>'ordinal')::bigint))
+    WHERE relation='record_human_file_chunks';
+CREATE INDEX IF NOT EXISTS human_file_component_version ON public.publication_guards
+    (store_id,(facts->>'version_id'),((facts->>'ordinal')::bigint))
+    WHERE relation='record_human_file_components';
+CREATE INDEX IF NOT EXISTS human_file_component_object ON public.publication_guards
+    (store_id,(facts->>'sha256')) WHERE relation='record_human_file_components';
+CREATE INDEX IF NOT EXISTS human_presentation_request ON public.publication_guards
+    (store_id,(facts->>'approval_id'),((facts->>'request_version')::bigint))
+    WHERE relation='record_human_presentations';
 CREATE INDEX IF NOT EXISTS control_source_order ON public.publication_guards
     (store_id,((facts->>'admission_order')::bigint) DESC)
     WHERE relation='control_review_source_release_admissions';

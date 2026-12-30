@@ -160,9 +160,13 @@ impl acp::XcodeRuntimeObservationSink for DbXcodeRuntimeObservationSink { async 
                     agent_execution_id = %agent_execution_id, stage_execution_id = %stage_execution_id, error = %error,
                     "Xcode runtime observation append notification skipped: stage lookup failed"); return; }};
         let _ = self.events.send(domain::events::DomainEvent::StageStatusChanged {run_id: stage.run_id, stage_execution_id, status: stage.status,}); }}
+
+/// Names the attach process of a resurrected provider session. The store has no
+/// session generation with such an id.
+const RESURRECTED_SESSION: &str = "p086-resurrection-";
 struct DbAcpPromptProgressSink { pool: PgPool, events: EventSender } #[async_trait::async_trait] impl acp::AcpPromptProgressSink for DbAcpPromptProgressSink {
     async fn prepare_prompt(&self, req: &acp::ExecutionRequest, session_id: &str) -> Result<()> { db::session_store::prepare_prompt(
-            &self.pool, &req.run_id.to_string(), req.session_generation_id.as_deref(),
+            &self.pool, &req.run_id.to_string(), req.session_generation_id.as_deref().filter(|id| !id.starts_with(RESURRECTED_SESSION)),
             session_id, req.agent_execution_id.map(|id| id.to_string()).as_deref(), &req.provider,).await }
     async fn record_acp_prompt_progress(&self, update: acp::AcpPromptProgressUpdate) -> Result<()> {
         let Some(generation_id) = update.session_generation_id.as_deref() else { return Ok(()); }; if !db::session_store::installed(&self.pool) {
@@ -1341,25 +1345,38 @@ fn degraded_policy_allows_valid_failed_outputs(policy: &workflow::plan::Degraded
         result.status == domain::validation::ValidationStatus::Passed
             && result.contract_id.as_ref().is_some_and(| contract_id | {policy.contracts.iter().any(| allowed | allowed == contract_id)}) }) }
 #[derive(Debug)]
-struct ContinuationInputs { manifest: Option<acp::input_context::InputManifest>, input_generation: Option<i64>, review_pass_id: Option<String> }
+struct ContinuationInputs { manifest: Option<acp::input_context::InputManifest>, declared: Vec<String>, input_generation: Option<i64>, review_pass_id: Option<String>, }
 async fn inputs_for_continuation(pool: &PgPool, run_id: RunId, stage_execution_id: &str, agent_execution_id: &str) -> Result<ContinuationInputs> {
-    let payloads: Vec<String> = sqlx::query_scalar(
-        "SELECT payload_json FROM work_items
-         WHERE kind = 'invoke_agent' AND run_id = $1
-           AND forge.field(payload_json,'$.stage_execution_id') = $2
-           AND forge.field(payload_json,'$.p058_claimed.agent_execution_id') = $3
-         LIMIT 2",
-    ).bind(run_id.to_string()).bind(stage_execution_id).bind(agent_execution_id).fetch_all(pool).await
-    .context("input_context_continuation_source_unavailable")?;
+    use crate::human_presentations::{dispatch_requires_approval, invocation_payloads_for_execution, DispatchSource};
+    let payloads = invocation_payloads_for_execution(pool,run_id,stage_execution_id,agent_execution_id).await?;
     let [payload_json] = payloads.as_slice() else { anyhow::bail!("input_context_continuation_source_missing_or_ambiguous"); };
     let payload: serde_json::Value = serde_json::from_str(payload_json).context("input_context_continuation_source_invalid")?;
     let prompt = payload.get("prompt").and_then(serde_json::Value::as_str).context("input_context_continuation_source_prompt_missing")?;
-    let manifest = acp::input_context::manifest_from_prompt(prompt).map_err(|_| anyhow::anyhow!("input_context_continuation_manifest_invalid"))?;
+    let mut manifest = acp::input_context::manifest_from_prompt(prompt).map_err(|_| anyhow::anyhow!("input_context_continuation_manifest_invalid"))?;
     let input_generation = (payload["workflow_output_execution"].as_str() == Some(agent_execution_id))
         .then(|| payload["workflow_output_generation"].as_i64()).flatten();
     let task = payload["task_name"].as_str().or_else(|| payload["stage_id"].as_str()).unwrap_or_default();
+    let declared: Vec<String> = serde_json::from_value(payload["task_inputs"].clone()).unwrap_or_default();
+    let binds_approved = declared.iter().any(|name| name == "approved_proposal");
+    let source = DispatchSource {
+        run_id, agent_execution_id: Some(agent_execution_id), stage_execution_id: Some(stage_execution_id),
+        stage_id: None, agent_id: "code_writer",
+    };
+    if dispatch_requires_approval(pool, &source, binds_approved).await? {
+        // The original turn read Forge records. Bind the same generation again,
+        // so the continuation is admitted on the approved bytes.
+        anyhow::ensure!(binds_approved, "input_context_continuation_approved_input_missing");
+        let generation = input_generation.filter(|generation| *generation > 0).context("input_context_continuation_generation_missing")?;
+        anyhow::ensure!(
+            generation <= db::repos::workflow_outputs::current_generation(pool, run_id).await?,
+            "input_context_continuation_generation_invalid"
+        );
+        let records = crate::workflow_records::inputs(pool, run_id, generation, &declared, task).await
+            .context("input_context_continuation_records_unavailable")?;
+        manifest = Some(acp::input_context::InputManifest::from_workflow_records(run_id, records));
+    }
     let review_pass_id = review_context_measurements::invocation_pass_id(&payload, task, Some(stage_execution_id.to_owned()));
-    Ok(ContinuationInputs { manifest, input_generation, review_pass_id }) }
+    Ok(ContinuationInputs { manifest, declared, input_generation, review_pass_id }) }
 fn runtime_facts_for_acp_error(agent_exec_id: domain::ids::AgentExecutionId, error: &Error, now: chrono::DateTime<chrono::Utc>) -> AgentExecutionRuntimeFacts {
     let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent_exec_id, now); let message = error.to_string();
     facts.failure_kind_raw_debug = Some(redact_runtime_message(&format!("{error:#}")));
@@ -2609,11 +2626,6 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
                 update_continuation_status(&self.pool, continuation_id, "needs_continuation_reconciliation", Some("cancel_termination_unverified")).await?;
                 self.reconcile_p086_continuation_from_evidence(&cont, "cancel_termination_unverified").await?;
             } else { self.settle_p086(settle_ctx, "cancelled", Some("cancelled_before_provider_send"), None, None,).await?; } return Ok(()); }
-        let continuation_inputs = match inputs_for_continuation(&self.pool, run_id, &cont.stage_execution_id, &cont.agent_execution_id).await {
-            Ok(manifest) => manifest, Err(error) => { let reason = format!("input_context_preflight_failed: {}", redact_runtime_message(&error.to_string()));
-                self.settle_p086(P086SettlementCtx { run: &run, stage_id: &stage_id, provider: &provider, model: model.as_deref(), continuation: &cont,
-                        worktree_root: worktree_root.as_deref().or(Some(workspace_root.as_str())), }, "failed", Some(&reason), None, None,).await?;
-                return Ok(()); }};
         // 4. Live-handle continuation needs the original runtime generation id.
         // Provider-session resurrection owns a new attach process, then proves
         // the requested provider session id before sending any prompt. P086 also
@@ -2624,7 +2636,7 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
                     !self.acp.has_live_session(generation_id, ctx.provider_session_id.as_deref()).await && ctx.provider_session_id.is_some() }
                 None => ctx.provider_session_id.is_some(), }} else { false };
         let is_provider_session_resurrection = cont.mode == "provider_session_resurrection" || output_only_resurrection;
-        let session_generation_id = if is_provider_session_resurrection { format!("p086-resurrection-{}", cont.id) } else {
+        let session_generation_id = if is_provider_session_resurrection { format!("{RESURRECTED_SESSION}{}", cont.id) } else {
             let Some(session_generation_id) = ctx.session_generation_id.clone() else {
                 info!(continuation_id, "ProcessContinuation: no session_generation_id; settling no_progress"); self.settle_p086(P086SettlementCtx {
                         run: &run, stage_id: &stage_id, provider: &provider, model: model.as_deref(), continuation: &cont,
@@ -2644,6 +2656,27 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
             ContinuationClaimOutcome::AlreadyActive(row) => {
                 info!(continuation_id, status = row.status, "ProcessContinuation: continuation already active; skipping duplicate work item"); return Ok(());
             }}
+
+        // Only the claimed owner may settle a denial. A duplicate work item must
+        // not end a turn that another worker already sends.
+        let output_only_source_baseline = output_only_recovery
+            .then(|| Self::p086_output_only_source_snapshot(worktree_root.as_deref().or(Some(workspace_root.as_str()))));
+        let continuation_inputs = match inputs_for_continuation(&self.pool, run_id, &cont.stage_execution_id, &cont.agent_execution_id).await
+        {
+            Ok(manifest) => manifest,
+            Err(error) => {
+                let reason = format!("input_context_preflight_failed: {}", redact_runtime_message(&error.to_string()));
+                self.settle_p086(
+                    P086SettlementCtx {
+                        run: &run, stage_id: &stage_id, provider: &provider, model: model.as_deref(),
+                        continuation: &cont,
+                        worktree_root: worktree_root.as_deref().or(Some(workspace_root.as_str())),
+                    },
+                    "failed", Some(&reason), None, output_only_source_baseline.as_ref(),
+                ).await?;
+                return Ok(());
+            }
+        };
         // 6. Stamp session ids onto the continuation row for provenance / recovery.
         update_continuation_session(&self.pool, continuation_id, &session_generation_id, ctx.provider_session_id.as_deref()).await?;
         self.refresh_continuation_heartbeat(continuation_id, worker_pid, &daemon_generation_id).await?; if is_provider_session_resurrection {
@@ -2655,8 +2688,7 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
             if self.hold_continuation_for_source_access(&run, &cont, &stage_id, &provider, model.as_deref(), worktree_root.as_deref()).await?
             { return Ok(()); } update_resurrection_phase(&self.pool, continuation_id, ResurrectionPhase::Launching, None).await?;
             let canonical_worktree_root = worktree_root.as_deref().unwrap_or(workspace_root.as_str());
-            let output_only_source_baseline = if output_only_recovery { Some(Self::p086_output_only_source_snapshot(Some(canonical_worktree_root,))) } else {
-                None }; let attach_started_at = chrono::Utc::now().to_rfc3339(); let launch_observer = Arc::new(P086ResurrectionLaunchObserver {
+            let attach_started_at = chrono::Utc::now().to_rfc3339(); let launch_observer = Arc::new(P086ResurrectionLaunchObserver {
                 pool: self.pool.clone(), continuation_id: continuation_id.to_string(), worker_pid, daemon_generation_id: daemon_generation_id.clone()});
             let continuation_prompt = Self::p086_continuation_prompt(&cont, &session_generation_id, Some(&provider_session_id), canonical_worktree_root);
             let mut attach_request = Self::build_p086_execution_request(run_id, &cont.stage_execution_id, continuation_id, "resurrection_attach",
@@ -2750,8 +2782,16 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
                         worktree_root.as_deref().or(Some(workspace_root.as_str())),).await?; return Ok(()); }};
             db::repos::agent_work_continuations::set_evidence_artifact_ids(&self.pool, continuation_id, Some(&attach_receipt_artifact_id), None, None, None)
             .await?; info!(continuation_id, attach_receipt_artifact_id, attach_receipt_sha256, "P086 provider-session resurrection attach receipt persisted");
+
+            let continuation_request = Self::build_p086_execution_request(
+                run_id, &cont.stage_execution_id, continuation_id, "continuation",
+                &provider, model.clone(), &workspace_root, continuation_prompt,
+                worktree_root.clone(), false, true, &session_generation_id,
+                Some(provider_session_id.clone()), ctx.chainworks_meta_root,
+                continuation_inputs.manifest.clone());
             if !self.prepare_p086_pre_prompt_leases_and_gates(&run, &stage_id, &provider, model.clone(), &cont, continuation_id,
-                    worker_pid, &daemon_generation_id, &session_generation_id, &workspace_root, worktree_root.as_deref(), true,).await? { return Ok(()); }
+                    worker_pid, &daemon_generation_id, &session_generation_id, &workspace_root, worktree_root.as_deref(), Some((&attach_receipt_artifact_id, &mut current_receipt_json)),
+                    output_only_source_baseline.as_ref(), &continuation_request, &continuation_inputs,).await? { return Ok(()); }
             self.persist_p086_canonical_request_artifact(&run, &stage_id, &provider, model.clone(), &cont, &session_generation_id, canonical_worktree_root)
             .await?; let prompt_sent_at = chrono::Utc::now().to_rfc3339();
             update_resurrection_phase(&self.pool, continuation_id, ResurrectionPhase::Prompting, None).await?;
@@ -2763,10 +2803,7 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
             self.record_continuation_metric(&cont, "provider_session_resurrection_prompt_sent_total",
                 serde_json::json!({"mode": cont.mode, "outcome": "prompt_sent"}), 1,).await?;
             self.refresh_continuation_heartbeat(continuation_id, worker_pid, &daemon_generation_id).await?;
-            let exec_result = self.execute_measured_continuation(&cont, &continuation_inputs, Self::build_p086_execution_request(
-                    run_id, &cont.stage_execution_id, continuation_id, "continuation", &provider, model.clone(), &workspace_root, continuation_prompt,
-                    worktree_root.clone(), false, true, &session_generation_id, Some(provider_session_id.clone()), ctx.chainworks_meta_root,
-                    continuation_inputs.manifest.clone(),)).await; let _ = self.acp.close_session(&session_generation_id).await;
+            let exec_result = self.execute_measured_continuation(&cont, &continuation_inputs, continuation_request).await; let _ = self.acp.close_session(&session_generation_id).await;
             let settling_at = chrono::Utc::now().to_rfc3339();
             update_resurrection_phase(&self.pool, continuation_id, ResurrectionPhase::Settling, None).await?;
             current_receipt_json["resurrection_phase"] = serde_json::Value::String("settling".to_string());
@@ -2830,22 +2867,29 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
                 "provider_session_attach_receipt_v1", chrono::Utc::now().to_rfc3339(), attach_payload,).await?;
         db::repos::agent_work_continuations::set_evidence_artifact_ids(&self.pool, continuation_id, Some(&attach_receipt_artifact_id), None, None, None).await?;
         info!(continuation_id, attach_receipt_artifact_id, attach_receipt_sha256, "P086 live-handle attach receipt persisted");
-        // 8-11. Pre-prompt approval gate, ordered leases, running state, source-access hold, and provider_send ledger row.
-        if !self.prepare_p086_pre_prompt_leases_and_gates(&run, &stage_id, &provider, model.clone(), &cont, continuation_id,
-                worker_pid, &daemon_generation_id, &session_generation_id, &workspace_root, worktree_root.as_deref(), false,).await? { return Ok(()); }
+
+        // 8. Build the canonical P086 mode-reset continuation turn.
         let canonical_worktree_root = worktree_root.as_deref().unwrap_or(workspace_root.as_str());
+        let continuation_prompt = Self::p086_continuation_prompt(&cont, &session_generation_id, ctx.provider_session_id.as_deref(), canonical_worktree_root);
+        let continuation_request = Self::build_p086_execution_request(
+            run_id, &cont.stage_execution_id, continuation_id, "continuation",
+            &provider, model.clone(), &workspace_root, continuation_prompt,
+            worktree_root.clone(), true, true, &session_generation_id,
+            ctx.provider_session_id.clone(), ctx.chainworks_meta_root,
+            continuation_inputs.manifest.clone());
+
+        // 9-11. Pre-prompt approval gate, ordered leases, running state, source-access hold,
+        // approved-material check, and provider_send ledger row.
+        if !self.prepare_p086_pre_prompt_leases_and_gates(&run, &stage_id, &provider, model.clone(), &cont, continuation_id,
+                worker_pid, &daemon_generation_id, &session_generation_id, &workspace_root, worktree_root.as_deref(), None,
+                output_only_source_baseline.as_ref(), &continuation_request, &continuation_inputs,).await? { return Ok(()); }
         self.persist_p086_canonical_request_artifact(&run, &stage_id, &provider, model.clone(), &cont, &session_generation_id, canonical_worktree_root).await?;
         // 12. Durable prompt_sent transition before ACP call — prevents duplicate sends on replay.
         update_continuation_status(&self.pool, continuation_id, "prompt_sent", None).await?;
         self.refresh_continuation_heartbeat(continuation_id, worker_pid, &daemon_generation_id).await?;
-        // 13. Build the canonical P086 mode-reset continuation prompt.
-        let continuation_prompt = Self::p086_continuation_prompt(&cont, &session_generation_id, ctx.provider_session_id.as_deref(), canonical_worktree_root);
-        // 14. Send the continuation prompt via the existing live ACP session.
-        let run_id = cont.run_id.parse::<RunId>().unwrap_or_else(|_| RunId::new());
-        let exec_result = self.execute_measured_continuation(&cont, &continuation_inputs, Self::build_p086_execution_request(
-                run_id, &cont.stage_execution_id, continuation_id, "continuation", &provider, model.clone(), &workspace_root, continuation_prompt,
-                worktree_root.clone(), true, true, &session_generation_id, ctx.provider_session_id.clone(), ctx.chainworks_meta_root,
-                continuation_inputs.manifest.clone(),)).await;
+
+        // 13-14. Send the continuation prompt via the existing live ACP session.
+        let exec_result = self.execute_measured_continuation(&cont, &continuation_inputs, continuation_request).await;
         // 15. Settle the continuation based on the ACP outcome.
         match exec_result { Ok(result) => { if self.settle_p086_cancelled_after_provider_return(
                         &run, &stage_id, &provider, model.clone(), &cont, Some(&result), worktree_root.as_deref().or(Some(workspace_root.as_str())),).await? {
@@ -2867,10 +2911,13 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
                 self.settle_p086(settle_ctx, "failed", Some(failure_reason), None, None).await?; }} Ok(()) } #[allow(clippy::too_many_arguments)]
     async fn prepare_p086_pre_prompt_leases_and_gates(&self, run: &domain::run::Run, stage_id: &str, provider: &str,
         model: Option<String>, cont: &domain::continuation::ContinuationRecord, continuation_id: &str, worker_pid: i64, daemon_generation_id: &str,
-        session_generation_id: &str, workspace_root: &str, worktree_root: Option<&str>, is_resurrected: bool,) -> anyhow::Result<bool> {
+        session_generation_id: &str, workspace_root: &str, worktree_root: Option<&str>,
+        resurrection_receipt: Option<(&str, &mut serde_json::Value)>,
+        output_only_source_baseline: Option<&serde_json::Value>,
+        request: &acp::ExecutionRequest, inputs: &ContinuationInputs,) -> anyhow::Result<bool> {
         use db::repos::agent_work_continuations::{ has_pending_approval_for_run, insert_side_effect_ledger_row,
             update_continuation_status, update_resurrection_phase, }; let has_pending = has_pending_approval_for_run(&self.pool, &cont.run_id).await?;
-        if has_pending { if is_resurrected { let _ = self.acp.close_session(session_generation_id).await;
+        if has_pending { if resurrection_receipt.is_some() { let _ = self.acp.close_session(session_generation_id).await;
                 update_resurrection_phase(&self.pool, continuation_id, ResurrectionPhase::FailedClosed, Some("unprompted_timeout")).await?; }
             self.settle_p086_continuation_with_materialized_artifacts(run, stage_id, provider, model, cont, "failed", Some("approval_required"),
                 None, worktree_root.or(Some(workspace_root)), None,).await?; return Ok(false); }
@@ -2879,9 +2926,28 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
         update_continuation_status(&self.pool, continuation_id, "running", None).await?;
         self.refresh_continuation_heartbeat(continuation_id, worker_pid, daemon_generation_id).await?;
         if self.hold_continuation_for_source_access(run, cont, stage_id, provider, model.as_deref(), worktree_root).await? {
-            let _ = self.acp.close_session(session_generation_id).await; return Ok(false); } let inserted = insert_side_effect_ledger_row(
+            let _ = self.acp.close_session(session_generation_id).await; return Ok(false); }
+
+        if let Err(error) = crate::human_presentations::verify_dispatch_for_execution(
+            &self.pool, request, &inputs.declared, Some(&cont.agent_execution_id),
+        ).await
+        {
+            if let Some((artifact_id, receipt)) = resurrection_receipt {
+                let _ = self.acp.close_session(session_generation_id).await;
+                self.record_p086_resurrection_terminal_phase(
+                    continuation_id, ResurrectionPhase::FailedClosed, None, "failed_closed",
+                    Some("snapshot_failure"), artifact_id, receipt,
+                ).await?;
+            }
+            let reason = format!("input_context_preflight_failed: {}", redact_runtime_message(&error.to_string()));
+            self.settle_p086_continuation_with_materialized_artifacts(
+                run, stage_id, provider, model, cont, "failed", Some(&reason),
+                None, worktree_root.or(Some(workspace_root)), output_only_source_baseline,
+            ).await?;
+            return Ok(false);
+        } let inserted = insert_side_effect_ledger_row(
             &self.pool, continuation_id, &cont.idempotency_key, "provider_send", 3, "committed", Some(&cont.request_fingerprint_sha256), None,).await?;
-        if inserted == 0 { if is_resurrected { let _ = self.acp.close_session(session_generation_id).await;
+        if inserted == 0 { if resurrection_receipt.is_some() { let _ = self.acp.close_session(session_generation_id).await;
                 update_resurrection_phase(&self.pool, continuation_id, ResurrectionPhase::FailedClosed, Some("prompt_timeout")).await?;
             } else { warn!(continuation_id, "ProcessContinuation: provider_send ledger row already exists; refusing duplicate provider send"); }
             self.mark_duplicate_prompt_prevented(continuation_id).await?; return Ok(false); } Ok(true) }
@@ -3609,7 +3675,8 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
                 let execution_result = match admission { Ok(()) if recovered_execution.is_some() => {
                         info!(%run_id, %agent_exec_id, source_execution = ?recovered_execution, "recovering validated Forge submission before provider dispatch");
                         Ok(acp::ExecutionResult::from_durable_submission(agent_exec_id)) } Ok(()) => { let call = async {
-                            crate::run_carry_forward::approval::before_execution(&self.pool, &req).await?; if let Some(confined) = confined_admission {
+                            crate::run_carry_forward::approval::before_execution(&self.pool, &req).await?;
+                            crate::human_presentations::verify_dispatch(&self.pool, &req, &task_inputs).await?; if let Some(confined) = confined_admission {
                                 let service = self.source_dispatch.as_ref().context("source_dispatch_unavailable")?;
                                 Box::pin(service.execute(&self.pool, &self.acp, confined, req.clone(), &payload, review_enabled)).await
                             } else if p114_refinement { let observer = std::sync::Arc::new(crate::proposal_process::LaunchObserver::new(
@@ -4009,6 +4076,10 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
                         let repair_key = format!("draft_repair:{}", grant.grant_id); if review_context_v1 {
                             review_context_measurements::admit_repair(&self.pool, &repair_request, &payload, repair_package.as_ref(), &repair_key).await?;
                         } else { crate::review_context_settlement::admit_dispatch_context(&self.pool, &repair_request, &payload, false).await?; }
+                        if let Err(error) = crate::human_presentations::verify_dispatch(&self.pool, &repair_request, &task_inputs).await {
+                            warn!(%run_id, %agent_exec_id, %error, "Approval material held draft repair");
+                            break;
+                        }
                         if !drafts::reserve_provider_send(&self.pool, &grant).await? { break; } let repair_started = Instant::now();
                         let repaired = match review_context_measurements::measured_call(&self.pool, usage.as_ref(), &repair_key, repair_package.as_ref(),
                             self.acp.execute_with_launch_observer(repair_request, std::sync::Arc::new(
@@ -8134,3 +8205,7 @@ mod advance_claim_prefix_tests;
 mod advance_claim_prefix_guards;
 #[cfg(test)] #[path = "executor/invoke_scheduler_commit_tests.rs"]
 mod invoke_scheduler_commit_tests;
+
+#[cfg(test)]
+#[path = "executor/p116_dispatch_tests.rs"]
+mod p116_dispatch_tests;

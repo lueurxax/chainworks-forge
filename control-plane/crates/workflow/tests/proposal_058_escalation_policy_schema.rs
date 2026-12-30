@@ -320,7 +320,8 @@ fn p058_sec_001_unsafe_for_escalation_rejects_non_compute_types() {
     let state = |state_type: Option<&str>, approval: Option<&str>| WorkflowState {
         label: "test".into(), state_type: state_type.map(String::from),
         owner: "agent".into(), approval: approval.map(String::from),
-        approval_policy: None, run: None, run_after_approval: None,
+        approval_policy: None, presentation_contract: None, inputs: vec![],
+        run: None, run_after_approval: None,
         loop_config: None, transitions: None, degraded_output_policy: None,
     };
     for st in [None, Some("start"), Some("end")] { assert!(!state(st, None).is_unsafe_for_escalation(), "{st:?}"); }

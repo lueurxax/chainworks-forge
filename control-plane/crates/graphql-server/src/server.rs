@@ -459,6 +459,7 @@ mod tests {
     }
 
     mod human_files;
+    mod p116_presentations;
 
     #[tokio::test]
     async fn test_graphql_rejects_missing_authorization_header() {

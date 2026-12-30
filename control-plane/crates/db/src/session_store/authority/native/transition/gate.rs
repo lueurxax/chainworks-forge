@@ -130,6 +130,14 @@ async fn request(
             && approval.expires_at.is_none(),
         "invalid_manual_gate"
     );
+    use domain::human_presentations::{contract_from_snapshot, PresentationContract};
+    ensure!(
+        !matches!(
+            contract_from_snapshot(run.workflow_snapshot_json.as_deref(), &stage.stage_id),
+            Ok(PresentationContract::ImmutableV1)
+        ),
+        "presentation_request_required"
+    );
     // Match the exact current attempt and preserve the original FIFO tie
     // breaker. Neither an unlinked request nor a second pending decision
     // may replace an existing grant.

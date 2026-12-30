@@ -1,0 +1,34 @@
+{
+  "vectors": [
+    {
+      "name": "single",
+      "manifest_utf8": "{\"schema_version\":\"human-presentation-manifest.v1\",\"version_id\":\"material-single\",\"run_id\":\"00000000-0000-4000-8000-000000000001\",\"approval_id\":\"00000000-0000-4000-8000-000000000002\",\"request_version\":1,\"stage_execution_id\":\"00000000-0000-4000-8000-000000000003\",\"stage_id\":\"state_6_implementation_approval\",\"iteration\":0,\"proposal_sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"question\":\"Proceed to implementation?\",\"parts\":[{\"id\":\"presentation\",\"name\":\"presentation\",\"mime_type\":\"text/plain; charset=utf-8\",\"length\":52,\"sha256\":\"c6cfe0bda55f02c78e812a6c6c352452e76c3bd55c3ca80b90e42c406fe6333f\",\"required\":true}],\"playback_order\":[\"presentation\"],\"dependencies\":[],\"inputs\":[],\"renderer_version\":\"p116_text.v1\",\"disclosure_policy_version\":\"operator_run_scope.v1\"}\n",
+      "bundle_sha256": "40435a97a98ded6cfad7290d87a08ebb435e486b5a47a20489e0fdcd975c735e",
+      "components": [
+        {
+          "id": "presentation",
+          "utf8": "Approval: proceed to implementation?\nВерсия 1\n"
+        }
+      ]
+    },
+    {
+      "name": "composite",
+      "manifest_utf8": "{\"schema_version\":\"human-presentation-manifest.v1\",\"version_id\":\"material-composite\",\"run_id\":\"00000000-0000-4000-8000-000000000001\",\"approval_id\":\"00000000-0000-4000-8000-000000000002\",\"request_version\":1,\"stage_execution_id\":\"00000000-0000-4000-8000-000000000003\",\"stage_id\":\"state_6_implementation_approval\",\"iteration\":0,\"proposal_sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"question\":\"Proceed to implementation?\",\"parts\":[{\"id\":\"presentation\",\"name\":\"presentation\",\"mime_type\":\"text/plain; charset=utf-8\",\"length\":22,\"sha256\":\"e5c2d02ab70cc233680e4568285da445ef1bbd72854f222335c020753ff02f77\",\"required\":true},{\"id\":\"captions\",\"name\":\"captions\",\"mime_type\":\"text/plain; charset=utf-8\",\"length\":24,\"sha256\":\"9899049dc013f46e6697423938cbbc9198a648d0bc5ac998571198cb17da6fc2\",\"required\":true},{\"id\":\"evidence\",\"name\":\"evidence\",\"mime_type\":\"text/plain; charset=utf-8\",\"length\":16,\"sha256\":\"10defed4a419ab07d6487ad699be3b4218e59364eafaf9a03a8f497bf9fb984e\",\"required\":true}],\"playback_order\":[\"presentation\",\"captions\"],\"dependencies\":[\"evidence\"],\"inputs\":[],\"renderer_version\":\"p116_text.v1\",\"disclosure_policy_version\":\"operator_run_scope.v1\"}\n",
+      "bundle_sha256": "5e6a949d09a2d0e85eff8916a70fabc81a60e854ab6413d35436c70f0c108ae3",
+      "components": [
+        {
+          "id": "presentation",
+          "utf8": "Approval presentation\n"
+        },
+        {
+          "id": "captions",
+          "utf8": "Caption 1 → Caption 2\n"
+        },
+        {
+          "id": "evidence",
+          "utf8": "Pinned evidence\n"
+        }
+      ]
+    }
+  ]
+}

@@ -228,14 +228,17 @@ pub async fn commit_prepared_tx( conn: &mut PgConnection, prepared: &PreparedCom
           idempotency_key, request_hash, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
     ) .bind(&run) .bind(generation) .bind(req.stage_execution_id) .bind(req.agent_execution_id) .bind(req.expected_generation)
     .bind(serde_json::to_string(&accepted_inputs)?) .bind(req.idempotency_key) .bind(&prepared.request_hash) .bind(Utc::now().to_rfc3339()) .execute(&mut *conn)
-    .await?; input_provenance::record_tx(conn, req, generation, &accepted_inputs, task.as_ref()).await?; for name in absences { sqlx::query(
+    .await?; input_provenance::record_tx(conn, req, generation, &accepted_inputs, task.as_ref()).await?; for name in &absences { sqlx::query(
             "INSERT INTO workflow_output_absences (run_id, name, generation) VALUES ($1, $2, $3)", ) .bind(&run) .bind(name) .bind(generation)
         .execute(&mut *conn) .await?; } for (name, hash) in &prepared.objects.hashes { let advisory = prepared.advisories.get(*name); sqlx::query(
             "INSERT INTO workflow_output_versions
              (run_id,generation,name,sha256,next_stage_hint,next_action_hint) VALUES ($1,$2,$3,$4,$5,$6)",
         ) .bind(&run) .bind(generation) .bind(*name) .bind(hash) .bind(advisory.and_then(|(stage, _)| stage.as_deref()))
         .bind(advisory.and_then(|(_, action)| action.as_deref())) .execute(&mut *conn) .await?; } proofs::accept_tx(conn, req, generation).await?;
-    candidates::accept_tx(conn, candidate, generation).await?; Ok(generation) }
+    candidates::accept_tx(conn, candidate, generation).await?;
+    let changed = req.outputs.keys().map(String::as_str).chain(absences.iter().copied());
+    super::human_presentations::approvals::schedule_refresh_tx(conn, req.run_id, changed).await?;
+    Ok(generation) }
 async fn replay_tx( conn: &mut PgConnection, req: &CommitOutputs<'_>, request_hash: &str, ) -> Result<Option<i64>> {
     if let Some((generation,digest))=sqlx::query_as::<_,(i64,String)>(
         "SELECT generation,request_hash FROM workflow_output_generations WHERE run_id=$1 AND idempotency_key=$2")

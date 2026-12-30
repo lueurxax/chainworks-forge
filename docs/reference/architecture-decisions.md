@@ -103,6 +103,8 @@ This document records the key architecture decisions made during the foundation 
 
 **Consequence:** Single authoritative read plane (GraphQL). Non-approval operational commands move outside the macOS UI to validated MCP workflows. The UI action boundary defines the target action boundary: SwiftUI remains GraphQL-only, approval decisions are the only allowed GraphQL mutations, and all non-approval commands remain MCP-only. Static guards and a machine-readable UI inventory enforce this boundary.
 
+**Current scope.** The [UI action boundary](ui-action-boundary.md) allows two approval mutations. The app reads the [bytes of saved material](immutable-human-approval-presentations.md#reads) from the same daemon over authenticated HTTP and saves a decision on disk for retry. GraphQL remains the only source of workflow state.
+
 ## ARCH-037: Owner-aware execution identity
 
 **Context:** Agent executions traditionally assumed stage-ownership. Lead-mediated conflicts require their own agent executions without creating synthetic stages.

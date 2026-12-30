@@ -217,7 +217,7 @@ struct CodexModelVariantTruthTests {
         let running = productionRunDetail(status: "Running"), paused = productionRunDetail(status: "Paused")
         let model = P031ThinReadDashboardModel.testLoaded(runDetail: running), workbench = RunsWorkbenchPresentationModel()
         workbench.populate(from: running)
-        try withHostedWindow(RunsHomeView(model: model, workbench: workbench, initialTab: .stages), width: 1_200, height: 800, styleMask: [.titled, .resizable], settle: 0.2) { host, window in
+        try withHostedWindow(RunsHomeView(model: model, workbench: workbench, initialTab: .stages, humanMaterialsModel: .noOp()), width: 1_200, height: 800, styleMask: [.titled, .resizable], settle: 0.2) { host, window in
             let picker = try #require(descendants(of: NSSegmentedControl.self, in: host).first { $0.segmentCount == P031RunDetailTab.allCases.count })
             #expect(picker.selectedSegment == 1 && window.makeFirstResponder(picker))
             let occID = "p036-stage-occurrence-stage-current-proposal_writer-Draft proposal"

@@ -300,6 +300,9 @@ impl RepairSession<'_> {
             { warn!(%run_id, %stage_id, %error, "P113 held same-session repair before dispatch"); return Ok(outcome); }
         } else if let Err(error) = crate::review_context_settlement::admit_dispatch_context(&executor.pool, &repair_req, payload, false,).await
         { warn!(%run_id, %stage_id, %error, "source policy held legacy same-session repair"); return Ok(outcome); }
+        let task_inputs: Vec<String> = serde_json::from_value(payload["task_inputs"].clone()).unwrap_or_default();
+        if let Err(error) = crate::human_presentations::verify_dispatch(&executor.pool, &repair_req, &task_inputs).await
+        { warn!(%run_id, %stage_id, %error, "Approval material held same-session repair"); return Ok(outcome); }
         let dispatch_ts = chrono::Utc::now().to_rfc3339();
         if let Err(lease_err) =
             ocr_repo::transition_lease_to_prompt_sent(&executor.pool, lease_key, &dispatch_ts, &dispatch_ts).await

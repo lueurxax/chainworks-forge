@@ -36,6 +36,8 @@ impl Prepared {
             return None;
         }
         let source: serde_json::Value = serde_json::from_str(&self.workflow).ok()?;
+        // An immutable gate settles only with the decision that names its material.
+        if source.pointer("/states")?.get(stage)?.get("presentation_contract").is_some() { return None; }
         (source.pointer("/workflow/execution/artifact_transport")?.as_str()? == "versioned_api")
             .then_some((&self.workflow,&self.catalog,&self.catalog_path))
     }

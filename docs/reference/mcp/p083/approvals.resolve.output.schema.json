@@ -1,46 +1,95 @@
 {
   "$id": "https://chainworks.local/schemas/mcp/p083/approvals.resolve.output.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "additionalProperties": false,
-  "properties": {
-    "denial": {
+  "anyOf": [
+    {
       "additionalProperties": false,
       "properties": {
-        "code": {
+        "denial": {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "next_action": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "type": "object"
+        },
+        "request_id": {
           "type": "string"
         },
-        "message": {
+        "schema_version": {
           "type": "string"
         },
-        "next_action": {
+        "status": {
+          "enum": [
+            "accepted",
+            "replayed",
+            "aliased",
+            "denied"
+          ],
           "type": "string"
         }
       },
       "required": [
-        "code",
-        "message"
+        "schema_version",
+        "status"
       ],
       "type": "object"
     },
-    "request_id": {
-      "type": "string"
-    },
-    "schema_version": {
-      "type": "string"
-    },
-    "status": {
-      "enum": [
-        "accepted",
-        "replayed",
-        "aliased",
-        "denied"
+    {
+      "additionalProperties": false,
+      "properties": {
+        "journal_id": {
+          "type": "string"
+        },
+        "resolved": {
+          "const": true
+        }
+      },
+      "required": [
+        "resolved",
+        "journal_id"
       ],
-      "type": "string"
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "journal_id": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "resolved": {
+          "const": false
+        },
+        "result": {
+          "const": "stale_or_terminal"
+        },
+        "subject_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "result",
+        "resolved",
+        "subject_id",
+        "reason",
+        "journal_id"
+      ],
+      "type": "object"
     }
-  },
-  "required": [
-    "schema_version",
-    "status"
   ],
   "title": "approvals.resolve output",
   "type": "object"

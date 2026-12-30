@@ -1011,6 +1011,61 @@ final class Chainworks_ForgeUITests: XCTestCase {
         return screen.waitForTabs(timeout: 10) && screen.selectTab("Ideas", timeout: 10)
     }
 
+    // MARK: - P116: real Files/approval panes with immutable fixture bytes
+
+    func testP116VerifiedMaterialAndSupersession() throws {
+        let app = makeApp(directSurface: "p116_human_materials_proof", disableEagerBootstrap: true,
+                          uiTestWindowSize: "1100x1100")
+        defer { terminateIfRunning(app) }
+        launchClean(app)
+        XCTAssertTrue(anyElement(app, identifier: "ui-test-direct-surface-ready-p116_human_materials_proof").waitForExistence(timeout: 15))
+        let approve = app.buttons["human-approval-approve"]
+        let open = app.buttons["human-approval-open"]
+        XCTAssertFalse(approve.isEnabled)
+        open.click()
+        let verified = app.staticTexts["human-approval-verified-text"]
+        XCTAssertTrue(verified.waitForExistence(timeout: 5))
+        let versionOneText = verified.label
+        XCTAssertTrue(approve.isEnabled)
+        app.buttons["p116-proof-supersede"].click()
+        XCTAssertFalse(approve.isEnabled, "Supersession must invalidate the viewed version")
+        let superseded = app.staticTexts["human-approval-read-only-text"]
+        XCTAssertTrue(superseded.waitForExistence(timeout: 5))
+        XCTAssertEqual(superseded.label, versionOneText)
+        let viewedVersion = app.staticTexts["human-approval-viewed-version"]
+        XCTAssertTrue(viewedVersion.waitForExistence(timeout: 5))
+        XCTAssertTrue(viewedVersion.label.contains("version 1"))
+        XCTAssertTrue(viewedVersion.label.contains("Superseded"))
+        XCTAssertEqual(open.label, "Open version 2")
+        app.buttons["human-file-row-material-single"].click()
+        XCTAssertFalse(approve.isEnabled, "Opening retained version 1 cannot verify version 2")
+        let canOpen = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: open)
+        XCTAssertEqual(XCTWaiter.wait(for: [canOpen], timeout: 5), .completed)
+        open.click()
+        XCTAssertTrue(verified.waitForExistence(timeout: 5))
+        XCTAssertTrue(viewedVersion.label.contains("version 2"))
+        XCTAssertFalse(superseded.exists)
+        XCTAssertTrue(approve.isEnabled)
+        screenshot(app, name: "P116_VerifiedVersion2")
+    }
+
+    func testP116FilesAreLazyAndHumanOnly() throws {
+        let app = makeApp(directSurface: "p116_human_materials_proof", disableEagerBootstrap: true,
+                          uiTestWindowSize: "1100x1100")
+        defer { terminateIfRunning(app) }
+        launchClean(app)
+        XCTAssertTrue(anyElement(app, identifier: "ui-test-direct-surface-ready-p116_human_materials_proof").waitForExistence(timeout: 15))
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "human-file-row-")).count, 2)
+        XCTAssertFalse(app.staticTexts["human-file-saved-text"].exists, "Listing metadata must not open material")
+        app.buttons["human-file-row-material-single"].click()
+        let saved = app.staticTexts["human-file-saved-text"]
+        XCTAssertTrue(saved.waitForExistence(timeout: 5))
+        XCTAssertEqual(saved.label, app.staticTexts["human-approval-verified-text"].label)
+        app.buttons["human-file-row-p116-final-result"].click()
+        XCTAssertTrue(app.staticTexts["Final result published for the operator."].waitForExistence(timeout: 5))
+        screenshot(app, name: "P116_FilesExplicitOpen")
+    }
+
     // MARK: - PROD-PA-001: Scaffold Walkthrough < 60 seconds
 
     func testProductCheckpointScaffoldFlowUnder60Seconds() throws {
