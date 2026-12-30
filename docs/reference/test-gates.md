@@ -150,6 +150,27 @@ repository tests that use the helper require `REVIEW_STORAGE_TEST_DATABASE_URL`
 and `REVIEW_STORAGE_TEST_INSTANCE` for that disposable server. Never supply
 a working profile. A missing fixture or skipped readback provides no proof.
 
+### P116 immutable human material
+
+These gates check [saved approval material](immutable-human-approval-presentations.md).
+
+| Gate | What it runs |
+|---|---|
+| `proposal-116`, alias `p116` | Rust tests of `domain`, `workflow`, `db`, `engine`, `graphql-server`, `mcp-server` and `daemon` on PostgreSQL, then the Swift tests with a real daemon |
+| `proposal-116-swift` | Swift tests of verification, saved decisions, lazy reads and the daemon connection |
+| `proposal-116-ui` | Two UI tests of Approvals and Files, only on the approved remote Mac |
+
+`proposal-116` starts a disposable PostgreSQL server. To use another isolated server, set all three of `REVIEW_STORAGE_TEST_DATABASE_URL`, `REVIEW_STORAGE_TEST_INSTANCE` and `CHAINWORKS_REVIEW_STORAGE_TEST_POSTGRES`. The gate fails if a test filter matches no test. The daemon tests include a decision whose answer is lost before a restart. The gate then exports a store with a daemon binary and starts `proposal-116-swift` on it, so the client must follow the daemon to another port. A receipt shows that this test ran to its end. When `proposal-116-swift` runs alone, it leaves this test out.
+
+`CHAINWORKS_P116_CARGO_TARGET_DIR` changes the build directory and `CHAINWORKS_P116_TEST_THREADS` the number of test threads. Rust and Swift tests share the [manifest vectors](../../examples/fixtures/p116/manifest-vectors.json).
+
+```bash
+./scripts/test-gate.sh proposal-116
+ssh test@SMacBook.local "cd '/Users/test/chainworks-remote' && ./scripts/test-gate.sh proposal-116-ui"
+```
+
+The UI tests use fixture material. They check that Approve stays off until the current version is open, that a new version turns it off again, and that Files loads a body only after a click. A person's understanding of the material and live acceptance belong to [P118](../proposals/118-human-presentation-operator-study-and-retention-policy.md).
+
 ### `agent-context-skills`
 
 Provider-free contract gate for default-on mission context and frozen local

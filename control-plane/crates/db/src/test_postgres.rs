@@ -700,6 +700,34 @@ pub async fn newer_schema_refused(path: &Path, point: &cold::RecoveryPoint) -> R
     result
 }
 
+/// Every test on this server uses the same tables, and a table lock that waits
+/// also stops everyone behind it. A test that then needs a second connection
+/// cannot finish its open transaction, so the lock is never granted. Give up
+/// the place in the queue quickly and try again.
+async fn change_shared_table(server: &PgPool, ddl: &str) -> Result<()> {
+    let started = std::time::Instant::now();
+    loop {
+        let mut tx = server.begin().await?;
+        sqlx::query("SET LOCAL lock_timeout='100ms'")
+            .execute(&mut *tx)
+            .await?;
+        let changed = sqlx::raw_sql(sqlx::AssertSqlSafe(ddl))
+            .execute(&mut *tx)
+            .await;
+        match changed {
+            Ok(_) => return Ok(tx.commit().await?),
+            Err(sqlx::Error::Database(error))
+                if error.code().as_deref() == Some("55P03")
+                    && started.elapsed() < Duration::from_secs(30) =>
+            {
+                tx.rollback().await?;
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
 /// Faults observe physical PostgreSQL writes, including direct native commits.
 /// Identifiers and predicates are test constants. Never install on a runtime cluster.
 pub struct WriteProbe {
@@ -778,9 +806,7 @@ impl WriteProbe {
           END $func$;
           CREATE {mode} FOR EACH ROW
              WHEN ({row}.store_id='{owner}') EXECUTE FUNCTION public.{name}()");
-        sqlx::raw_sql(sqlx::AssertSqlSafe(ddl))
-            .execute(&server)
-            .await?;
+        change_shared_table(&server, &ddl).await?;
         Ok(Self { server, name })
     }
 
@@ -833,10 +859,10 @@ impl WriteProbe {
 
     pub async fn remove(self) -> Result<()> {
         let name = self.name;
-        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-            "DROP FUNCTION public.{name}() CASCADE; DROP TABLE public.{name}"
-        )))
-        .execute(&self.server)
+        change_shared_table(
+            &self.server,
+            &format!("DROP FUNCTION public.{name}() CASCADE; DROP TABLE public.{name}"),
+        )
         .await?;
         self.server.close().await;
         Ok(())

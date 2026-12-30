@@ -28,7 +28,7 @@ Related stable docs:
 
 This reference covers the primarily **read-side** and repo-agnostic operator layer (per the [UI action boundary](ui-action-boundary.md)):
 
-- The `Runs` tab as the primary landing surface (GraphQL-only reads)
+- The `Runs` tab as the primary landing surface (workflow state comes only from GraphQL)
 - the four-surface navigation shell: `Runs`, `Ideas`, `Definitions`, and `Settings`
 - idea/archive visibility truth across operator surfaces
 - immutable run reports plus mutable latest summaries (metadata inspection only)
@@ -43,6 +43,8 @@ It does **NOT** define broad in-app write/recovery. Recovery, retry, reset, comp
 ## Runs Tab
 
 The `Runs` tab is the operator landing surface, offering a single source of truth for the run lifecycle. It consumes workflow truth exclusively through GraphQL projections. It features an inline approval panel for resolving approvals directly within the run detail and an idea origin badge on each run row for quick traceability.
+
+An immutable implementation approval is decided in the Approvals pane after the operator opens its [saved material](immutable-human-approval-presentations.md#files-and-approval-ui). If the version changes, the operator opens the new one first. If the answer to a decision is lost, the operator retries the saved decision there. Files lists the same material, and Stages shows machine artifacts.
 
 Top-level operator navigation, legacy route compatibility, Ideas read-first behavior, Definitions segmentation, Settings System Readiness, Timeline batching, and retained proof aliases are owned by [macos-operator-navigation.md](macos-operator-navigation.md).
 

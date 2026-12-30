@@ -131,6 +131,8 @@ crate::enum_text::shared_items! {
         pub rationale: Option<String>, pub run_id: RunId, pub stage_id: String,
         #[serde(default)] pub idempotency_key: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")] pub request_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub request_version: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub bundle_sha256: Option<String>,
     }
     pub struct SettleProposalGateCmd {
         pub run_id: RunId, pub proposal_id: String, pub stage_id: String,

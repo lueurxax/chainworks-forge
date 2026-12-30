@@ -19,6 +19,7 @@ pub mod escalation;
 pub mod evidence_spool_refs;
 pub mod hot_read_circuit;
 pub mod human_files;
+pub mod human_presentations;
 pub mod ideas;
 pub mod lead_conflict_mediations;
 pub mod lead_mediation_confirmations;

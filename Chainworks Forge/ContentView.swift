@@ -14,9 +14,10 @@ struct ContentView: View {
     @State private var isNavigationCollapsed = false
     @State private var definitionsSegmentRequest: DefinitionsView.Segment? = nil
     @State private var systemReadinessReturnRunID: String? = nil
-    @StateObject private var daemonStatus = DaemonStatusViewModel.bootstrap()
-    @StateObject private var schedulerHealth = SchedulerHealthViewModel.bootstrap()
-    @StateObject private var runsModel = P031ThinReadDashboardModel.bootstrap()
+    @StateObject private var daemonStatus: DaemonStatusViewModel
+    @StateObject private var schedulerHealth: SchedulerHealthViewModel
+    @StateObject private var runsModel: P031ThinReadDashboardModel
+    @StateObject private var humanMaterialsModel: P116HumanMaterialsModel
     @StateObject private var workbench = RunsWorkbenchPresentationModel()
 
     private let forcedInitialTab: Tab?
@@ -52,10 +53,17 @@ struct ContentView: View {
         case p093TimelineProof = "p093_timeline_proof"
         case p093TimelineSingleAgentProof = "p093_timeline_single_agent_proof"
         case p103TimelineProof = "p103_timeline_proof"
+        case p116HumanMaterialsProof = "p116_human_materials_proof"
     }
 
     init(notificationService: NotificationService) {
         self.notificationService = notificationService
+        // One connection, so the run on screen and its saved material come from the same store.
+        let connection = P116OperatorConnection()
+        _daemonStatus = StateObject(wrappedValue: DaemonStatusViewModel.bootstrap(connection: connection))
+        _schedulerHealth = StateObject(wrappedValue: SchedulerHealthViewModel.bootstrap(connection: connection))
+        _runsModel = StateObject(wrappedValue: P031ThinReadDashboardModel.bootstrap(connection: connection))
+        _humanMaterialsModel = StateObject(wrappedValue: P116HumanMaterialsModel.forOperator(connection))
         let env = ProcessInfo.processInfo.environment
         let rawInitialTab = env["CHAINWORKS_UI_TEST_INITIAL_TAB"] ?? ""
         let initialTab = Tab.from(rawValue: rawInitialTab)
@@ -187,14 +195,14 @@ struct ContentView: View {
     private var selectedTabContent: some View {
         switch selectedTab {
         case .runs:
-            RunsHomeView(model: runsModel, workbench: workbench, initialTab: .overview)
+            RunsHomeView(model: runsModel, workbench: workbench, initialTab: .overview, humanMaterialsModel: humanMaterialsModel)
         case .ideas:
             if P031IdeasCompatibilitySurface.usesUITestFixture { P031IdeasCompatibilitySurface() }
             else { P031DaemonIdeasSurface() }
         case .definitions:
             DefinitionsView(
                 catalogURL: exampleFileURL(environmentKey: "CHAINWORKS_AGENT_CATALOG_SOURCE_PATH", bundleName: "agents", repoRelativePath: "examples/agents/agents.yaml"),
-                workflowURL: exampleFileURL(environmentKey: "CHAINWORKS_WORKFLOW_SOURCE_PATH", bundleName: "workflow", repoRelativePath: "examples/workflows/workflow.yaml"),
+                workflowURL: exampleFileURL(environmentKey: "CHAINWORKS_WORKFLOW_SOURCE_PATH", bundleName: "full-mvp-live", repoRelativePath: "examples/workflows/full-mvp-live.yaml"),
                 compactWorkflowURL: exampleFileURL(environmentKey: nil, bundleName: "proposal-to-release", repoRelativePath: "examples/workflows/proposal-to-release.yaml"),
                 segmentRequest: $definitionsSegmentRequest
             )
@@ -210,12 +218,13 @@ struct ContentView: View {
         case .completedExportHub: P031CompletedExportHubCompatibilitySurface()
         case .p077CloseoutReadiness:
             ZStack(alignment: .topLeading) {
-                RunsHomeView(model: P031ThinReadDashboardModel.previewLoadedWithCloseoutReadiness(), workbench: workbench, initialTab: .overview)
+                RunsHomeView(model: P031ThinReadDashboardModel.previewLoadedWithCloseoutReadiness(), workbench: workbench, initialTab: .overview, humanMaterialsModel: .noOp())
                 P031AccessibilityMarker(identifier: "ui-test-direct-surface-ready-p077_closeout_readiness").frame(width: 1, height: 1).opacity(0.01)
             }
         case .p093TimelineProof: P093TimelineProofSurface()
         case .p093TimelineSingleAgentProof: P093TimelineProofSurface(singleAgentOnly: true)
         case .p103TimelineProof: P103TimelineProofSurface()
+        case .p116HumanMaterialsProof: P116HumanMaterialsProofSurface()
         }
         #else
         RunsHomeView(workbench: workbench)

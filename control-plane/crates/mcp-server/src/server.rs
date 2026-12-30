@@ -299,6 +299,9 @@ impl McpServer { fn continuation_readback_config(&self) -> engine::run_carry_for
                         if canonical_tool_name.starts_with("review_storage.") || matches!(canonical_tool_name, "review_history.search.v1" | "review_history.list.v1") {
                             return tools::review_storage::error_response(id.clone(), &e); }
                         if let Some(response) = tools::review_context::error_response(id.clone(), &e) { return response; }
+                        if let Some(response) = tools::approvals::presentation_error_response(id.clone(), &e, rid.as_deref()) {
+                            return response;
+                        }
                         if let Some(response) = tools::workflow_outputs::error_response(id.clone(), &e, false) { return response; }
                         if let Some(response) = provider_quota_retry_after_response(id.clone(), canonical_tool_name, rid.as_deref(), &e, ) { return response; }
                         if error_text.starts_with("IDEMPOTENCY_IN_FLIGHT") { return JsonRpcResponse::error_with_data(id,
@@ -372,7 +375,11 @@ impl McpServer { fn continuation_readback_config(&self) -> engine::run_carry_for
                 // with request_id correlation only — no raw error text to clients.
                 if let Some(response) = tools::workflow_outputs::error_response(id.clone(), &e, true) { return response; }
                 if uri.starts_with("idea://") || uri.starts_with("report://") { if let Some(response) = tools::review_context::error_response(id.clone(), &e) {
-                        return response; } } let rid = crate::request_context::current_request_id(); tracing::error!(error = %e, request_id = ?rid, uri = %uri,
+                        return response; } } let rid = crate::request_context::current_request_id();
+                if let Some(response) = tools::approvals::presentation_error_response(id.clone(), &e, rid.as_deref()) {
+                    return response;
+                }
+                tracing::error!(error = %e, request_id = ?rid, uri = %uri,
                     "mcp resources/read: internal error"); internal_err_resp(id, rid) } } } #[allow(dead_code)]
     pub(crate) async fn read_resource(&self, uri: &str) -> anyhow::Result<serde_json::Value> { self.read_resource_for_principal(uri,
             &auth::Principal::new("operator", auth::PrincipalClass::Operator),).await }
@@ -388,7 +395,13 @@ impl McpServer { fn continuation_readback_config(&self) -> engine::run_carry_for
                         if let Some(object) = artifact.as_object_mut() { object.extend(fields.clone()); } } } } if let Some(object) = row.as_object_mut() {
                 object.extend(fields.clone()); } } Ok(value) }
     async fn read_resource_inner(&self, uri: &str, principal: &auth::Principal,) -> anyhow::Result<serde_json::Value> {
-        if let Some(run_id) = uri.strip_prefix("run://") { return self.read_canonical_run_resource(run_id, principal).await; }
+        if let Some(run_id) = uri.strip_prefix("run://") {
+            if let Some((run, path)) = run_id.split_once("/human-files") {
+                if path.is_empty() || path.starts_with('/') {
+                    return crate::human_files::read(&self.pool, run, path.strip_prefix('/').unwrap_or_default(), principal).await;
+                }
+            }
+            return self.read_canonical_run_resource(run_id, principal).await; }
         if let Some(idea_id_str) = uri.strip_prefix("idea://") { let idea_id: domain::ids::IdeaId = parse_uuid_id(idea_id_str, "idea")?;
             return match graphql_server::review_context::visible_idea(&self.pool, idea_id, principal).await? {
                 Some(idea) => Ok(serde_json::json!({ "id": idea.id.to_string(),
@@ -911,7 +924,7 @@ fn redact_artifact_projection_rows<T: serde::Serialize>(rows: &[T]) -> Vec<serde
 fn resource_template_meta(id: ResourceTemplateId) -> (&'static str, &'static str, &'static str) { match id {
         ResourceTemplateId::ChainworksWorkflowOutput => (tools::workflow_outputs::RESOURCE,
             "Versioned workflow output", "Accepted UTF-8 result and SHA-256 at a run snapshot. Use a generation number or latest.",),
-        ResourceTemplateId::RunEntity => ("run://{run_id}", "Run", "Full canonical state for a single workflow run",),
+        ResourceTemplateId::RunEntity => ("run://{run_id}", "Run", "Full canonical state for a single workflow run. Operators can also read run://{run_id}/human-files and the immutable manifest and component resources that approvals.list links to.",),
         ResourceTemplateId::IdeaEntity => ("idea://{idea_id}", "Idea", "A single idea and its metadata",),
         ResourceTemplateId::ArtifactEntity => ("artifact://{artifact_id}", "Artifact", "A single artifact produced by an agent stage",),
         ResourceTemplateId::ReportEntity => ("report://{run_id}",

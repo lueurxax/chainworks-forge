@@ -13,6 +13,7 @@ pub mod executor;
 pub mod failure_classifier;
 pub mod git_manifest;
 pub mod host_interruption;
+mod human_presentations;
 pub mod housekeeping;
 pub mod lifecycle_reporter;
 pub mod main_sync_fixtures;

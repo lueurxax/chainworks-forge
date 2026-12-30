@@ -1,5 +1,7 @@
 //! Operator-facing publication reads share run scoping and source admission
 //! with every native component download.
+mod presentation;
+
 use crate::schema::{require_operator_read, AppSchema};
 use async_graphql::{Context, Error, Result, SimpleObject, ID};
 use axum::{
@@ -22,6 +24,8 @@ pub(super) struct HumanFileRow {
     mime_type: String,
     sha256: String,
     byte_length: i64,
+    request_version: Option<i64>,
+    bundle_sha256: Option<String>,
 }
 
 impl From<files::Metadata> for HumanFileRow {
@@ -34,6 +38,8 @@ impl From<files::Metadata> for HumanFileRow {
             mime_type: m.mime_type,
             sha256: m.sha256,
             byte_length: m.byte_length,
+            request_version: None,
+            bundle_sha256: None,
         }
     }
 }
@@ -41,6 +47,8 @@ impl From<files::Metadata> for HumanFileRow {
 #[derive(SimpleObject)]
 pub(super) struct HumanFileComponent {
     component_id: ID,
+    part_id: Option<ID>,
+    required: Option<bool>,
     title: String,
     mime_type: String,
     sha256: String,
@@ -53,6 +61,8 @@ pub(super) struct HumanFile {
     #[graphql(flatten)]
     metadata: HumanFileRow,
     content_text: Option<String>,
+    manifest_utf8: Option<String>,
+    manifest_stream_url: Option<String>,
     components: Vec<HumanFileComponent>,
 }
 
@@ -71,11 +81,15 @@ pub(super) async fn list(ctx: &Context<'_>, run_id: ID) -> Result<Vec<HumanFileR
     require_operator_read(ctx).await?;
     let run = run_id.parse().map_err(|_| Error::new("not_found"))?;
     let reader = recipient(ctx.data::<auth::Principal>()?, run)?;
-    Ok(files::list(ctx.data::<PgPool>()?, &reader)
+    let pool = ctx.data::<PgPool>()?;
+    let mut presentations = presentation::Presentations::read(pool, run)
+        .await
+        .map_err(|_| Error::new("material_unavailable"))?;
+    Ok(files::list(pool, &reader)
         .await
         .map_err(|_| Error::new("material_unavailable"))?
         .into_iter()
-        .map(Into::into)
+        .map(|row| presentations.describe(row.into()))
         .collect())
 }
 
@@ -88,7 +102,8 @@ pub(super) async fn open(ctx: &Context<'_>, version: ID) -> Result<Option<HumanF
     else {
         return Ok(None);
     };
-    let Ok(reader) = recipient(ctx.data::<auth::Principal>()?, run) else {
+    let principal = ctx.data::<auth::Principal>()?;
+    let Ok(reader) = recipient(principal, run) else {
         return Ok(None);
     };
     let Some(detail) = files::open(
@@ -113,6 +128,8 @@ pub(super) async fn open(ctx: &Context<'_>, version: ID) -> Result<Option<HumanF
             );
             HumanFileComponent {
                 component_id: component_id.into(),
+                part_id: None,
+                required: None,
                 title: p.title,
                 mime_type: p.mime_type,
                 sha256: p.sha256,
@@ -121,11 +138,16 @@ pub(super) async fn open(ctx: &Context<'_>, version: ID) -> Result<Option<HumanF
             }
         })
         .collect();
-    Ok(Some(HumanFile {
+    let file = HumanFile {
         metadata: detail.metadata.into(),
         content_text: detail.content_text,
+        manifest_utf8: None,
+        manifest_stream_url: None,
         components,
-    }))
+    };
+    presentation::describe(pool, run, &principal.id, file)
+        .await
+        .map_err(|_| Error::new("material_unavailable"))
 }
 
 #[derive(SimpleObject)]
@@ -233,15 +255,17 @@ pub(super) async fn download(
     let Ok(reader) = recipient(&principal, run) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let part = match files::stream(pool, &reader, &version, &component).await {
+    let part = match presentation::Material::open(pool, &reader, &principal.id, &version, &component)
+        .await
+    {
         Ok(Some(p)) => p,
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
     #[cfg(test)]
     header_release_test_hook::pause().await;
-    let mime = part.metadata.mime_type.clone();
-    let length = part.metadata.byte_length;
+    let mime = part.mime_type();
+    let length = part.length();
     let Some(fingerprint) = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())

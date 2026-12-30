@@ -278,15 +278,27 @@ struct P072ApprovalMutationResult: Decodable, Equatable, Sendable {
   }
 }
 
-struct P072ApprovalMutationClient<Transport: P031GraphQLReadTransport>: Sendable {
-  let transport: Transport
+struct P072ApprovalMutationClient: Sendable {
+  let transport: any P031GraphQLReadTransport
 
-  func approve(approvalID: String, idempotencyKey: String) async throws -> P072ApprovalMutationResult {
-    try await executeMutation(field: "approveApproval", operationName: "P072ApproveApproval", document: P031GraphQLDocuments.approveApproval, variables: ["approvalId": .string(approvalID), "requestId": .string(idempotencyKey)])
+  func approve(approvalID: String, idempotencyKey: String, requestVersion: Int? = nil, bundleSHA256: String? = nil, comment: String? = nil) async throws -> P072ApprovalMutationResult {
+    var variables = Self.variables(approvalID: approvalID, idempotencyKey: idempotencyKey, requestVersion: requestVersion, bundleSHA256: bundleSHA256)
+    if let comment { variables["comment"] = .string(comment) }
+    return try await executeMutation(field: "approveApproval", operationName: "P072ApproveApproval", document: P031GraphQLDocuments.approveApproval, variables: variables)
   }
 
-  func reject(approvalID: String, reason: String, idempotencyKey: String) async throws -> P072ApprovalMutationResult {
-    try await executeMutation(field: "rejectApproval", operationName: "P072RejectApproval", document: P031GraphQLDocuments.rejectApproval, variables: ["approvalId": .string(approvalID), "reason": .string(reason), "requestId": .string(idempotencyKey)])
+  func reject(approvalID: String, reason: String, idempotencyKey: String, requestVersion: Int? = nil, bundleSHA256: String? = nil) async throws -> P072ApprovalMutationResult {
+    var variables = Self.variables(approvalID: approvalID, idempotencyKey: idempotencyKey, requestVersion: requestVersion, bundleSHA256: bundleSHA256)
+    variables["reason"] = .string(reason)
+    return try await executeMutation(field: "rejectApproval", operationName: "P072RejectApproval", document: P031GraphQLDocuments.rejectApproval, variables: variables)
+  }
+
+  /// A legacy request rejects a presentation witness, so it is sent only when present.
+  private static func variables(approvalID: String, idempotencyKey: String, requestVersion: Int?, bundleSHA256: String?) -> [String: P031GraphQLVariableValue] {
+    var variables: [String: P031GraphQLVariableValue] = ["approvalId": .string(approvalID), "requestId": .string(idempotencyKey)]
+    if let requestVersion { variables["requestVersion"] = .int(requestVersion) }
+    if let bundleSHA256 { variables["bundleSha256"] = .string(bundleSHA256) }
+    return variables
   }
 
   private func executeMutation(field: String, operationName: String, document: String, variables: [String: P031GraphQLVariableValue]) async throws -> P072ApprovalMutationResult {
@@ -630,14 +642,24 @@ struct P031ApprovalReadModel: Decodable, Equatable, Sendable {
   let freshnessState: P031FreshnessState, disabledReasonCode: P031DisabledReasonCode?
   let writePathState: P031WritePathState, diagnosticID: String?, serverDebugDetail: String?
   private(set) var availableActions: [String] = [], disabledReason: String?
+  private(set) var presentationContract: String?, requestVersion: Int?, bundleSHA256: String?
+  private(set) var humanFileVersionID: String?, presentationState: String?
 
   enum CodingKeys: String, CodingKey {
     case id, runID = "runId", stageID = "stageId", decision, freshnessState, disabledReasonCode
     case writePathState, diagnosticID = "diagnosticId", serverDebugDetail, availableActions, disabledReason
+    case presentationContract, requestVersion, bundleSHA256 = "bundleSha256", humanFileVersionID = "humanFileVersionId", presentationState
   }
 
-  nonisolated var canApprove: Bool { isActionableDecision && availableActions.contains("approve") && writePathState == .available }
-  nonisolated var canReject: Bool { isActionableDecision && availableActions.contains("reject") && writePathState == .available }
+  nonisolated var canApprove: Bool { !requiresVerifiedMaterial && isActionableDecision && availableActions.contains("approve") && writePathState == .available }
+  nonisolated var canReject: Bool { !requiresVerifiedMaterial && isActionableDecision && availableActions.contains("reject") && writePathState == .available }
+  /// Such a request is decided only from its opened and verified material, never inline.
+  nonisolated var requiresVerifiedMaterial: Bool { presentationContract.map { $0 != "legacy" } ?? false }
+  nonisolated var presentationContext: P116ApprovalContext? {
+    guard presentationContract == "immutable_v1", presentationState == "ready", let requestVersion, requestVersion > 0,
+          let bundleSHA256, P116VerifiedMaterial.validHash(bundleSHA256), let humanFileVersionID else { return nil }
+    return P116ApprovalContext(approvalID: id, runID: runID, requestVersion: requestVersion, bundleSHA256: bundleSHA256, materialVersionID: humanFileVersionID)
+  }
   private nonisolated var isActionableDecision: Bool { decision == nil || decision == "pending" || decision == "requested" }
 }
 
@@ -653,6 +675,11 @@ extension P031ApprovalReadModel {
     serverDebugDetail = try c.decodeIfPresent(String.self, forKey: .serverDebugDetail)
     availableActions = try c.decodeIfPresent([String].self, forKey: .availableActions) ?? []
     disabledReason = try c.decodeIfPresent(String.self, forKey: .disabledReason)
+    presentationContract = try c.decodeIfPresent(String.self, forKey: .presentationContract)
+    requestVersion = try c.decodeIfPresent(Int.self, forKey: .requestVersion)
+    bundleSHA256 = try c.decodeIfPresent(String.self, forKey: .bundleSHA256)
+    humanFileVersionID = try c.decodeIfPresent(String.self, forKey: .humanFileVersionID)
+    presentationState = try c.decodeIfPresent(String.self, forKey: .presentationState)
   }
 }
 
@@ -827,7 +854,7 @@ extension P031RunRowReadModel {
       failedStages: try c.decodeIfPresent(Int.self, forKey: .failedStages), pendingApprovals: try c.decodeIfPresent(Int.self, forKey: .pendingApprovals),
       closeoutReadinessSummary: try c.decodeIfPresent(P077CloseoutReadinessSummaryReadModel.self, forKey: .implementationCloseoutReadinessSummary)
         ?? c.decodeIfPresent(P077CloseoutReadinessSummaryReadModel.self, forKey: .closeoutReadinessSummaryJson),
-      rolloutDecisionSummary: try c.decodeIfPresent(RolloutDecisionSummary.self, forKey: .rolloutDecisionSummary),
+      rolloutDecisionSummary: try c.decodeRolloutDecisionIfRecorded(forKey: .rolloutDecisionSummary),
       implementationCompletion: try c.decodeIfPresent(P088ImplementationCompletionReadModel.self, forKey: .implementationCompletion),
       sideEffectReadback: try c.decodeIfPresent(SideEffectReadbackSummary.self, forKey: .sideEffectReadback)
     )
@@ -1235,6 +1262,7 @@ enum P031GraphQLDocuments {
   nonisolated private static let approvalFields = """
     id runId stageId decision freshnessState disabledReasonCode writePathState
     availableActions disabledReason diagnosticId serverDebugDetail
+    presentationContract requestVersion bundleSha256 humanFileVersionId presentationState
     """
 
   nonisolated private static let artifactMetadataFields = """
@@ -1331,10 +1359,10 @@ enum P031GraphQLDocuments {
     "query P031ApprovalInbox { approvalInbox { \(approvalFields) } }"
 
   static let approveApproval =
-    "mutation P072ApproveApproval($approvalId: ID!, $requestId: String!) { approveApproval(approvalId: $approvalId, requestId: $requestId) { approval { \(approvalFields) } journalId conflictResultCode } }"
+    "mutation P072ApproveApproval($approvalId: ID!, $requestId: String!, $requestVersion: Int, $bundleSha256: String, $comment: String) { approveApproval(approvalId: $approvalId, requestId: $requestId, requestVersion: $requestVersion, bundleSha256: $bundleSha256, comment: $comment) { approval { \(approvalFields) } journalId conflictResultCode } }"
 
   static let rejectApproval =
-    "mutation P072RejectApproval($approvalId: ID!, $reason: String!, $requestId: String!) { rejectApproval(approvalId: $approvalId, reason: $reason, requestId: $requestId) { approval { \(approvalFields) } journalId conflictResultCode } }"
+    "mutation P072RejectApproval($approvalId: ID!, $reason: String!, $requestId: String!, $requestVersion: Int, $bundleSha256: String) { rejectApproval(approvalId: $approvalId, reason: $reason, requestId: $requestId, requestVersion: $requestVersion, bundleSha256: $bundleSha256) { approval { \(approvalFields) } journalId conflictResultCode } }"
 
   nonisolated static let artifacts =
     "query P031Artifacts($runId: ID!) { artifacts(runId: $runId) { id runId stageId sourceStageExecutionId \(artifactMetadataFields) diagnosticId serverDebugDetail } }"
@@ -1346,7 +1374,7 @@ enum P031GraphQLDocuments {
     "query P031TimelineRawDetail($handle: ID!) { timelineRawDetail(handle: $handle) { status rawDetail rawDetailBytes rawDetailDigest errorReason } }"
 
   nonisolated static let reportMetadata =
-    "query P031ReportMetadata($runId: ID!) { artifacts(runId: $runId) { id name format reportKind reportVersion freshnessState payloadAvailabilityState payloadUnavailableReasonCode diagnosticId serverDebugDetail } }"
+    "query P031ReportMetadata($runId: ID!) { artifacts: reportMetadata(runId: $runId) { id name format reportKind reportVersion freshnessState payloadAvailabilityState payloadUnavailableReasonCode diagnosticId serverDebugDetail } }"
 
   nonisolated static let runStatusChanged =
     "subscription P031RunStatusChanged($runId: ID) { runStatusChanged(runId: $runId) { id status freshnessState projectionUpdatedAt projectionLag } }"
@@ -1985,8 +2013,29 @@ struct P031ApprovalInboxRowPresentation: Equatable, Sendable {
   let freshnessState: P031FreshnessState, accessibilityLabel: String
   // P036: Expose P085 affordance for workbench integration
   let affordance: P085ApprovalAffordanceState
+  private(set) var presentationContract: String?, presentationContext: P116ApprovalContext?
+  private(set) var presentationState: String?, presentationActions: [String] = []
   // M3: gated accessor — views must use this instead of reading `.affordance` directly
   var deferredState: P036DeferredState? { P036DeferredState(from: affordance) }
+
+  /// Keeps the last row readable after a failed read, with nothing left to act on.
+  func withFailedRead(freshnessState: P031FreshnessState, errorDescription: String) -> Self {
+    let freshness = P085FreshnessState(freshnessState)
+    let unavailable = P085ApprovalActionAvailability.disabled(
+      reasonCode: freshnessState == .unauthorized ? .unauthorized : .staleRead, helpText: errorDescription
+    )
+    return Self(
+      approvalID: approvalID, title: title, body: body, canApprove: false, canReject: false,
+      actionLabel: actionLabel, followUpID: followUpID, copyItems: copyItems,
+      freshnessState: freshnessState, accessibilityLabel: accessibilityLabel,
+      affordance: P085ApprovalAffordanceState(
+        approvalID: approvalID, approveAvailability: unavailable, rejectAvailability: unavailable, freshnessState: freshness,
+        diagnostic: P085AffordancePresenter.diagnosticAffordance(diagnosticID: nil, serverDebugDetail: nil, freshnessState: freshness),
+        projectionLagIsOnlyConstraint: false
+      ),
+      presentationContract: presentationContract, presentationContext: presentationContext, presentationState: presentationState
+    )
+  }
 }
 
 struct P031ApprovalInboxPresentation: Equatable, Sendable {
@@ -2083,7 +2132,8 @@ struct P031RunDetailPresentation: Equatable, Sendable {
   private(set) var rolloutDecisionSummary: RolloutDecisionSummary?
   let ideaContext: P031IdeaContextPresentation?, stageTransitions: [P031StageTransitionPresentation]
   private(set) var stageTopology: [P031StageTopologyPresentation] = []
-  let approvalRows: [P031ApprovalInboxRowPresentation], artifactRows: [P031ArtifactSummaryPresentation]
+  private(set) var approvalRows: [P031ApprovalInboxRowPresentation]
+  let artifactRows: [P031ArtifactSummaryPresentation]
   let artifactViewerRows: [P031ArtifactViewerPresentation], reportRows: [P031ReportMetadataRowPresentation]
   private(set) var activeAgentTimelineEntries: [P031ActiveAgentTimelinePresentation] = []
   let catalogContext: P031CatalogContextPresentation?
@@ -2091,12 +2141,21 @@ struct P031RunDetailPresentation: Equatable, Sendable {
   private(set) var sideEffectReadback: P078SideEffectReadbackPresentation?, continuationReadback: P086ContinuationReadbackPresentation?
   private(set) var outputContractRepair: OutputContractRepairPresentation?, escalationChains: [EscalationChainStateDTO] = []
   private(set) var escalationTraceJSONRedacted: String?, stageExecutions: [P031StageAgentExecutionReadModel] = []
-  let freshness: P031FreshnessSnapshot, refreshFeedbackText: String, emptyStateTitle: String?, errorDescription: String?
+  private(set) var freshness: P031FreshnessSnapshot, refreshFeedbackText: String
+  let emptyStateTitle: String?
+  private(set) var errorDescription: String?
   // P036: Expose typed fields for workbench classification
   let rawStatus: String, failedStages: Int
 
   func withActiveAgentTimelineEntries(_ entries: [P031ActiveAgentTimelinePresentation]) -> P031RunDetailPresentation {
     var copy = self; copy.activeAgentTimelineEntries = entries; return copy
+  }
+
+  func withFailedRead(freshness: P031FreshnessSnapshot, refreshFeedbackText: String, errorDescription: String) -> Self {
+    var copy = self
+    copy.approvalRows = approvalRows.map { $0.withFailedRead(freshnessState: freshness.state, errorDescription: errorDescription) }
+    copy.freshness = freshness; copy.refreshFeedbackText = refreshFeedbackText; copy.errorDescription = errorDescription
+    return copy
   }
 }
 
@@ -2453,13 +2512,18 @@ enum P031ApprovalInboxPresenter {
     let p085Affordance = P085AffordancePresenter.approvalAffordance(for: approval)
     let canApprove = { if case .actionable = p085Affordance.approveAvailability { return true }; return false }()
     let canReject = { if case .actionable = p085Affordance.rejectAvailability { return true }; return false }()
+    let body = approval.presentationContract == "legacy"
+      ? [diagnostic.body, "Presented version was not saved."].filter { !$0.isEmpty }.joined(separator: " ") : diagnostic.body
+    let acceptsDecision = approval.writePathState == .available && approval.disabledReasonCode == nil && approval.freshnessState == .live
     return P031ApprovalInboxRowPresentation(
-      approvalID: approval.id, title: diagnostic.title, body: diagnostic.body,
+      approvalID: approval.id, title: diagnostic.title, body: body,
       canApprove: canApprove, canReject: canReject, actionLabel: diagnostic.actionLabel,
       followUpID: diagnostic.followUpID, copyItems: diagnostic.copyItems,
       freshnessState: approval.freshnessState,
-      accessibilityLabel: [diagnostic.title, diagnostic.body, approval.runID, approval.stageID].joined(separator: ", "),
-      affordance: p085Affordance
+      accessibilityLabel: [diagnostic.title, body, approval.runID, approval.stageID].joined(separator: ", "),
+      affordance: p085Affordance,
+      presentationContract: approval.presentationContract, presentationContext: approval.presentationContext,
+      presentationState: approval.presentationState, presentationActions: acceptsDecision ? approval.availableActions : []
     )
   }
 }

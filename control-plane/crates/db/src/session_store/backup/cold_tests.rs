@@ -581,7 +581,7 @@ async fn cold_grant_recovers_the_original_command_and_denies_an_unrelated_advanc
         insert_guards(source, owner.id(), &guards).await?; let request=uuid::Uuid::new_v4().to_string();
         let mut caller=CallerContext::graphql("approver",&PrincipalClass::Operator,"approveApproval"); caller.request_id=Some(request.clone());
         let command=ResolveApprovalCmd{approval_id:approval,run_id:run,stage_id:"review".into(),
-            decision:ApprovalResolutionDecision::Approved,rationale:None,request_id:Some(request),idempotency_key:None};
+            decision:ApprovalResolutionDecision::Approved,rationale:None,request_id:Some(request),idempotency_key:None,request_version:None,bundle_sha256:None};
         let payload=serde_json::to_string(&Command::ResolveApproval(command.clone()))?; let journal=uuid::Uuid::new_v4().to_string();
         let hash=sha256_hex(format!(r#"{{"approval_id":"{approval}","command":"approvals.resolve","decision":"approve"}}"#).as_bytes());
         let capacity=domain::provider::InvokeAgentCapacityConfig::default();
@@ -799,7 +799,7 @@ async fn cold_start_keeps_the_frozen_seed_and_the_original_advance() -> Result<(
         let mut approver=CallerContext::graphql("approver",&PrincipalClass::Operator,"approveApproval");
         approver.request_id=Some(uuid::Uuid::new_v4().to_string());
         let command=domain::commands::ResolveApprovalCmd{ approval_id:approval.id,run_id:id,stage_id:"approve".into(),
-            decision:domain::commands::ApprovalResolutionDecision::Approved, rationale:None,request_id:approver.request_id.clone(),idempotency_key:None};
+            decision:domain::commands::ApprovalResolutionDecision::Approved, rationale:None,request_id:approver.request_id.clone(),idempotency_key:None,request_version:None,bundle_sha256:None};
         let decision=serde_json::to_string(&Command::ResolveApproval(command.clone()))?;
         let intent=sha256_hex(format!(r#"{{"approval_id":"{}","command":"approvals.resolve","decision":"approve"}}"#,approval.id).as_bytes());
         let now=chrono::Utc::now();

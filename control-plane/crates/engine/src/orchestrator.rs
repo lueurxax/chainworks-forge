@@ -401,7 +401,12 @@ impl Orchestrator {
             // advancement and stage settlement happen in the match block below.
             if !stage_is_stale && stage.status == StageStatus::WaitingApproval
                 && !crate::run_carry_forward::approval::is_declared_gate(&self.pool, run_id, &current_state_id).await?
-            { return Ok(AdvanceProgress::Required); }
+            {
+                // Accepted inputs queue this advance to prepare a waiting human
+                // request again. No agent work starts here.
+                self.refresh_waiting_presentations(run_id, &current_state_id).await?;
+                return Ok(AdvanceProgress::Required);
+            }
 
             if stage_is_stale {
                 info!(run_id = %run_id,
@@ -411,6 +416,12 @@ impl Orchestrator {
             } else {
                 match stage.status {
                     StageStatus::Running => {
+                        if state.is_manual_gate
+                            && run.status == RunStatus::WaitingApproval
+                            && runs::resume_approved_gate_tasks(&self.pool, run_id, stage.id).await?
+                        {
+                            self.emit_run_status(run_id, RunStatus::Running);
+                        }
                         // An in-flight sibling prevents settlement. A gate
                         // with no invokes may still owe its post-approval kick.
                         // Observe work, executions and outcomes for this exact
@@ -698,6 +709,8 @@ impl Orchestrator {
                             projections::rebuild_stage_summaries(&self.pool, run_id).await?;
                             projections::rebuild_approval_inbox(&self.pool, run_id).await?;
                         }
+                        // A declared continuation gate skips the early return above.
+                        self.refresh_waiting_presentations(run_id, &current_state_id).await?;
                         return Ok(AdvanceProgress::Required); // wait for approval
                     }
                     StageStatus::Completed => {
@@ -1322,6 +1335,13 @@ impl Orchestrator {
                 let artifact = if artifact_name == "approved_proposal" { inputs::ensure_approved_snapshot(&self.pool, run, plan, stage).await? } else { None };
                 return Ok((artifact.is_some(), artifact));
             }
+        }
+        if artifact_name == "approved_proposal" && !plan.versioned_outputs {
+            // Only Forge records can carry approved material to its consumers.
+            anyhow::ensure!(
+                !crate::human_presentations::requires_approved_material(&self.pool, run.id).await?,
+                domain::human_presentations::PresentationError::Unavailable
+            );
         }
         if plan.versioned_outputs {
             if artifact_name == "approved_proposal" {
@@ -2724,7 +2744,19 @@ impl Orchestrator {
                 tx.commit().await?;
                 approval
             };
+        db::repos::human_presentations::approvals::refresh_approval(&self.pool, &approval.id.to_string()).await?;
         Ok(self.announce_manual_gate(run, stage, &approval, published))
+    }
+
+    async fn refresh_waiting_presentations(&self, run_id: RunId, state: &str) -> Result<()> {
+        let waiting: Vec<String> = sqlx::query_scalar(
+            "SELECT q.approval_id FROM approval_presentation_requests q JOIN approvals a ON a.id=q.approval_id
+             WHERE q.run_id=$1 AND a.stage_id=$2 AND a.decision IN ('pending','requested')",
+        ).bind(run_id.to_string()).bind(state).fetch_all(&self.pool).await?;
+        for approval in waiting {
+            crate::human_presentations::refresh_and_notify(&self.pool, &approval, &self.events).await?;
+        }
+        Ok(())
     }
 
     fn announce_manual_gate(&self, run: &domain::run::Run, stage: &StageExecution, approval: &Approval, published: bool) -> AdvanceProgress {

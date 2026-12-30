@@ -219,7 +219,6 @@ async fn historical_boundary_decisions_keep_exact_linked_questions_across_restar
     }
     let missing = ApprovalId::new().to_string(); insert_approval(&old, &missing, run, GATE, "granted", AT).await?; historical_questions(&old).await?;
     files::recover_historical_questions(&old).await?;
-    sqlx::query("INSERT INTO review_source_quarantine VALUES($1,'unconfined_provider_source_conflict')",).bind(run.to_string()).execute(&old).await?;
     old.close().await; let reader = principal(run, "operator");
     for _ in 0..2 {
         let db = pool(&url).await?; let listed = files::list(&db, &reader).await?; assert_eq!(listed.len(), expected.len());
@@ -235,6 +234,11 @@ async fn historical_boundary_decisions_keep_exact_linked_questions_across_restar
         }
         db.close().await;
     }
+    // A quarantined store does not open again, so this check comes last.
+    let db = pool(&url).await?;
+    sqlx::query("INSERT INTO review_source_quarantine VALUES($1,'unconfined_provider_source_conflict')",).bind(run.to_string()).execute(&db).await?;
+    db.close().await; let denied = pool(&url).await.unwrap_err();
+    assert!(format!("{denied:#}").contains("source_access_denied"), "{denied:#}");
     Ok(())
 }
 
@@ -268,9 +272,10 @@ async fn corrupt_inline_question_never_links_another_decision_on_upgrade_or_rest
     historical_questions(&old).await?;
     let replace_inline="UPDATE public.workflow_output_objects SET inline_body=encode($1,'hex')
         WHERE store_id=current_setting('chainworks.store_id') AND sha256=$2 AND inline_body IS NOT NULL";
-    assert_eq!(sqlx::query(replace_inline).bind(corrupt.as_bytes()).bind(&digest).execute(&old).await?.rows_affected(), 1); old.close().await;
+    assert_eq!(sqlx::query(replace_inline).bind(corrupt.as_bytes()).bind(&digest).execute(&old).await?.rows_affected(), 1);
 
-    let reader = principal(run, "operator"); let db = pool(&url).await?;
+    // A store with damaged bytes does not open again, so recover in this one.
+    let reader = principal(run, "operator"); let db = old; files::recover_historical_questions(&db).await?;
     assert!(files::list(&db, &reader).await?.is_empty(), "Damaged bytes cannot establish an approval ID");
     assert!(files::open(&db, &reader, &unrelated, false).await?.is_none()); assert!(files::open(&db, &reader, &original, false).await?.is_none());
     assert_eq!(sqlx::query(replace_inline).bind(correct.as_bytes()).bind(&digest).execute(&db).await?.rows_affected(), 1);

@@ -11,12 +11,15 @@ struct AppConfiguration: Codable, Equatable, Sendable {
     var workflowSourceURL: URL { URL(fileURLWithPath: workflowSourcePath) }
     var agentCatalogSourceURL: URL { URL(fileURLWithPath: agentCatalogSourcePath) }
 
+    private static let stockWorkflowRelativePath = "examples/workflows/full-mvp-live.yaml"
+
     static func seededDefault() -> AppConfiguration {
         let repoRoot = defaultRepositoryRoot(), supportRoot = defaultSupportRoot()
         return AppConfiguration(
             runStorageBasePath: supportRoot.appendingPathComponent("runs", isDirectory: true).path,
             worktreeBasePath: supportRoot.appendingPathComponent("worktrees", isDirectory: true).path,
-            workflowSourcePath: repoRoot.appendingPathComponent("examples/workflows/workflow.yaml").path,
+            workflowSourcePath: (Bundle.main.url(forResource: "full-mvp-live", withExtension: "yaml")
+                ?? repoRoot.appendingPathComponent(stockWorkflowRelativePath)).path,
             agentCatalogSourcePath: repoRoot.appendingPathComponent("examples/agents/agents.yaml").path,
             supportBundleExportPath: supportRoot.appendingPathComponent("exports", isDirectory: true).path,
             activeConfigurationSource: .persistedSettings
@@ -83,6 +86,8 @@ struct AppConfiguration: Codable, Equatable, Sendable {
     ) -> URL? {
         let trimmed = repoRelativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         var candidates: [URL?] = [configuredURL]
+        // The shipped workflow must match the shipped daemon, whatever checkout is nearby.
+        if trimmed == stockWorkflowRelativePath { candidates.append(bundledURL) }
         let sourceRepositoryRoot = repositoryRootDerivedFromSourcePath(sourceFilePath)
         let currentDirectoryURL = URL(fileURLWithPath: currentDirectoryPath, isDirectory: true)
         let currentPath = currentDirectoryURL.standardizedFileURL.path, sourcePath = sourceRepositoryRoot.standardizedFileURL.path

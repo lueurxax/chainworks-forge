@@ -10,10 +10,15 @@ be invoked from SwiftUI, GraphQL, MCP, agents, and automation.
 The governed SwiftUI app is a GraphQL-only observer and approval console.
 Non-approval GraphQL mutations are prohibited from governed UI code.
 
+There is one read outside GraphQL. Files and Approvals choose a saved version through
+GraphQL and then download [its bytes](immutable-human-approval-presentations.md#reads) from the same daemon with an
+authenticated HTTP GET. A download cannot decide an approval or change a run.
+
 SwiftUI may use:
 
 - GraphQL read queries,
 - GraphQL subscriptions,
+- authenticated downloads of published material,
 - the `approveApproval` GraphQL mutation,
 - the `rejectApproval` GraphQL mutation.
 
@@ -33,13 +38,17 @@ The Swift app has a local boundary guard in addition to server authorization. `P
 
 The app also resolves the daemon endpoint from the packaged endpoint/port files and reads daemon/storage diagnostics through GraphQL. Endpoint discovery and lifecycle banners are presentation/readback code; they do not create a fallback mutation channel.
 
+An immutable approval is decided only after the app has opened and verified the exact
+active version. [Retrying a saved decision](immutable-human-approval-presentations.md#files-and-approval-ui) sends
+the original command again, even if the approval is no longer in the inbox.
+
 ## Boundary Matrix
 
 | Row ID | SwiftUI surface | Allowed transport | Allowed action | Denied action families |
 |---|---|---|---|---|
-| `P081-UI-APPROVAL-APPROVE` | Approval inbox / approval detail | GraphQL mutation | `approveApproval` only when durable approval state is pending/requested and caller policy allows it | start/cancel/retry/reset/compact/clone/recovery/runtime-profile/context-strategy/experiment |
-| `P081-UI-APPROVAL-REJECT` | Approval inbox / approval detail | GraphQL mutation | `rejectApproval` only when durable approval state is pending/requested and caller policy allows it | start/cancel/retry/reset/compact/clone/recovery/runtime-profile/context-strategy/experiment |
-| `P081-UI-READ-ONLY` | Runs, stages, artifacts, diagnostics, freshness badges | GraphQL query/subscription | read-only projection display | all mutations and all direct database or local workflow writes |
+| `P081-UI-APPROVAL-APPROVE` | Approval inbox / approval detail | GraphQL mutation | `approveApproval` only when durable approval state is pending/requested, caller policy allows it, and an immutable approval has its verified version | start/cancel/retry/reset/compact/clone/recovery/runtime-profile/context-strategy/experiment |
+| `P081-UI-APPROVAL-REJECT` | Approval inbox / approval detail | GraphQL mutation | `rejectApproval` only when durable approval state is pending/requested, caller policy allows it, and an immutable approval has its verified version | start/cancel/retry/reset/compact/clone/recovery/runtime-profile/context-strategy/experiment |
+| `P081-UI-READ-ONLY` | Runs, stages, Files, artifacts, diagnostics, freshness badges | GraphQL query/subscription; authenticated GET for published material | read-only display | all mutations and all direct database or local workflow writes |
 | `P081-UI-EXTERNAL-COMMANDS` | Command placeholders and guidance | MCP/control-plane outside governed SwiftUI | none from SwiftUI | all non-approval command/control operations from GraphQL or local Swift state |
 
 ## Forbidden UI Mutations

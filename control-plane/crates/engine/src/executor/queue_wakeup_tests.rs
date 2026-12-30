@@ -331,6 +331,8 @@ async fn handler_commit_case(approve: bool) -> (bool, i64, i64, bool) {
             stage_id: "gate".into(),
             idempotency_key: None,
             request_id: Some(request.clone()),
+            request_version: None,
+            bundle_sha256: None,
         })
     } else {
         domain::commands::Command::RetryStage(domain::commands::RetryStageCmd {
@@ -428,6 +430,8 @@ async fn queue_wakeup_permission_denial_does_not_notify_or_enqueue() {
                 stage_id: "not-authorized".into(),
                 idempotency_key: None,
                 request_id: Some(uuid::Uuid::new_v4().to_string()),
+                request_version: None,
+                bundle_sha256: None,
             }),
             domain::commands::CallerContext::mcp(
                 "observer",

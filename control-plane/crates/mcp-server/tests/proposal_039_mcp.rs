@@ -565,6 +565,13 @@ async fn p039_tools_list_has_full_input_and_output_schemas_without_default_grant
         assert_eq!(listed["inputSchema"], spec.input_schema);
         assert_eq!(listed["outputSchema"], spec.output_schema.unwrap());
     }
+    // A strict client rejects the whole list over one schema without an object root.
+    for tool in result["tools"].as_array().unwrap() {
+        assert_eq!(tool["inputSchema"]["type"], "object", "{} input", tool["name"]);
+        if let Some(output) = tool.get("outputSchema") {
+            assert_eq!(output["type"], "object", "{} output", tool["name"]);
+        }
+    }
     let result = mcp.handle_request(list(), &auth::Principal::new("default", auth::PrincipalClass::Operator)).await.result.unwrap();
     assert!(!result["tools"].as_array().unwrap().iter().any(|t| tools::run_continuations::is_tool(t["name"].as_str().unwrap())));
 }

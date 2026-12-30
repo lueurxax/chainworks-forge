@@ -92,6 +92,8 @@ impl Release {
             stage_id: GATE.into(),
             idempotency_key: None,
             request_id: Some(request.clone()),
+            request_version: None,
+            bundle_sha256: None,
         });
         self.operator(command, "approvals.resolve", request).await.unwrap();
     }

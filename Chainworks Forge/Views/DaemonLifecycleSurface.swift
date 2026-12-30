@@ -101,6 +101,12 @@ struct DaemonLifecycleBanner: View {
             } else {
                 lifecycleRow(for: status)
             }
+            if let error = viewModel.subscriptionError {
+                row(symbol: "exclamationmark.arrow.trianglehead.2.clockwise.rotate.90", tint: .orange, text: "Daemon live updates unavailable — \(error)") {
+                    Button("Retry") { Task { await viewModel.refresh() } }.controlSize(.small)
+                }
+                .accessibilityIdentifier("daemon-live-feed-unavailable")
+            }
             if let xcodeBrokerHealth = status.xcodeBrokerHealth {
                 let p = xcodeBrokerHealthPresentation(xcodeBrokerHealth)
                 row(symbol: p.symbol, tint: p.tint, text: p.text)

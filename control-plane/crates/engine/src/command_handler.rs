@@ -66,6 +66,7 @@ use crate::synthesizers::closeout_readiness::{ synthesize_implementation_closeou
 use crate::work_queue::WorkQueue;
 
 mod post_approval_preparation;
+mod presentation;
 
 #[derive(Default)]
 struct PostApprovalInspection { prepared: Option<post_approval_preparation::Prepared>, fallback: bool }
@@ -1422,10 +1423,10 @@ impl CommandHandler {
     }
 
     pub fn handle(&self, cmd: Command, caller: CallerContext) -> Pin<Box<dyn Future<Output = Result<Commanded>> + Send + '_>> {
-        Box::pin(async move { self.handle_inner(cmd, caller).await })
+        Box::pin(async move { self.handle_inner(cmd, caller, None).await })
     }
 
-    async fn handle_inner(&self, cmd: Command, caller: CallerContext) -> Result<Commanded> {
+    async fn handle_inner(&self, cmd: Command, caller: CallerContext, approval_principal: Option<&auth::Principal>,) -> Result<Commanded> {
         let engine_start_us = db::writer::owner::trace_mono_us();
         if matches!(&cmd, Command::OverrideArtifactContract(_)) && caller.principal_class != PrincipalClass::Operator
         { anyhow::bail!("forbidden: OverrideArtifactContract requires operator principal"); }
@@ -1486,6 +1487,10 @@ impl CommandHandler {
                 "operator command preparation");
         }
         if let Some(run_id) = journal.run_id.as_deref() { db::repos::run_continuations::check_source_guard(&self.pool, run_id).await?; }
+        self.require_stage_command_contract(&cmd).await?;
+        if let Command::ResolveApproval(ref c) = cmd {
+            if let Some(settled) = self.route_presentation(c, &caller, &journal, approval_principal).await? { return Ok(settled); }
+        }
         if !journal.is_recorded_in_command_transaction() {
             // INSERT is mandatory — fail closed (P029 §P2-005)
             command_journal::record(&self.pool, &journal.id, journal.command_type, &journal.payload_json,
@@ -2844,9 +2849,7 @@ impl CommandHandler {
                 let (p083_intent_hash, p083_expires_at, p083_generation): (Option<String>, Option<String>, Option<i64>) = {
                     let req_id = approval_req_id_str;
                     let principal_id = &caller.principal_id;
-                    let intent_hash = canonical_intent_hash(&[("command", serde_json::Value::String("approvals.resolve".into())),
-                        ("approval_id", serde_json::Value::String(c.approval_id.to_string())), ("decision", serde_json::Value::String(action_name.to_string())),
-                    ]);
+                    let intent_hash = presentation::approval_lease_intent(c.approval_id,action_name);
                     let leases = Box::pin(command_idempotency::operator_leases(&self.pool, principal_id, req_id, "approvals.resolve", &intent_hash,)).await?;
                     fresh_request = leases.active.is_none();
                     if let Some(existing) = leases.active {
@@ -3082,36 +3085,9 @@ impl CommandHandler {
 
                 // P081 Phase 3: audit_log row for the allowed approval resolution.
                 // Committed in the same write unit as command_journal and settlement.
-                {
-                    let audit_id = uuid::Uuid::now_v7().to_string();
-                    let action_attempted = match c.decision { ApprovalResolutionDecision::Approved => "approveApproval",
-                        ApprovalResolutionDecision::Rejected => "rejectApproval", };
-                    let transport = match caller.surface { domain::commands::CallerSurface::Graphql => "graphql_mutation",
-                        domain::commands::CallerSurface::Mcp => "mcp_tools_call", };
                     let audit_payload = serde_json::json!({ "approval_id": c.approval_id.to_string(), "run_id": authoritative_run_id.to_string(),
                         "stage_id": authoritative_stage_id, "decision": action_name,
-                    }).to_string();
-                    let (policy_mode, fixture_ver) = match &self.boundary_policy { Some(p) => (p.mode().to_string(), p.fixture_digest().to_string()),
-                        None => ("legacy_compat".to_string(), "embedded".to_string()), };
-                    let ts_ms = now.timestamp_millis();
-                    // Use journal.id as synthetic request_id when caller didn't supply one,
-                    // since the CHECK constraint requires length > 0.
-                    let audit_request_id = journal.request_id.as_deref().filter(|s| !s.is_empty()).unwrap_or(journal.id.as_str());
-                    let audit_entry = audit_log::AuditEntry { id: &audit_id, request_id: audit_request_id, timestamp_ms: ts_ms,
-                        event_type: "approval_resolved", principal_id: journal.caller_principal_id.as_deref(),
-                        principal_class: journal.caller_principal_class.as_deref(),
-                        caller_class: journal.caller_class.as_deref(), token_id: journal.token_id.as_deref(),
-                        transport, action_attempted, decision: "allow", denial_reason_code: None,
-                        row_id: Some(match transport {
-                            "graphql_mutation" => { "p081.ui_operator.graphql_mutation.approval_action" }
-                            _ => "p081.agent_operator.mcp_tools_call.command", }),
-                        env_gate_state: None, source_ip_hash_or_local_process_id: None, boundary_policy_mode: &policy_mode, fixture_version: &fixture_ver,
-                        payload: &audit_payload, original_payload_bytes: None, diagnostic_truncated: false, checkpoint_id: None, created_at_ms: ts_ms, };
-                    audit_log::append_tx(&mut tx, &audit_entry).await.map_err(|e| {
-                        tracing::warn!(error = %e, "audit_log append failed in ResolveApproval");
-                        e.context("audit_log append failed: failing closed per P081")
-                    })?;
-                }
+                    });self.audit_approval_resolution_tx(&mut tx, journal, caller, c.decision == ApprovalResolutionDecision::Approved, &audit_payload, now).await?;
 
                 command_journal::complete_entry_tx(&mut tx, &journal.id, Utc::now()).await?;
                 tx.commit().await?;

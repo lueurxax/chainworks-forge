@@ -131,6 +131,7 @@ P077_ROLLOUT_EVIDENCE_PATH="docs/reference/p077-rollout-dependency-evidence.md"
 P077_UI_EVIDENCE_PATH="docs/reference/p077-closeout-readiness-ui-evidence.md"
 
 FAST_TESTS=(
+  "Chainworks ForgeTests/Proposal116HumanPresentationTests"
   "Chainworks ForgeTests/Proposal081ApprovalActionAttemptStoreTests"
   "Chainworks ForgeTests/ArtifactPathClipboardTests"
   "Chainworks ForgeTests/CodexModelVariantTruthTests"
@@ -1367,7 +1368,7 @@ approved_remote_ui_hosts() {
 
 gate_requires_remote_ui_host() {
   case "${1:-}" in
-    ui-smoke|p111-ui|proposal-006|p006|proposal-012|p012|proposal-013|p013|proposal-014|p014|proposal-015|p015|proposal-022|p022|proposal-024|p024|proposal-036|p036|proposal-077-ui|p077-ui|proposal-093|p093|proposal-103|p103|full)
+    ui-smoke|p111-ui|proposal-006|p006|proposal-012|p012|proposal-013|p013|proposal-014|p014|proposal-015|p015|proposal-022|p022|proposal-024|p024|proposal-036|p036|proposal-077-ui|p077-ui|proposal-093|p093|proposal-103|p103|proposal-116-ui|full)
       return 0
       ;;
     *)
@@ -1892,6 +1893,7 @@ prepare_test_source_snapshot() {
   local stamp="$2"
   local snapshot="$GATE_SCRATCH/source-snapshot"
   local -a source_files=(
+    "examples/fixtures/p116/manifest-vectors.json"
     "Chainworks Forge/Views/RunsHomeView.swift"
     "Chainworks Forge/Models/RunsWorkbenchPresentationModel.swift"
     "Chainworks Forge/Support/P031ThinGraphQLReadBoundary.swift"
@@ -1908,6 +1910,24 @@ prepare_test_source_snapshot() {
   done
 
   printf '%s\n' "$snapshot"
+}
+
+# With a store exported by the P116 gate, the client must also follow a real
+# daemon restart. A skipped test exits with zero, so it leaves a receipt.
+run_p116_swift_tests() {
+  local -a tests=("Chainworks ForgeTests/Proposal116HumanPresentationTests" "Chainworks ForgeTests/DaemonLifecycleClientTests")
+  local fixture="${CHAINWORKS_P116_SWIFT_FIXTURE:-}" nonce=""
+  if [[ -n "$fixture" ]]; then
+    nonce="$(/usr/bin/uuidgen)"
+    rm -f "$fixture/swift-replay-receipt"
+    export TEST_RUNNER_CHAINWORKS_P116_SWIFT_FIXTURE="$fixture"
+    export TEST_RUNNER_CHAINWORKS_P116_SWIFT_REPLAY_NONCE="$nonce"
+    tests+=("Chainworks ForgeTests/Proposal116DaemonPortRecoveryTests")
+  fi
+  run_targeted_tests "proposal-116-swift" "${tests[@]}"
+  if [[ -n "$fixture" ]] && ! cmp -s "$fixture/swift-replay-receipt" <(printf '%s' "verified:$nonce"); then
+    die "The P116 client restart test did not run to its end"
+  fi
 }
 
 run_targeted_tests() {
@@ -2301,6 +2321,9 @@ Available gates:
   agent-context-skills  Provider-free mission context, frozen Agent Skills, and source-inventory gate
   review-context      Versioned review provenance, independent decisions, authorized evidence and handoff gate
   review-storage      PostgreSQL installation, authority, recovery, search and 20 load windows
+  proposal-116|p116   Immutable approval storage, engine, API and client restart proof on PostgreSQL
+  proposal-116-swift  Verified material, saved decision intent and lazy reads unit gate
+  proposal-116-ui     Approval and Files UI smoke (approved remote host only)
   execution-isolation Native execution-scoped source confinement, broker and restart proof
   proposal-114|p114   Retained proposal drafts, bounded repair, recovery and bundle-publication gate
   codex-planned-variant-slice
@@ -4324,6 +4347,23 @@ JSON
       "test --locked --offline -p engine --test p114_acceptance_replay -- --nocapture" \
       "test --locked --offline -p mcp-server --lib p114 -- --nocapture"
     log "Proposal 114 behavioral gate passed; paired and heldout live acceptance remain separate"
+    ;;
+  proposal-116|p116)
+    check_idle_environment allow_app
+    python3 "$ROOT_DIR/scripts/p116-proof-gate.py" --with-swift
+    log "P116 software checks passed; remote UI and operator-study evidence are separate."
+    ;;
+  proposal-116-swift)
+    check_idle_environment allow_app
+    run_p116_swift_tests
+    ;;
+  proposal-116-ui)
+    check_idle_environment strict
+    require_remote_ui_host
+    prepare_codesign_keychain
+    run_targeted_tests "proposal-116-ui" \
+      "Chainworks ForgeUITests/Chainworks_ForgeUITests/testP116VerifiedMaterialAndSupersession" \
+      "Chainworks ForgeUITests/Chainworks_ForgeUITests/testP116FilesAreLazyAndHumanOnly"
     ;;
   execution-isolation)
     python3 "$ROOT_DIR/scripts/execution-isolation-gate.py" "${@:2}"

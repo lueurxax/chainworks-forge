@@ -446,8 +446,8 @@ mod tests {
                 decision: MediationConfirmationDecision::Confirm, comment: Some("Looks good".into()),
                 conflict_fingerprint: "sha256:abc".into(), idempotency_key: "idem-1".into(),
             }),
-            Command::ResolveApproval(ResolveApprovalCmd { approval_id: domain::ids::ApprovalId::new(), decision: ApprovalResolutionDecision::Approved, rationale: Some("LGTM".into()), run_id: RunId::new(), stage_id: "state_6".into(), idempotency_key: None, request_id: None }),
-            Command::ResolveApproval(ResolveApprovalCmd { approval_id: domain::ids::ApprovalId::new(), decision: ApprovalResolutionDecision::Rejected, rationale: Some("Needs rework".into()), run_id: RunId::new(), stage_id: "state_3".into(), idempotency_key: None, request_id: None }),
+            Command::ResolveApproval(ResolveApprovalCmd { approval_id: domain::ids::ApprovalId::new(), decision: ApprovalResolutionDecision::Approved, rationale: Some("LGTM".into()), run_id: RunId::new(), stage_id: "state_6".into(), idempotency_key: None, request_id: None, request_version: None, bundle_sha256: None, }),
+            Command::ResolveApproval(ResolveApprovalCmd { approval_id: domain::ids::ApprovalId::new(), decision: ApprovalResolutionDecision::Rejected, rationale: Some("Needs rework".into()), run_id: RunId::new(), stage_id: "state_3".into(), idempotency_key: None, request_id: None, request_version: None, bundle_sha256: None, }),
             Command::RetrofitCatalogSnapshot(RetrofitCatalogSnapshotCmd { run_id: RunId::new(), expected_catalog_snapshot_hash: "b".repeat(64), reason: "operator-approved emergency retrofit".into(), scope: Default::default() }),
         ];
 

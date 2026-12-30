@@ -19,7 +19,7 @@ enable a working operator service.
 
 A managed PostgreSQL store owns the frozen run, command journal, work queue,
 approval decisions, session generations, progress, publication and search.
-The scoped execution schema at revision 150 includes run carry-forward
+The scoped execution schema at revision 151 includes run carry-forward
 reservations, immutable bindings and source fences. Administrative Xcode
 recovery uses the execution lease, a pinned owner marker, a journal snapshot
 and verified project trust before explicit enrollment.
@@ -301,6 +301,17 @@ The password is passed directly to native database options, never to workflow sn
 ### Schema and role preparation
 
 Schema preparation is an administrative operation. `db::review_storage::initialize_backend(&PgPool)` installs the execution catalog, command views, scheduler and publication functions, archive relations and search schema. Normal production initialization calls the read-only `verify_backend` path. The restricted role cannot install the schema.
+
+The execution schema is at revision 151. [Immutable approval presentations](immutable-human-approval-presentations.md) raised it from 150. The daemon accepts only its own revision and refuses any other store with `incompatible_execution_schema`. The refusal changes no data.
+
+Forge has no automatic upgrade for an existing managed installation. A store at revision 150 stays refused until an administrator applies the schema again. Stop the daemon first and keep a [physical backup](#native-configuration-and-credentials) of the PostgreSQL data and the whole execution directory. Then run two parts in one transaction, as `review_storage_migration` with `search_path` set to `public`:
+
+1. [`authority/schema.sql`](../../control-plane/crates/db/src/session_store/authority/schema.sql), which adds the indexes for saved material. Its statements skip objects that already exist.
+2. The output of the `execution-schema` program, which replaces the command views, functions, triggers and grants and sets the new revision. From `control-plane/`, `../scripts/cargo-managed run --quiet --locked -p db --bin execution-schema` prints it. The program only prints SQL. It takes no connection and no credentials, and its output does not contain the indexes of part 1.
+
+No gate runs this upgrade from 150 to 151. Try it on a copy of the database first.
+
+These steps need a login that can take the migration role. The PostgreSQL that the app installs for itself has none after setup: `postgres` cannot log in, the migration role has no password, and `pg_hba.conf` admits only the runtime and backup roles. The daemon also refuses to start when that file was changed. So Forge has no supported way to upgrade an app-managed store at revision 150. The store stays in place and is not used.
 
 The runtime identity is fixed to `review_storage_runtime`. It must have no superuser, role/database creation, replication, or bypass-RLS attributes; no role memberships; no create privilege in application schemas; and no table/column access to unrelated application relations. The [role allowlist](../../control-plane/crates/db/src/review_storage/backend.rs) includes both `public.principal_release_admissions` and `public.steward_runtime_state`. Existing test installations require the administrative schema and grant update before startup. The loader verifies these restrictions rather than accepting a privileged login under a different name.
 

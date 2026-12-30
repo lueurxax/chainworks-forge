@@ -7,7 +7,7 @@ use sqlx::{PgConnection, PgPool};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-pub const REVISION: i64 = 150;
+pub const REVISION: i64 = 151;
 
 pub(crate) async fn require_revision(conn: &mut PgConnection) -> Result<()> {
     let actual:i64=sqlx::query_scalar("SELECT forge.revision()").fetch_one(conn).await?;

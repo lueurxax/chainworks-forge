@@ -124,6 +124,10 @@ fn compile_on_current_thread(workflow_path: &str, catalog_path: &str, legacy_fil
             execution.insert("artifact_transport".into(), "files".into());
             for key in ["proposal_repair", "proposal_file_control", "proposal_repair_budget", "proposal_repair_backend_profile",] { execution.remove(key); }
         }
+        // A run without a snapshot is older than saved presentations.
+        for (_, state) in workflow_raw.get_mut("states").and_then(serde_yaml::Value::as_mapping_mut).into_iter().flatten() {
+            if let Some(state) = state.as_mapping_mut() { state.remove("presentation_contract"); }
+        }
     }
     let wf = serde_yaml::from_value(workflow_raw.clone()).context("loading workflow definition")?;
     let cat = catalog::load(catalog_path).context("loading agent catalog")?;
@@ -340,6 +344,7 @@ fn compile_loaded(mut wf: WorkflowFile, cat: &AgentCatalogFile, wf_raw: serde_ya
     if file_control { variables.insert("p114_proposal_file_control".into(), serde_json::Value::Bool(true),); }
 
     let mut states = HashMap::new();
+    for (sid, sdef) in &wf.states { check_presentation_contract(sid, sdef, versioned_outputs)?; }
     for (sid, sdef) in &wf.states { states.insert(sid.clone(), compile_state(sid, sdef, &agent_lookup, &contract_lookup, &variables)?,); }
     if targeted {
         let mut bound_repair_profile = false;
@@ -712,6 +717,18 @@ fn build_agent_lookup(cat: &AgentCatalogFile, cat_base: &Path, scan: &DirectComm
             },);
     }
     Ok(lookup)
+}
+
+/// An immutable approval saves its material in Forge records, so a workflow
+/// that exchanges files cannot declare it.
+fn check_presentation_contract(state_id: &str, s: &definition::WorkflowState, versioned_outputs: bool) -> Result<()> {
+    let Some(contract) = s.presentation_contract.as_deref() else { return Ok(()); };
+    ensure!(contract == "immutable_v1", "unsupported presentation_contract: {contract}");
+    ensure!(versioned_outputs, "presentation_contract immutable_v1 requires artifact_transport versioned_api");
+    ensure!(state_id == domain::human_presentations::IMMUTABLE_GATE && s.is_manual_gate(),
+        "immutable_v1 is supported only at the implementation approval gate");
+    domain::human_presentations::validate_immutable_inputs(&s.inputs)?;
+    Ok(())
 }
 
 fn compile_state(state_id: &str, s: &definition::WorkflowState, agents: &HashMap<String, ResolvedAgent>,
