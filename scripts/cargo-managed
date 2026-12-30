@@ -21,11 +21,10 @@ if [[ "${1:-}" == test && -z "${CARGO_TARGET_DIR:-}${CARGO_BUILD_TARGET_DIR:-}${
         esac
     done
 fi
-CHAINWORKS_CARGO_CACHE_REPO_ROOT="$ROOT_DIR"
 # shellcheck source=scripts/cargo-cache-env.sh
 source "$ROOT_DIR/scripts/cargo-cache-env.sh"
 
-"$ROOT_DIR/scripts/maybe-clean-build-caches.sh"
+CHAINWORKS_CACHE_IGNORE_PID=$$ "$ROOT_DIR/scripts/maybe-clean-build-caches.sh"
 
 if [[ "${1:-}" == "--print-env" ]]; then
     printf 'CARGO_TARGET_DIR=%s\n' "${CARGO_TARGET_DIR:-}"

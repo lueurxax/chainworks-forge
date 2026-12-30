@@ -36,13 +36,12 @@ fi
 export CHAINWORKS_P041_HELPERS="$ROOT_DIR/scripts/parity"
 export P041_GATE_OWNER_PID="$$"
 if [[ -f "$ROOT_DIR/scripts/cargo-cache-env.sh" ]]; then
-  CHAINWORKS_CARGO_CACHE_REPO_ROOT="$ROOT_DIR"
   CHAINWORKS_CARGO_WRAPPER=0
   # shellcheck source=scripts/cargo-cache-env.sh
   source "$ROOT_DIR/scripts/cargo-cache-env.sh"
 fi
 if [[ "${CHAINWORKS_GATE_ACTIVE:-0}" != 1 && -x "$ROOT_DIR/scripts/maybe-clean-build-caches.sh" ]]; then
-  "$ROOT_DIR/scripts/maybe-clean-build-caches.sh"
+  CHAINWORKS_CACHE_IGNORE_PID=$$ "$ROOT_DIR/scripts/maybe-clean-build-caches.sh"
 fi
 
 chainworks_test_gate_cargo_target_dir() {
@@ -51,27 +50,8 @@ chainworks_test_gate_cargo_target_dir() {
     return 0
   fi
 
-  local requested="${1:-}"
-  if [[ -z "$requested" ]]; then
-    requested="${HOME:-$ROOT_DIR}/Library/Caches/Chainworks Forge/cargo-target"
-  fi
-  case "$requested" in
-    target|target/*|control-plane/target|control-plane/target/*|*/control-plane/target|*/control-plane/target/*)
-      local suffix="${requested#*/control-plane/target/}"
-      if [[ "$suffix" == "$requested" ]]; then
-        suffix="${requested#target/}"
-      fi
-      if [[ -z "$suffix" || "$suffix" == "$requested" || "$suffix" == "." ]]; then
-        suffix="default"
-      fi
-      local safe_suffix
-      safe_suffix="$(printf '%s' "$suffix" | sed -E 's#[/[:space:]]+#-#g; s#[^A-Za-z0-9._-]#_#g; s#^[-.]+##; s#[-.]+$##')"
-      printf '%s/%s\n' "${CHAINWORKS_GATE_CARGO_TARGET_ROOT:-${HOME:-$ROOT_DIR}/Library/Caches/Chainworks Forge/cargo-target/gates}" "${safe_suffix:-default}"
-      ;;
-    *)
-      printf '%s\n' "$requested"
-      ;;
-  esac
+  # Without the cache policy, build inside this checkout.
+  printf '%s\n' "${1:-$ROOT_DIR/control-plane/target}"
 }
 
 cargo() {
@@ -2436,6 +2416,7 @@ case "$GATE" in
     guard_direct_run_insertion
     guard_xcode_cargo_cache_policy
     "$ROOT_DIR/scripts/tests/cache-lifecycle-test.sh"
+    "$ROOT_DIR/scripts/tests/cargo-worktree-isolation-test.sh"
     "$ROOT_DIR/scripts/tests/build-scratch-test.sh"
     guard_plan_tag_sync
     guard_proposal_number_hygiene

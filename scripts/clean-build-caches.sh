@@ -38,12 +38,13 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP_BASE="${TMPDIR:-/tmp}/chainworks-test-gates"
 WORKTREE_ROOT="$ROOT_DIR/.chainworks/worktrees"
 if [[ -f "$ROOT_DIR/scripts/cargo-cache-env.sh" ]]; then
-    CHAINWORKS_CARGO_CACHE_REPO_ROOT="$ROOT_DIR"
     # shellcheck source=scripts/cargo-cache-env.sh
     source "$ROOT_DIR/scripts/cargo-cache-env.sh"
 fi
 SHARED_CARGO_TARGET_DIR="${CHAINWORKS_SHARED_CARGO_TARGET_DIR:-$(chainworks_default_cargo_target_dir)}"
-SHARED_GATE_TARGET_ROOT="${CHAINWORKS_GATE_CARGO_TARGET_ROOT:-$SHARED_CARGO_TARGET_DIR/gates}"
+# The caller's own checkout. Its folder is pruned last and in parts.
+OWN_CARGO_TARGET_DIR="$(chainworks_worktree_cargo_target_dir)"
+OWN_GATE_TARGET_ROOT="${CHAINWORKS_GATE_CARGO_TARGET_ROOT:-$OWN_CARGO_TARGET_DIR/gates}"
 SHARED_TARGET_MAX_GB="${CHAINWORKS_SHARED_CARGO_TARGET_MAX_GB:-32}"
 LOCAL_TARGET_MAX_GB="${CHAINWORKS_LOCAL_CARGO_TARGET_MAX_GB:-8}"
 WORKTREE_TARGET_MAX_GB="${CHAINWORKS_WORKTREE_CARGO_TARGET_MAX_GB:-8}"
@@ -162,6 +163,41 @@ prune_specific_dirs_until_budget() {
     done
 }
 
+worktree_target_in_use() {
+    local user pid
+    for user in "$1"/.users/*; do
+        [[ -e "$user" ]] || continue
+        pid="${user##*/}"
+        [[ "$pid" != "$$" && "$pid" != "${CHAINWORKS_CACHE_IGNORE_PID:-}" ]] || continue
+        kill -0 "$pid" 2>/dev/null && return 0
+        [[ "$DRY_RUN" -eq 1 ]] || rm -f "$user"
+    done
+    return 1
+}
+
+# Folders of the other checkouts: `cargo-cache-env.sh` creates one per checkout.
+clean_worktree_targets() {
+    local owner dir checkout
+    local -a idle=()
+    while IFS= read -r owner; do
+        [[ -n "$owner" ]] || continue
+        dir="${owner%/.checkout}"
+        [[ "$dir" != "$OWN_CARGO_TARGET_DIR" ]] || continue
+        if worktree_target_in_use "$dir"; then
+            say "keeping Cargo target in use $dir"
+            continue
+        fi
+        checkout="$(cat "$owner" 2>/dev/null || true)"
+        if [[ -n "$checkout" && ! -d "$checkout" ]]; then
+            say "removing Cargo target of removed checkout $checkout"
+            delete "$dir"
+            continue
+        fi
+        idle+=("$dir")
+    done < <(ls -tr "$SHARED_CARGO_TARGET_DIR"/worktrees/*/.checkout "$SHARED_CARGO_TARGET_DIR"/agents/worktrees/*/.checkout 2>/dev/null)
+    prune_specific_dirs_until_budget "$SHARED_CARGO_TARGET_DIR" "$SHARED_TARGET_MAX_GB" "shared Cargo target" ${idle[@]+"${idle[@]}"}
+}
+
 clean_orphan_target_dirs() {
     [[ -d "$1" ]] || return 0
     local entry name
@@ -207,9 +243,18 @@ else
         "$TARGET_ROOT/debug" "$TARGET_ROOT/release"
 
     clean_target_pressure "$SHARED_CARGO_TARGET_DIR" "$SHARED_TARGET_MAX_GB" "shared"
-    prune_child_dirs_until_budget "$SHARED_CARGO_TARGET_DIR" "$SHARED_GATE_TARGET_ROOT" "$SHARED_TARGET_MAX_GB" "shared Cargo target"
+    # Folders that belonged to no particular checkout. Raw agent Cargo commands
+    # and checkouts with older scripts still build there.
+    prune_child_dirs_until_budget "$SHARED_CARGO_TARGET_DIR" "$SHARED_CARGO_TARGET_DIR/gates" "$SHARED_TARGET_MAX_GB" "shared Cargo target"
     prune_specific_dirs_until_budget "$SHARED_CARGO_TARGET_DIR" "$SHARED_TARGET_MAX_GB" "shared Cargo target" \
-        "$SHARED_CARGO_TARGET_DIR/agents/debug" "$SHARED_CARGO_TARGET_DIR/agents" "$SHARED_CARGO_TARGET_DIR/debug"
+        "$SHARED_CARGO_TARGET_DIR/agents/debug" "$SHARED_CARGO_TARGET_DIR/agents/release" \
+        "$SHARED_CARGO_TARGET_DIR/agents/gates" "$SHARED_CARGO_TARGET_DIR/debug" "$SHARED_CARGO_TARGET_DIR/release"
+    clean_worktree_targets
+    if ! worktree_target_in_use "$OWN_CARGO_TARGET_DIR"; then
+        prune_child_dirs_until_budget "$SHARED_CARGO_TARGET_DIR" "$OWN_GATE_TARGET_ROOT" "$SHARED_TARGET_MAX_GB" "shared Cargo target"
+        prune_specific_dirs_until_budget "$SHARED_CARGO_TARGET_DIR" "$SHARED_TARGET_MAX_GB" "shared Cargo target" \
+            "$OWN_CARGO_TARGET_DIR/debug" "$OWN_CARGO_TARGET_DIR/release"
+    fi
 
     if [[ -d "$WORKTREE_ROOT" ]]; then
         for worktree in "$WORKTREE_ROOT"/*; do
@@ -280,7 +325,7 @@ fi
 if [[ -d "$TARGET_ROOT" ]]; then echo ""; fi
 report_dir_size "$TARGET_ROOT" "control-plane/target final size:"
 report_dir_size "$SHARED_CARGO_TARGET_DIR" "shared Cargo target final size:"
-report_dir_size "$SHARED_GATE_TARGET_ROOT" "shared gate Cargo targets final size:"
+report_dir_size "$SHARED_CARGO_TARGET_DIR/worktrees" "per-checkout Cargo targets final size:"
 report_dir_size "$TMP_BASE" "chainworks-test-gates final size:"
 if [[ -d "$DD_ROOT" ]]; then
     echo "Xcode DerivedData Chainworks_Forge final size:"
