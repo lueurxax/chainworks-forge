@@ -87,6 +87,7 @@ else
     fi
     (
         cd "${CONTROL_PLANE_DIR}"
+        chainworks_start_sccache_server
         # shellcheck disable=SC2086
         cargo build ${CARGO_PROFILE_FLAG} --bin control-plane
     )
