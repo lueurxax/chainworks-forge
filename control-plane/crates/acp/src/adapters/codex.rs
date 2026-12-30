@@ -3,10 +3,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
 use domain::codex_model_variant_policy::load_pinned_policy_v1;
-use domain::tool_policy::{
-    DEFAULT_TOOL_OUTPUT_MAX_BYTES, DEFAULT_TOOL_OUTPUT_MAX_LINES, GENERATED_ROOT_DENYLIST,
-    TOOL_GUARD_VERSION, TOOL_POLICY_VERSION,
-};
+use domain::tool_policy::{ DEFAULT_TOOL_OUTPUT_MAX_BYTES, DEFAULT_TOOL_OUTPUT_MAX_LINES, GENERATED_ROOT_DENYLIST, TOOL_GUARD_VERSION, TOOL_POLICY_VERSION, };
 use tracing::info;
 use uuid::Uuid;
 
@@ -20,8 +17,7 @@ use crate::ExecutionRequest;
 mod readonly;
 
 const BINARY_ENV_VAR: &str = "CHAINWORKS_CODEX_ACP_BINARY";
-const PINNED_MODEL_VARIANT_POLICY_V1: &[u8] =
-    include_bytes!("../../../../../examples/agents/codex-model-variant-matrix.v1.json");
+const PINNED_MODEL_VARIANT_POLICY_V1: &[u8] = include_bytes!("../../../../../examples/agents/codex-model-variant-matrix.v1.json");
 
 /// Adapter for the OpenAI Codex CLI provider (`codex-acp`).
 ///
@@ -29,34 +25,19 @@ const PINNED_MODEL_VARIANT_POLICY_V1: &[u8] =
 /// - Sets CODEX_HOME, HOME, TMPDIR, PATH env vars
 /// - Mode: `"full-access"`, no `_meta` block
 /// - Model mapped to Codex CLI catalog
-pub struct CodexAdapter {
-    binary_path: String,
-}
+pub struct CodexAdapter { binary_path: String, }
 
 impl CodexAdapter {
-    pub fn new() -> Self {
-        let binary_path = std::env::var(BINARY_ENV_VAR).unwrap_or_else(|_| "codex-acp".to_string());
-        Self { binary_path }
-    }
+    pub fn new() -> Self { let binary_path = std::env::var(BINARY_ENV_VAR).unwrap_or_else(|_| "codex-acp".to_string()); Self {binary_path} }
 
-    pub fn new_with_binary(path: impl Into<String>) -> Self {
-        Self {
-            binary_path: path.into(),
-        }
-    }
+    pub fn new_with_binary(path: impl Into<String>) -> Self { Self {binary_path: path.into(),} }
 }
 
-impl Default for CodexAdapter {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+impl Default for CodexAdapter { fn default() -> Self {Self::new()} }
 
 #[async_trait]
 impl AcpAdapter for CodexAdapter {
-    fn provider_name(&self) -> &str {
-        "codex"
-    }
+    fn provider_name(&self) -> &str { "codex" }
 
     fn p114_enforces_permissions(&self) -> bool {
         // Stock Codex has no exact revocable network endpoint for model I/O.
@@ -66,11 +47,7 @@ impl AcpAdapter for CodexAdapter {
 
     fn source_executable(&self) -> Option<&str> { Some(&self.binary_path) }
 
-    fn prepare_launch_spec(
-        &self,
-        req: &ExecutionRequest,
-        resources: &mut LaunchResourceGuard,
-    ) -> Result<AcpLaunchSpec> {
+    fn prepare_launch_spec(&self, req: &ExecutionRequest, resources: &mut LaunchResourceGuard,) -> Result<AcpLaunchSpec> {
         if self.binary_path.is_empty() {
             bail!(
                 "CodexAdapter: binary path is empty — set {BINARY_ENV_VAR} \
@@ -80,28 +57,15 @@ impl AcpAdapter for CodexAdapter {
 
         let restricted = readonly::restricted(req);
         let source_home = source_codex_home();
-        if restricted {
-            readonly::validate_stock_backend(&source_home)?;
-        }
-        let runtime_home = prepare_runtime_home(
-            &source_home,
-            if restricted { "" } else { &req.workspace_root },
-        )?;
-        resources.add_cleanup_spec(CleanupPathSpec::stage_codex_session_store(
-            runtime_home.clone(),
-        ));
-        if restricted {
-            readonly::prepare_config(&runtime_home, req)?;
-        }
+        if restricted { readonly::validate_stock_backend(&source_home)?; }
+        let runtime_home = prepare_runtime_home(&source_home, if restricted {""} else {&req.workspace_root},)?;
+        resources.add_cleanup_spec(CleanupPathSpec::stage_codex_session_store(runtime_home.clone(),));
+        if restricted { readonly::prepare_config(&runtime_home, req)?; }
 
         info!(
-            provider = "codex",
-            run_id = %req.run_id,
-            stage_id = %req.stage_id,
-            agent_id = %req.agent_id,
-            runtime_home = %runtime_home.display(),
-            "Spawning Codex ACP subprocess"
-        );
+            provider = "codex", run_id = %req.run_id, stage_id = %req.stage_id,
+            agent_id = %req.agent_id, runtime_home = %runtime_home.display(),
+            "Spawning Codex ACP subprocess");
 
         // Build environment matching Swift makeSessionEnvironment
         let mut env = make_session_environment(&runtime_home);
@@ -110,12 +74,8 @@ impl AcpAdapter for CodexAdapter {
         // EnvFilter::from_default_env(). Only show warnings and errors.
         env.push(("RUST_LOG".into(), "warn".into()));
 
-        let mut spec = AcpLaunchSpec::new(&self.binary_path)
-            .with_envs(env)
-            .with_provider_runtime_home(runtime_home.clone());
-        if restricted {
-            readonly::seal_launch(&mut spec, req, &runtime_home)?;
-        }
+        let mut spec = AcpLaunchSpec::new(&self.binary_path).with_envs(env).with_provider_runtime_home(runtime_home.clone());
+        if restricted { readonly::seal_launch(&mut spec, req, &runtime_home)?; }
         Ok(spec)
     }
 
@@ -127,38 +87,23 @@ impl AcpAdapter for CodexAdapter {
         let raw_model = req.model.as_deref().unwrap_or("gpt-5.6");
         let exact_effort = match (req.model.as_deref(), req.effort.as_deref()) {
             (Some(model), Some(effort)) if !model.contains('/') => {
-                let policy = load_pinned_policy_v1(PINNED_MODEL_VARIANT_POLICY_V1)
-                    .context("CodexAdapter: loading pinned model variant policy")?;
-                policy.variant(model).and_then(|variant| {
-                    variant
-                        .allowed_efforts
-                        .iter()
-                        .any(|allowed| allowed == effort)
-                        .then(|| effort.to_string())
-                })
+                let policy = load_pinned_policy_v1(PINNED_MODEL_VARIANT_POLICY_V1).context("CodexAdapter: loading pinned model variant policy")?;
+                policy.variant(model).and_then(|variant| {variant.allowed_efforts.iter().any(|allowed| allowed == effort).then(|| effort.to_string())})
             }
             _ => None,
         };
         let (base_model, effort_from_model) = split_codex_model_effort(raw_model);
-        let effort = req
-            .effort
-            .as_deref()
-            .map(|e| e.to_lowercase())
-            .or(effort_from_model);
+        let effort = req.effort.as_deref().map(|e| e.to_lowercase()).or(effort_from_model);
 
         let mut config_options: Vec<(String, String)> = Vec::new();
         let mut exact_best_effort_config_options = Vec::new();
-        if let Some(e) = exact_effort {
-            exact_best_effort_config_options.push(("reasoning_effort".into(), e));
-        } else if let Some(e) = effort.as_deref() {
+        if let Some(e) = exact_effort { exact_best_effort_config_options.push(("reasoning_effort".into(), e)); } else if let Some(e) = effort.as_deref() {
             // Codex accepts low / medium / high / xhigh for reasoning_effort.
             config_options.push(("reasoning_effort".into(), e.to_string()));
         }
 
         let mode = if readonly::restricted(req) {
-            if req.p079_repair_canonical_paths.as_ref().is_some_and(|paths| !paths.is_empty()) {
-                "workspace-write"
-            } else { "read-only" }
+            if req.p079_repair_canonical_paths.as_ref().is_some_and(|paths| !paths.is_empty()) { "workspace-write" } else { "read-only" }
         } else { "full-access" };
         let mut spec = AcpSessionNewSpec::new(base_model, mode);
         spec.exact_best_effort_config_options = exact_best_effort_config_options;
@@ -173,43 +118,24 @@ impl AcpAdapter for CodexAdapter {
 
 /// Source Codex home: `$CODEX_HOME` or `~/.codex`
 fn source_codex_home() -> PathBuf {
-    if let Ok(explicit) = std::env::var("CODEX_HOME") {
-        if !explicit.is_empty() {
-            return PathBuf::from(explicit);
-        }
-    }
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("/tmp"))
-        .join(".codex")
+    if let Ok(explicit) = std::env::var("CODEX_HOME") { if !explicit.is_empty() {return PathBuf::from(explicit);} }
+    dirs::home_dir().unwrap_or_else(|| PathBuf::from("/tmp")).join(".codex")
 }
 
 /// Create an isolated runtime home directory with auth.json and config.toml
 /// copied from the source Codex home.
 fn prepare_runtime_home(source_home: &Path, workspace_root: &str) -> Result<PathBuf> {
-    let runtime_home = if workspace_root.is_empty() {
-        std::env::temp_dir()
-            .join("forge-codex-acp")
-            .join(Uuid::new_v4().to_string())
-    } else {
-        Path::new(workspace_root)
-            .join(".forge-codex-acp")
-            .join(Uuid::new_v4().to_string())
+    let runtime_home = if workspace_root.is_empty() { std::env::temp_dir().join("forge-codex-acp").join(Uuid::new_v4().to_string()) } else {
+        Path::new(workspace_root).join(".forge-codex-acp").join(Uuid::new_v4().to_string())
     };
 
-    std::fs::create_dir_all(&runtime_home)
-        .with_context(|| format!("create runtime home: {}", runtime_home.display()))?;
+    std::fs::create_dir_all(&runtime_home).with_context(|| format!("create runtime home: {}", runtime_home.display()))?;
 
     // Copy auth.json (credentials)
     let source_auth = source_home.join("auth.json");
     let runtime_auth = runtime_home.join("auth.json");
-    if source_auth.exists() {
-        std::fs::copy(&source_auth, &runtime_auth)
-            .with_context(|| "copy auth.json to runtime home")?;
-    } else {
-        info!(
-            "Codex: auth.json not found at {}; starting without copied auth",
-            source_auth.display()
-        );
+    if source_auth.exists() { std::fs::copy(&source_auth, &runtime_auth).with_context(|| "copy auth.json to runtime home")?; } else {
+        info!("Codex: auth.json not found at {}; starting without copied auth", source_auth.display());
     }
 
     // Copy config.toml (sanitized)
@@ -218,14 +144,11 @@ fn prepare_runtime_home(source_home: &Path, workspace_root: &str) -> Result<Path
     if source_config.exists() {
         let data = std::fs::read_to_string(&source_config).with_context(|| "read config.toml")?;
         let sanitized = sanitize_runtime_config(&data);
-        std::fs::write(&runtime_config, sanitized)
-            .with_context(|| "write sanitized config.toml")?;
+        std::fs::write(&runtime_config, sanitized).with_context(|| "write sanitized config.toml")?;
     }
 
     // Create required subdirectories
-    for subdir in &["bin", "tmp", ".cache/clang/ModuleCache"] {
-        std::fs::create_dir_all(runtime_home.join(subdir)).ok();
-    }
+    for subdir in &["bin", "tmp", ".cache/clang/ModuleCache"] { std::fs::create_dir_all(runtime_home.join(subdir)).ok(); }
     install_safe_search_wrappers(&runtime_home)?;
 
     Ok(runtime_home)
@@ -237,10 +160,7 @@ fn install_safe_search_wrappers(runtime_home: &Path) -> Result<()> {
     for tool in ["rg", "find"] {
         let wrapper_path = bin.join(tool);
         std::fs::write(&wrapper_path, safe_search_wrapper_script(tool)).with_context(|| {
-            format!(
-                "write safe search wrapper for {tool}: {}",
-                wrapper_path.display()
-            )
+            format!("write safe search wrapper for {tool}: {}", wrapper_path.display())
         })?;
         #[cfg(unix)]
         {
@@ -375,11 +295,8 @@ REAL_TOOL="$(find_real_tool)" || {{ echo "tool_output_budget_preflight_denied: u
 status=${{PIPESTATUS[0]}}
 exit "$status"
 "#,
-        tool = tool,
-        policy_version = TOOL_POLICY_VERSION,
-        guard_version = TOOL_GUARD_VERSION,
-        max_lines = DEFAULT_TOOL_OUTPUT_MAX_LINES,
-        max_bytes = DEFAULT_TOOL_OUTPUT_MAX_BYTES,
+        tool = tool, policy_version = TOOL_POLICY_VERSION, guard_version = TOOL_GUARD_VERSION,
+        max_lines = DEFAULT_TOOL_OUTPUT_MAX_LINES, max_bytes = DEFAULT_TOOL_OUTPUT_MAX_BYTES,
         denylist = denylist
     )
 }
@@ -402,31 +319,17 @@ fn sanitize_runtime_config(source: &str) -> String {
             let table = lowered.trim_matches(&['[', ']'][..]).trim();
             let root = table
                 .split(['.', '"'])
-                .find(|part| !part.is_empty())
-                .unwrap_or(table);
+                .find(|part| !part.is_empty()).unwrap_or(table);
             current_block_dropped = table == "notice.model_migrations"
-                || matches!(
-                    root,
-                    "mcp_servers" | "plugins" | "marketplaces" | "skills" | "projects" | "features"
-                );
-            if current_block_dropped {
-                continue;
-            }
+                || matches!(root, "mcp_servers" | "plugins" | "marketplaces" | "skills" | "projects" | "features");
+            if current_block_dropped { continue; }
         }
 
-        if current_block_dropped {
-            continue;
-        }
+        if current_block_dropped { continue; }
 
-        if lowered.starts_with("sandbox")
-            || lowered.starts_with("disable_sandbox")
-            || lowered.starts_with("model")
-            || lowered.starts_with("model_reasoning_effort")
-            || lowered.starts_with("personality")
-            || lowered.starts_with("hide_rate_limit")
-        {
-            continue;
-        }
+        if lowered.starts_with("sandbox") || lowered.starts_with("disable_sandbox") || lowered.starts_with("model")
+            || lowered.starts_with("model_reasoning_effort") || lowered.starts_with("personality") || lowered.starts_with("hide_rate_limit")
+        { continue; }
 
         kept.push(line);
     }
@@ -436,25 +339,15 @@ fn sanitize_runtime_config(source: &str) -> String {
     // treats the legacy disable_sandbox flag as sufficient on its own. The engine
     // owns the trust boundary for provider runs, and writable output/temp/toolchain
     // paths are required for proposal writers and implementation agents.
-    let mut sanitized =
-        String::from("sandbox_mode = \"danger-full-access\"\ndisable_sandbox = true\n");
-    if !sanitized_body.is_empty() {
-        sanitized.push_str(&sanitized_body);
-    }
+    let mut sanitized = String::from("sandbox_mode = \"danger-full-access\"\ndisable_sandbox = true\n");
+    if !sanitized_body.is_empty() { sanitized.push_str(&sanitized_body); }
 
     sanitized
 }
 
 fn configured_toolchain_home() -> PathBuf {
-    std::env::var("CHAINWORKS_TOOLCHAIN_HOME")
-        .ok()
-        .filter(|value| !value.is_empty())
-        .or_else(|| {
-            std::env::var("TOOLCHAIN_HOME")
-                .ok()
-                .filter(|value| !value.is_empty())
-        })
-        .map(PathBuf::from)
+    std::env::var("CHAINWORKS_TOOLCHAIN_HOME").ok().filter(|value| !value.is_empty())
+        .or_else(|| {std::env::var("TOOLCHAIN_HOME").ok().filter(|value| !value.is_empty())}).map(PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir().join("chainworks-forge-toolchains"))
 }
 
@@ -463,20 +356,10 @@ fn make_session_environment(runtime_home: &Path) -> Vec<(String, String)> {
     let home = runtime_home.to_string_lossy().to_string();
     let bin = runtime_home.join("bin").to_string_lossy().to_string();
     let cache = runtime_home.join(".cache").to_string_lossy().to_string();
-    let session_name = runtime_home
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("session");
-    let toolchain_root = configured_toolchain_home()
-        .join("providers")
-        .join("codex")
-        .join(session_name);
+    let session_name = runtime_home.file_name().and_then(|name| name.to_str()).unwrap_or("session");
+    let toolchain_root = configured_toolchain_home().join("providers").join("codex").join(session_name);
     let tmp = toolchain_root.join("tmp");
-    let shared_rust_root = configured_toolchain_home()
-        .join("providers")
-        .join("codex")
-        .join("shared")
-        .join("rust");
+    let shared_rust_root = configured_toolchain_home().join("providers").join("codex").join("shared").join("rust");
     let rustup_home = shared_rust_root.join("rustup");
     let cargo_home = shared_rust_root.join("cargo");
     let cargo_target_dir = PathBuf::from(chainworks_shared_cargo_target_dir());
@@ -486,22 +369,9 @@ fn make_session_environment(runtime_home: &Path) -> Vec<(String, String)> {
     // under a sandbox where the isolated runtime home is readable but not a
     // writable root. The top-level contract is language-neutral; concrete
     // toolchain variables below are adapters for tools that require them.
-    for dir in [
-        &toolchain_root,
-        &tmp,
-        &rustup_home,
-        &cargo_home,
-        &cargo_target_dir,
-        &sccache_dir,
-    ] {
-        std::fs::create_dir_all(dir)
-            .with_context(|| format!("create {} directory", dir.display()))
-            .unwrap_or_else(|error| {
-                tracing::warn!(
-                    dir = %dir.display(),
-                    error = %error,
-                    "Codex session environment: failed to create toolchain cache dir"
-                );
+    for dir in [&toolchain_root, &tmp, &rustup_home, &cargo_home, &cargo_target_dir, &sccache_dir,] {
+        std::fs::create_dir_all(dir).with_context(|| format!("create {} directory", dir.display())).unwrap_or_else(|error| {
+                tracing::warn!(dir = % dir.display(), error = % error, "Codex session environment: failed to create toolchain cache dir");
             });
     }
 
@@ -514,24 +384,14 @@ fn make_session_environment(runtime_home: &Path) -> Vec<(String, String)> {
     let sccache_dir = sccache_dir.to_string_lossy().to_string();
 
     let mut env = vec![
-        ("CODEX_HOME".into(), home.clone()),
-        ("HOME".into(), home),
+        ("CODEX_HOME".into(), home.clone()), ("HOME".into(), home),
         ("CHAINWORKS_TOOLCHAIN_HOME".into(), toolchain_home.clone()),
-        ("TOOLCHAIN_HOME".into(), toolchain_home),
-        ("TMPDIR".into(), tmp.clone()),
-        ("TMP".into(), tmp.clone()),
-        ("TEMP".into(), tmp),
-        ("PATH".into(), path),
-        ("XDG_CACHE_HOME".into(), cache),
-        ("RUSTUP_HOME".into(), rustup_home),
-        ("CARGO_HOME".into(), cargo_home),
-        ("CARGO_TARGET_DIR".into(), cargo_target_dir),
-        ("SCCACHE_DIR".into(), sccache_dir),
-        ("SCCACHE_CACHE_SIZE".into(), "20G".into()),
-    ];
-    if let Some(sccache) = find_sccache_binary() {
-        env.push(("RUSTC_WRAPPER".into(), sccache));
-    }
+        ("TOOLCHAIN_HOME".into(), toolchain_home), ("TMPDIR".into(), tmp.clone()),
+        ("TMP".into(), tmp.clone()), ("TEMP".into(), tmp), ("PATH".into(), path),
+        ("XDG_CACHE_HOME".into(), cache), ("RUSTUP_HOME".into(), rustup_home),
+        ("CARGO_HOME".into(), cargo_home), ("CARGO_TARGET_DIR".into(), cargo_target_dir),
+        ("SCCACHE_DIR".into(), sccache_dir), ("SCCACHE_CACHE_SIZE".into(), "20G".into()),];
+    if let Some(sccache) = find_sccache_binary() { env.push(("RUSTC_WRAPPER".into(), sccache)); }
     env
 }
 
@@ -543,10 +403,7 @@ fn make_session_environment(runtime_home: &Path) -> Vec<(String, String)> {
 /// the transport can set `reasoning_effort` via session config option.
 fn split_codex_model_effort(model: &str) -> (String, Option<String>) {
     let lowered = model.to_lowercase();
-    match lowered.split_once('/') {
-        Some((base, eff)) if !eff.is_empty() => (base.to_string(), Some(eff.to_string())),
-        _ => (lowered, None),
-    }
+    match lowered.split_once('/') { Some((base, eff)) if !eff.is_empty() => (base.to_string(), Some(eff.to_string())), _ => (lowered, None), }
 }
 
 #[cfg(test)]
@@ -555,74 +412,43 @@ mod tests {
 
     fn request_with_model_and_effort(model: Option<&str>, effort: Option<&str>) -> ExecutionRequest {
         ExecutionRequest {
-            run_id: domain::ids::RunId::new(),
-            stage_id: "stage_codex".into(),
-            attempt_number: 1,
-            agent_id: "agent_codex".into(),
-            provider: "codex".into(),
-            model: model.map(ToOwned::to_owned),
-            effort: effort.map(ToOwned::to_owned),
-            workspace_root: String::new(),
-            prompt: "prompt".into(),
+            run_id: domain::ids::RunId::new(), stage_id: "stage_codex".into(),
+            attempt_number: 1, agent_id: "agent_codex".into(), provider: "codex".into(),
+            model: model.map(ToOwned::to_owned), effort: effort.map(ToOwned::to_owned),
+            workspace_root: String::new(), prompt: "prompt".into(),
             legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-            owner_kind: "stage_execution".into(),
-            ..crate::test_requests::execution_request()
+            owner_kind: "stage_execution".into(),..crate::test_requests::execution_request()
         }
     }
 
     fn env_val<'a>(env: &'a [(String, String)], key: &str) -> &'a str {
-        env.iter()
-            .find_map(|(k, v)| (k == key).then_some(v.as_str()))
-            .unwrap_or_else(|| panic!("missing env key {key}"))
+        env.iter().find_map(|(k, v)| (k == key).then_some(v.as_str())).unwrap_or_else(|| panic!("missing env key {key}"))
     }
 
     struct EnvGuard(Vec<(&'static str, Option<std::ffi::OsString>)>);
     impl EnvGuard {
         fn apply(vars: &[(&'static str, Option<&std::ffi::OsStr>)]) -> Self {
-            let prev = vars
-                .iter()
-                .map(|(k, v)| {
-                    let old = std::env::var_os(k);
-                    match v {
-                        Some(val) => std::env::set_var(k, val),
-                        None => std::env::remove_var(k),
-                    }
-                    (*k, old)
-                })
+            let prev = vars.iter()
+                .map(|(k, v)| {let old = std::env::var_os(k); match v {Some(val) => std::env::set_var(k, val), None => std::env::remove_var(k),}(*k, old)})
                 .collect();
             Self(prev)
         }
     }
     impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            for (k, v) in self.0.drain(..) {
-                match v {
-                    Some(val) => std::env::set_var(k, val),
-                    None => std::env::remove_var(k),
-                }
-            }
-        }
+        fn drop(&mut self) { for (k, v) in self.0.drain(..) {match v {Some(val) => std::env::set_var(k, val), None => std::env::remove_var(k),}} }
     }
 
     #[test]
-    fn splits_bare_model() {
-        assert_eq!(split_codex_model_effort("gpt-5.4"), ("gpt-5.4".into(), None));
-    }
+    fn splits_bare_model() { assert_eq!(split_codex_model_effort("gpt-5.4"), ("gpt-5.4".into(), None)); }
 
     #[test]
-    fn splits_combined_model() {
-        assert_eq!(split_codex_model_effort("gpt-5.4/high"), ("gpt-5.4".into(), Some("high".into())));
-    }
+    fn splits_combined_model() { assert_eq!(split_codex_model_effort("gpt-5.4/high"), ("gpt-5.4".into(), Some("high".into()))); }
 
     #[test]
-    fn lowercases_both_halves() {
-        assert_eq!(split_codex_model_effort("GPT-5.4/Xhigh"), ("gpt-5.4".into(), Some("xhigh".into())));
-    }
+    fn lowercases_both_halves() { assert_eq!(split_codex_model_effort("GPT-5.4/Xhigh"), ("gpt-5.4".into(), Some("xhigh".into()))); }
 
     #[test]
-    fn handles_trailing_slash() {
-        assert_eq!(split_codex_model_effort("gpt-5.4/"), ("gpt-5.4/".into(), None));
-    }
+    fn handles_trailing_slash() { assert_eq!(split_codex_model_effort("gpt-5.4/"), ("gpt-5.4/".into(), None)); }
 
     #[test]
     fn codex_effort_inputs_enter_exactly_one_lane() {
@@ -640,14 +466,11 @@ mod tests {
             (Some("GPT-5.6-SOL"), Some("max"), "gpt-5.6-sol", None, Some("max")),
             (Some("gpt-5.6-sol"), None, "gpt-5.6-sol", None, None),
             (Some("gpt-5.6-sol/"), None, "gpt-5.6-sol/", None, None),
-            (None, None, "gpt-5.6", None, None),
-        ];
+            (None, None, "gpt-5.6", None, None),];
 
         let adapter = CodexAdapter::new_with_binary("/bin/codex-acp");
         for &(model, effort, expected_model, expected_exact, expected_fuzzy) in cases {
-            let spec = adapter
-                .prepare_session_new_spec(&request_with_model_and_effort(model, effort))
-                .unwrap();
+            let spec = adapter.prepare_session_new_spec(&request_with_model_and_effort(model, effort)).unwrap();
             let opt = |v: Option<&str>| v.map(|s| vec![("reasoning_effort".into(), s.into())]).unwrap_or_default();
             assert_eq!(spec.model, expected_model, "model={model:?}");
             assert_eq!(spec.exact_best_effort_config_options, opt(expected_exact), "model={model:?} effort={effort:?}");
@@ -686,9 +509,7 @@ exit 0
         let mut resources = LaunchResourceGuard::default();
         let spec = adapter.prepare_launch_spec(&req, &mut resources).unwrap();
         let home = spec.provider_runtime_home.as_ref().unwrap();
-        let result = std::process::Command::new(&spec.binary_path)
-            .args(&spec.args).arg(&protected)
-            .env_clear().envs(spec.env.clone()).output().unwrap();
+        let result = std::process::Command::new(&spec.binary_path).args(&spec.args).arg(&protected).env_clear().envs(spec.env.clone()).output().unwrap();
         assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
         assert_eq!(std::fs::read_to_string(&protected).unwrap(), "original source",
             "read-only provider and all of its children must be unable to mutate source");
@@ -702,9 +523,7 @@ exit 0
         let mut req = request_with_model_and_effort(None, None);
         req.workspace_root = tmp.path().to_string_lossy().into_owned();
         let mut resources = LaunchResourceGuard::default();
-        let spec = CodexAdapter::new_with_binary("/bin/codex-acp")
-            .prepare_launch_spec(&req, &mut resources)
-            .expect("launch spec");
+        let spec = CodexAdapter::new_with_binary("/bin/codex-acp").prepare_launch_spec(&req, &mut resources).expect("launch spec");
         let runtime_home = spec.provider_runtime_home.as_ref().expect("runtime home must be published");
         assert!(runtime_home.starts_with(tmp.path().join(".forge-codex-acp")) && runtime_home.is_dir());
         assert_eq!(env_val(&spec.env, "CODEX_HOME"), runtime_home.to_string_lossy().as_ref());
@@ -760,9 +579,7 @@ multi_agent = true
             "gpt-5.4", "[projects.", "[mcp_servers.", "[plugins.", "[marketplaces.", "[skills.",
             "[features]", "mcpbridge", "DATABASE_URL", "Bearer secret", "codex-primary-runtime",
             "multi_agent", "sandbox_mode = \"read-only\"", "disable_sandbox = false", "model_migrations",
-        ] {
-            assert!(!sanitized.contains(forbidden), "unexpectedly kept {forbidden}");
-        }
+        ] { assert!(!sanitized.contains(forbidden), "unexpectedly kept {forbidden}"); }
         for required in ["sandbox_mode = \"danger-full-access\"", "disable_sandbox = true", "[notice]", "hide_full_access_warning"] {
             assert!(sanitized.contains(required), "missing {required}");
         }
@@ -794,9 +611,7 @@ multi_agent = true
     #[test]
     fn safe_search_wrapper_script_denies_broad_root_searches() {
         let script = safe_search_wrapper_script("rg");
-        for needle in ["rg_is_broad", "find_is_broad", "MAX_LINES", "MAX_BYTES"] {
-            assert!(script.contains(needle), "missing {needle}");
-        }
+        for needle in ["rg_is_broad", "find_is_broad", "MAX_LINES", "MAX_BYTES"] { assert!(script.contains(needle), "missing {needle}"); }
     }
 
     #[cfg(unix)]
@@ -826,12 +641,7 @@ multi_agent = true
     #[cfg(unix)]
     fn run_wrapped_tool(runtime_home: &Path, real_bin: &Path, cwd: &Path, tool: &str, args: &[String]) -> std::process::Output {
         let path = format!("{}:{}:/usr/bin:/bin", runtime_home.join("bin").display(), real_bin.display());
-        std::process::Command::new(runtime_home.join("bin").join(tool))
-            .args(args)
-            .current_dir(cwd)
-            .env("PATH", path)
-            .output()
-            .unwrap()
+        std::process::Command::new(runtime_home.join("bin").join(tool)).args(args).current_dir(cwd).env("PATH", path).output().unwrap()
     }
 
     #[cfg(unix)]
@@ -848,10 +658,7 @@ multi_agent = true
         assert!(partial_stderr.contains("rg prompt_stream_failed control-plane/crates/acp/src"));
         assert!(matches!(preflight_shell_command("rg --glob '!control-plane/target/**' foo ."), ToolPreflightDecision::Deny(_)));
 
-        let mut full_args: Vec<String> = GENERATED_ROOT_DENYLIST
-            .iter()
-            .flat_map(|r| ["--glob".into(), format!("!{r}")])
-            .collect();
+        let mut full_args: Vec<String> = GENERATED_ROOT_DENYLIST.iter().flat_map(|r| ["--glob".into(), format!("!{r}")]).collect();
         full_args.extend(["foo".into(), ".".into()]);
         let full = run_wrapped_tool(&runtime_home, &real_bin, &repo, "rg", &full_args);
         assert_eq!((full.status.code(), String::from_utf8_lossy(&full.stdout).trim()), (Some(0), "real-rg"));
@@ -871,16 +678,13 @@ multi_agent = true
 
         let partial = run_wrapped_tool(
             &runtime_home, &real_bin, &repo, "find",
-            &[".", "-path", "./control-plane/target", "-prune", "-o", "-type", "f", "-print"].map(String::from),
-        );
+            &[".", "-path", "./control-plane/target", "-prune", "-o", "-type", "f", "-print"].map(String::from),);
         assert_eq!(partial.status.code(), Some(96));
         assert!(String::from_utf8_lossy(&partial.stderr).contains("tool_output_budget_preflight_denied"));
         assert!(matches!(preflight_shell_command("find . -path './control-plane/target' -prune -o -type f -print"), ToolPreflightDecision::Deny(_)));
 
         let mut full_args = vec![".".to_string()];
-        for root in GENERATED_ROOT_DENYLIST {
-            full_args.extend(["-path".into(), format!("./{}", root.trim_end_matches("/**")), "-prune".into(), "-o".into()]);
-        }
+        for root in GENERATED_ROOT_DENYLIST { full_args.extend(["-path".into(), format!("./{}", root.trim_end_matches("/**")), "-prune".into(), "-o".into()]); }
         full_args.extend(["-type".into(), "f".into(), "-print".into()]);
         let full = run_wrapped_tool(&runtime_home, &real_bin, &repo, "find", &full_args);
         assert_eq!((full.status.code(), String::from_utf8_lossy(&full.stdout).trim()), (Some(0), "real-find"));
@@ -921,9 +725,7 @@ multi_agent = true
         for k in ["TOOLCHAIN_HOME", "RUSTUP_HOME", "CARGO_HOME", "CARGO_TARGET_DIR"] {
             assert!(!env_val(&env, k).starts_with(rh.as_ref()), "{k} inside runtime home");
         }
-        for k in ["TOOLCHAIN_HOME", "TMPDIR", "RUSTUP_HOME", "CARGO_HOME", "CARGO_TARGET_DIR"] {
-            assert!(Path::new(env_val(&env, k)).is_dir(), "{k} missing");
-        }
+        for k in ["TOOLCHAIN_HOME", "TMPDIR", "RUSTUP_HOME", "CARGO_HOME", "CARGO_TARGET_DIR"] { assert!(Path::new(env_val(&env, k)).is_dir(), "{k} missing"); }
     }
 
     #[test]
@@ -946,8 +748,7 @@ multi_agent = true
         let env = {
             let _guard = EnvGuard::apply(&[
                 ("CHAINWORKS_SHARED_CARGO_TARGET_DIR", Some(shared_target.as_os_str())),
-                ("RUSTC_WRAPPER", None),
-                ("CHAINWORKS_SCCACHE_BINARY", None),
+                ("RUSTC_WRAPPER", None), ("CHAINWORKS_SCCACHE_BINARY", None),
                 ("PATH", Some(fake_bin.as_os_str())),
             ]);
             make_session_environment(&runtime_home)

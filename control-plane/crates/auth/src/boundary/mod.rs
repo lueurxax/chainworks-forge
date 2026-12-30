@@ -17,34 +17,16 @@ pub const EMBEDDED_FIXTURE_JSON: &str = include_str!("embedded_fixture.json");
 // ── Transport enum ───────────────────────────────────────────────────────
 
 const VALID_TRANSPORTS: &[&str] = &[
-    "graphql_query",
-    "graphql_subscription",
-    "graphql_mutation",
-    "mcp_initialize",
-    "mcp_tools_list",
-    "mcp_tools_call",
-    "debug_endpoint",
-];
+    "graphql_query", "graphql_subscription", "graphql_mutation",
+    "mcp_initialize", "mcp_tools_list", "mcp_tools_call", "debug_endpoint",];
 
 // ── CallerClass enum ─────────────────────────────────────────────────────
 
-const VALID_CALLER_CLASSES: &[&str] = &[
-    "ui_operator",
-    "agent_operator",
-    "automation",
-    "observer",
-    "developer_break_glass",
-];
+const VALID_CALLER_CLASSES: &[&str] = &["ui_operator", "agent_operator", "automation", "observer", "developer_break_glass",];
 
 // ── Authoritative record enum ────────────────────────────────────────────
 
-const VALID_AUTHORITATIVE_RECORDS: &[&str] = &[
-    "projection_read_model",
-    "approval_record",
-    "command_journal",
-    "audit_log",
-    "none",
-];
+const VALID_AUTHORITATIVE_RECORDS: &[&str] = &["projection_read_model", "approval_record", "command_journal", "audit_log", "none",];
 
 // ── Rollout mode enum ────────────────────────────────────────────────────
 
@@ -52,37 +34,22 @@ const VALID_ROLLOUT_MODES: &[&str] = &["shadow", "enforce", "read_only_safe_mode
 
 // ── Redaction mode enum ──────────────────────────────────────────────────
 
-const VALID_REDACTION_MODES: &[&str] = &[
-    "none",
-    "field_null_redacted",
-    "drop_resource",
-    "actionability_false",
-];
+const VALID_REDACTION_MODES: &[&str] = &["none", "field_null_redacted", "drop_resource", "actionability_false",];
 
 // ── Denial reason code enum (deny.reason_code) ───────────────────────────
 
 const VALID_DENIAL_REASON_CODES: &[&str] = &[
-    "UNAUTHENTICATED",
-    "AMBIGUOUS_CALLER",
-    "CAPABILITY_OUT_OF_SCOPE",
-    "NON_APPROVAL_MUTATION",
-    "APPROVAL_NOT_ACTIONABLE",
-    "OBSERVER_SCOPE",
-    "BREAK_GLASS_DISABLED",
-    "MATRIX_NO_ROW",
-    "E_AUDIT_UNAVAILABLE",
-    "E_FIXTURE_DIGEST_MISMATCH",
-    "SQLITE_CONTENTION_RETRY_EXHAUSTED",
-    "IDEMPOTENCY_CONFLICT",
-];
+    "UNAUTHENTICATED", "AMBIGUOUS_CALLER", "CAPABILITY_OUT_OF_SCOPE",
+    "NON_APPROVAL_MUTATION", "APPROVAL_NOT_ACTIONABLE", "OBSERVER_SCOPE",
+    "BREAK_GLASS_DISABLED", "MATRIX_NO_ROW", "E_AUDIT_UNAVAILABLE",
+    "E_FIXTURE_DIGEST_MISMATCH", "SQLITE_CONTENTION_RETRY_EXHAUSTED",
+    "IDEMPOTENCY_CONFLICT",];
 
 // ── Client visibility codes (deny.client_visibility) ─────────────────────
 // Extends VALID_DENIAL_REASON_CODES with HTTP/GraphQL layer codes.
 // boundary-no-op: structural deduplication only; accepted code sets and decisions unchanged.
 
-fn is_valid_client_visibility(code: &str) -> bool {
-    VALID_DENIAL_REASON_CODES.contains(&code) || matches!(code, "FORBIDDEN" | "UNAUTHORIZED")
-}
+fn is_valid_client_visibility(code: &str) -> bool { VALID_DENIAL_REASON_CODES.contains(&code) || matches!(code, "FORBIDDEN" | "UNAUTHORIZED") }
 
 // ── Valid enum_casing values ─────────────────────────────────────────────
 
@@ -92,41 +59,16 @@ const VALID_ENUM_CASINGS: &[&str] = &["snake_case", "SCREAMING_SNAKE_CASE"];
 
 const REQUIRED_ROW_IDS: &[(&str, &str)] = &[
     ("p081.ui_operator.graphql_query.read", "graphql_query"),
-    (
-        "p081.ui_operator.graphql_subscription.subscribe",
-        "graphql_subscription",
-    ),
-    (
-        "p081.ui_operator.graphql_mutation.approval_action",
-        "graphql_mutation",
-    ),
-    (
-        "p081.agent_operator.mcp_initialize.capability",
-        "mcp_initialize",
-    ),
-    (
-        "p081.agent_operator.mcp_tools_list.discovery",
-        "mcp_tools_list",
-    ),
-    (
-        "p081.agent_operator.mcp_tools_call.command",
-        "mcp_tools_call",
-    ),
+    ("p081.ui_operator.graphql_subscription.subscribe", "graphql_subscription",),
+    ("p081.ui_operator.graphql_mutation.approval_action", "graphql_mutation",),
+    ("p081.agent_operator.mcp_initialize.capability", "mcp_initialize",),
+    ("p081.agent_operator.mcp_tools_list.discovery", "mcp_tools_list",),
+    ("p081.agent_operator.mcp_tools_call.command", "mcp_tools_call",),
     ("p081.automation.mcp_tools_list.discovery", "mcp_tools_list"),
     ("p081.automation.mcp_tools_call.command", "mcp_tools_call"),
-    (
-        "p081.observer.mcp_tools_call.compact_read",
-        "mcp_tools_call",
-    ),
-    (
-        "p081.observer.graphql_query.read_only_opt_in",
-        "graphql_query",
-    ),
-    (
-        "p081.developer_break_glass.debug_endpoint.disabled",
-        "debug_endpoint",
-    ),
-];
+    ("p081.observer.mcp_tools_call.compact_read", "mcp_tools_call",),
+    ("p081.observer.graphql_query.read_only_opt_in", "graphql_query",),
+    ("p081.developer_break_glass.debug_endpoint.disabled", "debug_endpoint",),];
 
 // ── Validation error types ───────────────────────────────────────────────
 
@@ -134,30 +76,19 @@ const REQUIRED_ROW_IDS: &[(&str, &str)] = &[
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum FixtureErrorCode {
-    ESchemaVersion,
-    EUnknownField,
-    EMissingField,
-    EDuplicateRowId,
-    EUnknownEnum,
-    EInvalidRowId,
-    EInvalidActionGrammar,
-    EWildcardNotAllowed,
-    ERequiredRowMissing,
-    ERequiredRowTransportMismatch,
-    EDenySideEffectConflict,
-    ENullability,
-    EFixtureDigestMismatch,
+    ESchemaVersion, EUnknownField, EMissingField, EDuplicateRowId,
+    EUnknownEnum, EInvalidRowId, EInvalidActionGrammar, EWildcardNotAllowed,
+    ERequiredRowMissing, ERequiredRowTransportMismatch, EDenySideEffectConflict,
+    ENullability, EFixtureDigestMismatch,
 }
 
 impl std::fmt::Display for FixtureErrorCode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::ESchemaVersion => write!(f, "E_SCHEMA_VERSION"),
-            Self::EUnknownField => write!(f, "E_UNKNOWN_FIELD"),
+            Self::ESchemaVersion => write!(f, "E_SCHEMA_VERSION"), Self::EUnknownField => write!(f, "E_UNKNOWN_FIELD"),
             Self::EMissingField => write!(f, "E_MISSING_FIELD"),
             Self::EDuplicateRowId => write!(f, "E_DUPLICATE_ROW_ID"),
-            Self::EUnknownEnum => write!(f, "E_UNKNOWN_ENUM"),
-            Self::EInvalidRowId => write!(f, "E_INVALID_ROW_ID"),
+            Self::EUnknownEnum => write!(f, "E_UNKNOWN_ENUM"), Self::EInvalidRowId => write!(f, "E_INVALID_ROW_ID"),
             Self::EInvalidActionGrammar => write!(f, "E_INVALID_ACTION_GRAMMAR"),
             Self::EWildcardNotAllowed => write!(f, "E_WILDCARD_NOT_ALLOWED"),
             Self::ERequiredRowMissing => write!(f, "E_REQUIRED_ROW_MISSING"),
@@ -171,28 +102,17 @@ impl std::fmt::Display for FixtureErrorCode {
 
 /// A single validation finding.
 #[derive(Debug, Clone)]
-pub struct FixtureValidationError {
-    pub code: FixtureErrorCode,
-    pub context: String,
-}
+pub struct FixtureValidationError { pub code: FixtureErrorCode, pub context: String, }
 
 impl std::fmt::Display for FixtureValidationError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "[{}] {}", self.code, self.context)
-    }
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "[{}] {}", self.code, self.context) }
 }
 
 /// Outcome of fixture validation.
 #[derive(Debug)]
-pub struct FixtureValidationResult {
-    pub errors: Vec<FixtureValidationError>,
-}
+pub struct FixtureValidationResult { pub errors: Vec<FixtureValidationError>, }
 
-impl FixtureValidationResult {
-    pub fn is_valid(&self) -> bool {
-        self.errors.is_empty()
-    }
-}
+impl FixtureValidationResult { pub fn is_valid(&self) -> bool {self.errors.is_empty()} }
 
 // ── Fixture types ────────────────────────────────────────────────────────
 
@@ -259,35 +179,19 @@ pub struct BoundaryMatrixRow {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct AllowSpec {
-    pub enabled: bool,
-    pub wildcard: bool,
-    pub conditions: Vec<AllowCondition>,
-}
+pub struct AllowSpec { pub enabled: bool, pub wildcard: bool, pub conditions: Vec<AllowCondition>, }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct DenySpec {
-    pub reason_code: String,
-    pub side_effects: Vec<DenySideEffect>,
-    pub client_visibility: String,
-}
+pub struct DenySpec { pub reason_code: String, pub side_effects: Vec<DenySideEffect>, pub client_visibility: String, }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct RedactionSpec {
-    pub mode: String,
-    pub paths: Vec<String>,
-    pub extensions_required: bool,
-}
+pub struct RedactionSpec { pub mode: String, pub paths: Vec<String>, pub extensions_required: bool, }
 
 // ── Row ID grammar ───────────────────────────────────────────────────────
 
-fn is_ident_segment(s: &str) -> bool {
-    !s.is_empty()
-        && s.chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-}
+fn is_ident_segment(s: &str) -> bool { !s.is_empty() && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') }
 
 /// Validate row_id grammar:
 /// `^p081\.[a-z0-9_]+\.(transport_segment)\.[a-z0-9_]+$`
@@ -295,25 +199,15 @@ fn is_ident_segment(s: &str) -> bool {
 /// All segments must match `[a-z0-9_]+`.
 fn validate_row_id_grammar(row_id: &str) -> Result<(String, String), FixtureErrorCode> {
     let parts: Vec<&str> = row_id.split('.').collect();
-    if parts.len() != 4 || parts[0] != "p081" || !parts.iter().all(|p| is_ident_segment(p)) {
-        return Err(FixtureErrorCode::EInvalidRowId);
-    }
+    if parts.len() != 4 || parts[0] != "p081" || !parts.iter().all(|p| is_ident_segment(p)) { return Err(FixtureErrorCode::EInvalidRowId); }
     let (caller_class_segment, transport_segment) = (parts[1], parts[2]);
-    if !VALID_TRANSPORTS.contains(&transport_segment)
-        || !VALID_CALLER_CLASSES.contains(&caller_class_segment)
-    {
-        return Err(FixtureErrorCode::EInvalidRowId);
-    }
-    Ok((
-        caller_class_segment.to_string(),
-        transport_segment.to_string(),
-    ))
+    if !VALID_TRANSPORTS.contains(&transport_segment) || !VALID_CALLER_CLASSES.contains(&caller_class_segment)
+    { return Err(FixtureErrorCode::EInvalidRowId); }
+    Ok((caller_class_segment.to_string(), transport_segment.to_string(),))
 }
 
 /// Check whether an action string contains a wildcard that would require allow.wildcard=true.
-fn is_wildcard_action(action: &str) -> bool {
-    action.contains('*')
-}
+fn is_wildcard_action(action: &str) -> bool { action.contains('*') }
 
 // ── Main validator ───────────────────────────────────────────────────────
 
@@ -326,23 +220,10 @@ pub fn validate_fixture(fixture: &BoundaryMatrixFixture) -> FixtureValidationRes
     let mut errors = Vec::new();
     let mut push = |code: E, context: String| errors.push(FixtureValidationError { code, context });
 
-    if fixture.schema_version != 1 {
-        push(
-            E::ESchemaVersion,
-            format!("expected schema_version 1, got {}", fixture.schema_version),
-        );
-    }
-    if fixture.matrix_id.is_empty() {
-        push(E::EMissingField, "matrix_id is empty".into());
-    }
+    if fixture.schema_version != 1 { push(E::ESchemaVersion, format!("expected schema_version 1, got {}", fixture.schema_version),); }
+    if fixture.matrix_id.is_empty() { push(E::EMissingField, "matrix_id is empty".into()); }
     if !VALID_ENUM_CASINGS.contains(&fixture.enum_casing.as_str()) {
-        push(
-            E::EUnknownEnum,
-            format!(
-                "unknown enum_casing '{}'; expected one of {:?}",
-                fixture.enum_casing, VALID_ENUM_CASINGS
-            ),
-        );
+        push(E::EUnknownEnum, format!("unknown enum_casing '{}'; expected one of {:?}", fixture.enum_casing, VALID_ENUM_CASINGS),);
     }
     if fixture.rows.is_empty() {
         push(E::EMissingField, "rows array is empty".into());
@@ -361,21 +242,12 @@ pub fn validate_fixture(fixture: &BoundaryMatrixFixture) -> FixtureValidationRes
                         format!(
                             "row '{}': caller_class segment '{}' does not match caller_class field '{}'",
                             row.row_id, caller_class_from_id, row.caller_class
-                        ),
-                    );
+                        ),);
                 }
             }
-            Err(code) => push(
-                code,
-                format!("row '{}': invalid row_id grammar", row.row_id),
-            ),
+            Err(code) => push(code, format!("row '{}': invalid row_id grammar", row.row_id),),
         }
-        if !seen_row_ids.insert(row.row_id.as_str()) {
-            push(
-                E::EDuplicateRowId,
-                format!("duplicate row_id: '{}'", row.row_id),
-            );
-        }
+        if !seen_row_ids.insert(row.row_id.as_str()) { push(E::EDuplicateRowId, format!("duplicate row_id: '{}'", row.row_id),); }
         for transport in &row.transports {
             if !seen_caller_transport.insert(format!("{}:{}", row.caller_class, transport)) {
                 push(
@@ -383,167 +255,79 @@ pub fn validate_fixture(fixture: &BoundaryMatrixFixture) -> FixtureValidationRes
                     format!(
                         "row '{}': duplicate caller_class '{}' + transport '{}' combination; split into separate rows or deduplicate",
                         row.row_id, row.caller_class, transport
-                    ),
-                );
+                    ),);
             }
-            if !VALID_TRANSPORTS.contains(&transport.as_str()) {
-                push(
-                    E::EUnknownEnum,
-                    format!("row '{}': unknown transport '{}'", row.row_id, transport),
-                );
-            }
+            if !VALID_TRANSPORTS.contains(&transport.as_str()) { push(E::EUnknownEnum, format!("row '{}': unknown transport '{}'", row.row_id, transport),); }
         }
         for (field, empty) in [
-            ("transports", row.transports.is_empty()),
-            ("actions", row.actions.is_empty()),
+            ("transports", row.transports.is_empty()), ("actions", row.actions.is_empty()),
             ("required_tests", row.required_tests.is_empty()),
-        ] {
-            if empty {
-                push(
-                    E::ENullability,
-                    format!("row '{}': {field} must be non-empty", row.row_id),
-                );
-            }
-        }
+        ] { if empty {push(E::ENullability, format!("row '{}': {field} must be non-empty", row.row_id),);} }
         for action in &row.actions {
             if action == "*" {
-                push(
-                    E::EInvalidActionGrammar,
-                    format!(
-                        "row '{}': global wildcard '*' is not a valid action",
-                        row.row_id
-                    ),
-                );
+                push(E::EInvalidActionGrammar, format!("row '{}': global wildcard '*' is not a valid action", row.row_id),);
             } else if action.chars().any(char::is_whitespace) {
                 push(
                     E::EInvalidActionGrammar,
                     format!(
                         "row '{}': action '{}' contains whitespace; use exact action ids (e.g. runs.get) or namespace wildcards (e.g. runs.*)",
                         row.row_id, action
-                    ),
-                );
+                    ),);
             } else if is_wildcard_action(action) {
                 if !row.allow.wildcard {
-                    push(
-                        E::EWildcardNotAllowed,
-                        format!(
-                            "row '{}': action '{}' uses wildcard but allow.wildcard is false",
-                            row.row_id, action
-                        ),
-                    );
+                    push(E::EWildcardNotAllowed, format!("row '{}': action '{}' uses wildcard but allow.wildcard is false", row.row_id, action),);
                 }
                 let prefix = &action[..action.len() - 2];
                 if !is_ident_segment(prefix) {
                     push(
                         E::EInvalidActionGrammar,
-                        format!(
-                            "row '{}': wildcard action '{}' has an invalid namespace prefix; expected [a-z0-9_]+",
-                            row.row_id, action
-                        ),
-                    );
+                        format!("row '{}': wildcard action '{}' has an invalid namespace prefix; expected [a-z0-9_]+", row.row_id, action),);
                 }
             }
         }
         for (field, value, allowed) in [
-            (
-                "caller_class",
-                row.caller_class.as_str(),
-                VALID_CALLER_CLASSES,
-            ),
-            (
-                "authoritative_record",
-                row.authoritative_record.as_str(),
-                VALID_AUTHORITATIVE_RECORDS,
-            ),
-            (
-                "rollout_mode",
-                row.rollout_mode.as_str(),
-                VALID_ROLLOUT_MODES,
-            ),
-            (
-                "deny.reason_code",
-                row.deny.reason_code.as_str(),
-                VALID_DENIAL_REASON_CODES,
-            ),
-            (
-                "redaction.mode",
-                row.redaction.mode.as_str(),
-                VALID_REDACTION_MODES,
-            ),
-        ] {
-            if !allowed.contains(&value) {
-                push(
-                    E::EUnknownEnum,
-                    format!("row '{}': unknown {field} '{value}'", row.row_id),
-                );
-            }
-        }
+            ("caller_class", row.caller_class.as_str(), VALID_CALLER_CLASSES,),
+            ("authoritative_record", row.authoritative_record.as_str(), VALID_AUTHORITATIVE_RECORDS,),
+            ("rollout_mode", row.rollout_mode.as_str(), VALID_ROLLOUT_MODES,),
+            ("deny.reason_code", row.deny.reason_code.as_str(), VALID_DENIAL_REASON_CODES,),
+            ("redaction.mode", row.redaction.mode.as_str(), VALID_REDACTION_MODES,),
+        ] { if !allowed.contains(&value) {push(E::EUnknownEnum, format!("row '{}': unknown {field} '{value}'", row.row_id),);} }
         if !is_valid_client_visibility(&row.deny.client_visibility) {
-            push(
-                E::EUnknownEnum,
-                format!(
-                    "row '{}': unknown deny.client_visibility '{}'",
-                    row.row_id, row.deny.client_visibility
-                ),
-            );
+            push(E::EUnknownEnum, format!("row '{}': unknown deny.client_visibility '{}'", row.row_id, row.deny.client_visibility),);
         }
         if let Some(phase) = row.deprecated_after_phase.filter(|p| !(1..=6).contains(p)) {
-            push(
-                E::ENullability,
-                format!(
-                    "row '{}': deprecated_after_phase {phase} is out of range 1..=6",
-                    row.row_id
-                ),
-            );
+            push(E::ENullability, format!("row '{}': deprecated_after_phase {phase} is out of range 1..=6", row.row_id),);
         }
         if !row.allow.conditions.is_empty() {
-            push(
-                E::ENullability,
-                format!(
-                    "row '{}': allow.conditions must be empty; conditions are not implemented in P081 Phase 1-3",
-                    row.row_id
-                ),
-            );
+            push(E::ENullability, format!("row '{}': allow.conditions must be empty; conditions are not implemented in P081 Phase 1-3", row.row_id),);
         }
         const VALID_SIDE_EFFECT_TYPES: &[&str] = &["audit_log_row"];
         for (idx, effect) in row.deny.side_effects.iter().enumerate() {
-            if matches!(
-                effect.effect_type.as_str(),
-                "command_journal_write" | "approval_settlement"
-            ) {
+            if matches!(effect.effect_type.as_str(), "command_journal_write" | "approval_settlement") {
                 push(
                     E::EDenySideEffectConflict,
                     format!(
                         "row '{}': deny.side_effects[{idx}] type '{}' is forbidden on deny paths — only allow paths may write command_journal or approval_settlement side effects",
                         row.row_id, effect.effect_type
-                    ),
-                );
+                    ),);
             } else if !VALID_SIDE_EFFECT_TYPES.contains(&effect.effect_type.as_str()) {
                 push(
                     E::EUnknownField,
                     format!(
                         "row '{}': deny.side_effects[{idx}] has unknown effect_type '{}'; valid types: {VALID_SIDE_EFFECT_TYPES:?}",
                         row.row_id, effect.effect_type
-                    ),
-                );
+                    ),);
             }
         }
     }
 
     for &(required_id, required_transport) in REQUIRED_ROW_IDS {
         match fixture.rows.iter().find(|r| r.row_id == required_id) {
-            None => push(
-                E::ERequiredRowMissing,
-                format!("required row '{required_id}' is missing from fixture"),
-            ),
+            None => push(E::ERequiredRowMissing, format!("required row '{required_id}' is missing from fixture"),),
             Some(row) if row.transports.len() != 1 || row.transports[0] != required_transport => {
                 push(
                     E::ERequiredRowTransportMismatch,
-                    format!(
-                        "required row '{required_id}': expected single transport ['{required_transport}'], got {:?}",
-                        row.transports
-                    ),
-                );
+                    format!("required row '{required_id}': expected single transport ['{required_transport}'], got {:?}", row.transports),);
             }
             Some(_) => {}
         }
@@ -553,11 +337,8 @@ pub fn validate_fixture(fixture: &BoundaryMatrixFixture) -> FixtureValidationRes
 }
 
 /// Parse and validate a fixture from a JSON string.
-pub fn parse_and_validate(
-    json: &str,
-) -> Result<(BoundaryMatrixFixture, FixtureValidationResult), String> {
-    let fixture: BoundaryMatrixFixture =
-        serde_json::from_str(json).map_err(|e| format!("fixture parse error: {e}"))?;
+pub fn parse_and_validate(json: &str,) -> Result<(BoundaryMatrixFixture, FixtureValidationResult), String> {
+    let fixture: BoundaryMatrixFixture = serde_json::from_str(json).map_err(|e| format!("fixture parse error: {e}"))?;
     let result = validate_fixture(&fixture);
     Ok((fixture, result))
 }
@@ -568,10 +349,7 @@ pub fn parse_and_validate(
 /// validation findings. Callers (daemon startup) must treat a parse error as a
 /// fatal startup condition and enter safe mode or exit cleanly rather than
 /// panicking.
-pub fn validate_embedded_fixture() -> Result<FixtureValidationResult, String> {
-    let (_, result) = parse_and_validate(EMBEDDED_FIXTURE_JSON)?;
-    Ok(result)
-}
+pub fn validate_embedded_fixture() -> Result<FixtureValidationResult, String> { let (_, result) = parse_and_validate(EMBEDDED_FIXTURE_JSON)?; Ok(result) }
 
 // ── BoundaryPolicy service (P081 Phase 3) ────────────────────────────────
 
@@ -593,10 +371,8 @@ pub enum PolicyMode {
 impl PolicyMode {
     pub fn as_str(&self) -> &'static str {
         match self {
-            PolicyMode::Shadow => "shadow",
-            PolicyMode::Enforce => "enforce",
-            PolicyMode::ReadOnlySafeMode => "read_only_safe_mode",
-            PolicyMode::LegacyCompat => "legacy_compat",
+            PolicyMode::Shadow => "shadow", PolicyMode::Enforce => "enforce",
+            PolicyMode::ReadOnlySafeMode => "read_only_safe_mode", PolicyMode::LegacyCompat => "legacy_compat",
         }
     }
 
@@ -604,8 +380,7 @@ impl PolicyMode {
     /// Returns None for unrecognized values so callers can default.
     pub fn from_env_value(v: &str) -> Option<Self> {
         match v {
-            "shadow" => Some(PolicyMode::Shadow),
-            "enforce" => Some(PolicyMode::Enforce),
+            "shadow" => Some(PolicyMode::Shadow), "enforce" => Some(PolicyMode::Enforce),
             "read_only_safe_mode" => Some(PolicyMode::ReadOnlySafeMode),
             "legacy" | "legacy_compat" => Some(PolicyMode::LegacyCompat),
             _ => None,
@@ -613,11 +388,7 @@ impl PolicyMode {
     }
 }
 
-impl std::fmt::Display for PolicyMode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
+impl std::fmt::Display for PolicyMode { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {f.write_str(self.as_str())} }
 
 /// The outcome of a boundary policy evaluation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -626,16 +397,10 @@ pub enum PolicyDecision {
     /// callers must inspect `row_id` to apply field-level restrictions (e.g. observer
     /// opt-in redaction) rather than treating all Allow decisions as equivalent.
     Allow { row_id: Option<String> },
-    Deny {
-        reason_code: String,
-        client_visibility: String,
-        row_id: Option<String>,
-    },
+    Deny { reason_code: String, client_visibility: String, row_id: Option<String>, },
     /// Shadow mode: policy matched but decision is advisory only. Callers in shadow mode
     /// should log the disagreement and fall through to legacy guards rather than deny.
-    Shadow {
-        matched_decision: Box<PolicyDecision>,
-    },
+    Shadow { matched_decision: Box<PolicyDecision>, },
     /// Legacy compat mode: matrix not active; calls pass through to legacy guards.
     LegacyPassthrough,
 }
@@ -648,92 +413,50 @@ pub enum PolicyDecision {
 /// paths. Request paths never reload or re-parse the fixture; only daemon
 /// restart rebuilds the service.
 #[derive(Debug)]
-pub struct BoundaryPolicy {
-    fixture: BoundaryMatrixFixture,
-    mode: PolicyMode,
-    fixture_digest: String,
-}
+pub struct BoundaryPolicy { fixture: BoundaryMatrixFixture, mode: PolicyMode, fixture_digest: String, }
 
 impl BoundaryPolicy {
     /// Construct from the embedded last-known-good fixture in enforce mode.
-    pub fn from_embedded() -> Result<Self, String> {
-        Self::from_embedded_with_mode(PolicyMode::Enforce)
-    }
+    pub fn from_embedded() -> Result<Self, String> { Self::from_embedded_with_mode(PolicyMode::Enforce) }
 
     /// Construct from the embedded fixture with an explicit mode override.
     pub fn from_embedded_with_mode(mode: PolicyMode) -> Result<Self, String> {
         let (fixture, result) = parse_and_validate(EMBEDDED_FIXTURE_JSON)?;
         if !result.is_valid() {
-            return Err(format!(
-                "embedded fixture has validation errors: {}",
-                result
-                    .errors
-                    .iter()
-                    .map(|e| e.to_string())
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            ));
+            return Err(format!("embedded fixture has validation errors: {}", result.errors.iter().map(|e| e.to_string()).collect::<Vec<_>> ().join("; ")));
         }
-        Ok(Self {
-            fixture,
-            mode,
-            fixture_digest: fixture_digest(EMBEDDED_FIXTURE_JSON),
-        })
+        Ok(Self {fixture, mode, fixture_digest: fixture_digest(EMBEDDED_FIXTURE_JSON),})
     }
 
     /// Construct from a deployed fixture JSON string; falls back to embedded + read_only_safe_mode.
-    pub fn from_deployed_or_safe_mode(deployed_json: &str) -> Self {
-        Self::from_deployed_or_safe_mode_with_override(deployed_json, PolicyMode::Enforce)
-    }
+    pub fn from_deployed_or_safe_mode(deployed_json: &str) -> Self { Self::from_deployed_or_safe_mode_with_override(deployed_json, PolicyMode::Enforce) }
 
     /// Construct from a deployed fixture JSON string with an explicit mode override.
-    pub fn from_deployed_or_safe_mode_with_override(
-        deployed_json: &str,
-        mode_override: PolicyMode,
-    ) -> Self {
+    pub fn from_deployed_or_safe_mode_with_override(deployed_json: &str, mode_override: PolicyMode,) -> Self {
         match parse_and_validate(deployed_json) {
-            Ok((fixture, result)) if result.is_valid() => Self {
-                fixture,
-                mode: mode_override,
-                fixture_digest: fixture_digest(deployed_json),
-            },
+            Ok((fixture, result)) if result.is_valid() => Self { fixture, mode: mode_override, fixture_digest: fixture_digest(deployed_json), },
             Ok((_, result)) => {
-                tracing::warn!(
-                    error_count = result.errors.len(),
-                    "Deployed boundary fixture invalid; entering read_only_safe_mode with embedded fixture"
-                );
+                tracing::warn!(error_count = result.errors.len(), "Deployed boundary fixture invalid; entering read_only_safe_mode with embedded fixture");
                 Self::embedded_safe_mode()
             }
             Err(e) => {
-                tracing::warn!(
-                    err = %e,
-                    "Deployed boundary fixture failed to parse; entering read_only_safe_mode with embedded fixture"
-                );
+                tracing::warn!(err = % e, "Deployed boundary fixture failed to parse; entering read_only_safe_mode with embedded fixture");
                 Self::embedded_safe_mode()
             }
         }
     }
 
     fn embedded_safe_mode() -> Self {
-        let (fixture, _) = parse_and_validate(EMBEDDED_FIXTURE_JSON)
-            .expect("embedded fixture must always be parseable");
+        let (fixture, _) = parse_and_validate(EMBEDDED_FIXTURE_JSON).expect("embedded fixture must always be parseable");
         let digest = fixture_digest(EMBEDDED_FIXTURE_JSON);
-        Self {
-            fixture,
-            mode: PolicyMode::ReadOnlySafeMode,
-            fixture_digest: digest,
-        }
+        Self { fixture, mode: PolicyMode::ReadOnlySafeMode, fixture_digest: digest, }
     }
 
     /// Current policy mode.
-    pub fn mode(&self) -> &PolicyMode {
-        &self.mode
-    }
+    pub fn mode(&self) -> &PolicyMode { &self.mode }
 
     /// SHA-256 digest of the fixture JSON used to construct this policy.
-    pub fn fixture_digest(&self) -> &str {
-        &self.fixture_digest
-    }
+    pub fn fixture_digest(&self) -> &str { &self.fixture_digest }
 
     /// Evaluate whether a caller with the given class may perform `action` via `transport`.
     ///
@@ -746,93 +469,43 @@ impl BoundaryPolicy {
     ///   log the result without enforcing it.
     /// - `ReadOnlySafeMode`: state-changing transports are denied for all callers.
     /// - `Enforce`: matrix decision is authoritative.
-    pub fn evaluate(
-        &self,
-        caller_class: &str,
-        transport: &str,
-        action: Option<&str>,
-    ) -> PolicyDecision {
-        if self.mode == PolicyMode::LegacyCompat {
-            return PolicyDecision::LegacyPassthrough;
-        }
+    pub fn evaluate(&self, caller_class: &str, transport: &str, action: Option<&str>,) -> PolicyDecision {
+        if self.mode == PolicyMode::LegacyCompat { return PolicyDecision::LegacyPassthrough; }
 
         if self.mode == PolicyMode::ReadOnlySafeMode {
             // P081 startup_safety: deny all state-changing transports.
             // GraphQL mutations and MCP tool calls are denied; bounded diagnostic
             // MCP reads remain available so operators can see why safe mode is active.
-            if transport == "mcp_tools_call"
-                && matches!(
-                    action,
-                    Some("runtime.health" | "boundary.runtime.get" | "operator.alerts.list")
-                )
-            {
-                return PolicyDecision::Allow {
-                    row_id: Some("p081.safe_mode.mcp_diagnostic_read".into()),
-                };
-            }
+            if transport == "mcp_tools_call" && matches!(action, Some("runtime.health" | "boundary.runtime.get" | "operator.alerts.list"))
+            { return PolicyDecision::Allow {row_id: Some("p081.safe_mode.mcp_diagnostic_read".into()),}; }
             if transport == "graphql_mutation" || transport == "mcp_tools_call" {
-                return PolicyDecision::Deny {
-                    reason_code: "E_FIXTURE_DIGEST_MISMATCH".into(),
-                    client_visibility: "FORBIDDEN".into(),
-                    row_id: None,
-                };
+                return PolicyDecision::Deny { reason_code: "E_FIXTURE_DIGEST_MISMATCH".into(), client_visibility: "FORBIDDEN".into(), row_id: None, };
             }
         }
 
-        let row = self.fixture.rows.iter().find(|r| {
-            r.caller_class == caller_class && r.transports.contains(&transport.to_string())
-        });
+        let row = self.fixture.rows.iter().find(|r| {r.caller_class == caller_class && r.transports.contains(&transport.to_string())});
 
         let deny = |reason_code: &str, client_visibility: &str, row_id: Option<&str>| {
-            PolicyDecision::Deny {
-                reason_code: reason_code.into(),
-                client_visibility: client_visibility.into(),
-                row_id: row_id.map(str::to_owned),
-            }
+            PolicyDecision::Deny { reason_code: reason_code.into(), client_visibility: client_visibility.into(), row_id: row_id.map(str::to_owned), }
         };
         let decision = match row {
             Some(r) if r.allow.enabled => {
                 if action.is_none()
                     && r.caller_class == "observer"
-                    && r.transports.iter().any(|t| t == "graphql_query")
-                    && r.actions.iter().any(|a| a == "graphql.read_only")
-                {
-                    deny("OBSERVER_SCOPE", &r.deny.client_visibility, Some(&r.row_id))
-                } else if let Some(act) = action {
+                    && r.transports.iter().any(|t| t == "graphql_query") && r.actions.iter().any(|a| a == "graphql.read_only")
+                { deny("OBSERVER_SCOPE", &r.deny.client_visibility, Some(&r.row_id)) } else if let Some(act) = action {
                     let action_allowed = r.actions.iter().any(|a| {
-                        a == act
-                            || (r.allow.wildcard
-                                && a.strip_suffix(".*")
-                                    .is_some_and(|p| act.starts_with(&format!("{p}."))))
-                    });
-                    if action_allowed {
-                        PolicyDecision::Allow {
-                            row_id: Some(r.row_id.clone()),
-                        }
-                    } else {
-                        deny(
-                            "CAPABILITY_OUT_OF_SCOPE",
-                            &r.deny.client_visibility,
-                            Some(&r.row_id),
-                        )
+                        a == act || (r.allow.wildcard && a.strip_suffix(".*").is_some_and(|p| act.starts_with(&format!("{p}."))))});
+                    if action_allowed { PolicyDecision::Allow {row_id: Some(r.row_id.clone()),} } else {
+                        deny("CAPABILITY_OUT_OF_SCOPE", &r.deny.client_visibility, Some(&r.row_id),)
                     }
-                } else {
-                    PolicyDecision::Allow {
-                        row_id: Some(r.row_id.clone()),
-                    }
-                }
+                } else { PolicyDecision::Allow {row_id: Some(r.row_id.clone()),} }
             }
             Some(r) => deny(&r.deny.reason_code, &r.deny.client_visibility, Some(&r.row_id)),
             None => deny("MATRIX_NO_ROW", "FORBIDDEN", None),
         };
 
-        if self.mode == PolicyMode::Shadow {
-            PolicyDecision::Shadow {
-                matched_decision: Box::new(decision),
-            }
-        } else {
-            decision
-        }
+        if self.mode == PolicyMode::Shadow { PolicyDecision::Shadow {matched_decision: Box::new(decision),} } else { decision }
     }
 }
 
@@ -852,49 +525,34 @@ mod tests {
         json!({
             "row_id": "p081.ui_operator.graphql_query.read",
             "caller_class": "ui_operator",
-            "transports": ["graphql_query"],
-            "actions": ["runs.get"],
+            "transports": ["graphql_query"], "actions": ["runs.get"],
             "allow": {"enabled": true, "wildcard": false, "conditions": []},
             "deny": {"reason_code": "UNAUTHENTICATED", "side_effects": [], "client_visibility": "UNAUTHENTICATED"},
             "redaction": {"mode": "none", "paths": [], "extensions_required": false},
-            "authoritative_record": "projection_read_model",
-            "read_model_delta": {},
-            "required_tests": ["query_allow"],
-            "rollout_mode": "shadow",
+            "authoritative_record": "projection_read_model", "read_model_delta": {},
+            "required_tests": ["query_allow"], "rollout_mode": "shadow",
             "deprecated_after_phase": null
         })
     }
 
     fn fixture_with_rows(rows: Vec<Value>) -> Value {
-        json!({
-            "schema_version": 1,
-            "matrix_id": "test",
-            "generated_from": "test",
-            "enum_casing": "snake_case",
-            "rows": rows
-        })
+        json!({"schema_version": 1, "matrix_id": "test", "generated_from": "test", "enum_casing": "snake_case", "rows": rows})
     }
 
     fn validate_row(mutate: impl FnOnce(&mut Value)) -> FixtureValidationResult {
         let mut row = sample_row();
         mutate(&mut row);
-        parse_and_validate(&fixture_with_rows(vec![row]).to_string())
-            .unwrap()
-            .1
+        parse_and_validate(&fixture_with_rows(vec![row]).to_string()).unwrap().1
     }
 
-    fn parse_row(
-        mutate: impl FnOnce(&mut Value),
-    ) -> Result<(BoundaryMatrixFixture, FixtureValidationResult), String> {
+    fn parse_row(mutate: impl FnOnce(&mut Value),) -> Result<(BoundaryMatrixFixture, FixtureValidationResult), String> {
         let mut row = sample_row();
         mutate(&mut row);
         parse_and_validate(&fixture_with_rows(vec![row]).to_string())
     }
 
     fn has_err(res: &FixtureValidationResult, code: FixtureErrorCode, needle: &str) -> bool {
-        res.errors
-            .iter()
-            .any(|e| e.code == code && (needle.is_empty() || e.context.contains(needle)))
+        res.errors.iter().any(|e| e.code == code && (needle.is_empty() || e.context.contains(needle)))
     }
 
     #[test]
@@ -906,12 +564,7 @@ mod tests {
     #[test]
     fn all_required_rows_present_in_embedded_fixture() {
         let (fixture, _) = parse_and_validate(EMBEDDED_FIXTURE_JSON).unwrap();
-        for &(required_id, _) in REQUIRED_ROW_IDS {
-            assert!(
-                fixture.rows.iter().any(|r| r.row_id == required_id),
-                "missing required row '{required_id}'"
-            );
-        }
+        for &(required_id, _) in REQUIRED_ROW_IDS { assert!(fixture.rows.iter().any(|r| r.row_id == required_id), "missing required row '{required_id}'"); }
     }
 
     #[test]
@@ -922,9 +575,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unknown_field_in_allow_spec() {
-        assert!(parse_row(|r| r["allow"]["bypass"] = json!(true)).is_err());
-    }
+    fn rejects_unknown_field_in_allow_spec() { assert!(parse_row(|r| r["allow"]["bypass"] = json!(true)).is_err()); }
 
     #[test]
     fn rejects_unknown_field_in_redaction_spec() {
@@ -932,14 +583,11 @@ mod tests {
             r["row_id"] = json!("p081.observer.graphql_query.read_only_opt_in");
             r["caller_class"] = json!("observer");
             r["redaction"] = json!({"mode": "field_null_redacted", "paths": ["$.secret"], "extensions_required": true, "extra": "bad"});
-        })
-        .is_err());
+        }).is_err());
     }
 
     #[test]
-    fn rejects_unknown_field_in_row() {
-        assert!(parse_row(|r| r["unknown_row_field"] = json!("bad")).is_err());
-    }
+    fn rejects_unknown_field_in_row() { assert!(parse_row(|r| r["unknown_row_field"] = json!("bad")).is_err()); }
 
     #[test]
     fn rejects_unknown_schema_version() {
@@ -951,9 +599,7 @@ mod tests {
 
     #[test]
     fn rejects_duplicate_row_ids() {
-        let (_, res) =
-            parse_and_validate(&fixture_with_rows(vec![sample_row(), sample_row()]).to_string())
-                .unwrap();
+        let (_, res) = parse_and_validate(&fixture_with_rows(vec![sample_row(), sample_row()]).to_string()).unwrap();
         assert!(has_err(&res, FixtureErrorCode::EDuplicateRowId, ""));
     }
 
@@ -969,8 +615,7 @@ mod tests {
             r["row_id"] = json!("p081.agent_operator.mcp_tools_call.command");
             r["caller_class"] = json!("agent_operator");
             r["transports"] = json!(["mcp_tools_call"]);
-            r["actions"] = json!(["runs.*"]);
-        });
+            r["actions"] = json!(["runs.*"]);});
         assert!(has_err(&res, FixtureErrorCode::EWildcardNotAllowed, ""));
     }
 
@@ -980,34 +625,21 @@ mod tests {
             r["row_id"] = json!("p081.observer.compact_read.read_only");
             r["caller_class"] = json!("observer");
             r["transports"] = json!(["mcp_tools_call"]);
-            r["actions"] = json!(["read-only compact diagnostics"]);
-        });
+            r["actions"] = json!(["read-only compact diagnostics"]);});
         assert!(has_err(&res, FixtureErrorCode::EInvalidRowId, ""));
     }
 
     #[test]
     fn rejects_missing_required_row() {
         let res = validate_row(|_| {});
-        let missing = res
-            .errors
-            .iter()
-            .filter(|e| e.code == FixtureErrorCode::ERequiredRowMissing)
-            .count();
-        assert!(
-            missing >= 10,
-            "expected >=10 missing-row errors, got {missing}"
-        );
+        let missing = res.errors.iter().filter(|e| e.code == FixtureErrorCode::ERequiredRowMissing).count();
+        assert!(missing >= 10, "expected >=10 missing-row errors, got {missing}");
     }
 
     #[test]
     fn rejects_required_row_combined_transports() {
-        let res =
-            validate_row(|r| r["transports"] = json!(["graphql_query", "graphql_subscription"]));
-        assert!(has_err(
-            &res,
-            FixtureErrorCode::ERequiredRowTransportMismatch,
-            ""
-        ));
+        let res = validate_row(|r| r["transports"] = json!(["graphql_query", "graphql_subscription"]));
+        assert!(has_err(&res, FixtureErrorCode::ERequiredRowTransportMismatch, ""));
     }
 
     #[test]
@@ -1015,8 +647,7 @@ mod tests {
         let res = validate_row(|r| {
             r["allow"]["enabled"] = json!(false);
             r["deny"]["side_effects"] = json!([{"type": "command_journal_write"}]);
-            r["read_model_delta"] = json!({"scope": "test"});
-        });
+            r["read_model_delta"] = json!({"scope": "test"});});
         assert!(has_err(&res, FixtureErrorCode::EDenySideEffectConflict, ""));
     }
 
@@ -1028,8 +659,7 @@ mod tests {
             r["actions"] = json!(["approveApproval"]);
             r["allow"]["enabled"] = json!(false);
             r["deny"] = json!({"reason_code": "NON_APPROVAL_MUTATION", "side_effects": [{"type": "approval_settlement"}], "client_visibility": "NON_APPROVAL_MUTATION"});
-            r["authoritative_record"] = json!("approval_record");
-        });
+            r["authoritative_record"] = json!("approval_record");});
         assert!(has_err(&res, FixtureErrorCode::EDenySideEffectConflict, ""));
     }
 
@@ -1042,64 +672,36 @@ mod tests {
             r["actions"] = json!(["debug.preflight"]);
             r["allow"]["enabled"] = json!(false);
             r["deny"] = json!({"reason_code": "BREAK_GLASS_DISABLED", "side_effects": [{"type": "audit_log_row", "event_type": "developer_break_glass_disabled"}], "client_visibility": "BREAK_GLASS_DISABLED"});
-            r["authoritative_record"] = json!("audit_log");
-        });
-        assert!(!has_err(
-            &res,
-            FixtureErrorCode::EDenySideEffectConflict,
-            ""
-        ));
+            r["authoritative_record"] = json!("audit_log");});
+        assert!(!has_err(&res, FixtureErrorCode::EDenySideEffectConflict, ""));
     }
 
     #[test]
     fn rejects_deny_side_effects_with_unknown_effect_type() {
-        let res = validate_row(|r| {
-            r["allow"]["enabled"] = json!(false);
-            r["deny"]["side_effects"] = json!([{"type": "unknown_future_effect"}]);
-        });
-        assert!(has_err(
-            &res,
-            FixtureErrorCode::EUnknownField,
-            "unknown_future_effect"
-        ));
+        let res = validate_row(|r| {r["allow"]["enabled"] = json!(false); r["deny"]["side_effects"] = json!([{"type": "unknown_future_effect"}]);});
+        assert!(has_err(&res, FixtureErrorCode::EUnknownField, "unknown_future_effect"));
     }
 
     #[test]
     fn rejects_deny_side_effect_with_unknown_nested_field() {
-        assert!(parse_row(|r| {
-            r["deny"]["side_effects"] =
-                json!([{"type": "audit_log_row", "event_type": "x", "unknown_extra": "bad"}]);
-        })
-        .is_err());
+        assert!(parse_row(|r| {r["deny"]["side_effects"] = json!([{"type": "audit_log_row", "event_type": "x", "unknown_extra": "bad"}]);}).is_err());
     }
 
     #[test]
     fn rejects_read_model_delta_with_unknown_field() {
-        assert!(parse_row(|r| {
-            r["read_model_delta"] =
-                json!({"scope": "test", "deny_behavior": "ok", "unknown_key": "bad"});
-        })
-        .is_err());
+        assert!(parse_row(|r| {r["read_model_delta"] = json!({"scope": "test", "deny_behavior": "ok", "unknown_key": "bad"});}).is_err());
     }
 
     #[test]
     fn rejects_unknown_deny_reason_code() {
         let res = validate_row(|r| r["deny"]["reason_code"] = json!("INVALID_REASON_CODE"));
-        assert!(has_err(
-            &res,
-            FixtureErrorCode::EUnknownEnum,
-            "deny.reason_code"
-        ));
+        assert!(has_err(&res, FixtureErrorCode::EUnknownEnum, "deny.reason_code"));
     }
 
     #[test]
     fn rejects_unknown_client_visibility() {
         let res = validate_row(|r| r["deny"]["client_visibility"] = json!("NOT_A_REAL_CODE"));
-        assert!(has_err(
-            &res,
-            FixtureErrorCode::EUnknownEnum,
-            "deny.client_visibility"
-        ));
+        assert!(has_err(&res, FixtureErrorCode::EUnknownEnum, "deny.client_visibility"));
     }
 
     #[test]
@@ -1113,64 +715,39 @@ mod tests {
     #[test]
     fn rejects_deprecated_after_phase_out_of_range() {
         let res = validate_row(|r| r["deprecated_after_phase"] = json!(99));
-        assert!(has_err(
-            &res,
-            FixtureErrorCode::ENullability,
-            "deprecated_after_phase"
-        ));
+        assert!(has_err(&res, FixtureErrorCode::ENullability, "deprecated_after_phase"));
     }
 
     #[test]
     fn accepts_deprecated_after_phase_in_range() {
         let res = validate_row(|r| r["deprecated_after_phase"] = json!(6));
-        assert!(!has_err(
-            &res,
-            FixtureErrorCode::ENullability,
-            "deprecated_after_phase"
-        ));
+        assert!(!has_err(&res, FixtureErrorCode::ENullability, "deprecated_after_phase"));
     }
 
     #[test]
     fn policy_mode_from_env_value_parses_known_values() {
         for (raw, expected) in [
-            ("shadow", Some(PolicyMode::Shadow)),
-            ("enforce", Some(PolicyMode::Enforce)),
+            ("shadow", Some(PolicyMode::Shadow)), ("enforce", Some(PolicyMode::Enforce)),
             ("read_only_safe_mode", Some(PolicyMode::ReadOnlySafeMode)),
-            ("legacy", Some(PolicyMode::LegacyCompat)),
-            ("legacy_compat", Some(PolicyMode::LegacyCompat)),
-            ("unknown", None),
-            ("", None),
-        ] {
-            assert_eq!(PolicyMode::from_env_value(raw), expected);
-        }
+            ("legacy", Some(PolicyMode::LegacyCompat)), ("legacy_compat", Some(PolicyMode::LegacyCompat)),
+            ("unknown", None), ("", None),
+        ] { assert_eq!(PolicyMode::from_env_value(raw), expected); }
     }
 
     #[test]
     fn policy_mode_as_str_covers_all_variants() {
         for (mode, s) in [
-            (PolicyMode::Shadow, "shadow"),
-            (PolicyMode::Enforce, "enforce"),
-            (PolicyMode::ReadOnlySafeMode, "read_only_safe_mode"),
-            (PolicyMode::LegacyCompat, "legacy_compat"),
-        ] {
-            assert_eq!(mode.as_str(), s);
-        }
+            (PolicyMode::Shadow, "shadow"), (PolicyMode::Enforce, "enforce"),
+            (PolicyMode::ReadOnlySafeMode, "read_only_safe_mode"), (PolicyMode::LegacyCompat, "legacy_compat"),
+        ] { assert_eq!(mode.as_str(), s); }
     }
 
     #[test]
     fn legacy_compat_mode_returns_passthrough_for_all_callers() {
         let policy = BoundaryPolicy::from_embedded_with_mode(PolicyMode::LegacyCompat).unwrap();
         for caller in VALID_CALLER_CLASSES {
-            for transport in [
-                "graphql_query",
-                "graphql_mutation",
-                "mcp_tools_call",
-                "mcp_initialize",
-            ] {
-                assert_eq!(
-                    policy.evaluate(caller, transport, None),
-                    PolicyDecision::LegacyPassthrough
-                );
+            for transport in ["graphql_query", "graphql_mutation", "mcp_tools_call", "mcp_initialize",] {
+                assert_eq!(policy.evaluate(caller, transport, None), PolicyDecision::LegacyPassthrough);
             }
         }
     }
@@ -1195,39 +772,21 @@ mod tests {
 
     #[test]
     fn from_embedded_with_mode_respects_mode() {
-        assert_eq!(
-            BoundaryPolicy::from_embedded_with_mode(PolicyMode::Shadow)
-                .unwrap()
-                .mode(),
-            &PolicyMode::Shadow
-        );
-        assert_eq!(
-            BoundaryPolicy::from_embedded_with_mode(PolicyMode::LegacyCompat)
-                .unwrap()
-                .mode(),
-            &PolicyMode::LegacyCompat
-        );
+        assert_eq!(BoundaryPolicy::from_embedded_with_mode(PolicyMode::Shadow).unwrap().mode(), &PolicyMode::Shadow);
+        assert_eq!(BoundaryPolicy::from_embedded_with_mode(PolicyMode::LegacyCompat).unwrap().mode(), &PolicyMode::LegacyCompat);
     }
 
     #[test]
     fn safe_mode_denies_mutations_regardless_of_caller() {
         let policy = BoundaryPolicy::from_deployed_or_safe_mode("invalid json");
         assert_eq!(policy.mode(), &PolicyMode::ReadOnlySafeMode);
-        assert!(matches!(
-            policy.evaluate("ui_operator", "graphql_mutation", None),
-            PolicyDecision::Deny { .. }
-        ));
-        assert!(matches!(
-            policy.evaluate("ui_operator", "graphql_query", None),
-            PolicyDecision::Allow { .. }
-        ));
+        assert!(matches!(policy.evaluate("ui_operator", "graphql_mutation", None), PolicyDecision::Deny {..}));
+        assert!(matches!(policy.evaluate("ui_operator", "graphql_query", None), PolicyDecision::Allow {..}));
     }
 
     #[test]
     fn rejects_action_with_whitespace() {
-        let res = validate_row(|r| {
-            r["actions"] = json!(["operator-class MCP commands scoped by surface_policies.mcp"]);
-        });
+        let res = validate_row(|r| {r["actions"] = json!(["operator-class MCP commands scoped by surface_policies.mcp"]);});
         assert!(has_err(&res, FixtureErrorCode::EInvalidActionGrammar, ""));
     }
 
@@ -1235,10 +794,7 @@ mod tests {
     fn enforce_mode_wildcard_matches_namespace_prefixed_tools() {
         let policy = BoundaryPolicy::from_embedded_with_mode(PolicyMode::Enforce).unwrap();
         for tool in ["runs.list", "approvals.list", "effects.reconcile"] {
-            assert!(matches!(
-                policy.evaluate("agent_operator", "mcp_tools_call", Some(tool)),
-                PolicyDecision::Allow { .. }
-            ));
+            assert!(matches!(policy.evaluate("agent_operator", "mcp_tools_call", Some(tool)), PolicyDecision::Allow {..}));
         }
     }
 
@@ -1255,42 +811,21 @@ mod tests {
     fn observer_denied_for_mutating_mcp_actions() {
         let policy = BoundaryPolicy::from_embedded_with_mode(PolicyMode::Enforce).unwrap();
         for mutating in [
-            "approvals.resolve",
-            "runs.cancel",
-            "effects.reconcile_evidence_orphans",
+            "approvals.resolve", "runs.cancel", "effects.reconcile_evidence_orphans",
             "storage.reconcile_evidence_orphans",
             "effects.trigger",
             "runs.create",
-        ] {
-            assert!(matches!(
-                policy.evaluate("observer", "mcp_tools_call", Some(mutating)),
-                PolicyDecision::Deny { .. }
-            ));
-        }
+        ] { assert!(matches!(policy.evaluate("observer", "mcp_tools_call", Some(mutating)), PolicyDecision::Deny {..})); }
     }
 
     #[test]
     fn observer_allowed_for_explicit_read_only_actions() {
         let policy = BoundaryPolicy::from_embedded_with_mode(PolicyMode::Enforce).unwrap();
         for read_only in [
-            "runtime.health",
-            "runs.list",
-            "runs.get",
-            "approvals.list",
-            "approvals.get",
-            "stages.list",
-            "stages.get",
-            "artifacts.list",
-            "artifacts.get",
-            "reports.list",
-            "reports.get",
-            "steward.status",
-        ] {
-            assert!(matches!(
-                policy.evaluate("observer", "mcp_tools_call", Some(read_only)),
-                PolicyDecision::Allow { .. }
-            ));
-        }
+            "runtime.health", "runs.list", "runs.get", "approvals.list",
+            "approvals.get", "stages.list", "stages.get", "artifacts.list",
+            "artifacts.get", "reports.list", "reports.get", "steward.status",
+        ] { assert!(matches!(policy.evaluate("observer", "mcp_tools_call", Some(read_only)), PolicyDecision::Allow {..})); }
     }
 
     #[test]
@@ -1305,10 +840,7 @@ mod tests {
     #[test]
     fn observer_graphql_query_requires_explicit_read_only_opt_in() {
         let policy = BoundaryPolicy::from_embedded_with_mode(PolicyMode::Enforce).unwrap();
-        assert!(matches!(
-            policy.evaluate("observer", "graphql_query", None),
-            PolicyDecision::Deny { ref reason_code, .. } if reason_code == "OBSERVER_SCOPE"
-        ));
+        assert!(matches!(policy.evaluate("observer", "graphql_query", None), PolicyDecision::Deny {ref reason_code,..} if reason_code == "OBSERVER_SCOPE"));
         assert!(matches!(
             policy.evaluate("observer", "graphql_query", Some("graphql.read_only")),
             PolicyDecision::Allow { ref row_id } if row_id.as_deref() == Some("p081.observer.graphql_query.read_only_opt_in")
@@ -1319,22 +851,12 @@ mod tests {
     fn safe_mode_denies_state_changing_mcp_tools_call_but_allows_diagnostics() {
         let policy = BoundaryPolicy::from_deployed_or_safe_mode("invalid json");
         assert_eq!(policy.mode(), &PolicyMode::ReadOnlySafeMode);
-        assert!(matches!(
-            policy.evaluate("ui_operator", "graphql_mutation", None),
-            PolicyDecision::Deny { .. }
-        ));
+        assert!(matches!(policy.evaluate("ui_operator", "graphql_mutation", None), PolicyDecision::Deny {..}));
         assert!(matches!(
             policy.evaluate("observer", "mcp_tools_call", Some("runs.list")),
             PolicyDecision::Deny { ref reason_code, .. } if reason_code == "E_FIXTURE_DIGEST_MISMATCH"
         ));
-        assert!(matches!(
-            policy.evaluate(
-                "agent_operator",
-                "mcp_tools_call",
-                Some("operator.alerts.list")
-            ),
-            PolicyDecision::Allow { .. }
-        ));
+        assert!(matches!(policy.evaluate("agent_operator", "mcp_tools_call", Some("operator.alerts.list")), PolicyDecision::Allow {..}));
         assert!(!matches!(
             policy.evaluate("ui_operator", "graphql_query", None),
             PolicyDecision::Deny { ref reason_code, .. } if reason_code == "E_FIXTURE_DIGEST_MISMATCH"

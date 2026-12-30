@@ -1,9 +1,7 @@
+// boundary-no-op: token-invariant compaction (Wave AS1)
 use async_graphql::*;
 use db::repos::projections::RunProjectionRow;
-use domain::artifact_contracts::{
-    HandoffTaskSummary, ImplementationSelfAssessmentSummary, RemainingCodeTaskSummary,
-    TargetStageSummary, ValidationIssue,
-};
+use domain::artifact_contracts::{ HandoffTaskSummary, ImplementationSelfAssessmentSummary, RemainingCodeTaskSummary, TargetStageSummary, ValidationIssue, };
 use domain::code_writer_completion::{
     CodeWriterCompletionOutputDecisionRecord, CodeWriterCompletionReceiptReadback,
     CodeWriterCompletionReceiptRecord, CodeWriterCompletionTextCaptureRecord,
@@ -93,58 +91,29 @@ pub struct GqlRun {
 impl GqlRun {
     fn blank_base() -> Self {
         Self {
-            id: ID(String::new()),
-            idea_id: ID(String::new()),
-            status: String::new(),
-            workflow_id: String::new(),
-            workflow_title: String::new(),
-            workspace_root: String::new(),
-            artifact_root: String::new(),
-            started_at: String::new(),
-            completed_at: None,
-            cancellation_requested_at: None,
-            cancellation_settled_at: None,
-            cancellation_settlement_log: None,
-            cancellation_settlement_summary: None,
-            delivery_configuration_json: None,
-            review_routing_json: None,
-            delivery_preflight_json: None,
-            workflow_family: None,
-            project_key: None,
-            risk_class: None,
-            stack: None,
-            workflow_snapshot_hash: None,
-            catalog_snapshot_hash: None,
-            drift_detected_at: None,
-            drift_details_json: None,
-            chainworks_meta_root: None,
-            total_stages: None,
-            completed_stages: None,
-            failed_stages: None,
-            pending_approvals: None,
-            projection_present: false,
-            projection_updated_at: None,
-            projection_lag: true,
-            freshness_state: GqlFreshnessState::ProjectionLag,
-            active_artifact_index_json: None,
-            run_state_projection_json: None,
-            operator_overrides_json: None,
-            workflow_conflict: None,
-            implementation_handoff_status_json: None,
-            legacy_discovery_overrides_json: None,
-            implementation_self_assessment_summary: None,
-            main_sync_readback_json: None,
-            knowledge_capsule_readback_json: None,
-            rollout_contract_readback_json: None,
-            side_effect_readback_json: None,
-            code_writer_completion_receipts: Vec::new(),
+            id: ID(String::new()), idea_id: ID(String::new()), status: String::new(),
+            workflow_id: String::new(), workflow_title: String::new(),
+            workspace_root: String::new(), artifact_root: String::new(),
+            started_at: String::new(), completed_at: None, cancellation_requested_at: None,
+            cancellation_settled_at: None, cancellation_settlement_log: None,
+            cancellation_settlement_summary: None, delivery_configuration_json: None,
+            review_routing_json: None, delivery_preflight_json: None,
+            workflow_family: None, project_key: None, risk_class: None,
+            stack: None, workflow_snapshot_hash: None, catalog_snapshot_hash: None,
+            drift_detected_at: None, drift_details_json: None, chainworks_meta_root: None,
+            total_stages: None, completed_stages: None, failed_stages: None,
+            pending_approvals: None, projection_present: false, projection_updated_at: None,
+            projection_lag: true, freshness_state: GqlFreshnessState::ProjectionLag,
+            active_artifact_index_json: None, run_state_projection_json: None,
+            operator_overrides_json: None, workflow_conflict: None,
+            implementation_handoff_status_json: None, legacy_discovery_overrides_json: None,
+            implementation_self_assessment_summary: None, main_sync_readback_json: None,
+            knowledge_capsule_readback_json: None, rollout_contract_readback_json: None,
+            side_effect_readback_json: None, code_writer_completion_receipts: Vec::new(),
             implementation_completion: GqlImplementationCompletionSummary::not_attempted(),
-            retry_authority_json: None,
-            retry_authority_history_json: None,
-            p091_orphan_repair_readback_json: None,
-            closeout_readiness_summary_json: None,
-            implementation_closeout_readiness_summary: None,
-            p094_boundary_readback_json: None,
+            retry_authority_json: None, retry_authority_history_json: None,
+            p091_orphan_repair_readback_json: None, closeout_readiness_summary_json: None,
+            implementation_closeout_readiness_summary: None, p094_boundary_readback_json: None,
             p083_rollout_contract_readback: None,
         }
     }
@@ -153,58 +122,33 @@ impl GqlRun {
 impl From<Run> for GqlRun {
     fn from(run: Run) -> Self {
         GqlRun {
-            id: ID(run.id.to_string()),
-            idea_id: ID(run.idea_id.to_string()),
-            status: run.status.to_string(),
-            workflow_id: run.workflow_id,
-            workflow_title: run.workflow_title,
-            workspace_root: run.workspace_root,
-            artifact_root: run.artifact_root,
-            started_at: run.started_at.to_rfc3339(),
+            id: ID(run.id.to_string()), idea_id: ID(run.idea_id.to_string()),
+            status: run.status.to_string(), workflow_id: run.workflow_id,
+            workflow_title: run.workflow_title, workspace_root: run.workspace_root,
+            artifact_root: run.artifact_root, started_at: run.started_at.to_rfc3339(),
             completed_at: run.completed_at.map(|t| t.to_rfc3339()),
             cancellation_requested_at: run.cancellation_requested_at.map(|t| t.to_rfc3339()),
             cancellation_settled_at: run.cancellation_settled_at.map(|t| t.to_rfc3339()),
             cancellation_settlement_log: run.cancellation_settlement_log,
             delivery_configuration_json: run.delivery_configuration_json,
-            review_routing_json: run.review_routing_json,
-            delivery_preflight_json: run.delivery_preflight_json,
-            workflow_family: run.workflow_family,
-            project_key: run.project_key,
-            risk_class: run.risk_class,
-            stack: run.stack,
-            workflow_snapshot_hash: run.workflow_snapshot_hash,
+            review_routing_json: run.review_routing_json, delivery_preflight_json: run.delivery_preflight_json,
+            workflow_family: run.workflow_family, project_key: run.project_key,
+            risk_class: run.risk_class, stack: run.stack, workflow_snapshot_hash: run.workflow_snapshot_hash,
             catalog_snapshot_hash: run.catalog_snapshot_hash,
             drift_detected_at: run.drift_detected_at.map(|t| t.to_rfc3339()),
-            drift_details_json: run.drift_details_json,
-            chainworks_meta_root: run.chainworks_meta_root,
-            ..Self::blank_base()
+            drift_details_json: run.drift_details_json, chainworks_meta_root: run.chainworks_meta_root,..Self::blank_base()
         }
     }
 }
 
 impl GqlRun {
-    async fn continuation_links(
-        &self,
-        ctx: &Context<'_>,
-    ) -> Result<Option<domain::run_carry_forward_api::RunCarryForwardLinksV1>> {
+    async fn continuation_links(&self, ctx: &Context<'_>,) -> Result<Option<domain::run_carry_forward_api::RunCarryForwardLinksV1>> {
         use engine::run_carry_forward::readback;
-        let principal = ctx
-            .data::<auth::Principal>()
-            .map_err(|_| Error::new("unauthorized"))?;
-        if !readback::can_read_run(principal, self.id.as_str()) {
-            return Ok(None);
-        }
-        let id = self
-            .id
-            .parse()
-            .map_err(|_| Error::new("invalid run identity"))?;
-        let config = ctx
-            .data_opt::<readback::ReadbackConfig>()
-            .copied()
-            .unwrap_or_default();
-        let links =
-            readback::authorized_links(ctx.data::<sqlx::PgPool>()?, id, principal, config)
-                .await
+        let principal = ctx.data::<auth::Principal>().map_err(|_| Error::new("unauthorized"))?;
+        if !readback::can_read_run(principal, self.id.as_str()) { return Ok(None); }
+        let id = self.id.parse().map_err(|_| Error::new("invalid run identity"))?;
+        let config = ctx.data_opt::<readback::ReadbackConfig>().copied().unwrap_or_default();
+        let links = readback::authorized_links(ctx.data::<sqlx::PgPool>()?, id, principal, config).await
                 .map_err(|_| Error::new("carry-forward readback unavailable"))?;
         Ok((links.incoming.is_some() || links.outgoing.is_some()).then_some(links))
     }
@@ -229,78 +173,49 @@ impl GqlRun {
 #[ComplexObject]
 impl GqlRun {
     async fn continued_from_run_id(&self, ctx: &Context<'_>) -> Result<Option<ID>> {
-        Ok(self
-            .continuation_links(ctx)
-            .await?
-            .and_then(|links| links.incoming)
-            .filter(|op| op.phase.as_str() == "activated")
+        Ok(self.continuation_links(ctx).await?.and_then(|links| links.incoming).filter(|op| op.phase.as_str() == "activated")
             .map(|op| ID(op.source_run_id.as_uuid().to_string())))
     }
 
     async fn continued_as_run_id(&self, ctx: &Context<'_>) -> Result<Option<ID>> {
-        Ok(self
-            .continuation_links(ctx)
-            .await?
-            .and_then(|links| links.outgoing)
-            .filter(|op| op.phase.as_str() == "activated")
-            .and_then(|op| op.successor_run_id)
+        Ok(self.continuation_links(ctx).await?.and_then(|links| links.outgoing).filter(|op| op.phase.as_str() == "activated").and_then(|op| op.successor_run_id)
             .map(|id| ID(id.as_uuid().to_string())))
     }
 
-    async fn carry_forward_readback(
-        &self,
-        ctx: &Context<'_>,
-    ) -> Result<Option<Json<domain::run_carry_forward_api::RunCarryForwardLinksV1>>> {
+    async fn carry_forward_readback(&self, ctx: &Context<'_>,) -> Result<Option<Json<domain::run_carry_forward_api::RunCarryForwardLinksV1>>> {
         Ok(self.continuation_links(ctx).await?.map(Json))
     }
 }
 
 impl From<RunProjectionRow> for GqlRun {
     fn from(r: RunProjectionRow) -> Self {
-        let implementation_completion = r
-            .implementation_completion
-            .clone()
-            .and_then(|value| serde_json::from_value::<ImplementationCompletionSummary>(value).ok())
-            .map(Into::into)
+        let implementation_completion = r.implementation_completion.clone()
+            .and_then(|value| serde_json::from_value::<ImplementationCompletionSummary>(value).ok()).map(Into::into)
             .unwrap_or_else(GqlImplementationCompletionSummary::not_attempted);
         let closeout_readiness_summary_json = r.closeout_readiness_summary.clone().map(Json);
         GqlRun {
-            id: ID(r.id),
-            idea_id: ID(r.idea_id),
-            status: r.status,
-            workflow_id: r.workflow_id,
-            workflow_title: r.workflow_title,
-            workspace_root: r.workspace_root,
-            artifact_root: r.artifact_root,
-            started_at: r.started_at,
-            completed_at: r.completed_at,
+            id: ID(r.id), idea_id: ID(r.idea_id), status: r.status,
+            workflow_id: r.workflow_id, workflow_title: r.workflow_title,
+            workspace_root: r.workspace_root, artifact_root: r.artifact_root,
+            started_at: r.started_at, completed_at: r.completed_at,
             cancellation_requested_at: r.cancellation_requested_at,
             cancellation_settled_at: r.cancellation_settled_at,
             cancellation_settlement_summary: r.cancellation_settlement_summary,
-            chainworks_meta_root: r.chainworks_meta_root,
-            total_stages: Some(r.total_stages),
-            completed_stages: Some(r.completed_stages),
-            failed_stages: Some(r.failed_stages),
-            pending_approvals: Some(r.pending_approvals),
-            projection_present: r.projection_present,
-            projection_updated_at: r.projection_updated_at,
-            projection_lag: r.projection_lag,
+            chainworks_meta_root: r.chainworks_meta_root, total_stages: Some(r.total_stages),
+            completed_stages: Some(r.completed_stages), failed_stages: Some(r.failed_stages),
+            pending_approvals: Some(r.pending_approvals), projection_present: r.projection_present,
+            projection_updated_at: r.projection_updated_at, projection_lag: r.projection_lag,
             freshness_state: freshness_from_projection_lag(r.projection_lag),
             implementation_completion,
             closeout_readiness_summary_json: closeout_readiness_summary_json.clone(),
-            implementation_closeout_readiness_summary: closeout_readiness_summary_json,
-            ..Self::blank_base()
+            implementation_closeout_readiness_summary: closeout_readiness_summary_json,..Self::blank_base()
         }
     }
 }
 
 #[derive(SimpleObject, Clone, Debug)]
 #[graphql(name = "PublicEnumReadback", rename_fields = "camelCase")]
-pub struct GqlPublicEnumReadback {
-    pub value: String,
-    pub raw: Option<String>,
-    pub known: bool,
-}
+pub struct GqlPublicEnumReadback { pub value: String, pub raw: Option<String>, pub known: bool, }
 
 #[derive(SimpleObject, Clone, Debug)]
 #[graphql(name = "ImplementationCompletionSummary", rename_fields = "camelCase")]
@@ -357,10 +272,7 @@ pub struct GqlImplementationCompletionSummary {
 }
 
 #[derive(SimpleObject, Clone, Debug)]
-#[graphql(
-    name = "ImplementationCompletionTextCapture",
-    rename_fields = "camelCase"
-)]
+#[graphql(name = "ImplementationCompletionTextCapture", rename_fields = "camelCase")]
 pub struct GqlImplementationCompletionTextCapture {
     pub prompt_kind: String,
     pub turn_index: i64,
@@ -377,20 +289,10 @@ pub struct GqlImplementationCompletionTextCapture {
     pub created_at: String,
 }
 
-impl GqlImplementationCompletionSummary {
-    pub fn not_attempted() -> Self {
-        domain::code_writer_completion::project_implementation_completion(&[]).into()
-    }
-}
+impl GqlImplementationCompletionSummary { pub fn not_attempted() -> Self {domain::code_writer_completion::project_implementation_completion(&[]).into()} }
 
 impl From<PublicEnumReadback> for GqlPublicEnumReadback {
-    fn from(value: PublicEnumReadback) -> Self {
-        Self {
-            value: value.value,
-            raw: value.raw,
-            known: value.known,
-        }
-    }
+    fn from(value: PublicEnumReadback) -> Self { Self {value: value.value, raw: value.raw, known: value.known,} }
 }
 
 impl From<ImplementationCompletionSummary> for GqlImplementationCompletionSummary {
@@ -444,8 +346,7 @@ impl From<ImplementationCompletionSummary> for GqlImplementationCompletionSummar
 impl From<ImplementationCompletionTextCaptureReadback> for GqlImplementationCompletionTextCapture {
     fn from(capture: ImplementationCompletionTextCaptureReadback) -> Self {
         Self {
-            prompt_kind: capture.prompt_kind,
-            turn_index: capture.turn_index,
+            prompt_kind: capture.prompt_kind, turn_index: capture.turn_index,
             terminal_response_status: capture.terminal_response_status,
             completion_text_status: capture.completion_text_status,
             completion_text_capture_source: capture.completion_text_capture_source,
@@ -455,8 +356,7 @@ impl From<ImplementationCompletionTextCaptureReadback> for GqlImplementationComp
             extraction_input_truncated: capture.extraction_input_truncated,
             extraction_input_sha256: capture.extraction_input_sha256,
             redacted_text_artifact_path: capture.redacted_text_artifact_path,
-            text_absence_reason: capture.text_absence_reason,
-            created_at: capture.created_at.to_rfc3339(),
+            text_absence_reason: capture.text_absence_reason, created_at: capture.created_at.to_rfc3339(),
         }
     }
 }
@@ -546,10 +446,7 @@ pub struct GqlCodeWriterCompletionTextCapture {
 }
 
 #[derive(SimpleObject, Clone, Debug)]
-#[graphql(
-    name = "CodeWriterCompletionOutputDecision",
-    rename_fields = "camelCase"
-)]
+#[graphql(name = "CodeWriterCompletionOutputDecision", rename_fields = "camelCase")]
 pub struct GqlCodeWriterCompletionOutputDecision {
     pub output_name: String,
     pub contract_id: Option<String>,
@@ -593,12 +490,7 @@ pub struct GqlCodeWriterOutputSettlementRow {
 impl From<CodeWriterCompletionReceiptReadback> for GqlCodeWriterCompletionReceipt {
     fn from(readback: CodeWriterCompletionReceiptReadback) -> Self {
         let receipt = readback.receipt;
-        Self::from_parts(
-            receipt,
-            readback.text_captures,
-            readback.output_decisions,
-            readback.settlement_rows,
-        )
+        Self::from_parts(receipt, readback.text_captures, readback.output_decisions, readback.settlement_rows,)
     }
 }
 
@@ -617,8 +509,7 @@ impl GqlCodeWriterCompletionReceipt {
             original_runtime_receipt_id: r.original_runtime_receipt_id,
             completion_repair_runtime_receipt_id: r.completion_repair_runtime_receipt_id,
             provider: r.provider, model: r.model, completion_mode: r.completion_mode,
-            published_at: r.published_at.map(|t| t.to_rfc3339()),
-            activation_source: r.activation_source,
+            published_at: r.published_at.map(|t| t.to_rfc3339()), activation_source: r.activation_source,
             ingestion_boundary_failure: r.ingestion_boundary_failure,
             work_change_kind: r.work_change_kind,
             pre_prompt_worktree_fingerprint_path: r.pre_prompt_worktree_fingerprint_path,
@@ -630,8 +521,7 @@ impl GqlCodeWriterCompletionReceipt {
             completion_status: r.completion_status, failure_class: r.failure_class,
             provider_runtime_family: r.provider_runtime_family,
             completion_boundary_subtype: r.completion_boundary_subtype,
-            final_payload_status: r.final_payload_status,
-            progress_before_handoff: r.progress_before_handoff,
+            final_payload_status: r.final_payload_status, progress_before_handoff: r.progress_before_handoff,
             runtime_preflight_phase: r.runtime_preflight_phase,
             runtime_tool_path_preflight_json: r.runtime_tool_path_preflight_json,
             final_completion_payload_capture_json: r.final_completion_payload_capture_json,
@@ -671,8 +561,7 @@ impl GqlCodeWriterCompletionReceipt {
 impl From<CodeWriterCompletionTextCaptureRecord> for GqlCodeWriterCompletionTextCapture {
     fn from(capture: CodeWriterCompletionTextCaptureRecord) -> Self {
         Self {
-            prompt_kind: capture.prompt_kind,
-            turn_index: capture.turn_index,
+            prompt_kind: capture.prompt_kind, turn_index: capture.turn_index,
             terminal_response_status: capture.terminal_response_status,
             completion_text_status: capture.completion_text_status,
             completion_text_capture_source: capture.completion_text_capture_source,
@@ -683,8 +572,7 @@ impl From<CodeWriterCompletionTextCaptureRecord> for GqlCodeWriterCompletionText
             extraction_input_sha256: capture.extraction_input_sha256,
             raw_text_artifact_path: capture.raw_text_artifact_path,
             redacted_text_artifact_path: capture.redacted_text_artifact_path,
-            text_absence_reason: capture.text_absence_reason,
-            created_at: capture.created_at.to_rfc3339(),
+            text_absence_reason: capture.text_absence_reason, created_at: capture.created_at.to_rfc3339(),
         }
     }
 }
@@ -692,14 +580,10 @@ impl From<CodeWriterCompletionTextCaptureRecord> for GqlCodeWriterCompletionText
 impl From<CodeWriterCompletionOutputDecisionRecord> for GqlCodeWriterCompletionOutputDecision {
     fn from(decision: CodeWriterCompletionOutputDecisionRecord) -> Self {
         Self {
-            output_name: decision.output_name,
-            contract_id: decision.contract_id,
-            canonical_path: decision.canonical_path,
-            pre_prompt_sha256: decision.pre_prompt_sha256,
-            post_prompt_sha256: decision.post_prompt_sha256,
-            content_sha256: decision.content_sha256,
-            settlement_source: decision.settlement_source,
-            validation_status: decision.validation_status,
+            output_name: decision.output_name, contract_id: decision.contract_id,
+            canonical_path: decision.canonical_path, pre_prompt_sha256: decision.pre_prompt_sha256,
+            post_prompt_sha256: decision.post_prompt_sha256, content_sha256: decision.content_sha256,
+            settlement_source: decision.settlement_source, validation_status: decision.validation_status,
             rejection_reason: decision.rejection_reason,
         }
     }
@@ -719,8 +603,7 @@ impl From<CodeWriterOutputSettlementRow> for GqlCodeWriterOutputSettlementRow {
             canonical_after_sha256: r.canonical_after_sha256, decision: r.decision,
             rejection_reason: r.rejection_reason, materialization_state: r.materialization_state,
             active_pointer_generation_id: r.active_pointer_generation_id,
-            created_at: r.created_at.to_rfc3339(),
-            committed_at: r.committed_at.map(|t| t.to_rfc3339()),
+            created_at: r.created_at.to_rfc3339(), committed_at: r.committed_at.map(|t| t.to_rfc3339()),
         }
     }
 }
@@ -778,12 +661,7 @@ pub struct GqlLeadMediation {
 }
 
 #[derive(SimpleObject, Clone, Debug)]
-pub struct GqlLeadMediationStatusUpdate {
-    pub status: String,
-    pub sanitized_progress: Option<String>,
-    pub updated_at: String,
-    pub attempt_number: i32,
-}
+pub struct GqlLeadMediationStatusUpdate { pub status: String, pub sanitized_progress: Option<String>, pub updated_at: String, pub attempt_number: i32, }
 
 /// P017 R2 / API-001: owner-aware mediation execution attempt projected
 /// directly from `agent_executions`. `stage_execution_id` is nullable
@@ -823,14 +701,8 @@ pub struct GqlMediationAttemptArtifact {
     pub is_pinned: bool,
 }
 
-fn artifact_metadata_pointer_json(
-    artifact: &domain::artifact::Artifact,
-) -> Json<serde_json::Value> {
-    Json(crate::types::artifact::artifact_metadata_pointer(
-        &artifact.id.to_string(),
-        artifact.checksum_sha256.as_deref(),
-        artifact.size_bytes,
-    ))
+fn artifact_metadata_pointer_json(artifact: &domain::artifact::Artifact,) -> Json<serde_json::Value> {
+    Json(crate::types::artifact::artifact_metadata_pointer(&artifact.id.to_string(), artifact.checksum_sha256.as_deref(), artifact.size_bytes,))
 }
 
 impl From<&LeadConflictMediationRecord> for GqlLeadMediation {
@@ -839,26 +711,18 @@ impl From<&LeadConflictMediationRecord> for GqlLeadMediation {
     /// for the synthetic status update. Async builders below populate the
     /// owner-aware fields when a PgPool is available.
     fn from(record: &LeadConflictMediationRecord) -> Self {
-        let parse_opt_json = |raw: &Option<String>| {
-            raw.as_deref()
-                .and_then(|json| serde_json::from_str(json).ok())
-                .map(Json)
-        };
+        let parse_opt_json = |raw: &Option<String>| { raw.as_deref().and_then(|json| serde_json::from_str(json).ok()).map(Json) };
         GqlLeadMediation {
-            id: ID(record.id.clone()),
-            conflict_id: ID(record.conflict_id.clone()),
-            lead_agent_id: record.lead_agent_id.clone(),
-            status: record.status.to_string(),
+            id: ID(record.id.clone()), conflict_id: ID(record.conflict_id.clone()),
+            lead_agent_id: record.lead_agent_id.clone(), status: record.status.to_string(),
             resolution_mode: domain::mediation::derive_resolution_mode(record),
             chosen_action: record.chosen_action.clone(),
             chosen_next_state_id: record.chosen_next_state_id.clone(),
             chosen_next_state_label: record.chosen_next_state_label.clone(),
             sanitized_progress: record.sanitized_progress.clone(),
             status_updates: vec![GqlLeadMediationStatusUpdate {
-                status: record.status.to_string(),
-                sanitized_progress: record.sanitized_progress.clone(),
-                updated_at: record.updated_at.to_rfc3339(),
-                attempt_number: 1,
+                status: record.status.to_string(), sanitized_progress: record.sanitized_progress.clone(),
+                updated_at: record.updated_at.to_rfc3339(), attempt_number: 1,
             }],
             validation_errors: parse_opt_json(&record.validation_errors_json),
             confirmation_subject_id: record.confirmation_subject_id.clone(),
@@ -877,42 +741,29 @@ impl GqlLeadMediation {
     /// runtime facts, and projects them under `execution_attempts`. The
     /// synthetic single status update's `attempt_number` is replaced with
     /// the durable count of mediation-owned executions (was hard-coded `1`).
-    pub async fn build_with_attempts(
-        pool: &sqlx::PgPool,
-        record: &LeadConflictMediationRecord,
-    ) -> anyhow::Result<Self> {
+    pub async fn build_with_attempts(pool: &sqlx::PgPool, record: &LeadConflictMediationRecord,) -> anyhow::Result<Self> {
         let mut projection = GqlLeadMediation::from(record);
         let attempts = build_mediation_execution_attempts(pool, record).await?;
         if !attempts.is_empty() {
             // Sync attempt_number on the status_updates entry to the durable count.
-            if let Some(latest) = projection.status_updates.first_mut() {
-                latest.attempt_number = attempts.len() as i32;
-            }
+            if let Some(latest) = projection.status_updates.first_mut() { latest.attempt_number = attempts.len() as i32; }
         }
         projection.execution_attempts = attempts;
         Ok(projection)
     }
 }
 
-async fn build_mediation_execution_attempts(
-    pool: &sqlx::PgPool,
-    record: &LeadConflictMediationRecord,
-) -> anyhow::Result<Vec<GqlMediationExecutionAttempt>> {
+async fn build_mediation_execution_attempts(pool: &sqlx::PgPool, record: &LeadConflictMediationRecord,) -> anyhow::Result<Vec<GqlMediationExecutionAttempt>> {
     let executions = db::repos::agent_executions::list_by_mediation_id(pool, &record.id).await?;
-    let run_artifacts: Vec<domain::artifact::Artifact> =
-        match record.run_id.parse::<domain::ids::RunId>() {
-            Ok(run_id) => db::repos::artifacts::list_by_run(pool, run_id)
-                .await
-                .unwrap_or_default(),
+    let run_artifacts: Vec<domain::artifact::Artifact> = match record.run_id.parse::<domain::ids::RunId>() {
+            Ok(run_id) => db::repos::artifacts::list_by_run(pool, run_id).await.unwrap_or_default(),
             Err(_) => Vec::new(),
         };
 
     let mut attempts = Vec::with_capacity(executions.len());
     for (idx, execution) in executions.iter().enumerate() {
         let attempt_number = (idx + 1) as i32;
-        let runtime_facts =
-            db::repos::agent_execution_runtime_facts::find_by_execution_id(pool, execution.id)
-                .await?;
+        let runtime_facts = db::repos::agent_execution_runtime_facts::find_by_execution_id(pool, execution.id).await?;
 
         let runtime_facts_json = runtime_facts.as_ref().map(|f| {
             Json(serde_json::json!({
@@ -923,115 +774,65 @@ async fn build_mediation_execution_attempts(
                 "late_output_count": f.late_output_count,
                 "ignored_late_output_count": f.ignored_late_output_count,
                 "operator_action_hint": f.operator_action_hint.as_ref().map(|h| format!("{:?}", h).to_lowercase()),
-            }))
-        });
+            }))});
         let watchdog_json = runtime_facts.as_ref().map(|f| {
             Json(serde_json::json!({
                 "supervision_classification": f.supervision_classification,
-                "provider_exit_status": f.provider_exit_status,
-                "transport_error_code": f.transport_error_code,
+                "provider_exit_status": f.provider_exit_status, "transport_error_code": f.transport_error_code,
                 "retry_after": f.retry_after.map(|t| t.to_rfc3339()),
-            }))
-        });
+            }))});
         let mut seen_artifact_ids: std::collections::HashSet<String> = Default::default();
         let mut artifact_refs: Vec<GqlMediationAttemptArtifact> = Vec::new();
         let mut push_artifact = |a: &domain::artifact::Artifact| {
             if seen_artifact_ids.insert(a.id.to_string()) {
                 artifact_refs.push(GqlMediationAttemptArtifact {
-                    id: ID(a.id.to_string()),
-                    name: a.name.clone(),
-                    format: format!("{:?}", a.format).to_lowercase(),
+                    id: ID(a.id.to_string()), name: a.name.clone(), format: format!("{:?}", a.format).to_lowercase(),
                     artifact_metadata_pointer: artifact_metadata_pointer_json(a),
-                    report_kind: a.report_kind.clone(),
-                    is_pinned: a.is_pinned,
-                });
+                    report_kind: a.report_kind.clone(), is_pinned: a.is_pinned,});
             }
         };
-        let transcript_artifact = if let Some(parsed_id) = execution
-            .transcript_artifact_id
-            .as_deref()
+        let transcript_artifact = if let Some(parsed_id) = execution.transcript_artifact_id.as_deref()
             .and_then(|tid| tid.parse::<domain::ids::ArtifactId>().ok())
         {
-            let found = db::repos::artifacts::find_by_id(pool, parsed_id)
-                .await
-                .ok()
-                .flatten();
-            if let Some(ref a) = found {
-                push_artifact(a);
-            }
+            let found = db::repos::artifacts::find_by_id(pool, parsed_id).await.ok().flatten();
+            if let Some(ref a) = found { push_artifact(a); }
             found
-        } else {
-            None
-        };
-        let direct_artifacts =
-            db::repos::artifacts::list_by_agent_execution(pool, &execution.id.to_string())
-                .await
-                .unwrap_or_default();
-        for a in &direct_artifacts {
-            push_artifact(a);
-        }
+        } else { None };
+        let direct_artifacts = db::repos::artifacts::list_by_agent_execution(pool, &execution.id.to_string()).await.unwrap_or_default();
+        for a in &direct_artifacts { push_artifact(a); }
         if direct_artifacts.is_empty() && transcript_artifact.is_none() {
-            for a in run_artifacts
-                .iter()
-                .filter(|a| a.agent_id == execution.agent_id)
-            {
-                push_artifact(a);
-            }
+            for a in run_artifacts.iter().filter(|a| a.agent_id == execution.agent_id)
+            { push_artifact(a); }
         }
 
         // P017 R4 / API-002: cost + transcript_ref now populated from
         // per-execution columns when present.
-        let cost_json = match (
-            execution.total_cost_cents,
-            execution.input_tokens,
-            execution.output_tokens,
-            execution.cached_input_tokens,
-        ) {
+        let cost_json = match (execution.total_cost_cents, execution.input_tokens, execution.output_tokens, execution.cached_input_tokens,) {
             (None, None, None, None) => None,
             (cents, input, output, cached) => Some(Json(serde_json::json!({
-                "total_cost_cents": cents,
-                "input_tokens": input,
-                "output_tokens": output,
+                "total_cost_cents": cents, "input_tokens": input, "output_tokens": output,
                 "cached_input_tokens": cached,
             }))),
         };
         let transcript_json = transcript_artifact.as_ref().map(|a| {
             Json(serde_json::json!({
                 "artifact_id": a.id.to_string(),
-                "artifact_metadata_pointer": crate::types::artifact::artifact_metadata_pointer(
-                    &a.id.to_string(),
-                    a.checksum_sha256.as_deref(),
-                    a.size_bytes,
-                ),
+                "artifact_metadata_pointer": crate::types::artifact::artifact_metadata_pointer(&a.id.to_string(), a.checksum_sha256.as_deref(), a.size_bytes,),
                 "format": format!("{:?}", a.format).to_lowercase(),
-            }))
-        });
+            }))});
 
         attempts.push(GqlMediationExecutionAttempt {
             agent_execution_id: ID(execution.id.to_string()),
-            owner_kind: execution
-                .owner_kind
-                .clone()
-                .unwrap_or_else(|| "lead_conflict_mediation".to_string()),
-            owner_id: execution
-                .owner_id
-                .clone()
-                .unwrap_or_else(|| record.id.clone()),
+            owner_kind: execution.owner_kind.clone().unwrap_or_else(|| "lead_conflict_mediation".to_string()),
+            owner_id: execution.owner_id.clone().unwrap_or_else(|| record.id.clone()),
             mediation_record_id: ID(record.id.clone()),
             stage_execution_id: execution.stage_execution_id.map(|id| ID(id.to_string())),
-            agent_id: execution.agent_id.clone(),
-            provider: execution.provider.clone(),
-            model: execution.model.clone(),
-            status: execution.status.to_string(),
+            agent_id: execution.agent_id.clone(), provider: execution.provider.clone(),
+            model: execution.model.clone(), status: execution.status.to_string(),
             started_at: execution.started_at.to_rfc3339(),
             completed_at: execution.completed_at.map(|t| t.to_rfc3339()),
-            attempt_number,
-            runtime_facts: runtime_facts_json,
-            watchdog: watchdog_json,
-            cost: cost_json,
-            transcript_ref: transcript_json,
-            artifacts: artifact_refs,
-        });
+            attempt_number, runtime_facts: runtime_facts_json, watchdog: watchdog_json,
+            cost: cost_json, transcript_ref: transcript_json, artifacts: artifact_refs,});
     }
     Ok(attempts)
 }
@@ -1053,58 +854,30 @@ pub struct GqlCandidateTransitionEvaluation {
 
 #[derive(async_graphql::Enum, Copy, Clone, Eq, PartialEq, Debug)]
 pub enum GqlWorkflowConflictReason {
-    InvalidNextStageHint,
-    NoDeclarativeTransitionMatched,
-    MultipleDeclarativeTransitionsMatchedWithoutTieBreak,
-    RequiredArtifactOrFieldMissingForTransition,
-    AggregateTransitionTruthConflicted,
-    WorkflowConflictUnverifiable,
-    ImplementationHandoffUnavailable,
+    InvalidNextStageHint, NoDeclarativeTransitionMatched, MultipleDeclarativeTransitionsMatchedWithoutTieBreak,
+    RequiredArtifactOrFieldMissingForTransition, AggregateTransitionTruthConflicted,
+    WorkflowConflictUnverifiable, ImplementationHandoffUnavailable,
 }
 
 #[derive(async_graphql::Enum, Copy, Clone, Eq, PartialEq, Debug)]
-pub enum GqlWorkflowConflictStatus {
-    Unresolved,
-    LeadMediationPending,
-    OperatorConfirmationRequired,
-    Resolved,
-    Superseded,
-    TerminalUnverifiable,
-}
+pub enum GqlWorkflowConflictStatus { Unresolved, LeadMediationPending, OperatorConfirmationRequired, Resolved, Superseded, TerminalUnverifiable, }
 
 #[derive(async_graphql::Enum, Copy, Clone, Eq, PartialEq, Debug)]
-pub enum GqlCandidateTransitionResult {
-    Matched,
-    NotMatched,
-    MissingInput,
-    InvalidExpression,
-    EvaluationError,
-}
+pub enum GqlCandidateTransitionResult { Matched, NotMatched, MissingInput, InvalidExpression, EvaluationError, }
 
 impl From<WorkflowConflictRecord> for GqlWorkflowConflict {
     fn from(record: WorkflowConflictRecord) -> Self {
-        let suggested_operator_action =
-            workflow_conflict_suggested_operator_action(&record).map(str::to_string);
+        let suggested_operator_action = workflow_conflict_suggested_operator_action(&record).map(str::to_string);
         GqlWorkflowConflict {
-            conflict_id: ID(record.conflict_id),
-            conflict_fingerprint: record.conflict_fingerprint,
-            run_id: ID(record.run_id),
-            stage_execution_id: record.stage_execution_id.map(ID),
-            lineage_id: record.lineage_id,
-            current_state_id: record.current_state_id,
-            reason: record.reason.into(),
-            operator_label: record.operator_label,
+            conflict_id: ID(record.conflict_id), conflict_fingerprint: record.conflict_fingerprint,
+            run_id: ID(record.run_id), stage_execution_id: record.stage_execution_id.map(ID),
+            lineage_id: record.lineage_id, current_state_id: record.current_state_id,
+            reason: record.reason.into(), operator_label: record.operator_label,
             status: record.status.into(),
-            candidate_transitions: record
-                .candidate_transitions
-                .into_iter()
-                .map(GqlCandidateTransitionEvaluation::from)
-                .collect(),
+            candidate_transitions: record.candidate_transitions.into_iter().map(GqlCandidateTransitionEvaluation::from).collect(),
             candidate_transition_hash: record.candidate_transition_hash,
-            advisory_evidence_refs: record.advisory_evidence_refs,
-            lead_agent_id: record.lead_agent_id,
-            mediation_record_id: record.mediation_record_id,
-            created_at: record.created_at.to_rfc3339(),
+            advisory_evidence_refs: record.advisory_evidence_refs, lead_agent_id: record.lead_agent_id,
+            mediation_record_id: record.mediation_record_id, created_at: record.created_at.to_rfc3339(),
             updated_at: record.updated_at.to_rfc3339(),
             resolved_at: record.resolved_at.map(|dt| dt.to_rfc3339()),
             superseded_by_conflict_id: record.superseded_by_conflict_id,
@@ -1120,14 +893,11 @@ impl From<WorkflowConflictRecord> for GqlWorkflowConflict {
 impl From<CandidateTransitionEvaluation> for GqlCandidateTransitionEvaluation {
     fn from(candidate: CandidateTransitionEvaluation) -> Self {
         GqlCandidateTransitionEvaluation {
-            transition_id: candidate.transition_id,
-            from_state_id: candidate.from_state_id,
+            transition_id: candidate.transition_id, from_state_id: candidate.from_state_id,
             to_state_id: candidate.to_state_id,
             condition_expression_id: candidate.condition_expression_id,
-            result: candidate.result.into(),
-            required_artifacts: candidate.required_artifacts,
-            missing_artifacts: candidate.missing_artifacts,
-            missing_fields: candidate.missing_fields,
+            result: candidate.result.into(), required_artifacts: candidate.required_artifacts,
+            missing_artifacts: candidate.missing_artifacts, missing_fields: candidate.missing_fields,
             source_artifact_ids: candidate.source_artifact_ids,
             source_agent_execution_id: candidate.source_agent_execution_id,
             sanitized_diagnostic: candidate.sanitized_diagnostic,
@@ -1136,33 +906,20 @@ impl From<CandidateTransitionEvaluation> for GqlCandidateTransitionEvaluation {
 }
 
 macro_rules! map_enum_variants {
-    ($src:ty => $dst:ty { $($var:ident),+ $(,)? }) => {
-        impl From<$src> for $dst {
-            fn from(v: $src) -> Self {
-                match v {
-                    $(<$src>::$var => <$dst>::$var,)+
-                }
-            }
-        }
-    };
+    ($src:ty => $dst:ty { $($var:ident),+ $(,)? }) => { impl From<$src> for $dst {fn from(v: $src) -> Self {match v {$(<$src>::$var => <$dst>::$var,)+}}} };
 }
 
 map_enum_variants!(WorkflowConflictReason => GqlWorkflowConflictReason {
-    InvalidNextStageHint, NoDeclarativeTransitionMatched,
-    MultipleDeclarativeTransitionsMatchedWithoutTieBreak,
+    InvalidNextStageHint, NoDeclarativeTransitionMatched, MultipleDeclarativeTransitionsMatchedWithoutTieBreak,
     RequiredArtifactOrFieldMissingForTransition,
     AggregateTransitionTruthConflicted, WorkflowConflictUnverifiable,
-    ImplementationHandoffUnavailable,
-});
+    ImplementationHandoffUnavailable,});
 
 map_enum_variants!(WorkflowConflictStatus => GqlWorkflowConflictStatus {
     Unresolved, LeadMediationPending, OperatorConfirmationRequired,
-    Resolved, Superseded, TerminalUnverifiable,
-});
+    Resolved, Superseded, TerminalUnverifiable,});
 
-map_enum_variants!(CandidateTransitionResult => GqlCandidateTransitionResult {
-    Matched, NotMatched, MissingInput, InvalidExpression, EvaluationError,
-});
+map_enum_variants!(CandidateTransitionResult => GqlCandidateTransitionResult {Matched, NotMatched, MissingInput, InvalidExpression, EvaluationError,});
 
 #[derive(SimpleObject, Clone, Debug)]
 pub struct GqlImplementationSelfAssessmentSummary {
@@ -1188,20 +945,10 @@ pub struct GqlImplementationSelfAssessmentSummary {
 }
 
 #[derive(SimpleObject, Clone, Debug)]
-pub struct GqlTargetStageSummary {
-    pub target_stage: String,
-    pub count: i32,
-    pub blocking_review_count: i32,
-}
+pub struct GqlTargetStageSummary { pub target_stage: String, pub count: i32, pub blocking_review_count: i32, }
 
 #[derive(SimpleObject, Clone, Debug)]
-pub struct GqlRemainingCodeTaskSummary {
-    pub summary: String,
-    pub owner: String,
-    pub blocking: bool,
-    pub evidence: String,
-    pub source_pointer: String,
-}
+pub struct GqlRemainingCodeTaskSummary { pub summary: String, pub owner: String, pub blocking: bool, pub evidence: String, pub source_pointer: String, }
 
 #[derive(SimpleObject, Clone, Debug)]
 pub struct GqlHandoffTaskSummary {
@@ -1214,11 +961,7 @@ pub struct GqlHandoffTaskSummary {
 }
 
 #[derive(SimpleObject, Clone, Debug)]
-pub struct GqlValidationIssue {
-    pub code: String,
-    pub message: String,
-    pub pointer: String,
-}
+pub struct GqlValidationIssue { pub code: String, pub message: String, pub pointer: String, }
 
 impl From<ImplementationSelfAssessmentSummary> for GqlImplementationSelfAssessmentSummary {
     fn from(summary: ImplementationSelfAssessmentSummary) -> Self {
@@ -1229,45 +972,17 @@ impl From<ImplementationSelfAssessmentSummary> for GqlImplementationSelfAssessme
             implementation_complete: summary.implementation_complete,
             verification_green: summary.verification_green,
             remaining_code_task_count: optional_saturating_i32(summary.remaining_code_task_count),
-            blocking_remaining_code_task_count: optional_saturating_i32(
-                summary.blocking_remaining_code_task_count,
-            ),
+            blocking_remaining_code_task_count: optional_saturating_i32(summary.blocking_remaining_code_task_count,),
             handoff_task_count: optional_saturating_i32(summary.handoff_task_count),
-            blocking_review_handoff_task_count: optional_saturating_i32(
-                summary.blocking_review_handoff_task_count,
-            ),
-            owner_class_counts: Json(
-                serde_json::to_value(summary.owner_class_counts)
-                    .unwrap_or_else(|_| serde_json::json!({})),
-            ),
-            target_stage_summaries: summary
-                .target_stage_summaries
-                .into_iter()
-                .map(Into::into)
-                .collect(),
-            remaining_code_tasks: summary
-                .remaining_code_tasks
-                .into_iter()
-                .map(Into::into)
-                .collect(),
-            handoff_tasks: summary
-                .handoff_tasks
-                .into_iter()
-                .map(Into::into)
-                .collect(),
-            known_risks: summary.known_risks,
-            tests_run: summary.tests_run,
+            blocking_review_handoff_task_count: optional_saturating_i32(summary.blocking_review_handoff_task_count,),
+            owner_class_counts: Json(serde_json::to_value(summary.owner_class_counts).unwrap_or_else(|_| serde_json::json!({})),),
+            target_stage_summaries: summary.target_stage_summaries.into_iter().map(Into::into).collect(),
+            remaining_code_tasks: summary.remaining_code_tasks.into_iter().map(Into::into).collect(),
+            handoff_tasks: summary.handoff_tasks.into_iter().map(Into::into).collect(),
+            known_risks: summary.known_risks, tests_run: summary.tests_run,
             docs_impacted: summary.docs_impacted,
-            validation_errors: summary
-                .validation_errors
-                .into_iter()
-                .map(Into::into)
-                .collect(),
-            warnings: summary
-                .warnings
-                .into_iter()
-                .map(Into::into)
-                .collect(),
+            validation_errors: summary.validation_errors.into_iter().map(Into::into).collect(),
+            warnings: summary.warnings.into_iter().map(Into::into).collect(),
             raw_artifact_available: summary.raw_artifact_available,
         }
     }
@@ -1276,37 +991,25 @@ impl From<ImplementationSelfAssessmentSummary> for GqlImplementationSelfAssessme
 impl From<TargetStageSummary> for GqlTargetStageSummary {
     fn from(summary: TargetStageSummary) -> Self {
         GqlTargetStageSummary {
-            target_stage: summary.target_stage,
-            count: saturating_i32(summary.count),
+            target_stage: summary.target_stage, count: saturating_i32(summary.count),
             blocking_review_count: saturating_i32(summary.blocking_review_count),
         }
     }
 }
 
-fn saturating_i32(value: usize) -> i32 {
-    value.min(i32::MAX as usize) as i32
-}
+fn saturating_i32(value: usize) -> i32 { value.min(i32::MAX as usize) as i32 }
 
-fn optional_saturating_i32(value: Option<usize>) -> Option<i32> {
-    value.map(saturating_i32)
-}
+fn optional_saturating_i32(value: Option<usize>) -> Option<i32> { value.map(saturating_i32) }
 
 fn public_artifact_path(path: &str) -> String {
-    if path.ends_with("implementation/self-assessment.json") {
-        "implementation/self-assessment.json".to_string()
-    } else {
-        path.to_string()
-    }
+    if path.ends_with("implementation/self-assessment.json") { "implementation/self-assessment.json".to_string() } else { path.to_string() }
 }
 
 impl From<RemainingCodeTaskSummary> for GqlRemainingCodeTaskSummary {
     fn from(task: RemainingCodeTaskSummary) -> Self {
         GqlRemainingCodeTaskSummary {
-            summary: task.summary,
-            owner: task.owner,
-            blocking: task.blocking,
-            evidence: task.evidence,
-            source_pointer: task.source_pointer,
+            summary: task.summary, owner: task.owner, blocking: task.blocking,
+            evidence: task.evidence, source_pointer: task.source_pointer,
         }
     }
 }
@@ -1314,24 +1017,15 @@ impl From<RemainingCodeTaskSummary> for GqlRemainingCodeTaskSummary {
 impl From<HandoffTaskSummary> for GqlHandoffTaskSummary {
     fn from(task: HandoffTaskSummary) -> Self {
         GqlHandoffTaskSummary {
-            summary: task.summary,
-            owner_class: task.owner_class.to_string(),
-            target_stage: task.target_stage,
-            blocking_review: task.blocking_review,
-            evidence: task.evidence,
-            source_pointer: task.source_pointer,
+            summary: task.summary, owner_class: task.owner_class.to_string(),
+            target_stage: task.target_stage, blocking_review: task.blocking_review,
+            evidence: task.evidence, source_pointer: task.source_pointer,
         }
     }
 }
 
 impl From<ValidationIssue> for GqlValidationIssue {
-    fn from(issue: ValidationIssue) -> Self {
-        GqlValidationIssue {
-            code: issue.code,
-            message: issue.message,
-            pointer: issue.pointer,
-        }
-    }
+    fn from(issue: ValidationIssue) -> Self { GqlValidationIssue {code: issue.code, message: issue.message, pointer: issue.pointer,} }
 }
 
 #[cfg(test)]
@@ -1349,9 +1043,7 @@ mod tests {
     fn target_stage_summary_conversion_clamps_counts() {
         let converted = GqlTargetStageSummary::from(TargetStageSummary {
             target_stage: "state_9_implementation_reviewed".to_string(),
-            count: (i32::MAX as usize) + 10,
-            blocking_review_count: (i32::MAX as usize) + 20,
-        });
+            count: (i32::MAX as usize) + 10, blocking_review_count: (i32::MAX as usize) + 20,});
 
         assert_eq!(converted.count, i32::MAX);
         assert_eq!(converted.blocking_review_count, i32::MAX);

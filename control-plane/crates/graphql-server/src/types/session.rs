@@ -4,9 +4,7 @@ use sha2::{Digest, Sha256};
 use std::sync::{Arc, OnceLock};
 
 use db::repos::sessions::{SessionEventPage, SessionGenerationPage, SessionLineagePage};
-use domain::session::{
-    SessionEvent, SessionEventType, SessionGeneration, SessionGenerationStatus, SessionLineage,
-};
+use domain::session::{ SessionEvent, SessionEventType, SessionGeneration, SessionGenerationStatus, SessionLineage, };
 
 // ── P046 config stored in schema context ─────────────────────────────────────
 
@@ -34,15 +32,10 @@ pub struct P046Config {
 pub struct P046LivePrincipalHandle(pub Arc<tokio::sync::RwLock<Option<auth::PrincipalTable>>>);
 
 #[derive(Clone, Debug)]
-pub struct P046LiveCredential {
-    pub principal_id: String,
-    pub token_fingerprint: String,
-}
+pub struct P046LiveCredential { pub principal_id: String, pub token_fingerprint: String, }
 
 impl P046LivePrincipalHandle {
-    pub fn new(table: auth::PrincipalTable) -> Self {
-        Self(Arc::new(tokio::sync::RwLock::new(Some(table))))
-    }
+    pub fn new(table: auth::PrincipalTable) -> Self { Self(Arc::new(tokio::sync::RwLock::new(Some(table)))) }
 
     /// Replace the current table (for daemon live-reload or test revocation).
     pub async fn update(&self, new_table: auth::PrincipalTable) {
@@ -65,32 +58,22 @@ impl P046LivePrincipalHandle {
     pub async fn auth_ok(&self, principal_id: &str) -> bool {
         let guard = self.0.read().await;
         // Auth source unavailable (reload failed) → deny-all fail-closed.
-        let Some(table) = guard.as_ref() else {
-            return false;
-        };
+        let Some(table) = guard.as_ref() else { return false; };
         matches!(
             auth::find_principal_by_id(table, principal_id),
             Some(p)
-                if p.class == auth::PrincipalClass::Operator
-                    && auth::is_subscription_allowed_by_surface_policy(table, principal_id)
+                if p.class == auth::PrincipalClass::Operator && auth::is_subscription_allowed_by_surface_policy(table, principal_id)
                         == Some(true)
         )
     }
 
-    async fn verify_live_subscription_principal(
-        &self,
-        credential: &P046LiveCredential,
-    ) -> Option<(auth::Principal, bool)> {
+    async fn verify_live_subscription_principal(&self, credential: &P046LiveCredential,) -> Option<(auth::Principal, bool)> {
         let guard = self.0.read().await;
         let table = guard.as_ref()?;
-        let current_fingerprint =
-            auth::principal_token_fingerprint_by_id(table, &credential.principal_id)?;
-        if current_fingerprint != credential.token_fingerprint {
-            return None;
-        }
+        let current_fingerprint = auth::principal_token_fingerprint_by_id(table, &credential.principal_id)?;
+        if current_fingerprint != credential.token_fingerprint { return None; }
         let principal = auth::find_principal_by_id(table, &credential.principal_id)?;
-        let surface_ok =
-            auth::is_subscription_allowed_by_surface_policy(table, &credential.principal_id)
+        let surface_ok = auth::is_subscription_allowed_by_surface_policy(table, &credential.principal_id)
                 == Some(true);
         Some((principal, surface_ok))
     }
@@ -98,10 +81,7 @@ impl P046LivePrincipalHandle {
     /// Returns true iff the same principal id is still authorized and its bearer
     /// credential fingerprint still matches the live principal table.
     pub async fn auth_ok_for_credential(&self, credential: &P046LiveCredential) -> bool {
-        matches!(
-            self.verify_live_subscription_principal(credential).await,
-            Some((p, true)) if p.class == auth::PrincipalClass::Operator
-        )
+        matches!(self.verify_live_subscription_principal(credential).await, Some((p, true)) if p.class == auth::PrincipalClass::Operator)
     }
 
     /// Returns true iff the credential is still valid for a P080 GraphQL subscription.
@@ -109,31 +89,19 @@ impl P046LivePrincipalHandle {
     /// Performs a full live check: table available, token fingerprint, class/capability/surface
     /// subscription policy, and run_scope for restricted principals. Fail-closed on any failure.
     /// This is the per-poll-tick revalidation for SEC-P080-GQL-SUB-AUTH-001.
-    pub async fn auth_ok_for_p080_subscription(
-        &self,
-        credential: &P046LiveCredential,
-        filter_run_id: Option<&str>,
-    ) -> bool {
+    pub async fn auth_ok_for_p080_subscription(&self, credential: &P046LiveCredential, filter_run_id: Option<&str>,) -> bool {
         let Some((principal, true)) = self.verify_live_subscription_principal(credential).await
-        else {
-            return false;
-        };
+        else { return false; };
         let class_ok = match principal.class {
             auth::PrincipalClass::Operator => true,
-            auth::PrincipalClass::ReadOnlyOperator => principal
-                .tool_capabilities
-                .contains(&auth::CapabilityToolId::P080DiagnosticsGet),
+            auth::PrincipalClass::ReadOnlyOperator => principal.tool_capabilities.contains(&auth::CapabilityToolId::P080DiagnosticsGet),
             _ => false,
         };
         class_ok && auth::check_p080_run_scope(&principal, filter_run_id).is_ok()
     }
 }
 
-pub fn p046_visible(ctx: &Context<'_>) -> bool {
-    ctx.data::<P046Config>()
-        .map(|config| config.enabled)
-        .unwrap_or(false)
-}
+pub fn p046_visible(ctx: &Context<'_>) -> bool { ctx.data::<P046Config> ().map(|config| config.enabled).unwrap_or(false) }
 
 macro_rules! p046_enum {
     ($gql_name:literal => $ty:ident { $($(#[graphql($($attr:tt)*)])? $var:ident),+ $(,)? }) => {
@@ -158,14 +126,12 @@ macro_rules! p046_connection {
 // ── Enums ─────────────────────────────────────────────────────────────────────
 
 p046_enum!("SessionGenerationStatus" => GqlSessionGenerationStatus {
-    Active, Closed, Invalidated, Reset, Failed, #[graphql(name = "UNKNOWN")] Unknown,
-});
+    Active, Closed, Invalidated, Reset, Failed, #[graphql(name = "UNKNOWN")] Unknown,});
 
 impl From<&SessionGenerationStatus> for GqlSessionGenerationStatus {
     fn from(s: &SessionGenerationStatus) -> Self {
         match s {
-            SessionGenerationStatus::Active => Self::Active,
-            SessionGenerationStatus::Closed => Self::Closed,
+            SessionGenerationStatus::Active => Self::Active, SessionGenerationStatus::Closed => Self::Closed,
             SessionGenerationStatus::Invalidated => Self::Invalidated,
             SessionGenerationStatus::Reset => Self::Reset,
         }
@@ -181,8 +147,7 @@ p046_enum!("SessionEventType" => GqlSessionEventType {
 impl From<&SessionEventType> for GqlSessionEventType {
     fn from(t: &SessionEventType) -> Self {
         match t {
-            SessionEventType::Created => Self::GenerationStarted,
-            SessionEventType::Reused => Self::SessionReused,
+            SessionEventType::Created => Self::GenerationStarted, SessionEventType::Reused => Self::SessionReused,
             SessionEventType::Invalidated => Self::GenerationInvalidated,
             SessionEventType::Closed => Self::GenerationClosed,
             SessionEventType::OperatorReset => Self::OperatorResetRecorded,
@@ -202,12 +167,10 @@ impl From<&SessionEventType> for GqlSessionEventType {
 p046_enum!("SessionHealthState" => GqlSessionHealthState { Healthy, Warning, Critical, #[graphql(name = "UNKNOWN")] Unknown });
 p046_enum!("SessionHealthSeverity" => GqlSessionHealthSeverity { Info, Warning, Critical });
 p046_enum!("SessionStatusChangedStatus" => GqlSessionStatusChangedStatus {
-    Active, Closed, Invalidated, Reset, Failed, #[graphql(name = "UNKNOWN")] Unknown, ResyncRequired,
-});
+    Active, Closed, Invalidated, Reset, Failed, #[graphql(name = "UNKNOWN")] Unknown, ResyncRequired,});
 p046_enum!("SessionInvocationOwnerKind" => GqlSessionInvocationOwnerKind { Stage, Agent, System, #[graphql(name = "UNKNOWN")] Unknown });
 p046_enum!("SessionEndReason" => GqlSessionEndReason {
-    Completed, Failed, OperatorReset, Invalidated, ContextPressure, TransportError, Timeout, #[graphql(name = "UNKNOWN")] Unknown,
-});
+    Completed, Failed, OperatorReset, Invalidated, ContextPressure, TransportError, Timeout, #[graphql(name = "UNKNOWN")] Unknown,});
 
 impl GqlSessionEndReason {
     pub fn from_str(s: &str) -> Self {
@@ -224,11 +187,7 @@ impl GqlSessionEndReason {
 
 #[derive(SimpleObject, Clone, Debug)]
 #[graphql(name = "PageInfo")]
-pub struct GqlPageInfo {
-    pub has_next_page: bool,
-    pub start_cursor: Option<String>,
-    pub end_cursor: Option<String>,
-}
+pub struct GqlPageInfo { pub has_next_page: bool, pub start_cursor: Option<String>, pub end_cursor: Option<String>, }
 
 // ── SessionLineage ────────────────────────────────────────────────────────────
 
@@ -254,26 +213,16 @@ pub struct GqlSessionLineage {
 }
 
 impl GqlSessionLineage {
-    pub fn from_lineage_with_stats(
-        l: SessionLineage,
-        stats: Option<&db::repos::sessions::LineageStats>,
-    ) -> Self {
+    pub fn from_lineage_with_stats(l: SessionLineage, stats: Option<&db::repos::sessions::LineageStats>,) -> Self {
         let health_state = compute_lineage_health_state(&l, stats);
         Self {
-            id: ID::from(l.id.clone()),
-            run_id: l.run_id,
-            agent_id: l.agent_id,
-            lineage_key: l.lineage_id,
-            session_reuse_scope: l.session_reuse_scope,
-            session_family_id: l.session_family_id,
-            active_generation_id: l.active_generation_id,
-            created_at: l.created_at.to_rfc3339(),
-            closed_at: l.closed_at.map(|t| t.to_rfc3339()),
+            id: ID::from(l.id.clone()), run_id: l.run_id, agent_id: l.agent_id,
+            lineage_key: l.lineage_id, session_reuse_scope: l.session_reuse_scope,
+            session_family_id: l.session_family_id, active_generation_id: l.active_generation_id,
+            created_at: l.created_at.to_rfc3339(), closed_at: l.closed_at.map(|t| t.to_rfc3339()),
             health_state,
             generation_count: stats.map(|s| s.generation_count).unwrap_or(0),
-            latest_event_at: stats
-                .and_then(|s| s.latest_event_at)
-                .map(|t| t.to_rfc3339()),
+            latest_event_at: stats.and_then(|s| s.latest_event_at).map(|t| t.to_rfc3339()),
             active_generation: None,
         }
     }
@@ -287,10 +236,7 @@ impl GqlSessionLineage {
 ///   (invalidated_active_generation threshold).
 ///   Or active_generation_id is set but no generation row found (active_generation_missing).
 /// - UNKNOWN: no active generation, lineage is initializing/closed, or insufficient data.
-fn compute_lineage_health_state(
-    l: &SessionLineage,
-    stats: Option<&db::repos::sessions::LineageStats>,
-) -> GqlSessionHealthState {
+fn compute_lineage_health_state(l: &SessionLineage, stats: Option<&db::repos::sessions::LineageStats>,) -> GqlSessionHealthState {
     use domain::session::SessionGenerationStatus;
     let Some(active_gen_id) = &l.active_generation_id else {
         // No active generation: lineage is initializing or normally closed.
@@ -307,9 +253,7 @@ fn compute_lineage_health_state(
             GqlSessionHealthState::Warning
         }
         Some(SessionGenerationStatus::Active) => GqlSessionHealthState::Healthy,
-        Some(SessionGenerationStatus::Invalidated) | Some(SessionGenerationStatus::Reset) => {
-            GqlSessionHealthState::Warning
-        }
+        Some(SessionGenerationStatus::Invalidated) | Some(SessionGenerationStatus::Reset) => { GqlSessionHealthState::Warning }
         Some(SessionGenerationStatus::Closed) => {
             // Active generation is closed; lineage may be in a transitional state.
             GqlSessionHealthState::Unknown
@@ -317,11 +261,7 @@ fn compute_lineage_health_state(
     }
 }
 
-impl From<SessionLineage> for GqlSessionLineage {
-    fn from(l: SessionLineage) -> Self {
-        Self::from_lineage_with_stats(l, None)
-    }
-}
+impl From<SessionLineage> for GqlSessionLineage { fn from(l: SessionLineage) -> Self {Self::from_lineage_with_stats(l, None)} }
 
 p046_connection!("SessionLineageEdge" => GqlSessionLineageEdge, "SessionLineageConnection" => GqlSessionLineageConnection, GqlSessionLineage);
 
@@ -332,10 +272,7 @@ impl GqlSessionLineageConnection {
             cursor: db::repos::sessions::encode_session_lineage_cursor(l),
             node: GqlSessionLineage::from_lineage_with_stats(l.clone(), stats.and_then(|m| m.get(&l.id))),
         }).collect();
-        let nodes = page.items.into_iter().map(|l| {
-            let s = stats.and_then(|m| m.get(&l.id));
-            GqlSessionLineage::from_lineage_with_stats(l, s)
-        }).collect();
+        let nodes = page.items.into_iter().map(|l| {let s = stats.and_then(|m| m.get(&l.id)); GqlSessionLineage::from_lineage_with_stats(l, s)}).collect();
         Self { edges, nodes, page_info: GqlPageInfo { has_next_page: page.has_next_page, start_cursor: page.start_cursor, end_cursor: page.end_cursor } }
     }
 }
@@ -348,16 +285,12 @@ impl GqlSessionLineageConnection {
 // UUID ensures the salt is non-guessable even when daemon PID and start-time are observable.
 static P046_INSTANCE_SALT: OnceLock<[u8; 16]> = OnceLock::new();
 
-fn p046_instance_salt() -> &'static [u8; 16] {
-    P046_INSTANCE_SALT.get_or_init(|| *uuid::Uuid::new_v4().as_bytes())
-}
+fn p046_instance_salt() -> &'static [u8; 16] { P046_INSTANCE_SALT.get_or_init(|| *uuid::Uuid::new_v4().as_bytes()) }
 
 /// Derive a non-secret, non-reversible, instance-scoped reference for a sensitive session field.
 /// Uses SHA-256 over "p046_v1|{tag}|{run_id}|{instance_salt}|{raw}" — non-reversible for
 /// operator-visible GraphQL fields, not stable across control-plane instances.
-pub fn derive_scoped_ref(run_id: &str, raw: &str, tag: &str) -> String {
-    derive_scoped_ref_with_salt(run_id, raw, tag, p046_instance_salt())
-}
+pub fn derive_scoped_ref(run_id: &str, raw: &str, tag: &str) -> String { derive_scoped_ref_with_salt(run_id, raw, tag, p046_instance_salt()) }
 
 /// Same as `derive_scoped_ref` but accepts an explicit salt — used in tests to prove
 /// different salts produce different references for the same input (cross-instance property).
@@ -375,12 +308,7 @@ pub fn derive_scoped_ref_with_salt(run_id: &str, raw: &str, tag: &str, salt: &[u
     digest[..16].iter().map(|b| format!("{b:02x}")).collect()
 }
 
-pub fn redact_working_directory(raw: &str) -> String {
-    if raw.is_empty() {
-        return "<redacted>".to_string();
-    }
-    "<outside-workspace redacted>".to_string()
-}
+pub fn redact_working_directory(raw: &str) -> String { if raw.is_empty() {return "<redacted>".to_string();}"<outside-workspace redacted>".to_string() }
 
 #[derive(SimpleObject, Clone, Debug)]
 #[graphql(name = "SessionGeneration")]
@@ -415,9 +343,7 @@ pub struct GqlSessionGeneration {
 impl GqlSessionGeneration {
     pub fn from_domain(g: SessionGeneration, run_id: &str) -> Self {
         let has_provider_session = g.provider_session_id.is_some();
-        let provider_session_ref = g
-            .provider_session_id
-            .as_deref()
+        let provider_session_ref = g.provider_session_id.as_deref()
             .map(|raw| ID::from(derive_scoped_ref(run_id, raw, "psr")));
         let binding_profile_ref =
             ID::from(derive_scoped_ref(run_id, &g.binding_fingerprint, "bpr"));
@@ -427,34 +353,20 @@ impl GqlSessionGeneration {
         let is_active = matches!(g.status, SessionGenerationStatus::Active);
         let invocation_owner_kind = if g.invocation_owner_key.starts_with("stage:") {
             GqlSessionInvocationOwnerKind::Stage
-        } else if g.invocation_owner_key.starts_with("agent:") {
-            GqlSessionInvocationOwnerKind::Agent
-        } else if g.invocation_owner_key.starts_with("system:") {
+        } else if g.invocation_owner_key.starts_with("agent:") { GqlSessionInvocationOwnerKind::Agent } else if g.invocation_owner_key.starts_with("system:") {
             GqlSessionInvocationOwnerKind::System
-        } else {
-            GqlSessionInvocationOwnerKind::Unknown
-        };
+        } else { GqlSessionInvocationOwnerKind::Unknown };
         Self {
-            id: ID::from(g.id),
-            lineage_id: g.lineage_id,
-            generation: g.generation,
-            has_provider_session,
-            provider_session_ref,
-            binding_profile_ref,
-            invocation_owner_kind,
-            invocation_owner_ref,
-            workspace_mode: g.workspace_mode,
-            working_directory_display,
-            runtime_provider: g.runtime_provider,
-            runtime_model: g.runtime_model,
-            status: GqlSessionGenerationStatus::from(&g.status),
-            turn_count: g.turn_count,
-            estimated_input_tokens: g.estimated_input_tokens,
+            id: ID::from(g.id), lineage_id: g.lineage_id, generation: g.generation,
+            has_provider_session, provider_session_ref, binding_profile_ref,
+            invocation_owner_kind, invocation_owner_ref, workspace_mode: g.workspace_mode,
+            working_directory_display, runtime_provider: g.runtime_provider,
+            runtime_model: g.runtime_model, status: GqlSessionGenerationStatus::from(&g.status),
+            turn_count: g.turn_count, estimated_input_tokens: g.estimated_input_tokens,
             latest_cached_input_tokens: g.latest_cached_input_tokens,
             latest_output_tokens: g.latest_output_tokens,
             latest_model_context_window: g.latest_model_context_window,
-            cumulative_prompt_tokens: g.cumulative_prompt_tokens,
-            cumulative_cost_cents: g.cumulative_cost_cents,
+            cumulative_prompt_tokens: g.cumulative_prompt_tokens, cumulative_cost_cents: g.cumulative_cost_cents,
             created_at: g.created_at.to_rfc3339(),
             last_activity_at: g.last_activity_at.map(|t| t.to_rfc3339()),
             ended_at: g.ended_at.map(|t| t.to_rfc3339()),
@@ -480,19 +392,10 @@ impl GqlSessionGenerationConnection {
 // ── SessionEvent ──────────────────────────────────────────────────────────────
 
 const P046_REDACTION_ALLOWED_KEYS: &[&str] = &[
-    "schemaVersion",
-    "summaryCode",
-    "providerKind",
-    "modelFamily",
-    "reuseDisposition",
-    "resetReason",
-    "endReason",
-    "tokenEstimateBucket",
-    "contextWindowPressureBucket",
-    "checkpointPresent",
-    "repairAttemptCount",
-    "safeDiagnosticCode",
-];
+    "schemaVersion", "summaryCode", "providerKind", "modelFamily",
+    "reuseDisposition", "resetReason", "endReason", "tokenEstimateBucket",
+    "contextWindowPressureBucket", "checkpointPresent", "repairAttemptCount",
+    "safeDiagnosticCode",];
 const P046_EVENT_DETAILS_REDACTION_SCHEMA_VERSION: &str = "p046_event_details_redaction_v1";
 // Maximum length for individual string scalar values.
 const P046_REDACTION_VALUE_MAX_BYTES: usize = 256;
@@ -526,8 +429,7 @@ session_event_details_struct!("SessionEventDetailsRedacted" => GqlSessionEventDe
 // Known bearer-like token prefixes blocked from safe session event detail strings.
 const CREDENTIAL_DENY_PREFIXES: &[&str] = &[
     "ghp_", "ghs_", "gho_", "github_pat_", "sk-", "xoxb-", "xoxp-", "xoxa-", "xoxr-", "ya29.",
-    "eyJ", "AKIA", "ASIA", "ABIA", "ACCA", "AIza",
-];
+    "eyJ", "AKIA", "ASIA", "ABIA", "ACCA", "AIza",];
 // Closed vocabularies for session detail string fields (blocks arbitrary high-entropy strings).
 const SUMMARY_CODE_VOCAB: &[&str] = &["created", "active", "reused", "closed", "reset", "invalidated", "failed", "completed", "context_pressure", "checkpoint", "repair", "operator_reset", "transport_error", "timeout", "unknown"];
 const MODEL_FAMILY_VOCAB: &[&str] = &["claude", "gpt", "gemini", "codex", "llama", "mistral", "palm", "unknown"];
@@ -543,37 +445,25 @@ const SAFE_DIAGNOSTIC_CODE_VOCAB: &[&str] = &[
     "repair_failure_recent", "no_session_data", "transient_db_unavailable",
     "redaction_unknown_event_type", "redaction_unknown_schema_version", "redaction_unknown_details_shape",
     "redaction_size_limit_exceeded", "subscription_resync_required", "slow_consumer_disconnected",
-    "authorization_recheck_failed", "sqlite_retry_exhausted", "unknown",
-];
+    "authorization_recheck_failed", "sqlite_retry_exhausted", "unknown",];
 
 fn vocab_for_detail_key(key: &str) -> Option<&'static [&'static str]> {
     match key {
-        "providerKind" => Some(PROVIDER_KIND_VOCAB),
-        "reuseDisposition" => Some(REUSE_DISPOSITION_VOCAB),
-        "resetReason" => Some(RESET_REASON_VOCAB),
-        "endReason" => Some(END_REASON_VOCAB),
+        "providerKind" => Some(PROVIDER_KIND_VOCAB), "reuseDisposition" => Some(REUSE_DISPOSITION_VOCAB),
+        "resetReason" => Some(RESET_REASON_VOCAB), "endReason" => Some(END_REASON_VOCAB),
         "tokenEstimateBucket" => Some(TOKEN_ESTIMATE_BUCKET_VOCAB),
         "contextWindowPressureBucket" => Some(CONTEXT_WINDOW_PRESSURE_BUCKET_VOCAB),
-        "summaryCode" => Some(SUMMARY_CODE_VOCAB),
-        "modelFamily" => Some(MODEL_FAMILY_VOCAB),
+        "summaryCode" => Some(SUMMARY_CODE_VOCAB), "modelFamily" => Some(MODEL_FAMILY_VOCAB),
         "safeDiagnosticCode" => Some(SAFE_DIAGNOSTIC_CODE_VOCAB),
         _ => None,
     }
 }
 
 fn validate_safe_detail_str(s: &str) -> Result<(), &'static str> {
-    if s.len() > P046_REDACTION_VALUE_MAX_BYTES {
-        return Err("redaction_size_limit_exceeded");
-    }
-    if s.len() > P046_SAFE_STRING_CONTENT_MAX_BYTES
-        || !s
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
-        || CREDENTIAL_DENY_PREFIXES.iter().any(|p| s.starts_with(p))
-        || (s.len() >= 16 && s.chars().all(|c| c.is_ascii_hexdigit()))
-    {
-        return Err("redaction_unknown_details_shape");
-    }
+    if s.len() > P046_REDACTION_VALUE_MAX_BYTES { return Err("redaction_size_limit_exceeded"); }
+    if s.len() > P046_SAFE_STRING_CONTENT_MAX_BYTES || !s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
+        || CREDENTIAL_DENY_PREFIXES.iter().any(|p| s.starts_with(p)) || (s.len() >= 16 && s.chars().all(|c| c.is_ascii_hexdigit()))
+    { return Err("redaction_unknown_details_shape"); }
     Ok(())
 }
 
@@ -581,36 +471,20 @@ fn validate_vocab_detail_str(key: &str, s: &str) -> Result<(), &'static str> {
     validate_safe_detail_str(s)?;
     if let Some(allowed) = vocab_for_detail_key(key) {
         let lower = s.to_lowercase();
-        if !allowed.contains(&lower.as_str()) {
-            return Err("redaction_unknown_details_shape");
-        }
+        if !allowed.contains(&lower.as_str()) { return Err("redaction_unknown_details_shape"); }
     }
     Ok(())
 }
 
-pub fn redact_event_details(
-    details_json: Option<&str>,
-) -> (Option<GqlSessionEventDetailsRedacted>, Vec<String>) {
-    let Some(json) = details_json else {
-        return (None, vec![]);
-    };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
-        return (None, vec!["redaction_unknown_details_shape".to_string()]);
-    };
-    let Some(obj) = value.as_object() else {
-        return (None, vec!["redaction_unknown_details_shape".to_string()]);
-    };
-    if obj
-        .keys()
-        .any(|k| !P046_REDACTION_ALLOWED_KEYS.contains(&k.as_str()))
-    {
-        return (None, vec!["redaction_unknown_details_shape".to_string()]);
-    }
+pub fn redact_event_details(details_json: Option<&str>,) -> (Option<GqlSessionEventDetailsRedacted>, Vec<String>) {
+    let Some(json) = details_json else { return (None, vec![]); };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else { return (None, vec!["redaction_unknown_details_shape".to_string()]); };
+    let Some(obj) = value.as_object() else { return (None, vec!["redaction_unknown_details_shape".to_string()]); };
+    if obj.keys().any(|k| !P046_REDACTION_ALLOWED_KEYS.contains(&k.as_str()))
+    { return (None, vec!["redaction_unknown_details_shape".to_string()]); }
     if obj.get("schemaVersion").and_then(|v| v.as_str())
         != Some(P046_EVENT_DETAILS_REDACTION_SCHEMA_VERSION)
-    {
-        return (None, vec!["redaction_unknown_schema_version".to_string()]);
-    }
+    { return (None, vec!["redaction_unknown_schema_version".to_string()]); }
 
     // Value-type safety: all values must be scalars (string, number, bool, null).
     // Nested objects or arrays are forbidden even under allowed keys.
@@ -619,35 +493,21 @@ pub fn redact_event_details(
     // text (spaces, newlines), credentials (colons, quotes), and diagnostics.
     for (key, v) in obj.iter() {
         match v {
-            serde_json::Value::Object(_) | serde_json::Value::Array(_) => {
-                return (None, vec!["redaction_unknown_details_shape".to_string()]);
-            }
-            serde_json::Value::String(s) => {
-                if let Err(code) = validate_vocab_detail_str(key, s) {
-                    return (None, vec![code.to_string()]);
-                }
-            }
+            serde_json::Value::Object(_) | serde_json::Value::Array(_) => { return (None, vec!["redaction_unknown_details_shape".to_string()]); }
+            serde_json::Value::String(s) => { if let Err(code) = validate_vocab_detail_str(key, s) {return (None, vec![code.to_string()]);} }
             _ => {}
         }
     }
-    let total_len = serde_json::to_string(&value)
-        .map(|s| s.len())
-        .unwrap_or(usize::MAX);
-    if total_len > 4096 {
-        return (None, vec!["redaction_size_limit_exceeded".to_string()]);
-    }
+    let total_len = serde_json::to_string(&value).map(|s| s.len()).unwrap_or(usize::MAX);
+    if total_len > 4096 { return (None, vec!["redaction_size_limit_exceeded".to_string()]); }
 
     let get_str = |key: &str| obj.get(key).and_then(|v| v.as_str()).map(str::to_string);
 
     let redacted = GqlSessionEventDetailsRedacted {
-        schema_version: get_str("schemaVersion"),
-        summary_code: get_str("summaryCode"),
-        provider_kind: get_str("providerKind"),
-        model_family: get_str("modelFamily"),
-        reuse_disposition: get_str("reuseDisposition"),
-        reset_reason: get_str("resetReason"),
-        end_reason: get_str("endReason"),
-        token_estimate_bucket: get_str("tokenEstimateBucket"),
+        schema_version: get_str("schemaVersion"), summary_code: get_str("summaryCode"),
+        provider_kind: get_str("providerKind"), model_family: get_str("modelFamily"),
+        reuse_disposition: get_str("reuseDisposition"), reset_reason: get_str("resetReason"),
+        end_reason: get_str("endReason"), token_estimate_bucket: get_str("tokenEstimateBucket"),
         context_window_pressure_bucket: get_str("contextWindowPressureBucket"),
         checkpoint_present: obj.get("checkpointPresent").and_then(|v| v.as_bool()),
         repair_attempt_count: obj.get("repairAttemptCount").and_then(|v| v.as_i64()),
@@ -667,30 +527,16 @@ pub fn extract_typed_details(details_json: Option<&str>) -> Option<GqlSessionEve
     let obj = value.as_object()?;
     if obj.get("schemaVersion").and_then(|v| v.as_str())
         != Some(P046_EVENT_DETAILS_REDACTION_SCHEMA_VERSION)
-    {
-        return None;
-    }
+    { return None; }
 
-    let safe_vocab_field = |key: &str| -> Option<String> {
-        let s = obj.get(key)?.as_str()?;
-        validate_vocab_detail_str(key, s)
-            .ok()
-            .map(|_| s.to_string())
-    };
-    let schema_version = obj
-        .get("schemaVersion")
-        .and_then(|v| v.as_str())
-        .filter(|s| validate_safe_detail_str(s).is_ok())
-        .map(str::to_string);
+    let safe_vocab_field = |key: &str| -> Option<String> { let s = obj.get(key)?.as_str()?; validate_vocab_detail_str(key, s).ok().map(|_| s.to_string()) };
+    let schema_version = obj.get("schemaVersion").and_then(|v| v.as_str()).filter(|s| validate_safe_detail_str(s).is_ok()).map(str::to_string);
 
     let typed = GqlSessionEventTypedDetails {
-        schema_version,
-        summary_code: safe_vocab_field("summaryCode"),
-        provider_kind: safe_vocab_field("providerKind"),
-        model_family: safe_vocab_field("modelFamily"),
+        schema_version, summary_code: safe_vocab_field("summaryCode"),
+        provider_kind: safe_vocab_field("providerKind"), model_family: safe_vocab_field("modelFamily"),
         reuse_disposition: safe_vocab_field("reuseDisposition"),
-        reset_reason: safe_vocab_field("resetReason"),
-        end_reason: safe_vocab_field("endReason"),
+        reset_reason: safe_vocab_field("resetReason"), end_reason: safe_vocab_field("endReason"),
         token_estimate_bucket: safe_vocab_field("tokenEstimateBucket"),
         context_window_pressure_bucket: safe_vocab_field("contextWindowPressureBucket"),
         checkpoint_present: obj.get("checkpointPresent").and_then(|v| v.as_bool()),
@@ -698,17 +544,9 @@ pub fn extract_typed_details(details_json: Option<&str>) -> Option<GqlSessionEve
         safe_diagnostic_code: safe_vocab_field("safeDiagnosticCode"),
     };
 
-    let has_any = typed.schema_version.is_some()
-        || typed.summary_code.is_some()
-        || typed.provider_kind.is_some()
-        || typed.model_family.is_some()
-        || typed.reuse_disposition.is_some()
-        || typed.reset_reason.is_some()
-        || typed.end_reason.is_some()
-        || typed.token_estimate_bucket.is_some()
-        || typed.context_window_pressure_bucket.is_some()
-        || typed.checkpoint_present.is_some()
-        || typed.repair_attempt_count.is_some()
+    let has_any = typed.schema_version.is_some() || typed.summary_code.is_some() || typed.provider_kind.is_some() || typed.model_family.is_some()
+        || typed.reuse_disposition.is_some() || typed.reset_reason.is_some() || typed.end_reason.is_some() || typed.token_estimate_bucket.is_some()
+        || typed.context_window_pressure_bucket.is_some() || typed.checkpoint_present.is_some() || typed.repair_attempt_count.is_some()
         || typed.safe_diagnostic_code.is_some();
 
     has_any.then_some(typed)
@@ -732,47 +570,26 @@ impl From<SessionEvent> for GqlSessionEvent {
     fn from(e: SessionEvent) -> Self {
         let gql_event_type = GqlSessionEventType::from(&e.event_type);
         // Unknown event shapes must fail closed: no details leak regardless of JSON content.
-        let (redacted, warnings) =
-            if matches!(gql_event_type, GqlSessionEventType::UnknownEventShape) {
-                db::metrics::increment_counter_with_label(
-                    "session_event_redaction_total",
-                    "redaction_unknown_event_type:redacted",
-                );
+        let (redacted, warnings) = if matches!(gql_event_type, GqlSessionEventType::UnknownEventShape) {
+                db::metrics::increment_counter_with_label("session_event_redaction_total", "redaction_unknown_event_type:redacted",);
                 (None, vec!["redaction_unknown_event_type".to_string()])
             } else {
                 let result = redact_event_details(e.details_json.as_deref());
                 // Emit redaction metrics for any warning codes produced.
-                for w in &result.1 {
-                    db::metrics::increment_counter_with_label(
-                        "session_event_redaction_total",
-                        &format!("{w}:redacted"),
-                    );
-                }
-                if result.1.is_empty() && result.0.is_some() {
-                    db::metrics::increment_counter_with_label(
-                        "session_event_redaction_total",
-                        "none:ok",
-                    );
-                }
+                for w in &result.1 { db::metrics::increment_counter_with_label("session_event_redaction_total", &format!("{w}:redacted"),); }
+                if result.1.is_empty() && result.0.is_some() { db::metrics::increment_counter_with_label("session_event_redaction_total", "none:ok",); }
                 result
             };
         // Typed details: extract safe fields from source JSON, ignoring unknown keys.
         // For unknown event shapes, fail closed to None (same as detailsJsonRedacted).
-        let typed_details = if matches!(gql_event_type, GqlSessionEventType::UnknownEventShape) {
-            None
-        } else {
+        let typed_details = if matches!(gql_event_type, GqlSessionEventType::UnknownEventShape) { None } else {
             extract_typed_details(e.details_json.as_deref())
         };
         Self {
-            event_id: e.id.clone(),
-            id: ID::from(e.id),
-            lineage_id: e.lineage_id,
-            generation_id: e.generation_id,
-            event_type: gql_event_type,
-            recorded_at: e.recorded_at.to_rfc3339(),
-            typed_details,
-            details_json_redacted: redacted,
-            redaction_warnings: warnings,
+            event_id: e.id.clone(), id: ID::from(e.id), lineage_id: e.lineage_id,
+            generation_id: e.generation_id, event_type: gql_event_type,
+            recorded_at: e.recorded_at.to_rfc3339(), typed_details,
+            details_json_redacted: redacted, redaction_warnings: warnings,
         }
     }
 }
@@ -844,19 +661,12 @@ pub const REPAIR_FAILURE_THRESHOLD: usize = 2;
 pub const CONTEXT_PRESSURE_THRESHOLD_PCT: f64 = 0.85;
 
 fn session_warning(
-    reason_code: &str,
-    severity: GqlSessionHealthSeverity,
-    lineage_id: Option<&str>,
-    generation_id: Option<&str>,
-    message: &str,
-    suggested_mcp_action: Option<&str>,
+    reason_code: &str, severity: GqlSessionHealthSeverity, lineage_id: Option<&str>,
+    generation_id: Option<&str>, message: &str, suggested_mcp_action: Option<&str>,
 ) -> GqlSessionHealthWarning {
     GqlSessionHealthWarning {
-        reason_code: reason_code.to_string(),
-        severity,
-        lineage_id: lineage_id.map(str::to_string),
-        generation_id: generation_id.map(str::to_string),
-        message: message.to_string(),
+        reason_code: reason_code.to_string(), severity, lineage_id: lineage_id.map(str::to_string),
+        generation_id: generation_id.map(str::to_string), message: message.to_string(),
         suggested_mcp_action: suggested_mcp_action.map(str::to_string),
     }
 }
@@ -864,22 +674,14 @@ fn session_warning(
 fn emit_health_warning_metrics(warnings: &[GqlSessionHealthWarning]) {
     for w in warnings {
         let label = match w.severity {
-            GqlSessionHealthSeverity::Info => "INFO",
-            GqlSessionHealthSeverity::Warning => "WARNING",
+            GqlSessionHealthSeverity::Info => "INFO", GqlSessionHealthSeverity::Warning => "WARNING",
             GqlSessionHealthSeverity::Critical => "CRITICAL",
         };
-        db::metrics::increment_counter_with_label(
-            "session_health_warning_total",
-            &format!("{}:{label}", w.reason_code),
-        );
+        db::metrics::increment_counter_with_label("session_health_warning_total", &format!("{}:{label}", w.reason_code),);
     }
 }
 
-pub fn compute_session_health(
-    data: &db::repos::sessions::SessionHealthData,
-    run_id: &str,
-    run_is_terminal: bool,
-) -> GqlSessionHealthReport {
+pub fn compute_session_health(data: &db::repos::sessions::SessionHealthData, run_id: &str, run_is_terminal: bool,) -> GqlSessionHealthReport {
     const MCP_RESET: Option<&str> = Some("use the MCP session reset capability");
     let mut warnings: Vec<GqlSessionHealthWarning> = Vec::new();
     let now = Utc::now();
@@ -889,10 +691,8 @@ pub fn compute_session_health(
             (
                 GqlSessionHealthState::Critical,
                 session_warning(
-                    "generation_without_lineage",
-                    GqlSessionHealthSeverity::Critical,
-                    None,
-                    None,
+                    "generation_without_lineage", GqlSessionHealthSeverity::Critical,
+                    None, None,
                     "One or more session generation rows reference a missing lineage.",
                     None,
                 ),
@@ -900,123 +700,74 @@ pub fn compute_session_health(
         } else {
             (
                 GqlSessionHealthState::Unknown,
-                session_warning(
-                    "no_session_data",
-                    GqlSessionHealthSeverity::Warning,
-                    None,
-                    None,
-                    "No session data available for this run.",
-                    None,
-                ),
+                session_warning("no_session_data", GqlSessionHealthSeverity::Warning, None, None, "No session data available for this run.", None,),
             )
         };
         let warnings = vec![warning];
         emit_health_warning_metrics(&warnings);
         return GqlSessionHealthReport {
-            run_id: run_id.to_string(),
-            state,
-            warnings,
-            checked_at: now.to_rfc3339(),
+            run_id: run_id.to_string(), state, warnings, checked_at: now.to_rfc3339(),
             thresholds_version: P046_HEALTH_THRESHOLDS_VERSION.to_string(),
         };
     }
 
     for lineage in &data.lineages {
-        if let Some(gen) = data
-            .active_generations
-            .iter()
-            .find(|g| Some(&g.id) == lineage.active_generation_id.as_ref())
+        if let Some(gen) = data.active_generations.iter().find(|g| Some(&g.id) == lineage.active_generation_id.as_ref())
         {
-            if matches!(
-                gen.status,
-                SessionGenerationStatus::Invalidated | SessionGenerationStatus::Reset
-            ) {
+            if matches!(gen.status, SessionGenerationStatus::Invalidated | SessionGenerationStatus::Reset) {
                 warnings.push(session_warning(
-                    "invalidated_active_generation",
-                    GqlSessionHealthSeverity::Warning,
-                    Some(&lineage.id),
-                    Some(&gen.id),
+                    "invalidated_active_generation", GqlSessionHealthSeverity::Warning,
+                    Some(&lineage.id), Some(&gen.id),
                     "Lineage active generation pointer is invalidated or reset.",
                     MCP_RESET,
                 ));
             } else {
-                let stale_threshold =
-                    now - chrono::Duration::minutes(STALE_ACTIVE_GENERATION_MINUTES);
-                if !run_is_terminal
-                    && gen
-                        .last_activity_at
-                        .is_some_and(|last| last < stale_threshold)
+                let stale_threshold = now - chrono::Duration::minutes(STALE_ACTIVE_GENERATION_MINUTES);
+                if !run_is_terminal && gen.last_activity_at.is_some_and(|last| last < stale_threshold)
                 {
                     warnings.push(session_warning(
-                        "stale_active_generation",
-                        GqlSessionHealthSeverity::Warning,
-                        Some(&lineage.id),
-                        Some(&gen.id),
+                        "stale_active_generation", GqlSessionHealthSeverity::Warning,
+                        Some(&lineage.id), Some(&gen.id),
                         "Active generation has had no activity for more than 15 minutes.",
                         MCP_RESET,
                     ));
                 }
-                let pressure = gen
-                    .latest_model_context_window
-                    .filter(|&c| c > 0)
-                    .map(|ctx| match (gen.latest_cached_input_tokens, gen.latest_output_tokens) {
+                let pressure = gen.latest_model_context_window.filter(|&c| c > 0).map(|ctx| match (gen.latest_cached_input_tokens, gen.latest_output_tokens) {
                         (Some(cached), Some(out)) => (cached + out) as f64 / ctx as f64,
-                        _ => gen.estimated_input_tokens as f64 / ctx as f64,
-                    });
+                        _ => gen.estimated_input_tokens as f64 / ctx as f64,});
                 if pressure.is_some_and(|p| p >= CONTEXT_PRESSURE_THRESHOLD_PCT) {
                     warnings.push(session_warning(
-                        "context_window_pressure",
-                        GqlSessionHealthSeverity::Warning,
-                        Some(&lineage.id),
-                        Some(&gen.id),
-                        "Session context window usage is at or above 85%.",
+                        "context_window_pressure", GqlSessionHealthSeverity::Warning,
+                        Some(&lineage.id), Some(&gen.id), "Session context window usage is at or above 85%.",
                         MCP_RESET,
                     ));
                 }
             }
         } else if lineage.active_generation_id.is_some() {
             warnings.push(session_warning(
-                "active_generation_missing",
-                GqlSessionHealthSeverity::Critical,
-                Some(&lineage.id),
-                None,
+                "active_generation_missing", GqlSessionHealthSeverity::Critical,
+                Some(&lineage.id), None,
                 "Lineage references an active generation that cannot be found.",
                 MCP_RESET,
             ));
         }
 
-        let reset_count_30m = data
-            .recent_operator_reset_events
-            .iter()
-            .filter(|e| e.lineage_id == lineage.id)
-            .count();
-        let reset_count_24h = data
-            .operator_reset_events_24h
-            .iter()
-            .filter(|e| e.lineage_id == lineage.id)
-            .count();
+        let reset_count_30m = data.recent_operator_reset_events.iter().filter(|e| e.lineage_id == lineage.id).count();
+        let reset_count_24h = data.operator_reset_events_24h.iter().filter(|e| e.lineage_id == lineage.id).count();
         if reset_count_30m >= REPEATED_RESET_THRESHOLD || reset_count_24h >= 3 {
             warnings.push(session_warning(
-                "repeated_operator_reset",
-                GqlSessionHealthSeverity::Warning,
-                Some(&lineage.id),
-                None,
+                "repeated_operator_reset", GqlSessionHealthSeverity::Warning,
+                Some(&lineage.id), None,
                 "Multiple operator resets recorded in the last 30 minutes.",
                 None,
             ));
         }
 
-        let repair_fail_count = data
-            .recent_repair_failed_events
-            .iter()
-            .filter(|e| e.lineage_id == lineage.id)
-            .count();
+        let repair_fail_count = data.recent_repair_failed_events.iter().filter(|e| e.lineage_id == lineage.id).count();
         if repair_fail_count >= REPAIR_FAILURE_THRESHOLD {
             warnings.push(session_warning(
-                "repair_failure_recent",
-                GqlSessionHealthSeverity::Warning,
-                Some(&lineage.id),
-                None,
+                "repair_failure_recent", GqlSessionHealthSeverity::Warning,
+                Some(&lineage.id), None,
                 "Multiple repair failures recorded in the last 30 minutes.",
                 None,
             ));
@@ -1025,53 +776,33 @@ pub fn compute_session_health(
 
     if data.orphan_generation_count > 0 {
         warnings.push(session_warning(
-            "generation_without_lineage",
-            GqlSessionHealthSeverity::Critical,
-            None,
-            None,
+            "generation_without_lineage", GqlSessionHealthSeverity::Critical,
+            None, None,
             "One or more session generation rows reference a missing lineage.",
             None,
         ));
     }
 
-    let state = if warnings
-        .iter()
-        .any(|w| matches!(w.severity, GqlSessionHealthSeverity::Critical))
-    {
-        GqlSessionHealthState::Critical
-    } else if warnings.is_empty() {
-        GqlSessionHealthState::Healthy
-    } else {
-        GqlSessionHealthState::Warning
-    };
+    let state = if warnings.iter().any(|w| matches!(w.severity, GqlSessionHealthSeverity::Critical))
+    { GqlSessionHealthState::Critical } else if warnings.is_empty() { GqlSessionHealthState::Healthy } else { GqlSessionHealthState::Warning };
 
     emit_health_warning_metrics(&warnings);
 
     GqlSessionHealthReport {
-        run_id: run_id.to_string(),
-        state,
-        warnings,
-        checked_at: now.to_rfc3339(),
+        run_id: run_id.to_string(), state, warnings, checked_at: now.to_rfc3339(),
         thresholds_version: P046_HEALTH_THRESHOLDS_VERSION.to_string(),
     }
 }
 
 /// Returns UNKNOWN/transient_db_unavailable health after SQLite retry exhaustion.
 pub fn transient_db_unavailable_health(run_id: &str) -> GqlSessionHealthReport {
-    db::metrics::increment_counter_with_label(
-        "session_health_warning_total",
-        "transient_db_unavailable:WARNING",
-    );
+    db::metrics::increment_counter_with_label("session_health_warning_total", "transient_db_unavailable:WARNING",);
     GqlSessionHealthReport {
-        run_id: run_id.to_string(),
-        state: GqlSessionHealthState::Unknown,
+        run_id: run_id.to_string(), state: GqlSessionHealthState::Unknown,
         warnings: vec![GqlSessionHealthWarning {
-            reason_code: "transient_db_unavailable".to_string(),
-            severity: GqlSessionHealthSeverity::Warning,
-            lineage_id: None,
-            generation_id: None,
-            message: "Session health data is temporarily unavailable. Retry after a moment."
-                .to_string(),
+            reason_code: "transient_db_unavailable".to_string(), severity: GqlSessionHealthSeverity::Warning,
+            lineage_id: None, generation_id: None,
+            message: "Session health data is temporarily unavailable. Retry after a moment.".to_string(),
             suggested_mcp_action: None,
         }],
         checked_at: Utc::now().to_rfc3339(),
@@ -1096,9 +827,7 @@ pub struct GqlSessionStatusChangedEvent {
 }
 
 /// Derive the session status from the most recent event type.
-fn status_from_event_type(
-    event_type: &domain::session::SessionEventType,
-) -> GqlSessionStatusChangedStatus {
+fn status_from_event_type(event_type: &domain::session::SessionEventType,) -> GqlSessionStatusChangedStatus {
     use domain::session::SessionEventType::*;
     match event_type {
         Created
@@ -1107,30 +836,21 @@ fn status_from_event_type(
         | OutputContractRepairSkipped
         | CodeWriterCompletionStarted
         | BudgetExceeded => GqlSessionStatusChangedStatus::Active,
-        Reused => GqlSessionStatusChangedStatus::Active,
-        Closed => GqlSessionStatusChangedStatus::Closed,
+        Reused => GqlSessionStatusChangedStatus::Active, Closed => GqlSessionStatusChangedStatus::Closed,
         Invalidated => GqlSessionStatusChangedStatus::Invalidated,
         OperatorReset => GqlSessionStatusChangedStatus::Reset,
-        OutputContractRepairFailed | CodeWriterCompletionFailed => {
-            GqlSessionStatusChangedStatus::Failed
-        }
+        OutputContractRepairFailed | CodeWriterCompletionFailed => { GqlSessionStatusChangedStatus::Failed }
         Compacted | CodeWriterCompletionSucceeded => GqlSessionStatusChangedStatus::Unknown,
     }
 }
 
-pub fn session_event_to_status_changed(
-    event: &SessionEvent,
-    run_id: &str,
-) -> GqlSessionStatusChangedEvent {
+pub fn session_event_to_status_changed(event: &SessionEvent, run_id: &str,) -> GqlSessionStatusChangedEvent {
     GqlSessionStatusChangedEvent {
-        run_id: run_id.to_string(),
-        lineage_id: Some(event.lineage_id.clone()),
-        generation_id: Some(event.generation_id.clone()),
-        event_id: Some(event.id.clone()),
+        run_id: run_id.to_string(), lineage_id: Some(event.lineage_id.clone()),
+        generation_id: Some(event.generation_id.clone()), event_id: Some(event.id.clone()),
         status: status_from_event_type(&event.event_type),
         event_type: GqlSessionEventType::from(&event.event_type),
-        recorded_at: event.recorded_at.to_rfc3339(),
-        health_state: GqlSessionHealthState::Unknown,
+        recorded_at: event.recorded_at.to_rfc3339(), health_state: GqlSessionHealthState::Unknown,
         resync_required: false,
     }
 }
@@ -1138,14 +858,10 @@ pub fn session_event_to_status_changed(
 pub fn resync_event(run_id: &str) -> GqlSessionStatusChangedEvent {
     let synthetic_id = format!("resync:{run_id}:{}", uuid::Uuid::new_v4());
     GqlSessionStatusChangedEvent {
-        run_id: run_id.to_string(),
-        lineage_id: Some(synthetic_id.clone()),
-        generation_id: Some(synthetic_id.clone()),
-        event_id: Some(synthetic_id),
-        status: GqlSessionStatusChangedStatus::ResyncRequired,
-        event_type: GqlSessionEventType::UnknownEventShape,
-        recorded_at: Utc::now().to_rfc3339(),
-        health_state: GqlSessionHealthState::Unknown,
+        run_id: run_id.to_string(), lineage_id: Some(synthetic_id.clone()),
+        generation_id: Some(synthetic_id.clone()), event_id: Some(synthetic_id),
+        status: GqlSessionStatusChangedStatus::ResyncRequired, event_type: GqlSessionEventType::UnknownEventShape,
+        recorded_at: Utc::now().to_rfc3339(), health_state: GqlSessionHealthState::Unknown,
         resync_required: true,
     }
 }
@@ -1158,65 +874,40 @@ mod tests {
     use chrono::Utc;
     use domain::session::{SessionEvent, SessionEventType};
 
-    fn fixture_handle_and_cred(
-        table: auth::PrincipalTable,
-        principal_id: &str,
-    ) -> (P046LivePrincipalHandle, P046LiveCredential) {
-        let token_fingerprint =
-            auth::principal_token_fingerprint_by_id(&table, principal_id).unwrap();
-        let cred = P046LiveCredential {
-            principal_id: principal_id.to_string(),
-            token_fingerprint,
-        };
+    fn fixture_handle_and_cred(table: auth::PrincipalTable, principal_id: &str,) -> (P046LivePrincipalHandle, P046LiveCredential) {
+        let token_fingerprint = auth::principal_token_fingerprint_by_id(&table, principal_id).unwrap();
+        let cred = P046LiveCredential { principal_id: principal_id.to_string(), token_fingerprint, };
         (P046LivePrincipalHandle::new(table), cred)
     }
 
     #[test]
     fn p046_created_generation_events_render_as_generation_started() {
         let event = SessionEvent {
-            id: "event-created-generation".to_string(),
-            lineage_id: "lineage-1".to_string(),
-            generation_id: "generation-1".to_string(),
-            event_type: SessionEventType::Created,
-            recorded_at: Utc::now(),
-            details_json: None,
+            id: "event-created-generation".to_string(), lineage_id: "lineage-1".to_string(),
+            generation_id: "generation-1".to_string(), event_type: SessionEventType::Created,
+            recorded_at: Utc::now(), details_json: None,
         };
-        assert_eq!(
-            GqlSessionEvent::from(event.clone()).event_type,
-            GqlSessionEventType::GenerationStarted
-        );
-        assert_eq!(
-            session_event_to_status_changed(&event, "run-1").event_type,
-            GqlSessionEventType::GenerationStarted
-        );
+        assert_eq!(GqlSessionEvent::from(event.clone()).event_type, GqlSessionEventType::GenerationStarted);
+        assert_eq!(session_event_to_status_changed(&event, "run-1").event_type, GqlSessionEventType::GenerationStarted);
     }
 
     #[tokio::test]
     async fn p080_auth_ok_for_subscription_operator_passes() {
         let (handle, cred) =
             fixture_handle_and_cred(auth::PrincipalTable::test_fixture(), "test-operator");
-        assert!(
-            handle.auth_ok_for_p080_subscription(&cred, None).await,
-            "Operator with subscription policy must pass P080 subscription auth"
-        );
+        assert!(handle.auth_ok_for_p080_subscription(&cred, None).await, "Operator with subscription policy must pass P080 subscription auth");
     }
 
     #[tokio::test]
     async fn p080_auth_ok_for_subscription_read_only_operator_passes() {
-        let table = auth::PrincipalTable::test_fixture_p080_read_only_operator_with_scope(vec![
-            "run-test-123".to_string(),
-        ]);
+        let table = auth::PrincipalTable::test_fixture_p080_read_only_operator_with_scope(vec!["run-test-123".to_string(),]);
         let (handle, cred) = fixture_handle_and_cred(table, "test-p080-read-only-operator");
         assert!(
-            handle
-                .auth_ok_for_p080_subscription(&cred, Some("run-test-123"))
-                .await,
-            "ReadOnlyOperator with P080DiagnosticsGet, subscription policy, and matching run_scope must pass"
-        );
+            handle.auth_ok_for_p080_subscription(&cred, Some("run-test-123")).await,
+            "ReadOnlyOperator with P080DiagnosticsGet, subscription policy, and matching run_scope must pass");
         assert!(
             !handle.auth_ok_for_p080_subscription(&cred, None).await,
-            "ReadOnlyOperator with no filter run_id must be denied (fail-closed: scope required)"
-        );
+            "ReadOnlyOperator with no filter run_id must be denied (fail-closed: scope required)");
     }
 
     #[tokio::test]
@@ -1224,34 +915,16 @@ mod tests {
         let (handle, cred) =
             fixture_handle_and_cred(auth::PrincipalTable::test_fixture(), "test-operator");
         handle.mark_unavailable().await;
-        assert!(
-            !handle.auth_ok_for_p080_subscription(&cred, None).await,
-            "Unavailable auth source must fail closed"
-        );
+        assert!(!handle.auth_ok_for_p080_subscription(&cred, None).await, "Unavailable auth source must fail closed");
     }
 
     #[tokio::test]
     async fn p080_auth_ok_for_subscription_run_scope_restricts_access() {
-        let table = auth::PrincipalTable::test_fixture_p080_read_only_operator_with_scope(vec![
-            "run-allowed".to_string(),
-        ]);
+        let table = auth::PrincipalTable::test_fixture_p080_read_only_operator_with_scope(vec!["run-allowed".to_string(),]);
         let (handle, cred) = fixture_handle_and_cred(table, "test-p080-read-only-operator");
-        assert!(
-            handle
-                .auth_ok_for_p080_subscription(&cred, Some("run-allowed"))
-                .await,
-            "run_id in scope must be allowed"
-        );
-        assert!(
-            !handle
-                .auth_ok_for_p080_subscription(&cred, Some("run-other"))
-                .await,
-            "run_id outside scope must be denied"
-        );
-        assert!(
-            !handle.auth_ok_for_p080_subscription(&cred, None).await,
-            "no run_id filter with scope-restricted principal must be denied"
-        );
+        assert!(handle.auth_ok_for_p080_subscription(&cred, Some("run-allowed")).await, "run_id in scope must be allowed");
+        assert!(!handle.auth_ok_for_p080_subscription(&cred, Some("run-other")).await, "run_id outside scope must be denied");
+        assert!(!handle.auth_ok_for_p080_subscription(&cred, None).await, "no run_id filter with scope-restricted principal must be denied");
     }
 
     #[test]
@@ -1260,15 +933,8 @@ mod tests {
         assert_eq!(event.run_id, "run-1");
         assert_eq!(event.status, GqlSessionStatusChangedStatus::ResyncRequired);
         assert!(event.resync_required);
-        for (name, field) in [
-            ("event_id", &event.event_id),
-            ("lineage_id", &event.lineage_id),
-            ("generation_id", &event.generation_id),
-        ] {
-            assert!(
-                field.as_deref().is_some_and(|id| id.starts_with("resync:run-1:")),
-                "resync payload must carry a stable synthetic {name}: {event:?}"
-            );
+        for (name, field) in [("event_id", &event.event_id), ("lineage_id", &event.lineage_id), ("generation_id", &event.generation_id),] {
+            assert!(field.as_deref().is_some_and(|id| id.starts_with("resync:run-1:")), "resync payload must carry a stable synthetic {name}: {event:?}");
         }
     }
 }
