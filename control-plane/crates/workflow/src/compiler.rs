@@ -1,10 +1,8 @@
 //! Workflow compiler: resolves a workflow definition + agent catalog into a `RunPlan`.
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
-use domain::codex_model_variant_policy::{
-    load_pinned_policy_v1, CodexModelVariantPolicyV1, AUTHORED_CODEX_PROVIDER,
-    CANONICAL_CODEX_PROVIDER, CODEX_MODEL_VARIANT_POLICY_BYTES_V1,
-    CODEX_MODEL_VARIANT_POLICY_FILE_V1,
+use domain::codex_model_variant_policy::{ load_pinned_policy_v1, CodexModelVariantPolicyV1, AUTHORED_CODEX_PROVIDER,
+    CANONICAL_CODEX_PROVIDER, CODEX_MODEL_VARIANT_POLICY_BYTES_V1, CODEX_MODEL_VARIANT_POLICY_FILE_V1,
 };
 use domain::provider::ProviderFamily;
 use serde::de::{self, DeserializeSeed, EnumAccess, MapAccess, SeqAccess, VariantAccess, Visitor};
@@ -87,10 +85,8 @@ where
     validate_authored_codex_matrix(&cat, &policy)?;
 
     let (cat_snap, bundles) = prepare_initial_catalog_snapshot(&cat, &cat_raw, &cat_base)?;
-    let opts = CompileOptions {
-        snapshots: None, cat_snap_override: Some(cat_snap), bundles: Some(bundles),
-        mission_ver: Some("agent_mission_context_v1".into()),
-    };
+    let opts = CompileOptions { snapshots: None, cat_snap_override: Some(cat_snap), bundles: Some(bundles),
+        mission_ver: Some("agent_mission_context_v1".into()), };
     let plan = compile_loaded(wf, &cat, wf_raw, cat_raw, &cat_base, opts)?;
     validate_resolved_codex_matrix(&plan, &policy)?;
     validate_new_run_providers(&plan, &cat)?;
@@ -135,11 +131,8 @@ fn compile_on_current_thread(workflow_path: &str, catalog_path: &str, legacy_fil
     let catalog_base = parent_dir(catalog_path);
     let (catalog_snapshot_json, embedded_skill_bundles) = prepare_initial_catalog_snapshot(&cat, &catalog_raw, &catalog_base)?;
 
-    let opts = CompileOptions {
-        snapshots: None, cat_snap_override: Some(catalog_snapshot_json),
-        bundles: Some(embedded_skill_bundles),
-        mission_ver: Some("agent_mission_context_v1".to_string()),
-    };
+    let opts = CompileOptions { snapshots: None, cat_snap_override: Some(catalog_snapshot_json),
+        bundles: Some(embedded_skill_bundles), mission_ver: Some("agent_mission_context_v1".to_string()), };
     compile_loaded(wf, &cat, workflow_raw, catalog_raw, &catalog_base, opts)
 }
 
@@ -163,11 +156,8 @@ fn compile_from_snapshot_json_on_current_thread(wf_json: &str, cat_json: &str, c
     let contract = validate_frozen_catalog_contract(&cat, &cat_val)?;
     let wf_raw = serde_yaml::to_value(&wf).context("building workflow snapshot value for P051 lint")?;
     let cat_raw = serde_yaml::to_value(&cat).context("building catalog snapshot value for P051 lint")?;
-    let opts = CompileOptions {
-        snapshots: Some(SnapshotJson {wf: wf_json.into(), cat: cat_json.into(),}),
-        cat_snap_override: None, bundles: contract.skill_bundles,
-        mission_ver: contract.mission_context_version,
-    };
+    let opts = CompileOptions { snapshots: Some(SnapshotJson {wf: wf_json.into(), cat: cat_json.into(),}),
+        cat_snap_override: None, bundles: contract.skill_bundles, mission_ver: contract.mission_context_version, };
     compile_loaded(wf, &cat, wf_raw, cat_raw, &parent_dir(cat_path), opts)
 }
 
@@ -184,10 +174,8 @@ where
 
 struct SnapshotJson { wf: String, cat: String, }
 
-struct CompileOptions {
-    snapshots: Option<SnapshotJson>, cat_snap_override: Option<String>,
-    bundles: Option<BTreeMap<String, EmbeddedSkillBundle>>,
-    mission_ver: Option<String>,
+struct CompileOptions { snapshots: Option<SnapshotJson>, cat_snap_override: Option<String>,
+    bundles: Option<BTreeMap<String, EmbeddedSkillBundle>>, mission_ver: Option<String>,
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -198,8 +186,7 @@ struct CatalogSnapshotContract { skill_bundles: Option<BTreeMap<String, Embedded
 
 fn incompat(msg: impl fmt::Display) -> anyhow::Error { anyhow!("frozen_snapshot_contract_incompatible: {msg}") }
 
-fn prepare_initial_catalog_snapshot(
-    catalog: &AgentCatalogFile, catalog_raw: &serde_yaml::Value,
+fn prepare_initial_catalog_snapshot(catalog: &AgentCatalogFile, catalog_raw: &serde_yaml::Value,
     catalog_base: &Path,
 ) -> Result<(String, BTreeMap<String, EmbeddedSkillBundle>)> {
     let raw_map = catalog_raw.as_mapping().ok_or_else(|| anyhow!("agent catalog root must be a mapping"))?;
@@ -253,8 +240,7 @@ fn validate_frozen_catalog_contract(catalog: &AgentCatalogFile, catalog_value: &
             }
             Ok(CatalogSnapshotContract {skill_bundles: Some(ext.skill_bundles), mission_context_version: Some(ext.mission_context_version),})
         }
-        Some(v) => Err(incompat(format!("unsupported catalog snapshot format version {v}"))),
-    }
+        Some(v) => Err(incompat(format!("unsupported catalog snapshot format version {v}"))), }
 }
 
 fn referenced_external_skills(catalog: &AgentCatalogFile) -> Result<BTreeMap<String, SkillDef>> {
@@ -274,19 +260,15 @@ struct ProposalRepairBudget { max_attempts_per_defect: u8, max_total_attempts: u
 
 impl ProposalRepairBudget {
     fn from_execution(declared: Option<&serde_yaml::Value>) -> Result<Self> {
-        let b = match declared {
-            Some(v) => serde_yaml::from_value(v.clone()).context("invalid workflow.execution.proposal_repair_budget")?,
-            None => Self { max_attempts_per_defect: 2, max_total_attempts: 2, },
-        };
-        ensure!(
-            b.max_attempts_per_defect == 2 && (1..=64).contains(&b.max_total_attempts),
+        let b = match declared { Some(v) => serde_yaml::from_value(v.clone()).context("invalid workflow.execution.proposal_repair_budget")?,
+            None => Self { max_attempts_per_defect: 2, max_total_attempts: 2, }, };
+        ensure!(b.max_attempts_per_defect == 2 && (1..=64).contains(&b.max_total_attempts),
             "proposal_repair_budget requires two attempts per defect and a total from one through 64");
         Ok(b)
     }
 }
 
-fn compile_loaded(
-    mut wf: WorkflowFile, cat: &AgentCatalogFile, wf_raw: serde_yaml::Value,
+fn compile_loaded(mut wf: WorkflowFile, cat: &AgentCatalogFile, wf_raw: serde_yaml::Value,
     cat_raw: serde_yaml::Value, cat_base: &Path, opts: CompileOptions,
 ) -> Result<RunPlan> {
     catalog::validate_catalog_has_exactly_one_system_lead(cat)?;
@@ -301,37 +283,26 @@ fn compile_loaded(
     let legacy_broad_discovery_policy = match wf.discovery.as_ref().and_then(|d| d.legacy_broad_discovery_policy)
     {
         Some(definition::LegacyBroadDiscoveryPolicyDef::WorkflowOptIn) => { LegacyBroadDiscoveryPolicy::WorkflowOptIn }
-        _ => LegacyBroadDiscoveryPolicy::Disabled,
-    };
+        _ => LegacyBroadDiscoveryPolicy::Disabled, };
     let closeout_readiness_mode = meta.and_then(|m| m.closeout_readiness_mode.clone());
     let review_ctx_ver = meta.and_then(|m| m.review_context_contract_version.clone());
     ensure!(review_ctx_ver.as_deref().is_none_or(|v| v == "v1"), "unsupported review_context_contract_version");
 
     let exec = meta.and_then(|m| m.execution.as_ref());
     let versioned_outputs = match exec.and_then(|e| e.get("artifact_transport")).map(serde_yaml::Value::as_str)
-    {
-        None | Some(Some("files")) => false, Some(Some("versioned_api")) => true,
-        Some(_) => bail!("workflow.execution.artifact_transport must be files or versioned_api"),
-    };
-    let targeted = match exec
-        .and_then(|e| e.get("proposal_repair"))
-        .map(serde_yaml::Value::as_str)
-    {
-        None => false, Some(Some("targeted_v1")) => true,
-        Some(_) => bail!("workflow.execution.proposal_repair must be targeted_v1 when set"),
-    };
+    { None | Some(Some("files")) => false, Some(Some("versioned_api")) => true,
+        Some(_) => bail!("workflow.execution.artifact_transport must be files or versioned_api"), };
+    let targeted = match exec.and_then(|e| e.get("proposal_repair")).map(serde_yaml::Value::as_str)
+    { None => false, Some(Some("targeted_v1")) => true, Some(_) => bail!("workflow.execution.proposal_repair must be targeted_v1 when set"), };
     ensure!(!targeted || versioned_outputs, "workflow.execution.proposal_repair targeted_v1 requires artifact_transport versioned_api");
-    let file_control = match exec.and_then(|e| e.get("proposal_file_control")) {
-        None => false, Some(v) if v.as_str() == Some("atomic_v1") => true,
-        Some(_) => bail!("workflow.execution.proposal_file_control must be atomic_v1"),
-    };
+    let file_control = match exec.and_then(|e| e.get("proposal_file_control")) { None => false, Some(v) if v.as_str() == Some("atomic_v1") => true,
+        Some(_) => bail!("workflow.execution.proposal_file_control must be atomic_v1"), };
     let declared_budget = exec.and_then(|e| e.get("proposal_repair_budget"));
     let repair_bp = exec.and_then(|e| e.get("proposal_repair_backend_profile")).map(|v| {
             v.as_str().filter(|id| !id.is_empty() && id.len() <= 128).map(str::to_owned)
                 .context("proposal_repair_backend_profile must name a catalog backend profile")
         }).transpose()?;
-    ensure!(
-        targeted || (!file_control && declared_budget.is_none() && repair_bp.is_none()),
+    ensure!(targeted || (!file_control && declared_budget.is_none() && repair_bp.is_none()),
         "proposal_file_control, proposal_repair_budget and proposal_repair_backend_profile require targeted_v1");
     let budget = ProposalRepairBudget::from_execution(declared_budget)?;
     if targeted && opts.snapshots.is_none() {
@@ -347,14 +318,11 @@ fn compile_loaded(
         m.review_obligation_schema_version
     } else { None };
 
-    let (workflow_snapshot_json, catalog_snapshot_json) = match opts.snapshots {
-        Some(s) => (s.wf, s.cat),
+    let (workflow_snapshot_json, catalog_snapshot_json) = match opts.snapshots { Some(s) => (s.wf, s.cat),
         None => {
             let wj = canonical_json_string(&wf).context("serializing canonical workflow snapshot")?;
-            let cj = match opts.cat_snap_override {
-                Some(s) => s,
-                None => canonical_json_string(cat).context("serializing canonical agent catalog snapshot")?,
-            };
+            let cj = match opts.cat_snap_override { Some(s) => s,
+                None => canonical_json_string(cat).context("serializing canonical agent catalog snapshot")?, };
             (wj, cj)
         }
     };
@@ -384,8 +352,7 @@ fn compile_loaded(
             }
         }
         if let Some(id) = repair_bp.filter(|_| !bound_repair_profile) {
-            return Err(crate::versioned_admission::reject_profile(
-                "workflow", &id,
+            return Err(crate::versioned_admission::reject_profile("workflow", &id,
                 "proposal_repair_backend_profile requires a proposal_writer/refine_proposal task",
             ));
         }
@@ -399,17 +366,11 @@ fn compile_loaded(
 
     if versioned_outputs { apply_versioned_outputs(&mut states); }
     if review_ctx_ver.as_deref() == Some("v1") { apply_review_context_v1(&mut states, review_ob_ver.is_some())?; }
-    let plan = RunPlan {
-        review_context_contract_version: review_ctx_ver, review_obligation_schema_version: review_ob_ver,
-        versioned_outputs, initial_state: wf.initial_state, states,
-        variables,
-        artifact_paths: cat.artifacts.clone().unwrap_or_default(),
-        workflow_family: Some(workflow_family), risk_class, stack,
-        legacy_broad_discovery_policy, workflow_snapshot_hash, catalog_snapshot_hash,
-        workflow_snapshot_json, catalog_snapshot_json, mission_context_version: opts.mission_ver,
-        dynamic_candidate_bindings, run_plan_snapshot_format_version,
-        closeout_readiness_mode, escalation_policies,
-    };
+    let plan = RunPlan { review_context_contract_version: review_ctx_ver, review_obligation_schema_version: review_ob_ver,
+        versioned_outputs, initial_state: wf.initial_state, states, variables, artifact_paths: cat.artifacts.clone().unwrap_or_default(),
+        workflow_family: Some(workflow_family), risk_class, stack, legacy_broad_discovery_policy, workflow_snapshot_hash, catalog_snapshot_hash,
+        workflow_snapshot_json, catalog_snapshot_json, mission_context_version: opts.mission_ver, dynamic_candidate_bindings, run_plan_snapshot_format_version,
+        closeout_readiness_mode, escalation_policies, };
     // Frozen P114 controls use their independently admitted atomic file exchange.
     if file_control { crate::versioned_admission::validate_bindings(&plan, false)?; } else { crate::versioned_admission::validate(&plan)?; }
     // Keep catalog validation for unused agents and historical file plans.
@@ -476,16 +437,13 @@ impl ContractLookup {
 fn build_contract_lookup(cat: &AgentCatalogFile) -> ContractLookup {
     let (mut by_contract_id, mut by_output) = (HashMap::new(), HashMap::new());
     for (cid, def) in cat.contracts.iter().flatten() {
-        let schema = OutputSchema {
-            contract_id: cid.clone(),
+        let schema = OutputSchema { contract_id: cid.clone(),
             format: def.format.clone().unwrap_or_else(|| "json".into()),
             human_format: def.human_format.clone().or_else(|| {
-                (def.validation_mode.as_deref() == Some("structured_with_human_companion")).then_some("markdown".into())
-            }),
+                (def.validation_mode.as_deref() == Some("structured_with_human_companion")).then_some("markdown".into())}),
             machine_format: def.machine_format.clone(), validation_mode: def.validation_mode.clone(),
             normalized_artifact_name: def.normalized_artifact_name.clone(),
-            raw_artifact_name: def.raw_artifact_name.clone(), required_fields: def.required_fields.clone(),
-        };
+            raw_artifact_name: def.raw_artifact_name.clone(), required_fields: def.required_fields.clone(), };
         by_contract_id.insert(cid.clone(), schema.clone());
         for alias in std::iter::once(cid.as_str()).chain(def.normalized_artifact_name.as_deref()).chain(def.raw_artifact_name.as_deref())
         {
@@ -525,8 +483,7 @@ impl YamlDecodeBudgetV1 {
     fn enter<E: de::Error>(&self, depth: usize) -> std::result::Result<(), E> {
         let next = self.nodes.get().saturating_add(1);
         if depth > self.max_depth || next > self.max_nodes {
-            return Err(E::custom(format!(
-                "new_run_yaml_complexity_exceeded: YAML reached depth {depth}/{} and node {next}/{}",
+            return Err(E::custom(format!("new_run_yaml_complexity_exceeded: YAML reached depth {depth}/{} and node {next}/{}",
                 self.max_depth, self.max_nodes
             )));
         }
@@ -560,8 +517,7 @@ impl<'de> Visitor<'de> for DuplicateAwareYamlVisitor<'_> {
     type Value = DuplicateAwareYamlValue;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("a bounded YAML value without duplicate mapping keys") }
-    yaml_scalar_visits!(
-        visit_bool(bool) => Bool, visit_i64(i64) => Number, visit_u64(u64) => Number,
+    yaml_scalar_visits!(visit_bool(bool) => Bool, visit_i64(i64) => Number, visit_u64(u64) => Number,
         visit_f64(f64) => Number, visit_str(&str) => String, visit_string(String) => String,);
     fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> { Ok(DuplicateAwareYamlValue(serde_yaml::Value::Null)) }
     fn visit_none<E: de::Error>(self) -> std::result::Result<Self::Value, E> { self.visit_unit() }
@@ -612,8 +568,7 @@ fn validate_authored_codex_matrix(cat: &AgentCatalogFile, pol: &CodexModelVarian
         let p = profiles.get(&exp.backend_profile_id).ok_or_else(|| {
             anyhow!("codex_model_variant_matrix_v1: missing reserved profile '{}'", exp.backend_profile_id)
         })?;
-        ensure!(
-            p.provider == AUTHORED_CODEX_PROVIDER && p.model.as_deref() == Some(exp.model_id.as_str()) && p.effort.as_deref() == Some(exp.effort.as_str()),
+        ensure!(p.provider == AUTHORED_CODEX_PROVIDER && p.model.as_deref() == Some(exp.model_id.as_str()) && p.effort.as_deref() == Some(exp.effort.as_str()),
             "codex_model_variant_matrix_v1: profile '{}' must use authored provider '{}', model '{}', effort '{}'",
             exp.backend_profile_id, AUTHORED_CODEX_PROVIDER, exp.model_id,
             exp.effort);
@@ -662,17 +617,14 @@ fn validate_new_run_provider(provider: &str, binding: fmt::Arguments<'_>) -> Res
 fn sort_json_value(v: serde_json::Value) -> serde_json::Value {
     match v {
         serde_json::Value::Array(xs) => { serde_json::Value::Array(xs.into_iter().map(sort_json_value).collect()) }
-        serde_json::Value::Object(m) => serde_json::Value::Object(m.into_iter().map(|(k, v)| (k, sort_json_value(v))).collect(),),
-        scalar => scalar,
-    }
+        serde_json::Value::Object(m) => serde_json::Value::Object(m.into_iter().map(|(k, v)| (k, sort_json_value(v))).collect(),), scalar => scalar, }
 }
 
 fn bind_repair_agent(stage: &str, agent: &mut ResolvedAgent, catalog: &catalog::AgentCatalogFile, selected: Option<&str>,) -> Result<()> {
     let id = selected.or(agent.backend_profile_id.as_deref()).context("missing repair profile")?;
     let invalid = |reason: &str| crate::versioned_admission::reject_profile(stage, id, reason);
     let profile = catalog.backend_profiles.as_ref().and_then(|profiles| profiles.get(id)).ok_or_else(|| invalid("unknown proposal_repair_backend_profile"))?;
-    let family = ProviderFamily::resolve(&profile.provider)
-        .map_err(|_| invalid("provider has no versioned transport adapter"))?;
+    let family = ProviderFamily::resolve(&profile.provider).map_err(|_| invalid("provider has no versioned transport adapter"))?;
     if selected.is_some() && family != ProviderFamily::OllamaText { return Err(invalid("proposal_repair_backend_profile lacks enforced repair permissions",)); }
     if family == ProviderFamily::OllamaText {
         validate_bounded_text_profile(profile).map_err(|error| invalid(&error.to_string()))?;
@@ -708,13 +660,10 @@ fn validate_bounded_text_profile(profile: &catalog::BackendProfile) -> Result<()
 
 fn map_cache_scope(scope: catalog::ToolchainCacheScope) -> ToolchainCacheScopeSnapshot {
     match scope {
-        catalog::ToolchainCacheScope::Run => ToolchainCacheScopeSnapshot::Run,
-        catalog::ToolchainCacheScope::Session => ToolchainCacheScopeSnapshot::Session,
-    }
+        catalog::ToolchainCacheScope::Run => ToolchainCacheScopeSnapshot::Run, catalog::ToolchainCacheScope::Session => ToolchainCacheScopeSnapshot::Session, }
 }
 
-fn build_agent_lookup(
-    cat: &AgentCatalogFile, cat_base: &Path, scan: &DirectCommandScan,
+fn build_agent_lookup(cat: &AgentCatalogFile, cat_base: &Path, scan: &DirectCommandScan,
     bundles: Option<&BTreeMap<String, EmbeddedSkillBundle>>,
 ) -> Result<HashMap<String, ResolvedAgent>> {
     let (empty_p, empty_s) = (HashMap::new(), HashMap::new());
@@ -742,57 +691,43 @@ fn build_agent_lookup(
                 info!(agent_id = %a.id, skill_id = %r.id, skill_type = %r.skill_type, role = ?r.role, content_len = r.injected_content.len(), "Skill resolved");
                 Some(r)
             }
-            None => None,
-        };
+            None => None, };
         let skill_snapshot_hash = resolved_skill.as_ref().map(|s| sha256_string(&s.injected_content));
         let (wt_write, wt_strat) = a.worktree_policy.as_ref().map(|wp| (wp.write_enabled, Some(wp.strategy.clone()))).unwrap_or((false, None));
 
-        lookup.insert(
-            a.id.clone(),
-            ResolvedAgent {
-                agent_id: a.id.clone(), backend_profile_id: Some(a.backend_profile.clone()),
-                provider, model: bp.model.clone(), effort: bp.effort.clone(),
-                max_turns: bp.max_turns, temperature: bp.temperature, prompt: a.prompt.clone(),
+        lookup.insert(a.id.clone(),
+            ResolvedAgent { agent_id: a.id.clone(), backend_profile_id: Some(a.backend_profile.clone()),
+                provider, model: bp.model.clone(), effort: bp.effort.clone(), max_turns: bp.max_turns, temperature: bp.temperature, prompt: a.prompt.clone(),
                 permission_profile: a.permission_profile.clone(), skill_ref: a.skill_ref.clone(),
                 skill_role: a.skill_role.clone(), skill_snapshot_hash, requested_mcp_server_ids: mcp,
-                output_contract: a.output_contract.clone(), resolved_skill,
-                worktree_write_enabled: wt_write, worktree_strategy: wt_strat,
+                output_contract: a.output_contract.clone(), resolved_skill, worktree_write_enabled: wt_write, worktree_strategy: wt_strat,
                 session_reuse_scope: a.session_reuse_scope.clone(), session_family_id: a.session_family_id.clone(),
                 xcode_broker_required: !suppress && (a.xcode_broker_required.unwrap_or(false) || xcode_mcp),
                 xcode_shim_injection_signal: a.xcode_shim_injection_signal.unwrap_or(false) || sig.xcode_shim_injection_signal,
                 requires_xcode_host_execution: a.requires_xcode_host_execution.unwrap_or(false) || sig.requires_xcode_host_execution,
                 xcode_prompt_lint_warnings: sig.xcode_prompt_lint_warnings,
                 toolchain_cache_policy: a.toolchain_cache_policy.as_ref().map(|p| {
-                    ToolchainCachePolicySnapshot {
-                        version: p.version, enabled: p.enabled, xcode_scope: p.xcode_scope.map(map_cache_scope),
-                        go_scope: p.go_scope.map(map_cache_scope),
-                    }
-                }),
+                    ToolchainCachePolicySnapshot { version: p.version, enabled: p.enabled, xcode_scope: p.xcode_scope.map(map_cache_scope),
+                        go_scope: p.go_scope.map(map_cache_scope), }}),
             },);
     }
     Ok(lookup)
 }
 
-fn compile_state(
-    state_id: &str, s: &definition::WorkflowState, agents: &HashMap<String, ResolvedAgent>,
+fn compile_state(state_id: &str, s: &definition::WorkflowState, agents: &HashMap<String, ResolvedAgent>,
     contracts: &ContractLookup, vars: &HashMap<String, serde_json::Value>,
 ) -> Result<CompiledState> {
     let run_tasks = |rb: Option<&definition::RunBlock>| -> Result<Vec<CompiledTask>> {
         Ok(rb.map(|b| compile_run_block(b, agents, contracts)).transpose()?.unwrap_or_default())
     };
     let transitions = s.transitions.as_deref().unwrap_or_default().iter().map(|t| CompiledTransition {to: t.to.clone(), condition: t.when.clone(),}).collect();
-    Ok(CompiledState {
-        id: state_id.to_string(), label: s.label.clone(), state_type: s.state_type.clone(),
-        owner: resolve_agent(&s.owner, agents)?, is_manual_gate: s.is_manual_gate(),
-        is_end: s.is_end(), tasks: run_tasks(s.run.as_ref())?,
-        post_approval_tasks: run_tasks(s.run_after_approval.as_ref())?,
-        transitions,
+    Ok(CompiledState { id: state_id.to_string(), label: s.label.clone(), state_type: s.state_type.clone(),
+        owner: resolve_agent(&s.owner, agents)?, is_manual_gate: s.is_manual_gate(), is_end: s.is_end(), tasks: run_tasks(s.run.as_ref())?,
+        post_approval_tasks: run_tasks(s.run_after_approval.as_ref())?, transitions,
         loop_config: s.loop_config.as_ref().map(|lc| CompiledLoop {counter: lc.counter.clone(), max: resolve_loop_max(&lc.max, vars),}),
         degraded_output_policy: compile_degraded_output_policy(s.degraded_output_policy.as_ref(), contracts,)?,
         dynamic_parallel: s.run.as_ref().and_then(|r| r.dynamic_parallel.as_ref()).map(|d| CompiledDynamicParallel {
-                selector_artifact: d.selector_artifact.clone(), output_contract: d.output_contract.clone(),
-                inputs: d.inputs.clone(),
-            }),
+                selector_artifact: d.selector_artifact.clone(), output_contract: d.output_contract.clone(), inputs: d.inputs.clone(), }),
         system_task: s.run.as_ref().and_then(|r| r.system_task.as_ref())
             .map(|st| CompiledSystemTask {task_type: st.task_type.clone(), executor_mode: st.executor_mode.clone(),}),
     })
@@ -808,16 +743,14 @@ fn compile_degraded_output_policy(policy: Option<&definition::DegradedOutputPoli
             for cid in &cids { ensure!(contracts.by_contract_id.contains_key(cid), "unknown degraded_output_policy contract_id: {cid}"); }
             let fks = p.failure_kinds.clone().unwrap_or_default();
             for fk in &fks {
-                ensure!(
-                    matches!(fk.as_str(), "provider_failure" | "provider_quota" | "provider_timeout" | "transport_interrupted"),
+                ensure!(matches!(fk.as_str(), "provider_failure" | "provider_quota" | "provider_timeout" | "transport_interrupted"),
                     "unknown degraded_output_policy failure_kind: {fk}");
             }
             let max_s = p.max_settlement.clone().unwrap_or_else(|| "valid_outputs_from_failed_execution".into());
             ensure!(max_s == "valid_outputs_from_failed_execution", "unknown degraded_output_policy max_settlement: {max_s}");
             Ok(DegradedOutputPolicy {mode: "allow_valid_contract_outputs".into(), contracts: cids, failure_kinds: fks, max_settlement: max_s,})
         }
-        other => bail!("unknown degraded_output_policy mode: {other}"),
-    }
+        other => bail!("unknown degraded_output_policy mode: {other}"), }
 }
 
 fn resolve_agent(id: &str, agents: &HashMap<String, ResolvedAgent>) -> Result<ResolvedAgent> {
@@ -848,8 +781,7 @@ fn compile_run_block(rb: &definition::RunBlock, agents: &HashMap<String, Resolve
     Ok(tasks)
 }
 
-fn compile_agent_task(
-    at: &definition::AgentTask, agents: &HashMap<String, ResolvedAgent>,
+fn compile_agent_task(at: &definition::AgentTask, agents: &HashMap<String, ResolvedAgent>,
     contracts: &ContractLookup, parallel: bool,
 ) -> Result<CompiledTask> {
     let agent = resolve_agent(&at.agent, agents)?;
@@ -864,13 +796,10 @@ fn compile_agent_task(
             warn!(output_name = %out, contract_id = %cid, "explicit output_contract did not resolve to a contract");
         }
     }
-    Ok(CompiledTask {
-        conditional_inputs: at.conditional_inputs.clone(), agent,
-        task_name: at.task.clone(), inputs: at.inputs.clone().unwrap_or_default(),
-        outputs, output_policies, output_schemas, parallel, phase: 0,
+    Ok(CompiledTask { conditional_inputs: at.conditional_inputs.clone(), agent,
+        task_name: at.task.clone(), inputs: at.inputs.clone().unwrap_or_default(), outputs, output_policies, output_schemas, parallel, phase: 0,
         selected_outputs_from: at.selected_outputs_from.as_ref().map(|s| {
-            CompiledSelectedOutputsFrom { source_plan: s.source_plan.clone(), output_contract: s.output_contract.clone(), }
-        }),
+            CompiledSelectedOutputsFrom { source_plan: s.source_plan.clone(), output_contract: s.output_contract.clone(), }}),
     })
 }
 
@@ -881,8 +810,7 @@ fn compile_output_policies(outputs: &[String], policies: Option<&HashMap<String,
     Ok(policies.iter().map(|(n, p)| {
             let reuse_policy = match p.reuse_policy {
                 Some(definition::OutputReusePolicyDef::AllowUnchangedExisting) => { OutputReusePolicy::AllowUnchangedExisting }
-                _ => OutputReusePolicy::MustProduce,
-            };
+                _ => OutputReusePolicy::MustProduce, };
             (n.clone(), OutputPolicy { reuse_policy })
         }).collect())
 }
@@ -892,10 +820,8 @@ fn resolve_loop_max(val: &serde_yaml::Value, vars: &HashMap<String, serde_json::
 }
 
 fn validate_skill_relative_path(skill_id: &str, field: &str, raw: &str) -> Result<()> {
-    for (ok, msg) in [
-        (!raw.is_empty(), "is empty"), (!raw.contains('\0'), "contains a null byte"),
-        (!raw.contains('\\'), "contains a backslash separator"),
-        (!raw.contains("://"), "contains a URI scheme separator"),
+    for (ok, msg) in [(!raw.is_empty(), "is empty"), (!raw.contains('\0'), "contains a null byte"),
+        (!raw.contains('\\'), "contains a backslash separator"), (!raw.contains("://"), "contains a URI scheme separator"),
     ] { ensure!(ok, "skill '{skill_id}': field '{field}' {msg}"); }
     ensure!(!Path::new(raw).is_absolute(), "skill '{skill_id}': field '{field}' must be a relative path, got '{raw}'");
     ensure!(!raw.split('/').any(|c| c == ".."), "skill '{skill_id}': field '{field}' contains a path traversal component '..'");
@@ -904,16 +830,13 @@ fn validate_skill_relative_path(skill_id: &str, field: &str, raw: &str) -> Resul
 
 fn validate_skill_role_name(skill_id: &str, role: &str) -> Result<()> {
     ensure!(!role.is_empty(), "skill '{skill_id}': role name is empty");
-    ensure!(
-        !(role.contains(['/', '\\', '\0']) || matches!(role, "." | "..")),
+    ensure!(!(role.contains(['/', '\\', '\0']) || matches!(role, "." | "..")),
         "skill '{skill_id}': role name '{role}' contains unsafe characters or is a traversal token");
     Ok(())
 }
 
-fn resolve_skill(
-    skill_id: &str, def: &SkillDef, skill_role: Option<&str>,
-    cat_base: &Path,
-    bundles: Option<&BTreeMap<String, EmbeddedSkillBundle>>,
+fn resolve_skill(skill_id: &str, def: &SkillDef, skill_role: Option<&str>,
+    cat_base: &Path, bundles: Option<&BTreeMap<String, EmbeddedSkillBundle>>,
 ) -> Result<ResolvedSkill> {
     if let Some(role) = skill_role { validate_skill_role_name(skill_id, role)?; }
     let (base, label) = match def.skill_type.as_str() {
@@ -936,13 +859,10 @@ fn resolve_skill(
             let text = builtin_skill_content(name).ok_or_else(|| anyhow!("unknown builtin skill '{name}' (skill_id='{skill_id}')"))?;
             (text.to_string(), "builtin")
         }
-        other => bail!("unsupported skill type '{other}' for skill '{skill_id}'"),
-    };
+        other => bail!("unsupported skill type '{other}' for skill '{skill_id}'"), };
     let spec = apply_role_specialization(skill_id, &base, skill_role, def, cat_base, bundles.is_none(),);
-    Ok(ResolvedSkill {
-        id: skill_id.to_string(), skill_type: label.to_string(),
-        injected_content: format!("## Skill: {skill_id}\nType: {label}\n\n{spec}"),
-        role: skill_role.map(str::to_string),
+    Ok(ResolvedSkill { id: skill_id.to_string(), skill_type: label.to_string(),
+        injected_content: format!("## Skill: {skill_id}\nType: {label}\n\n{spec}"), role: skill_role.map(str::to_string),
     })
 }
 
@@ -971,24 +891,19 @@ fn apply_role_specialization(skill_id: &str, base: &str, skill_role: Option<&str
 
 fn proposal_review_role_mode(role: &str) -> Option<(&'static str, &'static str)> {
     match role {
-        "product_owner" => Some((
-            "product-only",
+        "product_owner" => Some(("product-only",
             "As the Product Owner lens, focus on user problem clarity, business value, scope discipline, acceptance criteria, rollout risk, metrics, and dependency realism.",
         )),
-        "ux_designer" => Some((
-            "ux-only",
+        "ux_designer" => Some(("ux-only",
             "As the UX lens, focus on information architecture, user flows, interaction patterns, error handling, accessibility, and user mental model alignment.",
         )),
-        "ui_designer" => Some((
-            "ui-only",
+        "ui_designer" => Some(("ui-only",
             "As the UI lens, focus on visual hierarchy, component consistency, spacing, typography, color, contrast, motion, responsive behavior, and design system compliance.",
         )),
-        "architect" => Some((
-            "architecture-only",
+        "architect" => Some(("architecture-only",
             "As the Architecture lens, focus on system boundaries, dependency management, data flow, performance, scalability, security boundaries, and technical debt.",
         )),
-        _ => None,
-    }
+        _ => None, }
 }
 
 fn builtin_skill_content(name: &str) -> Option<&'static str> {
@@ -1007,40 +922,31 @@ pub fn compile_dynamic_candidate_bindings(cat: &AgentCatalogFile, catalog_snapsh
     cat.agents.as_deref().unwrap_or(&[]).iter().filter_map(|a| {
             let r = a.routing.as_ref()?;
             let bp = profiles.get(&a.backend_profile);
-            let snap = serde_json::json!({
-                "agent_id": a.id, "backend_profile_id": a.backend_profile,
+            let snap = serde_json::json!({ "agent_id": a.id, "backend_profile_id": a.backend_profile,
                 "provider": bp.map(|p| &p.provider), "model": bp.and_then(|p| p.model.as_ref()),
                 "prompt": a.prompt, "output_contract": a.output_contract,});
             let wave = r.rollout_wave.clone().unwrap_or_else(|| "unknown".into());
             let mcp_str = bp.and_then(|p| p.mcp.as_ref()).map(|m| m.join(",")).unwrap_or_default();
-            Some(domain::routing::CompiledDynamicAgentBinding {
-                binding_id: format!("bind-{}", a.id), agent_id: a.id.clone(),
+            Some(domain::routing::CompiledDynamicAgentBinding { binding_id: format!("bind-{}", a.id), agent_id: a.id.clone(),
                 resolved_agent_snapshot_json: serde_json::to_string(&snap).unwrap_or_else(|_| "{}".into()),
                 output_contracts: a.output_contract.clone().into_iter().collect(),
                 permission_hash: sha256_string(a.permission_profile.as_deref().unwrap_or("default"),),
-                worktree_hash: sha256_string(a.worktree_policy.as_ref().map(|w| w.strategy.as_str()).unwrap_or(""),),
-                mcp_profile_hash: sha256_string(&mcp_str),
+                worktree_hash: sha256_string(a.worktree_policy.as_ref().map(|w| w.strategy.as_str()).unwrap_or(""),), mcp_profile_hash: sha256_string(&mcp_str),
                 skill_hash: sha256_string(a.skill_ref.as_deref().unwrap_or("none")),
-                routing_metadata_hash: sha256_string(&serde_json::to_string(r).unwrap_or_default()),
-                enabled_for_proposal_review: r.enabled_for_proposal_review,
+                routing_metadata_hash: sha256_string(&serde_json::to_string(r).unwrap_or_default()), enabled_for_proposal_review: r.enabled_for_proposal_review,
                 rollout_wave: wave.clone(), catalog_snapshot_hash: catalog_snapshot_hash.into(),
-                routing_metadata: domain::routing::RoutingMetadata {
-                    routing_id: r.routing_id.clone(), family: r.family.clone(),
-                    capabilities: r.capabilities.clone(), stacks: r.stacks.clone(),
-                    surfaces: r.surfaces.clone(), risks: r.risks.clone(),
-                    enabled_for_proposal_review: r.enabled_for_proposal_review,
-                    rollout_wave: wave, mandatory_when: r.mandatory_when.clone(),
+                routing_metadata: domain::routing::RoutingMetadata { routing_id: r.routing_id.clone(), family: r.family.clone(),
+                    capabilities: r.capabilities.clone(), stacks: r.stacks.clone(), surfaces: r.surfaces.clone(), risks: r.risks.clone(),
+                    enabled_for_proposal_review: r.enabled_for_proposal_review, rollout_wave: wave, mandatory_when: r.mandatory_when.clone(),
                     usually_pair_with: r.usually_pair_with.clone(), close_alternatives: r.close_alternatives.clone(),
                     strong_proposal_keywords: r.strong_proposal_keywords.clone(),
-                    strong_repo_files: r.strong_repo_files.clone(), strong_repo_symbols: r.strong_repo_symbols.clone(),
-                    score_weights: r.score_weights.clone(),
+                    strong_repo_files: r.strong_repo_files.clone(), strong_repo_symbols: r.strong_repo_symbols.clone(), score_weights: r.score_weights.clone(),
                 },
             })
         }).collect()
 }
 
-fn compile_dynamic_candidate_bindings_with_resolved_agents(
-    cat: &AgentCatalogFile, cat_hash: &str, agents: &HashMap<String, ResolvedAgent>,
+fn compile_dynamic_candidate_bindings_with_resolved_agents(cat: &AgentCatalogFile, cat_hash: &str, agents: &HashMap<String, ResolvedAgent>,
 ) -> Result<Vec<domain::routing::CompiledDynamicAgentBinding>> {
     let mut bindings = compile_dynamic_candidate_bindings(cat, cat_hash);
     for b in &mut bindings {
@@ -1092,42 +998,33 @@ fn compile_escalation_policies_for_workflow(cat: &AgentCatalogFile, wf: &Workflo
     }
     cat.escalation_policies.as_deref().unwrap_or_default().iter().map(|p| {
             let policy_hash = compute_policy_hash(p).map_err(|e| anyhow!("policy '{}' hash failed: {e}", p.policy_id))?;
-            Ok(EscalationPolicySnapshot {
-                policy_id: p.policy_id.clone(), schema_version: p.schema_version.clone(),
+            Ok(EscalationPolicySnapshot { policy_id: p.policy_id.clone(), schema_version: p.schema_version.clone(),
                 enabled_default: p.enabled_default, applies_to_agent_id: p.applies_to.agent_id.clone(),
                 applies_to_backend_profile_id: p.applies_to.backend_profile_id.clone(),
                 applies_to_stage_id: p.applies_to.stage_id.clone(), max_chain_attempts: p.max_chain_attempts,
-                max_chain_wall_clock_seconds: p.max_chain_wall_clock_seconds,
-                triggers: p.triggers.iter().map(|t| t.as_raw_str().into()).collect(),
+                max_chain_wall_clock_seconds: p.max_chain_wall_clock_seconds, triggers: p.triggers.iter().map(|t| t.as_raw_str().into()).collect(),
                 tiers: p.tiers.iter().map(|t| EscalationTierSnapshot {
-                        tier_id: t.tier_id.clone(), kind: t.kind.clone(), backend_profile_id: t.backend_profile_id.clone(),
-                        max_attempts: t.max_attempts,
+                        tier_id: t.tier_id.clone(), kind: t.kind.clone(), backend_profile_id: t.backend_profile_id.clone(), max_attempts: t.max_attempts,
                     }).collect(),
-                policy_hash,
-                digest_version: Some("escalation_blocker_digest_v1".into()),
-                rollout_override_state: None,
+                policy_hash, digest_version: Some("escalation_blocker_digest_v1".into()), rollout_override_state: None,
             })
         }).collect()
 }
 
 fn yaml_to_json(v: &serde_yaml::Value) -> serde_json::Value {
     match v {
-        serde_yaml::Value::Null => serde_json::Value::Null,
-        serde_yaml::Value::Bool(b) => serde_json::Value::Bool(*b),
+        serde_yaml::Value::Null => serde_json::Value::Null, serde_yaml::Value::Bool(b) => serde_json::Value::Bool(*b),
         serde_yaml::Value::Number(n) => n.as_i64().map(|i| serde_json::Value::Number(i.into()))
             .or_else(|| {n.as_f64().and_then(serde_json::Number::from_f64).map(serde_json::Value::Number)}).unwrap_or(serde_json::Value::Null),
         serde_yaml::Value::String(s) => serde_json::Value::String(s.clone()),
         serde_yaml::Value::Sequence(s) => { serde_json::Value::Array(s.iter().map(yaml_to_json).collect()) }
         serde_yaml::Value::Mapping(m) => serde_json::Value::Object(
-            m.iter().filter_map(|(k, v)| k.as_str().map(|s| (s.to_string(), yaml_to_json(v)))).collect(),
-        ),
-        serde_yaml::Value::Tagged(t) => yaml_to_json(&t.value),
-    }
+            m.iter().filter_map(|(k, v)| k.as_str().map(|s| (s.to_string(), yaml_to_json(v)))).collect(),),
+        serde_yaml::Value::Tagged(t) => yaml_to_json(&t.value), }
 }
 
 fn validate_review_context_contract(states: &HashMap<String, CompiledState>) -> Result<()> {
-    const INPUTS: [&str; 7] = [
-        "idea_brief", "proposal_current", "proposal_review_summary",
+    const INPUTS: [&str; 7] = ["idea_brief", "proposal_current", "proposal_review_summary",
         "review_corpus_bundle_v2", "score_lift_backlog", "proposal_fact_digest",
         "run_state",];
     for (sid, s) in states {
@@ -1137,8 +1034,7 @@ fn validate_review_context_contract(states: &HashMap<String, CompiledState>) -> 
             ensure!(exact, "P113: refine_proposal requires all seven ordinary inputs exactly once");
             ensure!(t.conditional_inputs.len() == 1, "P113: refine_proposal requires one branch-bound split input");
             let b = &t.conditional_inputs[0];
-            ensure!(
-                b.name == "proposal_decomposition_plan" && b.when == "proposal_decomposition_plan.requires_split == true",
+            ensure!(b.name == "proposal_decomposition_plan" && b.when == "proposal_decomposition_plan.requires_split == true",
                 "P113: invalid split input binding");
             let src = states.get(&b.from_state).context("P113: split input source state is absent")?;
             let bound = src.tasks.iter().any(|t| t.outputs.contains(&b.name)) && src.transitions.iter().any(|tr| tr.to == *sid && tr.condition == b.when);
@@ -1170,8 +1066,7 @@ mod new_run_source_tests {
         let wf = root.join("examples/workflows/full-mvp-live.yaml");
         let cat = root.join("examples/agents/agents.yaml");
         let mut reads = HashMap::<PathBuf, usize>::new();
-        let plan = compile_for_new_run_v1_with_reader_on_current_thread(
-            wf.to_str().unwrap(), cat.to_str().unwrap(),
+        let plan = compile_for_new_run_v1_with_reader_on_current_thread(wf.to_str().unwrap(), cat.to_str().unwrap(),
             |p, lim, name| {
                 let c = reads.entry(p.to_path_buf()).or_default();
                 *c += 1;
