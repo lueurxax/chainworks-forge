@@ -38,6 +38,7 @@ if [[ "${1:-}" == "--print-env" ]]; then
     exit 0
 fi
 
+chainworks_start_sccache_server
 if [[ -n "${CHAINWORKS_RUN_SCRATCH:-}" ]]; then
     exec cargo "$@"
 fi

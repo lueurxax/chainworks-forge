@@ -70,6 +70,14 @@ bounded diagnostic session. Set `CHAINWORKS_AUTO_CACHE_CLEANUP=0` to disable
 automatic maintenance temporarily, or change the throttle with
 `CHAINWORKS_AUTO_CACHE_CLEANUP_INTERVAL_SECONDS`.
 
+`cargo-managed`, the gates and the app's daemon build start the `sccache` server
+before Cargo, with `/tmp` as its temporary folder. The job's own folder is too
+long for the server's socket on macOS and is deleted after the job. A supervised
+`review-storage` qualification does not start the server, because it fails when a
+process it started is still running at the end. If `sccache: path must be shorter
+than SUN_LEN` repeats while the server is running, Cargo has kept an earlier
+failure: delete `.rustc_info.json` in the target folder of this checkout.
+
 Manual inspection and cleanup remain available:
 
 ```bash

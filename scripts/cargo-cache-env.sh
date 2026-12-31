@@ -148,6 +148,17 @@ chainworks_sccache_can_wrap_rustc() {
     (( ${#compiler_path} < 100 ))
 }
 
+# Call this right before Cargo: the server stops when idle. Without a server the
+# first compile starts one from the job's TMPDIR. That path is too long for the
+# server's socket, and Cargo keeps the error in its target folder. The server also
+# keeps its TMPDIR for all later builds, so it must not be a folder of one job.
+chainworks_start_sccache_server() {
+    # A qualification run fails if a process it started outlives it.
+    if [[ "${RUSTC_WRAPPER:-}" == */sccache && -z "${CHAINWORKS_QUALIFICATION_SESSION_REGISTRIES:-}" ]]; then
+        TMPDIR=/tmp "${RUSTC_WRAPPER}" --start-server >/dev/null 2>&1 || true
+    fi
+}
+
 chainworks_gate_cargo_target_root() {
     printf '%s\n' "${CHAINWORKS_GATE_CARGO_TARGET_ROOT:-$(chainworks_worktree_cargo_target_dir)/gates}"
 }

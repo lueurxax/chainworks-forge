@@ -54,7 +54,14 @@ chainworks_test_gate_cargo_target_dir() {
   printf '%s\n' "${1:-$ROOT_DIR/control-plane/target}"
 }
 
+start_sccache_server() {
+  if declare -F chainworks_start_sccache_server >/dev/null 2>&1; then
+    chainworks_start_sccache_server
+  fi
+}
+
 cargo() {
+  start_sccache_server
   if [[ "${CHAINWORKS_TEST_GATE_REMAP_CARGO_TARGET_DIR:-1}" =~ ^(1|true|TRUE|yes|YES)$ && -n "${CARGO_TARGET_DIR:-}" ]]; then
     local remapped_target
     remapped_target="$(chainworks_test_gate_cargo_target_dir "$CARGO_TARGET_DIR")"
@@ -984,6 +991,7 @@ p041_prefixed_run() {
 
 p041_supervised_run() {
   local _args_json
+  start_sccache_server
   _args_json="$(python3 -c 'import json, sys; print(json.dumps(sys.argv[1:]))' "$@")"
   P041_SUPERVISED_ARGS_JSON="$_args_json" python3 - <<'PY'
 import json
