@@ -99,12 +99,12 @@ impl<'a> Archive<'a> {
         Ok(Self { path, owner, lifecycle: None, object_pin: None })
     }
 
-    pub(in crate::review_storage::recovery) fn with_lifecycle(mut self, lock: Arc<std::fs::File>) -> Self {
+    pub(in crate::review_storage::recovery) fn with_lifecycle(mut self, lock: Arc<crate::lock_file::LockFile>) -> Self {
         self.lifecycle = Some(lock);
         self
     }
 
-    pub(in crate::review_storage::recovery) fn with_object_pin(mut self, pin: std::fs::File) -> Self {
+    pub(in crate::review_storage::recovery) fn with_object_pin(mut self, pin: crate::lock_file::LockFile) -> Self {
         self.object_pin = Some(Arc::new(pin));
         self
     }

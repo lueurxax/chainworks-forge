@@ -1,12 +1,10 @@
 //! Durable deletion marks protect against reuse while external work runs.
 pub(crate) mod postgres;
 use super::recovery::archive;
-use crate::writer::begin_repository_transaction;
+use crate::{lock_file::LockFile, writer::begin_repository_transaction};
 use anyhow::{ensure, Result};
 use sqlx::PgPool;
 use std::{
-    fs::File,
-    os::fd::AsRawFd,
     os::unix::fs::OpenOptionsExt,
     sync::{Arc, OnceLock},
 };
@@ -15,16 +13,16 @@ fn now() -> i64 {
 }
 
 /// Never unlink these lock files: pathname/inode reuse would admit an old
-/// finisher after a replacement lock was created. Kernel ownership is released
-/// when the descriptor closes, including on process termination.
-pub(crate) async fn lifecycle_lock(pool: &PgPool, name: &str) -> Result<File> {
+/// finisher after a replacement lock was created. Ownership ends when the last
+/// owner drops the lock, and the kernel releases it on process termination.
+pub(crate) async fn lifecycle_lock(pool: &PgPool, name: &str) -> Result<LockFile> {
     let root = archive::owner(pool).await?.body_root.clone();
     lock_at(&root, name, libc::LOCK_EX).await
 }
 
 const ARCHIVE_OBJECTS: &str = "continuous-archive-objects";
 
-pub(crate) async fn archive_objects(root: &std::path::Path) -> Result<File> {
+pub(crate) async fn archive_objects(root: &std::path::Path) -> Result<LockFile> {
     lock_at(root, ARCHIVE_OBJECTS, libc::LOCK_EX).await
 }
 
@@ -32,18 +30,21 @@ pub(crate) async fn archive_objects(root: &std::path::Path) -> Result<File> {
 // deletion needs a shared permit from *each* archive, through unlink/fsync.
 // A cancelled window may disappear from the DB before its copy job exits.
 const OPERATOR_OBJECTS: &str = "operator-archive-objects";
-pub(crate) async fn operator_objects(root: &std::path::Path) -> Result<File> {
+pub(crate) async fn operator_objects(root: &std::path::Path) -> Result<LockFile> {
     lock_at(root, OPERATOR_OBJECTS, libc::LOCK_EX).await
 }
 
-pub(crate) async fn deletion_permit(root: &std::path::Path) -> Result<[File; 2]> {
+pub(crate) async fn deletion_permit(root: &std::path::Path) -> Result<[LockFile; 2]> {
     Ok([
         lock_at(root, ARCHIVE_OBJECTS, libc::LOCK_SH).await?,
         lock_at(root, OPERATOR_OBJECTS, libc::LOCK_SH).await?,
     ])
 }
 
-pub(crate) async fn producer_lock(root: &std::path::Path, candidate: &str) -> Result<Arc<File>> {
+pub(crate) async fn producer_lock(
+    root: &std::path::Path,
+    candidate: &str,
+) -> Result<Arc<LockFile>> {
     #[cfg(test)]
     if let Some(pause) =
         super::publication::physical_pause::take(&format!("before-file:{}", root.display()))
@@ -56,7 +57,11 @@ pub(crate) async fn producer_lock(root: &std::path::Path, candidate: &str) -> Re
     ))
 }
 
-pub(super) async fn lock_at(root: &std::path::Path, name: &str, mode: libc::c_int) -> Result<File> {
+pub(super) async fn lock_at(
+    root: &std::path::Path,
+    name: &str,
+    mode: libc::c_int,
+) -> Result<LockFile> {
     ensure!(
         name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'),
         "invalid_lifecycle_lock"
@@ -75,16 +80,14 @@ pub(super) async fn lock_at(root: &std::path::Path, name: &str, mode: libc::c_in
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(directory.join(format!("{name}.lock")))?;
     ensure!(file.metadata()?.is_file(), "invalid_lifecycle_lock");
-    // SAFETY: the live descriptor refers to the checked regular file. LOCK_NB
-    // never blocks a Tokio thread or holds a database writer while waiting.
-    if unsafe { libc::flock(file.as_raw_fd(), mode | libc::LOCK_NB) } != 0 {
-        let error = std::io::Error::last_os_error();
+    // Never block a Tokio thread or hold a database writer while waiting.
+    LockFile::try_lock(file, mode).map_err(|error| {
         if error.kind() == std::io::ErrorKind::WouldBlock {
-            anyhow::bail!("review_storage_lifecycle_busy");
+            anyhow::anyhow!("review_storage_lifecycle_busy")
+        } else {
+            error.into()
         }
-        return Err(error.into());
-    }
-    Ok(file)
+    })
 }
 
 /// Acceptance keeps the candidate's existing lease. Backup and transfer expire
@@ -189,14 +192,14 @@ fn physical_permit() -> Result<tokio::sync::OwnedSemaphorePermit> {
 
 async fn remove_files(
     paths: Vec<std::path::PathBuf>,
-    ownership: (File, [File; 2]),
+    ownership: (LockFile, [LockFile; 2]),
     permit: tokio::sync::OwnedSemaphorePermit,
-) -> Result<((File, [File; 2]), tokio::sync::OwnedSemaphorePermit)> {
+) -> Result<((LockFile, [LockFile; 2]), tokio::sync::OwnedSemaphorePermit)> {
     // A Tokio fs operation may continue after its waiting future is cancelled.
     // Keep ownership inside the blocking job so cancellation cannot release the
     // pathname fence ahead of the actual unlink/fsync operations.
     tokio::task::spawn_blocking(
-        move || -> Result<((File, [File; 2]), tokio::sync::OwnedSemaphorePermit)> {
+        move || -> Result<((LockFile, [LockFile; 2]), tokio::sync::OwnedSemaphorePermit)> {
             for path in paths {
                 match std::fs::remove_file(&path) {
                     Ok(()) => {
@@ -212,4 +215,32 @@ async fn remove_files(
         },
     )
     .await?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn released_lifecycle_lock_is_free_while_a_forked_child_still_shares_it() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?.join("review-bodies");
+        for mode in [libc::LOCK_EX, libc::LOCK_SH] {
+            let lock = lock_at(&root, "management", mode).await?;
+            // Until it execs, a child forked by another thread shares the open
+            // file description of the lock, exactly like this duplicate.
+            let inherited = lock.try_clone()?;
+            assert_eq!(
+                lock_at(&root, "management", libc::LOCK_EX)
+                    .await
+                    .unwrap_err()
+                    .to_string(),
+                "review_storage_lifecycle_busy"
+            );
+            drop(lock);
+            drop(lock_at(&root, "management", libc::LOCK_EX).await?);
+            drop(inherited);
+        }
+        Ok(())
+    }
 }
