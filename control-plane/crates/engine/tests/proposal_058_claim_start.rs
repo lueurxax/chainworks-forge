@@ -1,13 +1,11 @@
 // boundary-no-op: P058 and P061 submit the same retry commands through their shared claim fixture.
 use chrono::{Duration, Utc};
-use db::repos::{
-    agent_execution_runtime_facts, agent_executions, agent_retry_budget_ledger, artifact_contracts,
+use db::repos::{ agent_execution_runtime_facts, agent_executions, agent_retry_budget_ledger, artifact_contracts,
     escalation as escalation_repo, ideas, runs, sessions, stages, work_items,
 };
 use db::work_item::{WorkItem, WorkItemKind, WorkItemStatus};
 use domain::agent::{AgentExecution, AgentOutputSettlement, AgentStatus, ArtifactSourceClaimState};
-use domain::artifact_contracts::{
-    ActiveArtifactGenerationInput, ArtifactSourceGenerationClaim, ArtifactSourceGenerationClaimKey,
+use domain::artifact_contracts::{ ActiveArtifactGenerationInput, ArtifactSourceGenerationClaim, ArtifactSourceGenerationClaimKey,
     SourceGenerationImportDecision,
 };
 use domain::commands::CallerContext;
@@ -26,19 +24,13 @@ use std::sync::Arc;
 
 #[path = "fixtures/invoke_claim.rs"]
 mod invoke_claim;
-use invoke_claim::{
-    command_handler, make_run, recovery_service, retry_command, test_agent_catalog_yaml_path,
-};
+use invoke_claim::{ command_handler, make_run, recovery_service, retry_command, test_agent_catalog_yaml_path, };
 
-async fn setup_memory_pool() -> sqlx::PgPool {
-    setup_pool("").await
-}
+async fn setup_memory_pool() -> sqlx::PgPool { setup_pool("").await }
 
 async fn setup_pool(path: &str) -> sqlx::PgPool {
     let pool = crate::pg_fixture::open(path).await.unwrap();
-    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
-        .await
-        .unwrap();
+    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone()))).await.unwrap();
     pool
 }
 
@@ -48,24 +40,12 @@ async fn setup_file_pool(name: &str) -> (tempfile::TempDir, sqlx::PgPool) {
     (tempdir, pool)
 }
 
-fn test_workflow_yaml_path() -> String {
-    format!("{}/../../../examples/workflows/full-mvp-live.yaml", env!("CARGO_MANIFEST_DIR"))
-}
+fn test_workflow_yaml_path() -> String { format!("{}/../../../examples/workflows/full-mvp-live.yaml", env!("CARGO_MANIFEST_DIR")) }
 
-fn claim_key(
-    run_id: RunId,
-    stage_id: StageExecutionId,
-    agent_execution_id: AgentExecutionId,
-    source_work_item_id: &str,
-) -> ArtifactSourceGenerationClaimKey {
-    ArtifactSourceGenerationClaimKey {
-        run_id,
-        owner_kind: OwnerKind::StageExecution,
-        owner_id: stage_id.to_string(),
-        stage_execution_id: Some(stage_id),
-        agent_execution_id,
-        source_work_item_id: source_work_item_id.into(),
-    }
+fn claim_key(run_id: RunId, stage_id: StageExecutionId, agent_execution_id: AgentExecutionId, source_work_item_id: &str,) -> ArtifactSourceGenerationClaimKey {
+    ArtifactSourceGenerationClaimKey { run_id,
+        owner_kind: OwnerKind::StageExecution, owner_id: stage_id.to_string(), stage_execution_id: Some(stage_id), agent_execution_id,
+        source_work_item_id: source_work_item_id.into(), }
 }
 
 async fn cmd_ok(pool: &sqlx::PgPool, cmd: domain::commands::Command) -> engine::command_handler::Commanded {
@@ -80,25 +60,17 @@ async fn execs_by_stage(pool: &sqlx::PgPool, stage_id: StageExecutionId) -> Vec<
     agent_executions::find_by_stage(pool, stage_id).await.unwrap()
 }
 
-async fn exec_by_id(pool: &sqlx::PgPool, id: AgentExecutionId) -> AgentExecution {
-    agent_executions::find_by_id(pool, id).await.unwrap().unwrap()
-}
+async fn exec_by_id(pool: &sqlx::PgPool, id: AgentExecutionId) -> AgentExecution { agent_executions::find_by_id(pool, id).await.unwrap().unwrap() }
 
 async fn load_claim(pool: &sqlx::PgPool, key: &ArtifactSourceGenerationClaimKey) -> ArtifactSourceGenerationClaim {
     artifact_contracts::load_source_generation_claim(pool, key).await.unwrap().unwrap()
 }
 
-async fn items_by_status(pool: &sqlx::PgPool, status: WorkItemStatus) -> Vec<WorkItem> {
-    work_items::list_by_status(pool, status).await.unwrap()
-}
+async fn items_by_status(pool: &sqlx::PgPool, status: WorkItemStatus) -> Vec<WorkItem> { work_items::list_by_status(pool, status).await.unwrap() }
 
-async fn stage_status(pool: &sqlx::PgPool, stage_id: StageExecutionId) -> StageStatus {
-    stages::find_by_id(pool, stage_id).await.unwrap().unwrap().status
-}
+async fn stage_status(pool: &sqlx::PgPool, stage_id: StageExecutionId) -> StageStatus { stages::find_by_id(pool, stage_id).await.unwrap().unwrap().status }
 
-async fn run_status(pool: &sqlx::PgPool, run_id: RunId) -> RunStatus {
-    runs::find_by_id(pool, run_id).await.unwrap().unwrap().status
-}
+async fn run_status(pool: &sqlx::PgPool, run_id: RunId) -> RunStatus { runs::find_by_id(pool, run_id).await.unwrap().unwrap().status }
 
 async fn claim(pool: &sqlx::PgPool) -> Option<engine::executor::ClaimedInvokeAgentStart> {
     engine::executor::claim_next_invoke_agent_with_start(pool).await.unwrap()
@@ -132,66 +104,36 @@ async fn claim_stage(title: &str, body: &str, stage: &str, label: &str) -> (sqlx
     (pool, run, id)
 }
 
-async fn impl_claim(title: &str, body: &str) -> (sqlx::PgPool, RunId, StageExecutionId) {
-    claim_stage(title, body, "implementation", "Implementation").await
-}
+async fn impl_claim(title: &str, body: &str) -> (sqlx::PgPool, RunId, StageExecutionId) { claim_stage(title, body, "implementation", "Implementation").await }
 
 fn failed_stage(run_id: RunId, id: StageExecutionId, stage_id: &str, label: &str) -> StageExecution {
-    StageExecution {
-        id,
-        stage_id: stage_id.into(),
-        label: label.into(),
-        status: StageStatus::Failed,
-        started_at: Utc::now(),
-        completed_at: Some(Utc::now()),
+    StageExecution { id,
+        stage_id: stage_id.into(), label: label.into(), status: StageStatus::Failed, started_at: Utc::now(), completed_at: Some(Utc::now()),
         ..crate::test_records::test_stage(run_id)
     }
 }
 
 async fn insert_active_claim(pool: &sqlx::PgPool, key: ArtifactSourceGenerationClaimKey, generation: &str) {
     let now = Utc::now();
-    artifact_contracts::insert_source_generation_claim(
-        pool,
-        ArtifactSourceGenerationClaim {
-            key,
-            current_session_generation_id: Some(generation.into()),
-            claim_state: ArtifactSourceClaimState::Active,
-            superseding_work_item_id: None,
-            superseded_by_agent_execution_id: None,
-            supersession_journal_id: None,
-            superseded_at: None,
-            closed_at: None,
-            created_at: now,
-            updated_at: now,
-        },
+    artifact_contracts::insert_source_generation_claim(pool,
+        ArtifactSourceGenerationClaim { key,
+            current_session_generation_id: Some(generation.into()), claim_state: ArtifactSourceClaimState::Active, superseding_work_item_id: None,
+            superseded_by_agent_execution_id: None, supersession_journal_id: None, superseded_at: None, closed_at: None, created_at: now, updated_at: now, },
     ).await.unwrap();
 }
 
-struct ClaimSession {
-    agent: &'static str,
-    lineage: &'static str,
-    generation: &'static str,
-    owner: &'static str,
-}
+struct ClaimSession { agent: &'static str, lineage: &'static str, generation: &'static str, owner: &'static str, }
 const WRITER_SESSION: ClaimSession = ClaimSession { agent: "code_writer", lineage: "lineage-1", generation: "generation-1", owner: "owner-key" };
 const RELEASE_SESSION: ClaimSession = ClaimSession { agent: "commit_and_push_to_github", lineage: "release-lineage-1", generation: "release-generation-1", owner: "release-owner-key" };
 
 impl ClaimSession {
     async fn insert_failed_execution(&self, pool: &sqlx::PgPool, stage: StageExecutionId, id: AgentExecutionId) {
-        agent_executions::insert(
-            pool,
-            &AgentExecution {
-                id,
-                agent_id: self.agent.into(),
-                status: AgentStatus::Failed,
-                started_at: Utc::now(),
-                completed_at: Some(Utc::now()),
-                owner_execution_lineage_id: Some(stage.to_string()),
-                session_lineage_id: Some(self.lineage.into()),
-                session_generation_id: Some(self.generation.into()),
-                invocation_owner_key: Some(self.owner.into()),
-                session_reuse_scope: Some("same_agent_family_within_run".into()),
-                session_family_id: Some(self.agent.into()),
+        agent_executions::insert(pool,
+            &AgentExecution { id,
+                agent_id: self.agent.into(), status: AgentStatus::Failed, started_at: Utc::now(), completed_at: Some(Utc::now()),
+                owner_execution_lineage_id: Some(stage.to_string()), session_lineage_id: Some(self.lineage.into()),
+                session_generation_id: Some(self.generation.into()), invocation_owner_key: Some(self.owner.into()),
+                session_reuse_scope: Some("same_agent_family_within_run".into()), session_family_id: Some(self.agent.into()),
                 session_reuse_disposition: Some("fresh".into()),
                 ..crate::test_records::test_execution(Some(stage))
             },
@@ -211,15 +153,8 @@ async fn seed_failed_writer_retry(title: &str, body: &str) -> (sqlx::PgPool, Run
 
 const IMPL_RETRY_CATALOG: &str = r#"{"backend_profiles":{"impl_profile":{"provider":"claude"},"lead_profile":{"provider":"claude"}},"permission_profiles":{"lead_perm":{}},"contracts":{"lead_contract":{"format":"json"}},"agents":[{"id":"impl_agent","backend_profile":"impl_profile"},{"id":"lead_agent","system_role":"lead","backend_profile":"lead_profile","permission_profile":"lead_perm","lead_resolution_contract":"lead_contract"}],"escalation_policies":[{"policy_id":"impl_escalation","schema_version":"escalation_policy_v1","enabled_default":true,"applies_to":{"agent_id":"impl_agent"},"max_chain_attempts":3,"max_chain_wall_clock_seconds":1800,"triggers":["contract_output_failure"],"tiers":[{"tier_id":"retry_tier","kind":"same_backend_retry","max_attempts":2}]}]}"#;
 
-async fn setup_snapshot_run(
-    pool: &sqlx::PgPool,
-    wf_id: &str,
-    state_id: &str,
-    owner: &str,
-    label: &str,
-    title: &str,
-    body: &str,
-    catalog_json: &str,
+async fn setup_snapshot_run(pool: &sqlx::PgPool,
+    wf_id: &str, state_id: &str, owner: &str, label: &str, title: &str, body: &str, catalog_json: &str,
 ) -> (RunId, StageExecutionId) {
     let (idea_id, run_id, stage_id) = (IdeaId::new(), RunId::new(), StageExecutionId::new());
     let workflow_json = format!(
@@ -236,34 +171,17 @@ async fn setup_snapshot_run(
 }
 
 async fn enqueue_invoke(pool: &sqlx::PgPool, id: &str, run_id: RunId, stage_id: &str, now: chrono::DateTime<Utc>, payload: serde_json::Value) {
-    work_items::enqueue(
-        pool,
-        &WorkItem {
-            id: id.into(),
-            kind: WorkItemKind::InvokeAgent,
-            payload_json: payload.to_string(),
-            status: WorkItemStatus::Pending,
-            run_id: Some(run_id),
-            stage_id: Some(stage_id.into()),
-            created_at: now,
-            scheduled_at: now - Duration::seconds(2),
-            attempt_count: 0,
-            last_error: None,
-        },
+    work_items::enqueue(pool,
+        &WorkItem { id: id.into(),
+            kind: WorkItemKind::InvokeAgent, payload_json: payload.to_string(), status: WorkItemStatus::Pending, run_id: Some(run_id),
+            stage_id: Some(stage_id.into()), created_at: now, scheduled_at: now - Duration::seconds(2), attempt_count: 0, last_error: None, },
     ).await.unwrap();
 }
 
-fn invoke_payload(
-    stage_id: &str,
-    stage_exec_id: StageExecutionId,
-    agent_id: &str,
-    provider: &str,
-    model: &str,
-    scope: Option<&str>,
-    family: Option<&str>,
+fn invoke_payload(stage_id: &str,
+    stage_exec_id: StageExecutionId, agent_id: &str, provider: &str, model: &str, scope: Option<&str>, family: Option<&str>,
 ) -> serde_json::Value {
-    serde_json::json!({
-        "stage_id": stage_id, "stage_execution_id": stage_exec_id.to_string(), "agent_id": agent_id,
+    serde_json::json!({ "stage_id": stage_id, "stage_execution_id": stage_exec_id.to_string(), "agent_id": agent_id,
         "provider": provider, "model": model, "prompt": "do task", "task_name": "task",
         "task_inputs": ["input"], "task_outputs": ["output"], "declared_outputs": [],
         "requested_mcp_server_ids": [], "session_reuse_scope": scope, "session_family_id": family,
@@ -275,9 +193,7 @@ fn writer_task(id: StageExecutionId) -> serde_json::Value {
     invoke_payload("implementation", id, "code_writer", "claude", "sonnet", Some("same_agent_family_within_run"), Some("code_writer"))
 }
 
-fn docs_task(id: StageExecutionId) -> serde_json::Value {
-    invoke_payload("docs", id, "docs_guardian", "antigravity", "gemini-4-hydrogen", None, None)
-}
+fn docs_task(id: StageExecutionId) -> serde_json::Value { invoke_payload("docs", id, "docs_guardian", "antigravity", "gemini-4-hydrogen", None, None) }
 
 fn implementation_task(id: StageExecutionId) -> serde_json::Value {
     invoke_payload("impl_state", id, "impl_agent", "claude", "sonnet", Some("same_agent_family_within_run"), Some("impl_agent"))
@@ -301,16 +217,8 @@ async fn assert_sessionless_rejected(pool: &sqlx::PgPool, stage_exec_id: StageEx
     assert!(execs_by_stage(pool, stage_exec_id).await.is_empty());
 }
 
-async fn seed_release_retry_case(
-    pool: &sqlx::PgPool,
-    title: &str,
-    body: &str,
-    run_blocked_state: Option<&str>,
-    owner_agent: &str,
-    stage_type: &str,
-    stage_id: &str,
-    label: &str,
-    with_release_exec: bool,
+async fn seed_release_retry_case(pool: &sqlx::PgPool,
+    title: &str, body: &str, run_blocked_state: Option<&str>, owner_agent: &str, stage_type: &str, stage_id: &str, label: &str, with_release_exec: bool,
 ) -> (RunId, StageExecutionId, AgentExecutionId) {
     std::env::set_var("CHAINWORKS_P078_HEURISTIC_RETRY_GUARD_ENABLED", "1");
     let (idea_id, run_id, old_stage_id, old_exec_id) = (IdeaId::new(), RunId::new(), StageExecutionId::new(), AgentExecutionId::new());
@@ -323,38 +231,24 @@ async fn seed_release_retry_case(
         run.agent_catalog_yaml_path = Some(test_agent_catalog_yaml_path());
     }
     runs::insert(pool, &run).await.unwrap();
-    stages::insert(
-        pool,
-        &StageExecution {
-            owner_agent: Some(owner_agent.into()),
-            provider: Some("claude".into()),
-            model: Some("sonnet".into()),
-            stage_type: Some(stage_type.into()),
+    stages::insert(pool,
+        &StageExecution { owner_agent: Some(owner_agent.into()),
+            provider: Some("claude".into()), model: Some("sonnet".into()), stage_type: Some(stage_type.into()),
             ..failed_stage(run_id, old_stage_id, stage_id, label)
         },
     ).await.unwrap();
-    if with_release_exec {
-        RELEASE_SESSION.insert_failed_execution(pool, old_stage_id, old_exec_id).await;
-    }
+    if with_release_exec { RELEASE_SESSION.insert_failed_execution(pool, old_stage_id, old_exec_id).await; }
     (run_id, old_stage_id, old_exec_id)
 }
 
-async fn assert_release_retry_blocked(
-    owner: &str,
-    stage_type: &str,
-    stage_id: &str,
-    blocked: Option<&str>,
-    with_exec: bool,
-    targeted: bool,
-    with_claim: bool,
+async fn assert_release_retry_blocked(owner: &str,
+    stage_type: &str, stage_id: &str, blocked: Option<&str>, with_exec: bool, targeted: bool, with_claim: bool,
 ) -> (sqlx::PgPool, RunId, StageExecutionId) {
     let pool = setup_memory_pool().await;
     let (run_id, old_stage_id, old_exec_id) =
         seed_release_retry_case(&pool, "P078", "release guard", blocked, owner, stage_type, stage_id, "Release", with_exec).await;
     let claim_k = claim_key(run_id, old_stage_id, old_exec_id, "release-invoke-work-item");
-    if with_claim {
-        insert_active_claim(&pool, claim_k.clone(), "release-generation-1").await;
-    }
+    if with_claim { insert_active_claim(&pool, claim_k.clone(), "release-generation-1").await; }
     let err = cmd_err(&pool, retry_command(run_id, stage_id, false, targeted.then_some(old_exec_id))).await;
     assert!(err.contains("requires_effect_reconciliation"), "{err}");
     if with_claim {
@@ -427,10 +321,8 @@ async fn proposal_058_null_scope_and_legacy_preclaim_do_not_fabricate_generation
     let agent_execution_id = AgentExecutionId::new();
     let key = claim_key(run_id, stage_execution_id, agent_execution_id, "legacy-preclaimed-no-session");
     let now = Utc::now();
-    agent_executions::insert(
-        &pool,
-        &AgentExecution {
-            id: agent_execution_id, agent_id: "docs_guardian".into(), provider: "antigravity".into(), model: Some("default".into()),
+    agent_executions::insert(&pool,
+        &AgentExecution { id: agent_execution_id, agent_id: "docs_guardian".into(), provider: "antigravity".into(), model: Some("default".into()),
             started_at: now, session_lineage_id: Some("fake-generation".into()), session_generation_id: Some("fake-generation".into()),
             invocation_owner_key: Some("owner".into()), session_reuse_disposition: Some("fresh".into()),
             owner_execution_lineage_id: Some(stage_execution_id.to_string()), ..crate::test_records::test_execution(Some(stage_execution_id))
@@ -438,10 +330,8 @@ async fn proposal_058_null_scope_and_legacy_preclaim_do_not_fabricate_generation
     ).await.unwrap();
     insert_active_claim(&pool, key.clone(), "fake-generation").await;
     let mut payload = docs_task(stage_execution_id);
-    payload["p058_claimed"] = serde_json::json!({
-        "agent_execution_id": agent_execution_id.to_string(), "artifact_claim_key": key,
-        "session_generation_id": "fake-generation", "session_policy_decision": { "generation": { "id": "fake-generation" } }
-    });
+    payload["p058_claimed"] = serde_json::json!({ "agent_execution_id": agent_execution_id.to_string(), "artifact_claim_key": key,
+        "session_generation_id": "fake-generation", "session_policy_decision": { "generation": { "id": "fake-generation" } }});
     enqueue_invoke(&pool, "legacy-preclaimed-no-session", run_id, "docs", now, payload).await;
     let claimed = claim(&pool).await.expect("legacy preclaim should be reclaimed");
     assert!(claimed.session_generation_id.is_none());
@@ -498,10 +388,8 @@ async fn proposal_058_xcode_mcp_invoke_claim_respects_configured_xcode_capacity(
         v["xcode_broker_required"] = serde_json::json!(true);
         enqueue_invoke(&pool, item_id, run_id, "implementation", now, v).await;
     }
-    let capacity = engine::executor::InvokeAgentCapacityConfig {
-        max_active_total: 10, max_active_per_run: 10, max_active_xcode_mcp: 2,
-        provider_caps: HashMap::from([("claude".to_string(), 10)]),
-    };
+    let capacity = engine::executor::InvokeAgentCapacityConfig { max_active_total: 10, max_active_per_run: 10, max_active_xcode_mcp: 2,
+        provider_caps: HashMap::from([("claude".to_string(), 10)]), };
     let c1 = engine::executor::claim_next_invoke_agent_with_start_with_capacity(&pool, &capacity).await.unwrap().unwrap();
     let c2 = engine::executor::claim_next_invoke_agent_with_start_with_capacity(&pool, &capacity).await.unwrap().unwrap();
     let c3 = engine::executor::claim_next_invoke_agent_with_start_with_capacity(&pool, &capacity).await.unwrap();
@@ -517,9 +405,7 @@ async fn proposal_058_sessionless_and_declared_output_claim_policies() {
     enqueue_invoke(&pool, "legacy-sessionless-invoke", run_id, "implementation", Utc::now() - Duration::hours(1), sessionless_writer(stage_execution_id)).await;
     assert!(claim(&pool).await.is_none());
     assert_sessionless_rejected(&pool, stage_execution_id, "legacy-sessionless-invoke").await;
-    if let Some(non_invoke_item) = WorkQueue::new(pool.clone()).claim_next().await.unwrap() {
-        assert_eq!(non_invoke_item.kind, WorkItemKind::AdvanceRun);
-    }
+    if let Some(non_invoke_item) = WorkQueue::new(pool.clone()).claim_next().await.unwrap() { assert_eq!(non_invoke_item.kind, WorkItemKind::AdvanceRun); }
 
     let (_dir, pool) = setup_file_pool("sessionless-production-invoke.sqlite").await;
     let (run_id, stage_execution_id) = seed_claim_stage(&pool, "P058 production sessionless", "production fallback removal", "implementation", "Implementation").await;
@@ -559,9 +445,7 @@ async fn proposal_058_production_loop_and_concurrent_claim_atomicity() {
     let status = tokio::time::timeout(std::time::Duration::from_secs(2), async {
         loop {
             let (item, _) = persisted_work_payload(&pool, run_id, "production-loop-invoke").await;
-            if matches!(item.status, WorkItemStatus::Completed | WorkItemStatus::Failed | WorkItemStatus::Cancelled) {
-                return item.status;
-            }
+            if matches!(item.status, WorkItemStatus::Completed | WorkItemStatus::Failed | WorkItemStatus::Cancelled) { return item.status; }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
     }).await.unwrap();
@@ -597,10 +481,8 @@ async fn proposal_058_retry_stage_supersedes_old_claim_before_retry_work_is_clai
     assert!(superseding_id.starts_with("p058-invoke:"));
     assert!(!items_by_status(&pool, WorkItemStatus::Pending).await.iter().any(|i| i.id == superseding_id));
 
-    let decision = artifact_contracts::import_generation_with_claim_cas(
-        &pool, &old_claim_key, "generation-1",
-        ActiveArtifactGenerationInput {
-            run_id, artifact_id: ArtifactId::new(), contract_id: "prepush_review_v1".into(),
+    let decision = artifact_contracts::import_generation_with_claim_cas(&pool, &old_claim_key, "generation-1",
+        ActiveArtifactGenerationInput { run_id, artifact_id: ArtifactId::new(), contract_id: "prepush_review_v1".into(),
             canonical_path: "review/prepush.json".into(), raw_path: "review/prepush.json".into(), raw_status: "PASS".into(),
             generation_id: "late-old-generation".into(), source_agent_execution_id: Some(old_exec_id.to_string()),
             source_stage_execution_id: Some(old_stage_id.to_string()), source_session_generation_id: Some("generation-1".into()),
@@ -639,8 +521,7 @@ async fn seed_versioned_release_retry(pool: &sqlx::PgPool) -> (RunId, StageExecu
     let plan = workflow::compiler::compile(&test_workflow_yaml_path(), &test_agent_catalog_yaml_path()).unwrap();
     assert!(plan.versioned_outputs);
     sqlx::query("UPDATE runs SET workflow_snapshot_json=$1,workflow_snapshot_hash=$2,catalog_snapshot_json=$3,catalog_snapshot_hash=$4 WHERE id=$5")
-        .bind(plan.workflow_snapshot_json).bind(plan.workflow_snapshot_hash)
-        .bind(plan.catalog_snapshot_json).bind(plan.catalog_snapshot_hash)
+        .bind(plan.workflow_snapshot_json).bind(plan.workflow_snapshot_hash).bind(plan.catalog_snapshot_json).bind(plan.catalog_snapshot_hash)
         .bind(seeded.0.to_string()).execute(pool).await.unwrap();
     seeded
 }
@@ -650,8 +531,7 @@ async fn seed_versioned_release_retry(pool: &sqlx::PgPool) -> (RunId, StageExecu
 #[tokio::test]
 async fn proposal_078_versioned_release_stage_is_retried_when_the_ledger_allows_it() {
     let pool = setup_memory_pool().await;
-    for (name, effect, allowed) in [
-        ("no effect was recorded", None, true),
+    for (name, effect, allowed) in [("no effect was recorded", None, true),
         ("the commit is settled", Some(("git_commit", "settled", "forge-release-v1:1")), true),
         ("the commit was never made", Some(("git_commit", "reconciled", "released:e:forge-release-v1:2")), true),
         ("the commit happened", Some(("git_commit", "reconciled", "forge-release-v1:3")), false),
@@ -697,16 +577,14 @@ async fn proposal_078_versioned_release_stage_is_retried_once_recovery_releases_
         let lease = daemon.prepare_and_lease(PrepareEffectIntent {
             run_id, stage_execution_id, agent_execution_id: None, effect_kind: kind.clone(), target_key: "target".into(),
             idempotency_key: format!("forge-release-v1:{run_id}:{kind}"), idempotency_key_version: 1,
-            request_fingerprint: "fp".into(), request_fingerprint_version: 1,
-            expected_evidence_json: None, evidence_root: None, deadline_at: None,
+            request_fingerprint: "fp".into(), request_fingerprint_version: 1, expected_evidence_json: None, evidence_root: None, deadline_at: None,
         }).await.unwrap();
 
         let refused = cmd_err(&pool, retry_command(run_id, "state_11_manual_release", false, None)).await;
         assert!(refused.contains("requires_effect_reconciliation"), "{kind}: {refused}");
         assert_eq!(daemon.watchdog_pass().await.unwrap(), 0, "{kind}: a live lease protects its owner");
         sqlx::query("UPDATE side_effects SET lease_expires_at=$1 WHERE id=$2")
-            .bind((Utc::now() - Duration::seconds(1)).to_rfc3339()).bind(lease.effect_id.as_ref())
-            .execute(&pool).await.unwrap();
+            .bind((Utc::now() - Duration::seconds(1)).to_rfc3339()).bind(lease.effect_id.as_ref()).execute(&pool).await.unwrap();
         assert_eq!(daemon.watchdog_pass().await.unwrap(), 1, "{kind}");
 
         let retried = command_handler(&pool).handle(retry_command(run_id, "state_11_manual_release", false, None), CallerContext::test_fixture()).await;
@@ -771,10 +649,8 @@ async fn p058_claim_uses_quota_free_escalation_backend_before_provider_quota_wai
     stages::insert(&pool, &failed_stage(run_id, quota_stage_id, "impl_state", "Impl quota source")).await.unwrap();
     stages::insert(&pool, &StageExecution { id: stage_id, stage_id: "impl_state".into(), label: "Impl".into(), iteration: 2, attempt_number: 2, ..crate::test_records::test_stage(run_id) }).await.unwrap();
     let quota_exec_id = AgentExecutionId::new();
-    agent_executions::insert(
-        &pool,
-        &AgentExecution {
-            id: quota_exec_id, provider: "claude_acp".into(), status: AgentStatus::Failed,
+    agent_executions::insert(&pool,
+        &AgentExecution { id: quota_exec_id, provider: "claude_acp".into(), status: AgentStatus::Failed,
             started_at: Utc::now(), completed_at: Some(Utc::now()), owner_execution_lineage_id: Some(quota_stage_id.to_string()),
             backend_profile_id: Some("claude_builder_high".into()), ..crate::test_records::test_execution(Some(quota_stage_id))
         },
@@ -815,8 +691,7 @@ async fn p058_claim_metadata_and_shutdown_force_detach_contracts() {
     assert!(exec_before.status == AgentStatus::Running && exec_before.escalation_ledger_id.is_some());
     assert_eq!(
         pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM agent_executions ae INNER JOIN stage_executions se ON se.id = ae.stage_execution_id LEFT JOIN escalation_execution_metadata em ON em.agent_execution_id = ae.id WHERE se.run_id = $1 AND se.status = 'running' AND ae.status = 'running' AND ae.escalation_ledger_id IS NOT NULL", run_id.to_string()),
-        1
-    );
+        1);
     let _ = recovery_service(&pool).run_startup_repair().await.unwrap();
     assert_eq!(items_by_status(&pool, WorkItemStatus::Pending).await.into_iter().filter(|i| i.kind == WorkItemKind::InvokeAgent).count(), 0);
     let exec = exec_by_id(&pool, claimed.agent_execution_id).await;
