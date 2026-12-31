@@ -70,7 +70,7 @@ pub(crate) async fn put_prepared(
     root: &Path,
     reference: &BodyRef,
     bytes: &[u8],
-    owner: &std::sync::Arc<std::fs::File>,
+    owner: &std::sync::Arc<crate::lock_file::LockFile>,
 ) -> Result<()> {
     use std::{fs::File, io::Write};
     static WRITES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);

@@ -206,7 +206,7 @@ pub(crate) async fn fail_backup(pool: &PgPool, id: &str, reason: &str) -> Result
     tx.commit().await?;
     Ok(()) }
 
-async fn capture_and_verify(pool:&PgPool,window:&BackupWindow,ownership:&Arc<std::fs::File>)->Result<RecoveryManifest>{
+async fn capture_and_verify(pool:&PgPool,window:&BackupWindow,ownership:&Arc<crate::lock_file::LockFile>)->Result<RecoveryManifest>{
     let store=crate::session_store::get(pool).context("execution_owner_required")?; let owner=cold::Owner::fresh(store.id.parse()?)?;
     let backup=super::backend::load_backup_session(pool).await?.ok_or(StorageError::Unavailable)?; let dir=window.destination.join("execution");
     let objects=crate::session_store::connection::objects(pool)?; let pin = super::cleanup::operator_objects(&store.body_root).await?;
@@ -327,7 +327,7 @@ struct ArchiveSource<'a>(&'a crate::session_store::Store);
 
 impl ArchiveSource<'_> {
     async fn proofs(self)->Result<PathBuf>{ Ok(self.0.object_root.as_ref().ok_or(StorageError::Integrity)?.join("proofs")) }
-    async fn owner(self, op:&str, destination:&Path)->Result<Arc<std::fs::File>>{
+    async fn owner(self, op:&str, destination:&Path)->Result<Arc<crate::lock_file::LockFile>>{
         let key=sha256_hex(format!("{op}:{}",destination.display()).as_bytes());
         Ok(Arc::new(super::cleanup::lock_at(&self.0.body_root,&format!("proof-{key}"),libc::LOCK_EX).await?))
     }
