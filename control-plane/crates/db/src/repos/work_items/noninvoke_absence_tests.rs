@@ -333,11 +333,11 @@ async fn empty_noninvoke_guards_commit_failure_never_publishes_claim()->Result<(
         CREATE CONSTRAINT TRIGGER {name} AFTER UPDATE ON public.work_items
         DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.store_id='{id}')
         EXECUTE FUNCTION public.{name}()");
-    sqlx::raw_sql(sqlx::AssertSqlSafe(body.as_str())).execute(&f.store.pg).await?;
+    crate::pg_fixture::change_shared_table(&f.store.pg,&body).await?;
     let before=f.digest().await?;
     let result=f.claim().await;
     let drop=format!("DROP FUNCTION public.{name}() CASCADE");
-    sqlx::raw_sql(sqlx::AssertSqlSafe(drop.as_str())).execute(&f.store.pg).await?;
+    crate::pg_fixture::change_shared_table(&f.store.pg,&drop).await?;
     ensure!(result.is_err() && before==f.digest().await?);
     f.close().await;
     Ok(())

@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use uuid::Uuid;
 
+#[cfg(test)]
+mod probe_tests;
+
 fn endpoint() -> Result<(PgConnectOptions, Uuid)> {
     let url = std::env::var("REVIEW_STORAGE_TEST_DATABASE_URL")?;
     let instance = std::env::var("REVIEW_STORAGE_TEST_INSTANCE")?.parse::<Uuid>()?;
@@ -700,6 +703,37 @@ pub async fn newer_schema_refused(path: &Path, point: &cold::RecoveryPoint) -> R
     result
 }
 
+/// How long a change of a shared table waits before it lets the others pass.
+/// Must stay far below `REMOTE_DEADLINE`, which a waiting reader has to meet.
+const TABLE_WAIT: Duration = Duration::from_millis(50);
+
+/// Change the triggers of a table that other tests use at the same time.
+/// Such a change needs the table for itself, and everyone who asks for the
+/// table later queues behind it, even to read. A test that holds the table in
+/// an open transaction and reads it through a second connection would then wait
+/// for itself, and the server cannot see that. So give up the place in the
+/// queue soon and try again.
+pub async fn change_shared_table(server: &PgPool, ddl: &str) -> Result<()> {
+    loop {
+        let mut tx = server.begin().await?;
+        sqlx::query("SELECT set_config('lock_timeout',$1,true)")
+            .bind(TABLE_WAIT.as_millis().to_string())
+            .execute(&mut *tx)
+            .await?;
+        match sqlx::raw_sql(sqlx::AssertSqlSafe(ddl)).execute(&mut *tx).await {
+            Ok(_) => return Ok(tx.commit().await?),
+            Err(error) => {
+                tx.rollback().await?;
+                let busy = error.as_database_error().and_then(|e| e.code());
+                if busy.as_deref() != Some("55P03") {
+                    return Err(error.into());
+                }
+            }
+        }
+        tokio::time::sleep(TABLE_WAIT).await;
+    }
+}
+
 /// Faults observe physical PostgreSQL writes, including direct native commits.
 /// Identifiers and predicates are test constants. Never install on a runtime cluster.
 pub struct WriteProbe {
@@ -778,9 +812,7 @@ impl WriteProbe {
           END $func$;
           CREATE {mode} FOR EACH ROW
              WHEN ({row}.store_id='{owner}') EXECUTE FUNCTION public.{name}()");
-        sqlx::raw_sql(sqlx::AssertSqlSafe(ddl))
-            .execute(&server)
-            .await?;
+        change_shared_table(&server, &ddl).await?;
         Ok(Self { server, name })
     }
 
@@ -803,11 +835,8 @@ impl WriteProbe {
 
     pub async fn remove(self) -> Result<()> {
         let name = self.name;
-        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-            "DROP FUNCTION public.{name}() CASCADE; DROP TABLE public.{name}"
-        )))
-        .execute(&self.server)
-        .await?;
+        let ddl = format!("DROP FUNCTION public.{name}() CASCADE; DROP TABLE public.{name}");
+        change_shared_table(&self.server, &ddl).await?;
         self.server.close().await;
         Ok(())
     }

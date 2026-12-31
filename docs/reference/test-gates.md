@@ -150,6 +150,14 @@ repository tests that use the helper require `REVIEW_STORAGE_TEST_DATABASE_URL`
 and `REVIEW_STORAGE_TEST_INSTANCE` for that disposable server. Never supply
 a working profile. A missing fixture or skipped readback provides no proof.
 
+Tests run in parallel on one server and share its tables. Add or remove
+triggers and functions on those tables only through `WriteProbe` or
+`change_shared_table` from the same helper. A plain `DROP FUNCTION ... CASCADE`
+queues for the whole table, and later readers queue behind it. A test that
+reads the table through a second connection while its own transaction holds
+it then fails after two seconds. The helper gives up its place after 50 ms
+and tries again.
+
 ### `agent-context-skills`
 
 Provider-free contract gate for default-on mission context and frozen local

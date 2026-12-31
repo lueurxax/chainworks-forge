@@ -70,10 +70,7 @@ async fn private_schema() -> Result<(PgPool, PgPool, String)> {
 
 async fn drop_schema(admin: PgPool, pg: PgPool, schema: String) -> Result<()> {
     pg.close().await;
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
-        .execute(&admin)
-        .await?;
-    Ok(())
+    crate::pg_fixture::change_shared_table(&admin, &format!("DROP SCHEMA {schema} CASCADE")).await
 }
 
 #[tokio::test]
@@ -83,7 +80,7 @@ async fn concurrent_candidates_share_durable_commits_and_isolate_rejections() ->
     let (pool, run, _) = setup().await?;
     // Observe the real top-level transaction. A rejected output must roll
     // back its candidate and its probe row to the same savepoint.
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+    crate::pg_fixture::change_shared_table(&pg, &format!(
         "CREATE TABLE publications(candidate_id TEXT PRIMARY KEY, publication_xid BIGINT, publication_sync TEXT);
          CREATE FUNCTION record_publication() RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog AS
          $$ BEGIN
@@ -97,7 +94,7 @@ async fn concurrent_candidates_share_durable_commits_and_isolate_rejections() ->
          CREATE TRIGGER {schema}_reject BEFORE INSERT ON public.review_storage_outputs
             FOR EACH ROW WHEN (NEW.access_scope_id='workflow-output:{run}/proposal_review_findings'
                 AND NEW.body=convert_to('rejected','UTF8')) EXECUTE FUNCTION {schema}.reject_output()"
-    ))).execute(&pg).await?;
+    )).await?;
     review_storage::install_backend(&pool, pg.clone()).await?;
     crate::pg_fixture::require_route(&pool, run, 1, review_storage::POSTGRES_BACKEND).await?;
     let mut requests = Vec::new();
@@ -182,14 +179,13 @@ async fn waiting_for_server_commit_and_losing_its_reply_never_acknowledge_prepar
     // Pause the server inside the outer COMMIT, after every INSERT, readback
     // and savepoint release has already succeeded. Only this schema sees it.
     let lock = (uuid::Uuid::new_v4().as_u128() % i32::MAX as u128) as i32;
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+    crate::pg_fixture::change_shared_table(&pg, &format!(
         "CREATE FUNCTION hold_commit() RETURNS trigger LANGUAGE plpgsql AS
            $$ BEGIN PERFORM pg_advisory_xact_lock_shared(115, {lock}); RETURN NULL; END $$;
          CREATE CONSTRAINT TRIGGER {schema}_hold AFTER INSERT ON public.review_storage_candidates
             DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
             WHEN (NEW.run_id='{run}') EXECUTE FUNCTION {schema}.hold_commit()"
-    )))
-    .execute(&pg)
+    ))
     .await?;
     review_storage::install_backend(&pool, pg.clone()).await?;
     crate::pg_fixture::require_route(&pool, run, 1, review_storage::POSTGRES_BACKEND).await?;
