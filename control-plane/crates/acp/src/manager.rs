@@ -345,11 +345,13 @@ fn should_keep_session_alive_after_prompt(requested: bool, status: &AgentStatus)
     requested && matches!(status, AgentStatus::Completed | AgentStatus::Failed) } #[cfg(test)] mod tests { use super::*;
     use crate::adapters::{AcpLaunchSpec, AcpSessionNewSpec, LaunchResourceGuard}; use domain::discovery::LegacyBroadDiscoveryPolicy;
     use domain::ids::AgentExecutionId; use std::sync::atomic::{AtomicUsize, Ordering}; use tokio::sync::Mutex as TokioMutex;
-    static XCODE_BROKER_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(()); struct XcodeBrokerDisabledEnv(Option<std::ffi::OsString>);
-    impl XcodeBrokerDisabledEnv { fn set(value: Option<&str>) -> Self { let previous = std::env::var_os("CHAINWORKS_XCODE_BROKER_DISABLED"); match value {
-                Some(v) => std::env::set_var("CHAINWORKS_XCODE_BROKER_DISABLED", v), None => std::env::remove_var("CHAINWORKS_XCODE_BROKER_DISABLED"), }
-            Self(previous) }} impl Drop for XcodeBrokerDisabledEnv { fn drop(&mut self) { match self.0.take() {
-                Some(v) => std::env::set_var("CHAINWORKS_XCODE_BROKER_DISABLED", v), None => std::env::remove_var("CHAINWORKS_XCODE_BROKER_DISABLED"), }}}
+    /// The kill switch belongs to the whole process, and tests of the enabled broker run in parallel threads.
+    /// So a test of the switch repeats itself in a process that starts with the switch set. True in that process.
+    fn broker_disabled_in_own_process(test: &str) -> bool { const SWITCH: &str = "CHAINWORKS_XCODE_BROKER_DISABLED";
+        if env_flag_enabled(SWITCH) { return true; } let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("manager::tests::{test}"), "--nocapture"]).env(SWITCH, "1").output().unwrap();
+        let (stdout, stderr) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        assert!(output.status.success() && stdout.contains("1 passed"), "{test}: {stdout}\n{stderr}"); false }
     #[derive(Default)] struct RecordingObservationSink { updates: TokioMutex<Vec< (AgentExecutionId, XcodeRuntimeObservationUpdate)>>, }
     #[async_trait::async_trait] impl XcodeRuntimeObservationSink for RecordingObservationSink {
         async fn append_xcode_runtime_observation(&self, agent_execution_id: AgentExecutionId, update: XcodeRuntimeObservationUpdate,) -> anyhow::Result<()> {
@@ -389,9 +391,8 @@ fn should_keep_session_alive_after_prompt(requested: bool, status: &AgentStatus)
         let manager = AcpRuntimeManager::new_with_adapters(adapters); manager.set_headless_xcode_runtime(fixture.runtime.clone()); manager }
     async fn assert_disabled_preparation(invalid_selector: bool) { let fixture = crate::xcode_broker::headless_fixture::Fixture::new();
         let manager = headless_manager(&fixture, Vec::new()); let req = fixture.request(); let mut input = fixture.input(&req);
-        if invalid_selector { input.project_selector = Some("missing-project.xcodeproj".into()); } let error = {
-            let _lock = XCODE_BROKER_ENV_LOCK.lock().unwrap(); let _disabled = XcodeBrokerDisabledEnv::set(Some("1"));
-            manager.prepare_headless_xcode(input, fixture.journal.clone()).await.err().map(|e| e.to_string()) };
+        if invalid_selector { input.project_selector = Some("missing-project.xcodeproj".into()); }
+        let error = manager.prepare_headless_xcode(input, fixture.journal.clone()).await.err().map(|e| e.to_string());
         assert!(manager.headless_xcode_enabled(), "disabled production must not become fixture fallback");
         assert!(error.as_deref().is_some_and(|e| e.starts_with("xcode_mcp_broker_disabled:")), "unexpected result: {error:?}");
         assert_eq!(fixture.host.opens.load(Ordering::SeqCst), 0); } #[cfg(unix)] fn spawn_marker_script(tmp: &tempfile::TempDir, marker: &Path) -> String {
@@ -406,7 +407,7 @@ fn should_keep_session_alive_after_prompt(requested: bool, status: &AgentStatus)
         let err = manager.start_session(req).await.expect_err("must fail closed");
         assert!(err.to_string().contains("toolchain_mapping_setup_failed for Go session scope"), "{err}");
         assert!(!marker.exists(), "manager must fail before spawning provider subprocess"); } #[tokio::test]
-    async fn headless_shim_binds_invocation_before_exposing_launch_runtime() { let _guard = XCODE_BROKER_ENV_LOCK.lock().unwrap();
+    async fn headless_shim_binds_invocation_before_exposing_launch_runtime() {
         let manager = AcpRuntimeManager::new_with_adapters(Vec::new()); let store = Arc::new(InvocationBindingStore::default());
         manager.set_xcode_shim_runtime(store.clone(), "/tmp/fixture-shim.sock", "/tmp/fixture-shims"); let mut req = request_with_go_toolchain_scope();
         req.agent_execution_id = Some(AgentExecutionId::new()); req.requires_xcode_host_execution = true;
@@ -417,20 +418,22 @@ fn should_keep_session_alive_after_prompt(requested: bool, status: &AgentStatus)
         for (injection, host_execution) in [(true, false), (false, true)] { let mut req = request_with_go_toolchain_scope();
             req.xcode_shim_injection_signal = injection; req.requires_xcode_host_execution = host_execution;
             assert_eq!(manager.prompt_session("not-live", req).await.unwrap_err().to_string(), "headless_shim_reuse_requires_fresh_session"); }}
-    #[tokio::test] async fn headless_kill_switch_rejects_before_project_resolution() { assert_disabled_preparation(true).await; } #[tokio::test]
-    async fn headless_kill_switch_performs_no_preparation_effects() { assert_disabled_preparation(false).await; } #[tokio::test]
-    async fn headless_kill_switch_denies_launch_paths_and_shim_attachment() { for configured in [false, true] {
+    #[tokio::test] async fn headless_kill_switch_rejects_before_project_resolution() {
+        if broker_disabled_in_own_process("headless_kill_switch_rejects_before_project_resolution") { assert_disabled_preparation(true).await; }} #[tokio::test]
+    async fn headless_kill_switch_performs_no_preparation_effects() {
+        if broker_disabled_in_own_process("headless_kill_switch_performs_no_preparation_effects") { assert_disabled_preparation(false).await; }} #[tokio::test]
+    async fn headless_kill_switch_denies_launch_paths_and_shim_attachment() {
+        if !broker_disabled_in_own_process("headless_kill_switch_denies_launch_paths_and_shim_attachment") { return; } for configured in [false, true] {
             for (injection, host_execution) in [(true, false), (false, true)] { let fixture = crate::xcode_broker::headless_fixture::Fixture::new();
                 let adapter = active_probe(&fixture.runtime, false); let manager = AcpRuntimeManager::new_with_adapters(vec![adapter.clone()]);
                 if configured { manager.set_headless_xcode_runtime(fixture.runtime.clone()); } let store = Arc::new(InvocationBindingStore::default());
                 manager.set_xcode_shim_runtime(store.clone(), "/tmp/fixture-shim.sock", "/tmp/fixture-shims"); let mut req = fixture.request();
                 req.mcp_servers.clear(); req.xcode_shim_injection_signal = injection; req.requires_xcode_host_execution = host_execution;
-                let mut spec = AcpLaunchSpec::new("fixture-never-launched"); let errors = { let _lock = XCODE_BROKER_ENV_LOCK.lock().unwrap();
-                    let _disabled = XcodeBrokerDisabledEnv::set(Some("1")); [
-                        manager.execute(req.clone()).await.map(|_| ()), manager.start_session(req.clone()).await.map(|_| ()),
-                        manager.prompt_session("not-live", req.clone()).await.map(|_| ()),
-                        manager.attach_provider_session_for_resurrection(req.clone()).await.map(|_| ()),
-                        manager.attach_xcode_shim_runtime_if_needed(&req, &mut spec).await,].map(|r| r.err().map(|e| e.to_string())) }; for error in errors {
+                let mut spec = AcpLaunchSpec::new("fixture-never-launched"); let errors = [
+                    manager.execute(req.clone()).await.map(|_| ()), manager.start_session(req.clone()).await.map(|_| ()),
+                    manager.prompt_session("not-live", req.clone()).await.map(|_| ()),
+                    manager.attach_provider_session_for_resurrection(req.clone()).await.map(|_| ()),
+                    manager.attach_xcode_shim_runtime_if_needed(&req, &mut spec).await,].map(|r| r.err().map(|e| e.to_string())); for error in errors {
                     assert!(error.as_deref().is_some_and(|e| e.starts_with("xcode_mcp_broker_disabled:")),
                         "configured={configured}, injection={injection}: {error:?}"); } assert_eq!(adapter.calls.load(Ordering::SeqCst), 0);
                 assert!(spec.xcode_shim_runtime.is_none()); assert!(store.bindings.lock().unwrap().is_empty()); }}} #[tokio::test]
@@ -480,15 +483,14 @@ fn should_keep_session_alive_after_prompt(requested: bool, status: &AgentStatus)
         assert!(result.as_ref().is_err_and(|e| e.to_string().contains("No live ACP session")));
         assert_eq!(released.lock().await.as_slice(), ["lease-orphaned"]);
         assert!(manager.live_xcode_leases.lock().await.get("generation-orphaned").is_none()); } #[tokio::test]
-    async fn broker_disabled_env_rejects_required_xcode_shim_injection() { let _guard = XCODE_BROKER_ENV_LOCK.lock().expect("env lock poisoned");
-        let _disabled = XcodeBrokerDisabledEnv::set(Some("1")); let manager = AcpRuntimeManager::new_with_adapters(Vec::new());
+    async fn broker_disabled_env_rejects_required_xcode_shim_injection() {
+        if !broker_disabled_in_own_process("broker_disabled_env_rejects_required_xcode_shim_injection") { return; } let manager = AcpRuntimeManager::new_with_adapters(Vec::new());
         let mut launch_spec = AcpLaunchSpec::new("/bin/sh"); let mut req = request_with_go_toolchain_scope(); req.provider = "claude".into();
         req.xcode_shim_injection_signal = true; req.requires_xcode_host_execution = true;
         let result = manager.attach_xcode_shim_runtime_if_needed(&req, &mut launch_spec).await;
         assert!(result.unwrap_err().to_string().starts_with("xcode_mcp_broker_disabled:")); assert!(launch_spec.xcode_shim_runtime.is_none());
         assert!(launch_spec.env.iter().all(|(name, _)| !name.starts_with("CHAINWORKS_XCODE_SHIM_"))); } #[tokio::test]
-    async fn xcode_shim_runtime_attachment_is_persisted_as_observation() { let _guard = XCODE_BROKER_ENV_LOCK.lock().expect("env lock poisoned");
-        let _cleared = XcodeBrokerDisabledEnv::set(None); let manager = AcpRuntimeManager::new_with_adapters(Vec::new());
+    async fn xcode_shim_runtime_attachment_is_persisted_as_observation() { let manager = AcpRuntimeManager::new_with_adapters(Vec::new());
         let sink = Arc::new(RecordingObservationSink::default()); manager.set_xcode_runtime_observation_sink(sink.clone()); manager.set_xcode_shim_runtime(
             Arc::new(InvocationBindingStore::default()), "/tmp/chainworks-test-xcode-shim.sock", "/tmp/chainworks-test-xcode-shims",);
         let agent_execution_id = AgentExecutionId::new(); let mut req = request_with_go_toolchain_scope(); req.agent_execution_id = Some(agent_execution_id);

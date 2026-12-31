@@ -405,8 +405,9 @@ async fn metadata(environment: &CommandEnvironment, path: &Path, args: &[&std::f
         let error = metadata(&env, Path::new("/bin/sh"), &[OsStr::new("-c"), OsStr::new("/usr/bin/head -c 524289 /dev/zero & /usr/bin/head -c 524288 /dev/zero >&2 & wait")]).await.unwrap_err();
         assert!(error.to_string().contains("metadata_size"), "{error:#}"); } #[cfg(unix)] #[tokio::test]
     async fn metadata_normal_exit_does_not_signal_reaped_process_group() { use std::ffi::OsStr; let temp = tempfile::tempdir().unwrap();
+        // The shell creates a redirected file before printf fills it, so the marker is published by rename.
         let marker = temp.path().join("normal-exit");
-        let (ok, _, _) = metadata(&temp_env(&temp), Path::new("/bin/sh"), &[OsStr::new("-c"), OsStr::new("(/bin/sleep 0.2; printf 'survived' > \"$1\") </dev/null >/dev/null 2>&1 & exit 0"), OsStr::new("fixture"), marker.as_os_str()]).await.unwrap();
+        let (ok, _, _) = metadata(&temp_env(&temp), Path::new("/bin/sh"), &[OsStr::new("-c"), OsStr::new("(/bin/sleep 0.2; printf 'survived' > \"$1.partial\"; /bin/mv \"$1.partial\" \"$1\") </dev/null >/dev/null 2>&1 & exit 0"), OsStr::new("fixture"), marker.as_os_str()]).await.unwrap();
         assert!(ok); poll_until(|| marker.exists(), "normal metadata completion must disarm the process-group guard").await;
         assert_eq!(fs::read(marker).unwrap(), b"survived"); } #[cfg(unix)] #[tokio::test]
     async fn metadata_descendant_held_pipes_still_time_out_and_are_killed() { use std::ffi::OsStr; let temp = tempfile::tempdir().unwrap();
