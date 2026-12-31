@@ -158,6 +158,28 @@ Shared ACP plumbing lives in `control-plane/crates/acp/src/transport.rs`.
 Auggie and Junie provider identities survive in historical records. Their live
 adapters are retired.
 
+### Closing a session
+
+The daemon lets an agent leave by itself, in this order:
+
+1. It sends `session/close` and waits up to 2 seconds for the answer.
+2. It closes the input of the agent. Agents leave at the end of their input, not
+   after `session/close`. The Codex adapter never leaves if its input ends before
+   it answered.
+3. It waits until the whole process group is gone, up to 5 seconds from the
+   start. Claude itself outlives its adapter by two to three seconds and can
+   still use the work directory and the files of its session.
+4. What is left then gets `SIGTERM`, and `SIGKILL` 2 seconds later. This includes
+   commands that the agent left running in its group. After a crash this step
+   comes at once: nobody is left to ask.
+
+A close takes 8 seconds at most. Without a model prompt, Claude and Codex took 2
+seconds and Antigravity 3.5. A stage that used an agent once is settled after
+that close. When the daemon stops, it closes all sessions at the same time and
+gives them 5 seconds together. An interrupted close stops the group at once. See
+[Agent process end](execution-truth-and-recovery.md#agent-process-end) for what
+is recorded.
+
 ### Antigravity account and launch
 
 Catalog provider `antigravity_acp` selects runtime profile `antigravity_cli_acp`: `control_capable`, `acp_stdio`, `acp_native`, with streaming and tools required. The daemon resolves `CHAINWORKS_ANTIGRAVITY_ACP_BINARY` or `agy` before changing to the execution root. Bare names select the first executable regular file in inherited PATH, user local/Cargo bin directories, then standard directories. Explicit paths resolve directly. Health, fingerprinting, HTTP capability probing and launch use the same absolute selection.

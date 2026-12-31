@@ -3013,7 +3013,9 @@ fn should_close_transient_invocation_session_after_settlement(policy_decision: O
     policy_decision.is_some_and(| decision | {!session_scope_can_remain_live_after_settlement(&decision.lineage.session_reuse_scope)})
 }
 
-fn transient_invocation_session_close_timeout() -> Duration { Duration::from_secs(2) }
+/// A close is limited itself. A caller that gives up earlier stops an agent that
+/// is leaving, and the files of its session are not removed.
+fn transient_invocation_session_close_timeout() -> Duration { acp::transport::SESSION_CLOSE_LIMIT + Duration::from_secs(1) }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TransientInvocationCloseOutcome { Closed, TimedOut, Failed(String) }

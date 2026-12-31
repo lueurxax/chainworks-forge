@@ -153,14 +153,14 @@ then sets `process_fate='absent_verified'` and one lifecycle state:
 | Lifecycle state | What happened |
 |---|---|
 | `terminated_graceful` | The agent left after the daemon closed its session |
-| `terminated_by_kill` | The daemon killed it: it did not leave in 5 seconds, or its prompt was abandoned |
+| `terminated_by_kill` | The daemon killed it: it did not leave in 5 seconds, or its prompt or close was abandoned |
 | `self_exit_observed` | It left without a request |
 | `orphan_settled` | An earlier daemon started it, and this daemon found it gone |
 
 A command that the agent left in its process group delays the record until it
-ends. Only a killed agent has its group killed too. The first record stands, a
-record from another run or process is ignored, and `identity_ambiguous` is never
-overwritten.
+ends. [Closing the session](acp-runtime-transport.md#closing-a-session) ends such
+commands too. The first record stands, a record from another run or process is
+ignored, and `identity_ambiguous` is never overwritten.
 
 At startup the daemon lists the processes still recorded as running and repeats
 the check, at most a minute apart, until all of them are gone. A process number

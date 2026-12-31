@@ -35,7 +35,7 @@ use std::time::{Duration, SystemTime};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Child;
 use tokio::sync::watch;
-use tokio::time::{timeout, Instant};
+use tokio::time::{timeout, timeout_at, Instant};
 use tracing::{debug, error, info, warn};
 
 use crate::adapters::claude::claude_sdk_debug_file_path;
@@ -203,6 +203,13 @@ const PROVIDER_PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const CLAUDE_LOCAL_ACTIVITY_MAX_READ_BYTES: u64 = 1024 * 1024;
 const PROVIDER_SESSION_STORE_LINE_CAP_BYTES: usize = 16 * 1024 * 1024;
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
+/// How long a closed agent has to answer. The Codex adapter then still needs
+/// two seconds of `SHUTDOWN_WAIT` to leave.
+const CLOSE_ANSWER_WAIT: Duration = Duration::from_secs(2);
+/// What an agent left behind when it crashed only gets the time to be noticed.
+const CRASH_WAIT: Duration = Duration::from_millis(500);
+/// The longest that a session takes to close its agent and its process group.
+pub const SESSION_CLOSE_LIMIT: Duration = SHUTDOWN_WAIT.saturating_add(crate::provider_process::STOP_LIMIT);
 const LATE_RESPONSE_DIAGNOSTIC_WINDOW: Duration = Duration::from_secs(2);
 const CLAUDE_WATCHDOG_CANCEL_DRAIN_WINDOW: Duration = Duration::from_secs(5);
 
@@ -1336,6 +1343,10 @@ fn jsonrpc_request(id: &str, method: &str, params: Value) -> Value { serde_json:
 
 fn jsonrpc_notification(method: &str, params: Value) -> Value { serde_json::json!({ "jsonrpc": "2.0", "method": method, "params": params }) }
 
+fn open_input(stdin: &mut Option<tokio::process::ChildStdin>) -> Result<&mut tokio::process::ChildStdin> {
+    stdin.as_mut().context("the input of the ACP subprocess is closed")
+}
+
 async fn force_kill_child(child: &mut Child) {
     #[cfg(unix)]
     if let Some(pid) = child.id() { signal_process_group(pid, libc::SIGTERM); }
@@ -1694,7 +1705,7 @@ fn normalize_jsonrpc_id(value: &Value) -> Option<String> {
 // ---------------------------------------------------------------------------
 
 pub struct AcpTransportSession {
-    pub(crate) source_gate: Option<crate::source_confinement::PromptGate>, process: ProviderProcess, stdin: tokio::process::ChildStdin,
+    pub(crate) source_gate: Option<crate::source_confinement::PromptGate>, process: ProviderProcess, stdin: Option<tokio::process::ChildStdin>,
     reader: BufReader<tokio::process::ChildStdout>, session_id: String, mcp_observation: Option<McpActualObservation>,
     mcp_session_startup_latency_ms: Option<i64>, acp_pre_initialize_local_latency_ms: u64, acp_initialize_latency_ms: u64, acp_session_new_latency_ms: u64,
     snapshot_root: String, baseline_files: Option<LegacyBroadDiscoverySnapshot>, discovery_filesystem: Box<dyn DiscoveryFilesystem>, request_counter: u64,
@@ -2359,6 +2370,8 @@ fn summarize_pre_prompt_expected_outputs(outputs: &[PrePromptExpectedOutputMetad
 }
 
 impl AcpTransportSession {
+    async fn send(&mut self, message: &Value) -> Result<()> { send_ndjson(open_input(&mut self.stdin)?, message).await }
+
     #[allow(clippy::too_many_arguments)]
     async fn deny_p079_repair_turn(&mut self,
         runtime_receipt: &mut RuntimeReceiptTracker, req: &ExecutionRequest, req_id: &Value, capped_req_id: &str, receipt_reason: Option<&str>, warn_ctx: &str,
@@ -2366,7 +2379,7 @@ impl AcpTransportSession {
     ) -> anyhow::Error {
         if let Some(reason) = receipt_reason { runtime_receipt.note_permission_grant_failed(capped_req_id, Some(reason.to_string())); }
         let denial = build_permission_denial(req_id);
-        if let Err(e) = send_ndjson(&mut self.stdin, &denial).await { warn!(session_id = %self.session_id, "{warn_ctx}: failed to send denial: {e}"); }
+        if let Err(e) = self.send(&denial).await { warn!(session_id = %self.session_id, "{warn_ctx}: failed to send denial: {e}"); }
         self.unsafe_repair_error(runtime_receipt, req, event_detail, || err_msg)
     }
 
@@ -2494,7 +2507,7 @@ impl AcpTransportSession {
             let grant_summary = if in_p079 {
                 p079_sanitized_event_label(&capped_req_id, "fs_write_canonical_output_path")
             } else { summarize_permission_grant(&grant) };
-            if let Err(e) = send_ndjson(&mut self.stdin, &grant).await {
+            if let Err(e) = self.send(&grant).await {
                 runtime_receipt.note_permission_grant_failed(&capped_req_id, Some(e.to_string()));
                 warn!(session_id = %self.session_id, "ACP: failed to send permission grant: {e}");
             } else {
@@ -2528,8 +2541,9 @@ impl AcpTransportSession {
     async fn diagnose_claude_watchdog_timeout(&mut self, req: &ExecutionRequest, prompt_id: &str, phase: &str, runtime_receipt: &mut RuntimeReceiptTracker,) {
         if !is_claude_provider(&self.provider) { return; }
         runtime_receipt.push_event("claude_watchdog_cancel_requested", Some(format!("phase={phase}")),);
+        let Ok(stdin) = open_input(&mut self.stdin) else { return; };
         if let Err(error) = cancel_and_drain_claude_watchdog(&mut self.reader,
-            &mut self.stdin, &self.session_id, prompt_id, ndjson_line_cap_bytes(&req.expected_outputs), CLAUDE_WATCHDOG_CANCEL_DRAIN_WINDOW, runtime_receipt,
+            stdin, &self.session_id, prompt_id, ndjson_line_cap_bytes(&req.expected_outputs), CLAUDE_WATCHDOG_CANCEL_DRAIN_WINDOW, runtime_receipt,
         ).await
         {
             runtime_receipt.push_event("claude_watchdog_cancel_drain_failed", Some(error.to_string()),);
@@ -2615,7 +2629,7 @@ impl AcpTransportSession {
         ));
 
         let process = ProviderProcess::follow(child).context("ACP subprocess exited during startup")?;
-        Ok(Self { process, stdin, reader, session_id, mcp_observation, mcp_session_startup_latency_ms,
+        Ok(Self { process, stdin: Some(stdin), reader, session_id, mcp_observation, mcp_session_startup_latency_ms,
             acp_pre_initialize_local_latency_ms, acp_initialize_latency_ms, acp_session_new_latency_ms,
             snapshot_root, baseline_files: None, discovery_filesystem, request_counter: req_counter,
             closed: false, provider: req.provider.clone(), model: req.model.clone(), xcode_shim_injected: req.xcode_shim_injection_signal,
@@ -2744,9 +2758,10 @@ impl AcpTransportSession {
         self.process.record_in(ExitRecord { sink: progress_sink.clone(), run_id: req.run_id, provider_session_id: self.session_id.clone() });
         prepared?;
         let send_result = if let Some(gate) = &self.source_gate {
-            let (line, offset) = gate.handoff_prefix(req, &self.stdin, &packet).await?;
-            self.stdin.write_all(&line[offset..]).await.context("write confined ACP prompt")
-        } else { crate::prompt_observation::sending(); send_ndjson(&mut self.stdin, &packet).await };
+            let stdin = open_input(&mut self.stdin)?;
+            let (line, offset) = gate.handoff_prefix(req, stdin, &packet).await?;
+            stdin.write_all(&line[offset..]).await.context("write confined ACP prompt")
+        } else { crate::prompt_observation::sending(); self.send(&packet).await };
         if let Err(error) = send_result.context("ACP: send session/prompt")
         { return Err(self.fail_with_receipt(&runtime_receipt, req, Some("prompt_send_failed".to_string()), error)); }
         drop(packet);
@@ -3069,30 +3084,34 @@ impl AcpTransportSession {
         ))
     }
 
+    /// Let the agent leave and wait until its whole process group is gone.
+    /// Claude itself, for one, outlives its adapter by two to three seconds and
+    /// can still use the work directory and the files of the session.
     pub async fn close(&mut self) -> Result<Option<AcpCloseDiagnostic>> {
         if self.closed { return Ok(None); }
         let mut close_diagnostic = None;
-        self.process.expect_exit();
+        let mut deadline = Instant::now() + CRASH_WAIT;
+        if self.process.expect_exit() {
+            deadline = Instant::now() + SHUTDOWN_WAIT;
+            let _ = timeout(CLOSE_ANSWER_WAIT, self.ask_to_close()).await;
+        }
+        // An agent leaves at the end of its input. Only dropping the pipe ends
+        // it: `AsyncWriteExt::shutdown` does nothing to a `ChildStdin`.
+        self.stdin = None;
 
-        self.request_counter += 1;
-        let close_id = format_client_request_id("session-close", self.request_counter);
-        let _ = send_ndjson(&mut self.stdin, &jsonrpc_request(&close_id, "session/close", serde_json::json!({"sessionId": self.session_id}),),).await;
-
-        let _ = AsyncWriteExt::shutdown(&mut self.stdin).await;
-
-        let exit_success = match timeout(SHUTDOWN_WAIT, self.process.exited()).await {
+        if timeout_at(deadline, self.process.gone()).await.is_err() {
+            let message = if matches!(self.process.try_status(), Ok(None)) {
+                format!("ACP subprocess did not exit within {}s during close", SHUTDOWN_WAIT.as_secs())
+            } else { "ACP subprocess left processes behind".to_string() };
+            debug!(session_id = %self.session_id, "{message} — force-killing");
+            merge_close_diagnostic(&mut close_diagnostic, Some(message), None, None,);
+            self.process.stop().await;
+        }
+        let exit_success = match self.process.try_status() {
             Ok(Some(status)) => { debug!(exit_status = ?status, session_id = %self.session_id, "ACP subprocess exited"); status.success() }
-            Ok(None) => {
+            _ => {
                 merge_close_diagnostic(&mut close_diagnostic,
                     Some("ACP subprocess wait failed during close".into()), None, None,);
-                false
-            }
-            Err(_) => {
-                debug!(session_id = %self.session_id, "ACP subprocess did not exit within {}s — force-killing", SHUTDOWN_WAIT.as_secs());
-                self.process.terminate();
-                self.process.exited().await;
-                merge_close_diagnostic(&mut close_diagnostic,
-                    Some(format!("ACP subprocess did not exit within {}s during close", SHUTDOWN_WAIT.as_secs())), None, None,);
                 false
             }
         };
@@ -3101,6 +3120,24 @@ impl AcpTransportSession {
         self.process.recorded().await;
         if !exit_success { warn!(session_id = %self.session_id, "ACP subprocess exited with non-zero status"); }
         Ok(close_diagnostic)
+    }
+
+    /// Ask the agent to close its session and wait for the answer. The Codex
+    /// adapter never leaves if its input ends before it answered.
+    async fn ask_to_close(&mut self) {
+        self.request_counter += 1;
+        let close_id = format_client_request_id("session-close", self.request_counter);
+        let request = jsonrpc_request(&close_id, "session/close", serde_json::json!({"sessionId": self.session_id}));
+        if self.send(&request).await.is_err() { return; }
+        let (reader, process) = (&mut self.reader, &self.process);
+        let answered = async {
+            let mut line = String::new();
+            while let Ok(1..) = read_capped_ndjson_line(reader, &mut line, ndjson_line_cap_bytes(&[]), "ACP session/close read_line").await {
+                let Ok(message) = serde_json::from_str::<Value>(line.trim()) else { continue; };
+                if message.get("method").is_none() && message.get("id").and_then(normalize_jsonrpc_id).as_ref() == Some(&close_id) { break; }
+            }
+        };
+        tokio::select! { _ = answered => {}, _ = process.exited() => {} }
     }
 }
 

@@ -21,11 +21,15 @@ use tracing::{debug, error, warn};
 
 /// How long a terminated group may take to leave before it is killed.
 const GROUP_GRACE: Duration = Duration::from_secs(2);
-/// How long a caller that closed a session waits for the record of its exit.
-/// Callers limit the whole close, and must still get to their own cleanup.
-const RECORD_WAIT: Duration = Duration::from_millis(500);
+/// How long a caller waits for a killed group to disappear, and for the record
+/// of an end. Both go on without the caller.
+const SETTLE_WAIT: Duration = Duration::from_millis(500);
+/// The longest that `stop` and `recorded` take together.
+pub(crate) const STOP_LIMIT: Duration = GROUP_GRACE.saturating_add(SETTLE_WAIT.saturating_mul(2));
 /// A child signal can be merged with an earlier one, so also look regularly.
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
+/// Nothing announces the end of a group. Callers wait for it at first.
+const LOOK_AT_GROUP: (Duration, Duration) = (Duration::from_millis(20), Duration::from_secs(10));
 /// Pauses between attempts to record an exit while the storage refuses it.
 const RECORD_RETRIES: [Duration; 4] =
     [Duration::from_secs(1), Duration::from_secs(5), Duration::from_secs(30), Duration::from_secs(120)];
@@ -34,6 +38,7 @@ const RECORD_RETRIES: [Duration; 4] =
 enum Progress {
     Running,
     Exited,
+    Gone,
     Recorded,
 }
 
@@ -51,6 +56,7 @@ struct State {
     status: Option<ExitStatus>,
     closing: bool,
     killed: bool,
+    stopped: Option<Instant>,
     record: Option<ExitRecord>,
     end: Option<AcpProviderEnd>,
 }
@@ -91,36 +97,52 @@ impl ProviderProcess {
         }
     }
 
-    /// An exit from now on is the answer to a request.
-    pub fn expect_exit(&self) {
+    /// An exit from now on is the answer to a request. Returns `false` if the
+    /// agent is not there to be asked.
+    pub fn expect_exit(&self) -> bool {
         let mut state = self.shared.state();
-        if matches!(self.shared.look(&mut state), Ok(None)) {
-            state.closing = true;
-        }
+        let running = matches!(self.shared.look(&mut state), Ok(None));
+        state.closing |= running;
+        running
     }
 
-    /// Kill the agent and ask the rest of its group to leave.
+    /// Kill the agent and ask the rest of its group to leave. The follower
+    /// kills what does not.
     pub fn terminate(&self) {
         let mut state = self.shared.state();
-        if !matches!(self.shared.look(&mut state), Ok(None)) {
+        let Ok(status) = self.shared.look(&mut state) else { return };
+        if state.reaped {
             return;
         }
-        state.killed = true;
+        // The agent is not reaped, so both numbers are still its own.
+        state.stopped.get_or_insert_with(Instant::now);
         signal_process_group(self.shared.id, libc::SIGTERM);
-        // Safety: the process is not reaped, so the number is still its own.
-        unsafe { libc::kill(self.shared.id as libc::pid_t, libc::SIGKILL) };
+        if status.is_none() {
+            state.killed = true;
+            // Safety: see above.
+            unsafe { libc::kill(self.shared.id as libc::pid_t, libc::SIGKILL) };
+        }
     }
 
-    /// Wait for the agent itself. `None` if its exit cannot be observed.
-    pub async fn exited(&self) -> Option<ExitStatus> {
+    /// Terminate the group and wait until it is gone.
+    pub async fn stop(&self) {
+        self.terminate();
+        let _ = timeout(GROUP_GRACE + SETTLE_WAIT, self.gone()).await;
+    }
+
+    /// Wait for the agent itself.
+    pub async fn exited(&self) {
         self.reach(Progress::Exited).await;
-        self.shared.state().status
     }
 
-    /// Give the end of the group and its record a moment. They go on without
-    /// the caller.
+    /// Wait for the agent and everything that it left in its group.
+    pub async fn gone(&self) {
+        self.reach(Progress::Gone).await;
+    }
+
+    /// Give the record of the end a moment.
     pub async fn recorded(&self) {
-        let _ = timeout(RECORD_WAIT, self.reach(Progress::Recorded)).await;
+        let _ = timeout(SETTLE_WAIT, self.reach(Progress::Recorded)).await;
     }
 
     async fn reach(&self, progress: Progress) {
@@ -204,6 +226,7 @@ async fn follow(shared: Arc<Shared>, mut child: Child, progress: watch::Sender<P
         state.end = proven.then_some(end);
         state.record.clone().zip(state.end)
     };
+    let _ = progress.send(Progress::Gone);
     if let Some((record, end)) = record {
         record.write(id, end).await;
     }
@@ -219,26 +242,28 @@ async fn child_changed(children: &mut Option<Signal>) {
 }
 
 /// Wait until the exited agent is the only member of its group. Only a group
-/// whose agent was killed is killed too: an ordinary close leaves the commands
-/// that the agent started to finish.
+/// that was told to leave is killed.
 async fn group_is_gone(shared: &Shared) {
-    let (started, mut pause, mut warned) = (Instant::now(), Duration::from_millis(5), false);
+    let (started, mut warned) = (Instant::now(), false);
     loop {
         let left = crate::xcode_shim::gate_group_has_children(shared.id);
         if matches!(left, Ok(false)) {
             return;
         }
-        if started.elapsed() >= GROUP_GRACE {
-            if shared.state().killed {
-                signal_process_group(shared.id, libc::SIGKILL);
-            }
-            if !warned {
-                warned = true;
-                warn!(process_group_id = shared.id, inspection = ?left, "An agent exited but its process group did not");
-            }
+        let stopped = shared.state().stopped;
+        if stopped.is_some_and(|at| at.elapsed() >= GROUP_GRACE) {
+            signal_process_group(shared.id, libc::SIGKILL);
         }
-        sleep(pause).await;
-        pause = (pause * 2).min(LOOK_AGAIN);
+        let (pause, at_first) = LOOK_AT_GROUP;
+        if started.elapsed() < at_first {
+            sleep(pause).await;
+            continue;
+        }
+        if !warned {
+            warned = true;
+            warn!(process_group_id = shared.id, inspection = ?left, "An agent exited but its process group did not");
+        }
+        sleep(LOOK_AGAIN).await;
     }
 }
 

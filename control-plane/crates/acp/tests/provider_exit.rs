@@ -1,5 +1,6 @@
 //! Every agent process that was sent a prompt is followed to the end of its
-//! process group, whichever way its session ends.
+//! process group, whichever way its session ends. A closed session asks its
+//! agent to leave, ends its input, and waits for the whole group.
 #![cfg(unix)]
 
 #[path = "../../domain/test-support/records.rs"]
@@ -15,14 +16,15 @@ use acp::{
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 use std::sync::{atomic::{AtomicUsize, Ordering}, Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::time::timeout;
 
 const GENERATION: &str = "generation";
 const SESSION: &str = "provider-session";
 
-/// argv: behaviour, directory. The agent serves ACP until its behaviour ends it.
-const AGENT: &str = r#"import json, os, pathlib, signal, subprocess, sys, time
+/// argv: behaviour, directory. The agent serves ACP until its input ends or its
+/// behaviour ends it.
+const AGENT: &str = r#"import json, os, pathlib, select, signal, subprocess, sys, time
 mode, root = sys.argv[1], pathlib.Path(sys.argv[2])
 if mode == 'stubborn':
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
@@ -34,19 +36,28 @@ for line in sys.stdin:
     elif method == 'session/new':
         result = {'sessionId': 'provider-session'}
     elif method == 'session/prompt':
-        if mode == 'crashing':
-            sys.exit(1)
         if mode == 'working':
             (root / 'prompted').write_text('')
             time.sleep(60)
-        if mode == 'leftover':
-            child = subprocess.Popen(['/bin/sleep', '60'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if mode in ('leftover', 'lingering', 'crashing'):
+            child = subprocess.Popen(['/bin/sleep', '1.5' if mode == 'lingering' else '60'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             (root / 'leftover').write_text(str(child.pid))
+        if mode == 'crashing':
+            sys.exit(1)
         result = {'stopReason': 'end_turn'}
+    elif method == 'session/close':
+        if mode == 'mute':
+            continue
+        if mode == 'orderly':
+            time.sleep(0.3)
+            if select.select([sys.stdin], [], [], 0)[0]:
+                time.sleep(60)
     if 'id' in msg:
         print(json.dumps({'jsonrpc': '2.0', 'id': msg['id'], 'result': result}), flush=True)
-    if method == 'session/close' and mode != 'stubborn' or method == 'session/prompt' and mode == 'one-turn':
+    if method == 'session/prompt' and mode == 'one-turn':
         break
+if mode in ('stubborn', 'slow'):
+    time.sleep(60 if mode == 'stubborn' else 1)
 "#;
 
 struct Agent {
@@ -125,6 +136,10 @@ impl Runtime {
         runtime.manager.start_session(runtime.request.clone()).await.unwrap();
         let process = runtime.process();
         (runtime, process)
+    }
+
+    fn leftover(&self) -> u32 {
+        std::fs::read_to_string(self.file("leftover")).unwrap().parse().unwrap()
     }
 
     fn process(&self) -> u32 {
@@ -228,19 +243,75 @@ async fn an_agent_that_crashes_at_work_is_recorded() {
     let runtime = Runtime::new("crashing");
     runtime.manager.start_session(runtime.request.clone()).await.unwrap_err();
     // The failed prompt closes the session, which can come before the exit.
+    assert!(!alive(runtime.leftover()), "a command outlived the session of its agent");
     runtime.ended(runtime.process(), &[AcpProviderEnd::SelfExit, AcpProviderEnd::Closed]).await;
 }
 
-/// A command that the agent left behind can still write to the work directory.
+/// The Codex adapter hangs if its input ends before it answered the close.
 #[tokio::test]
-async fn a_command_left_in_the_group_delays_the_record() {
-    let (runtime, process) = Runtime::idle("leftover").await;
-    let leftover: i32 = std::fs::read_to_string(runtime.file("leftover")).unwrap().parse().unwrap();
+async fn the_input_of_an_agent_ends_after_it_answered_the_close() {
+    let (runtime, process) = Runtime::idle("orderly").await;
+    let started = Instant::now();
     runtime.manager.close_session(GENERATION).await.unwrap();
-    assert!(runtime.sink.exits.lock().unwrap().is_empty(), "the command still runs");
-    assert!(alive(leftover as u32), "an ordinary close does not kill what the agent left running");
-    assert_eq!(unsafe { libc::kill(leftover, libc::SIGKILL) }, 0);
+    assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
     runtime.ended(process, &[AcpProviderEnd::Closed]).await;
+}
+
+#[tokio::test]
+async fn an_agent_that_does_not_answer_the_close_still_leaves_by_itself() {
+    let (runtime, process) = Runtime::idle("mute").await;
+    runtime.manager.close_session(GENERATION).await.unwrap();
+    runtime.ended(process, &[AcpProviderEnd::Closed]).await;
+}
+
+/// Claude itself outlives its adapter by seconds and can still write to the
+/// work directory, so the next agent has to wait for it.
+#[tokio::test]
+async fn a_close_waits_for_the_whole_group() {
+    let (runtime, process) = Runtime::idle("lingering").await;
+    let leftover = runtime.leftover();
+    runtime.manager.close_session(GENERATION).await.unwrap();
+    assert!(!alive(leftover), "the close returned before the group was gone");
+    assert_eq!(runtime.sink.exits.lock().unwrap().len(), 1);
+    runtime.ended(process, &[AcpProviderEnd::Closed]).await;
+}
+
+#[tokio::test]
+async fn a_command_that_does_not_leave_ends_with_its_session() {
+    let (runtime, process) = Runtime::idle("leftover").await;
+    let leftover = runtime.leftover();
+    let (manager, sink) = (runtime.manager.clone(), runtime.sink.clone());
+    let close = tokio::spawn(async move { manager.close_session(GENERATION).await });
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(alive(leftover), "a command first gets time to finish");
+    assert!(sink.exits.lock().unwrap().is_empty(), "the command still runs");
+    close.await.unwrap().unwrap();
+    assert!(!alive(leftover));
+    runtime.ended(process, &[AcpProviderEnd::Closed]).await;
+}
+
+#[tokio::test]
+async fn an_abandoned_close_does_not_leave_a_command_behind() {
+    let (runtime, process) = Runtime::idle("leftover").await;
+    let leftover = runtime.leftover();
+    let close = timeout(Duration::from_secs(1), runtime.manager.close_session(GENERATION));
+    assert!(close.await.is_err(), "the command must outlive the wait");
+    runtime.ended(process, &[AcpProviderEnd::Closed]).await;
+    assert!(!alive(leftover));
+}
+
+/// The daemon gives all of its sessions five seconds together.
+#[tokio::test]
+async fn sessions_leave_at_the_same_time() {
+    let (runtime, _) = Runtime::idle("slow").await;
+    for generation in ["second", "third", "fourth"] {
+        let request = ExecutionRequest { session_generation_id: Some(generation.into()), ..runtime.request.clone() };
+        runtime.manager.start_session(request).await.unwrap();
+    }
+    let started = Instant::now();
+    assert_eq!(runtime.manager.close_all_sessions().await, 4);
+    assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+    assert_eq!(runtime.sink.exits.lock().unwrap().len(), 4);
 }
 
 #[tokio::test]

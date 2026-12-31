@@ -571,7 +571,8 @@ impl AcpRuntimeManager {
         Ok(())
     }
 
-    /// Close and remove all live ACP sessions.
+    /// Close and remove all live ACP sessions, all at the same time: the daemon
+    /// has five seconds for them together when it stops.
     pub async fn close_all_sessions(&self) -> usize {
         let (mut closed, sessions) = {
             let mut live_sessions = self.live_sessions.lock().await;
@@ -580,10 +581,13 @@ impl AcpRuntimeManager {
         };
         let lease_cleanups = { let mut live_xcode_leases = self.live_xcode_leases.lock().await; std::mem::take(&mut *live_xcode_leases) };
         for cleanup in lease_cleanups.into_values() { self.release_xcode_leases(Some(cleanup)).await; }
-        for (generation_id, session) in sessions {
-            match session.close().await {
-                Ok(_) => { closed.insert(generation_id); }
-                Err(error) => warn!(session_generation_id = % generation_id, "ACP live session close during shutdown failed: {error}"),
+        let mut closing = tokio::task::JoinSet::new();
+        for (generation_id, session) in sessions { closing.spawn(async move { (session.close().await, generation_id) }); }
+        while let Some(result) = closing.join_next().await {
+            match result {
+                Ok((Ok(()), generation_id)) => { closed.insert(generation_id); }
+                Ok((Err(error), generation_id)) => warn!(session_generation_id = % generation_id, "ACP live session close during shutdown failed: {error}"),
+                Err(error) => warn!("ACP live session close during shutdown failed: {error}"),
             }
         }
         closed.len()

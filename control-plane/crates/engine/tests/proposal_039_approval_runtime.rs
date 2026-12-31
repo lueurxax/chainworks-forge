@@ -236,7 +236,7 @@ impl Fixture {
             .unwrap_or(provider);
         let script = self._temp.path().join("prompt_fixture.py");
         let marker = self._temp.path().join("prompt_received");
-        fs::write(&script, r#"import json, pathlib, sys, uuid
+        fs::write(&script, r#"import json, pathlib, sys, time, uuid
 session = str(uuid.uuid4())
 marker = pathlib.Path(sys.argv[1])
 outputs = json.loads(sys.argv[2])
@@ -264,6 +264,9 @@ for line in sys.stdin:
         result = {'stopReason': 'end_turn', 'sessionId': session}
     if 'id' in msg:
         print(json.dumps({'jsonrpc': '2.0', 'id': msg['id'], 'result': result}), flush=True)
+if marker.with_name('leaves_slowly').exists():
+    time.sleep(2.5)
+marker.with_name('left').write_text('')
 "#).unwrap();
         let acp = Arc::new(acp::AcpRuntimeManager::new_with_adapters(vec![Arc::new(PromptFixtureAdapter { provider, script, marker: marker.clone(), fail_session_new, replies })]));
         self.restart().await;
@@ -365,15 +368,21 @@ for line in sys.stdin:
     /// One routed reviewer answers through the API. Returns its output name,
     /// the records it received and its prompt.
     async fn first_review(&mut self) -> (String, Vec<Value>, String) {
+        let (output, review) = self.queue_one_reviewer(true).await;
+        let mut received = self.exchange(json!({&output: review})).await;
+        let prompt = received.pop().unwrap().as_str().unwrap().to_owned();
+        (output, received, prompt)
+    }
+
+    /// Leave one reviewer in the queue. Returns its output and an accepted answer.
+    async fn queue_one_reviewer(&mut self, reusable: bool) -> (String, Value) {
         self.orchestrator.advance_run(self.run.id).await.unwrap();
-        let reviewer = self.queued().await.remove(0);
+        let reviewer = self.queued().await.into_iter().find(|item| item["session_reuse_scope"].is_string() == reusable).unwrap();
         pg_test_support::execute!(&self.pool, "UPDATE work_items SET status='completed',completed_at=$2 WHERE run_id=$1 AND kind='invoke_agent' AND forge.field(payload_json,'$.task_name')<>$3",
             self.run.id.to_string(), Utc::now().to_rfc3339(), reviewer["task_name"].as_str().unwrap());
         let output = reviewer["task_outputs"][0].as_str().unwrap().to_owned();
         let review = json!({"agent_id":reviewer["agent_id"],"role":"reviewer","score":9,"decision":"pass","verdict":"pass","summary":"ready","issues":[],"blocking_issues":[],"non_blocking_issues":[],"suggestions":[],"assumptions":[]});
-        let mut received = self.exchange(json!({&output: review})).await;
-        let prompt = received.pop().unwrap().as_str().unwrap().to_owned();
-        (output, received, prompt)
+        (output, review)
     }
 
     /// Route the real reviewers, then settle their stage with an accepted verdict.
@@ -866,6 +875,18 @@ async fn versioned_reviewer_receives_the_carried_proposal_and_labelled_history()
     // The stopped run's brief is not carried, and the reviewer is told so.
     assert!(named("idea_brief").is_none());
     assert!(prompt.contains("### Carry-Forward Context") && prompt.contains("`idea_brief` (no current provider output"), "{prompt}");
+    assert!(f.record(&output).await.is_some(), "the review must be accepted");
+}
+
+/// Claude and Codex take two to three seconds to leave. Until then nobody else
+/// may work in the directory, and the files of the session are not removed.
+#[tokio::test]
+async fn versioned_reviewer_has_left_when_its_work_is_settled() {
+    let mut f = Fixture::versioned().await;
+    let (output, review) = f.queue_one_reviewer(false).await;
+    fs::write(f._temp.path().join("leaves_slowly"), "").unwrap();
+    let (marker, _acp) = Box::pin(f.execute_open(false, json!({&output: review}))).await;
+    assert!(marker.with_file_name("left").is_file(), "the reviewer was stopped on its way out");
     assert!(f.record(&output).await.is_some(), "the review must be accepted");
 }
 
