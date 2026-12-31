@@ -1,4 +1,5 @@
 // boundary-no-op: test harness deduplication only; boundary assertions and contract unchanged.
+// boundary-no-op: test-only PG drift fix (Wave AR3)
 use anyhow::Result;
 use auth::{Principal, PrincipalClass};
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -918,7 +919,7 @@ async fn p113_run_and_stage_query_subscription_and_mcp_diagnostics_redact_denied
     sqlx::query("UPDATE stage_executions SET validation_failure_json=$1,evidence_packet_json=$2,recovery_snapshot_json=$3 WHERE id=$4")
         .bind(packet.to_string()).bind(evidence.to_string()).bind(evidence.to_string()).bind(&f.stage).execute(&f.pool).await?;
     sqlx::query("INSERT INTO run_state_projections(run_id,active_index_json,run_state_json,updated_at) VALUES($1,$2,$3,'2026-12-09T00:00:00Z')")
-        .bind(f.run.to_string()).bind(json!({"sources":[source]}).to_string()).bind(json!({"source":source}).to_string()).execute(&f.pool).await?;
+        .bind(f.run.to_string()).bind(json!({"run_id":f.run,"sources":[source]}).to_string()).bind(json!({"run_id":f.run,"source":source}).to_string()).execute(&f.pool).await?;
     payload(f.call(&op,"review_source_access.configure.v1",json!({"run_id":f.run,"expected_version":0,"rules":[{"recipient":{"kind":"principal","run_id":f.run,"principal_id":denied.id},"source_name":"selected_reviewer","allowed":false}]})).await);
     let many: BTreeMap<String, String> = (0..1023)
         .map(|i| (format!("input-{i}"), "data".to_owned()))
@@ -1013,7 +1014,7 @@ async fn p113_live_status_subscriptions_revalidate_run_scope_and_credential_on_s
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
         Ok(auth::PrincipalTable::load_or_bootstrap(&path)?)
     };
-    let evidence = json!({"finding":"retained diagnostic"});
+    let evidence = json!({"run_id":f.run,"finding":"retained diagnostic"});
     sqlx::query("UPDATE stage_executions SET evidence_packet_json=$1 WHERE id=$2")
         .bind(evidence.to_string())
         .bind(&f.stage)

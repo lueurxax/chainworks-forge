@@ -122,7 +122,6 @@ private final class P117ReadServer: P031GraphQLReadTransport, P031GraphQLSubscri
     var humanFilePause: P117WirePause?
     var reportTitle = "Completion record"
     private(set) var reportTitlesReturned: [String] = []
-    var hasNewPublication = false
 
     func send(_ request: P031GraphQLReadRequest) async throws -> Data {
         requests.append(request)
@@ -181,13 +180,12 @@ private final class P117ReadServer: P031GraphQLReadTransport, P031GraphQLSubscri
                 "status":"completed","iteration":1,"attemptNumber":2,"projectionPresent":true,
                 "projectionLag":false,"freshnessState":"live"}]}}
             """#
-        case "P117HumanFiles" where query.contains("humanFiles(runId: $runId)")
+        case "P116HumanFiles" where query.contains("humanFiles(runId: $runId)")
             && !query.contains("contentText") && !query.contains("components") && !query.contains("artifacts("):
             switch request.variables["runId"] {
             case .string("run-01"):
-                let newPublication = hasNewPublication ? #"{"versionId":"other-03","title":"New Result","publishedAt":"2026-12-10T13:00:00Z","mimeType":"text/plain","sha256":"new-hash","byteLength":6},"# : ""
                 response = """
-                {"data":{"humanFiles":[\(newPublication){\(Self.publishedFields)},
+                {"data":{"humanFiles":[{\(Self.publishedFields)},
                   {"versionId":"other-02","title":"Result","publishedAt":"2026-12-09T12:00:00Z",
                    "mimeType":"text/plain","sha256":"result-hash","byteLength":6}]}}
                 """
@@ -259,49 +257,43 @@ extension Proposal031ThinGraphQLReadBoundaryTests {
         _ = try await coordinator.store.fetchRunDetail(runID: "run-01")
         #expect(server.requests.map(\.operationName) == ["P031RunDetail"])
 
-        let listing = await coordinator.loadHumanFiles(runID: "run-01")
-        guard case .value(let publications) = listing else {
-            Issue.record("Expected authorized publication metadata")
-            return
-        }
-        #expect(publications.map(\.versionID) == ["approval-01", "other-02"])
-        #expect(publications.first?.approvalID == "approval-01")
+        let publications = try await P116HumanReadClient(transport: server).list(runID: "run-01")
+        #expect(publications.map(\.versionId) == ["approval-01", "other-02"])
+        #expect(publications.first?.approvalId == "approval-01")
         #expect(publications.first?.publishedAt == "2026-12-10T12:00:00Z")
-        #expect(server.requests.map(\.operationName) == ["P031RunDetail", "P117HumanFiles"])
+        #expect(server.requests.map(\.operationName) == ["P031RunDetail", "P116HumanFiles"])
 
         let detail = await coordinator.loadHumanFile(.publication("approval-01"))
         guard case .value(let file) = detail else {
             Issue.record("Expected the selected immutable material")
             return
         }
-        #expect(file.metadata == publications.first)
+        #expect(file.metadata.versionID == publications.first?.versionId)
+        #expect(file.metadata.sha256 == publications.first?.sha256)
         #expect(file.contentText == nil)
         #expect(file.components.map(\.title) == ["Narration", "Captions"])
         #expect(file.components.map(\.componentID) == ["0", "1"])
         let requests = server.requests
-        #expect(requests.map(\.operationName) == ["P031RunDetail", "P117HumanFiles", "P117HumanFile"])
+        #expect(requests.map(\.operationName) == ["P031RunDetail", "P116HumanFiles", "P117HumanFile"])
         #expect(requests.last?.variables == ["versionId": .string("approval-01")])
     }
 
-    @Test("New machine outputs only appear in the separately requested Timeline diagnostics")
-    func testP117MachineOutputsDoNotChangeFilesListing() async {
+    @Test("New machine outputs only appear in the separately requested diagnostics")
+    func testP117MachineOutputsDoNotChangeFilesListing() async throws {
         let server = P117ReadServer()
         let coordinator = makeP117Coordinator(server)
-        let before = await coordinator.loadHumanFiles(runID: "run-01")
-        guard case .value(let publications) = before else {
-            Issue.record("Expected authorized publication metadata")
-            return
-        }
-        #expect(publications.count == 2)
+        let files = P116HumanReadClient(transport: server)
+        let before = try await files.list(runID: "run-01")
+        #expect(before.count == 2)
 
         server.hasMachineOutput = true
-        #expect(await coordinator.loadHumanFiles(runID: "run-01") == before)
-        #expect(server.requests.map(\.operationName) == ["P117HumanFiles", "P117HumanFiles"])
+        #expect(try await files.list(runID: "run-01").map(\.versionId) == before.map(\.versionId))
+        #expect(server.requests.map(\.operationName) == ["P116HumanFiles", "P116HumanFiles"])
         #expect(server.requests.first == server.requests.last)
 
         let diagnostics = await coordinator.loadTimelineArtifactRows(runID: "run-01")
         #expect(diagnostics?.map(\.artifactID) == ["machine-01"])
-        #expect(server.requests.map(\.operationName) == ["P117HumanFiles", "P117HumanFiles", "P031Artifacts", "P031Stages"])
+        #expect(server.requests.map(\.operationName) == ["P116HumanFiles", "P116HumanFiles", "P031Artifacts", "P031Stages"])
     }
 
     @Test("An older approval link opens the same immutable version without listing Files")
@@ -324,39 +316,35 @@ extension Proposal031ThinGraphQLReadBoundaryTests {
         #expect(fromApproval == fromFiles)
     }
 
-    @Test("Files distinguish an empty list, hidden material, and read failure")
+    @Test("Saved material distinguishes hidden versions from read failures")
     func testP117ExplicitUnavailableAndFailureStates() async {
         let server = P117ReadServer()
         let coordinator = makeP117Coordinator(server)
-        #expect(await coordinator.loadHumanFiles(runID: "run-empty") == .value([]))
-        #expect(await coordinator.loadHumanFiles(runID: "run-private") == .unavailable)
-        #expect(await coordinator.loadHumanFiles(runID: "run-failed") == .failed)
         #expect(await coordinator.loadHumanFile(.approval("old-missing")) == .unavailable)
         #expect(await coordinator.loadHumanFile(.publication("known-hidden")) == .unavailable)
         #expect(await coordinator.loadHumanFile(.publication("version-failed")) == .failed)
         #expect(await coordinator.loadHumanFile(.publication("wrong-version")) == .failed)
-        let operations = server.requests.map(\.operationName)
-        #expect(operations == Array(repeating: "P117HumanFiles", count: 3) + Array(repeating: "P117HumanFile", count: 4))
+        #expect(server.requests.map(\.operationName) == Array(repeating: "P117HumanFile", count: 4))
     }
 
-    @Test("A late Files response cannot overwrite a newer run or reveal another run's rows")
-    func testP117StaleFilesReadCannotReplaceCurrentRun() async {
-        let slowRun = P117DelayedFilesRead()
+    @Test("A late response for one version cannot replace the version opened after it")
+    func testP117StaleFileReadCannotReplaceCurrentVersion() async {
+        let slowVersion = P117DelayedFileRead()
         let coordinator = makeP117Coordinator(P117ReadServer())
-        let slot = P117SelectedRead<String, P117HumanReadResult<[P117HumanFileMetadata]>>()
+        let slot = P117SelectedRead<String, P117HumanReadResult<P117HumanFile>>()
         let first = Task {
-            await slot.load("slow-run") { _ in await slowRun.waitForRelease() }
+            await slot.load("slow-version") { _ in await slowVersion.waitForRelease() }
         }
-        await slowRun.waitUntilStarted()
-        #expect(slot.result(for: "slow-run") == nil)
-        await slot.load("run-01") { await coordinator.loadHumanFiles(runID: $0) }
-        let current = slot.result(for: "run-01")
-        #expect(slot.result(for: "slow-run") == nil)
-        await slowRun.release(.unavailable)
+        await slowVersion.waitUntilStarted()
+        #expect(slot.result(for: "slow-version") == nil)
+        await slot.load("approval-01") { await coordinator.loadHumanFile(.publication($0)) }
+        let current = slot.result(for: "approval-01")
+        #expect(slot.result(for: "slow-version") == nil)
+        await slowVersion.release(.unavailable)
         await first.value
         #expect(current != nil)
-        #expect(slot.result(for: "run-01") == current)
-        #expect(slot.result(for: "slow-run") == nil)
+        #expect(slot.result(for: "approval-01") == current)
+        #expect(slot.result(for: "slow-version") == nil)
     }
 
     @Test("Component reads require the pinned same-daemon route and operator bearer")
@@ -418,11 +406,11 @@ extension Proposal031ThinGraphQLReadBoundaryTests {
     }
 }
 
-private actor P117DelayedFilesRead {
-    private var completion: CheckedContinuation<P117HumanReadResult<[P117HumanFileMetadata]>, Never>?
+private actor P117DelayedFileRead {
+    private var completion: CheckedContinuation<P117HumanReadResult<P117HumanFile>, Never>?
     private var started: CheckedContinuation<Void, Never>?
 
-    func waitForRelease() async -> P117HumanReadResult<[P117HumanFileMetadata]> {
+    func waitForRelease() async -> P117HumanReadResult<P117HumanFile> {
         await withCheckedContinuation { completion in
             self.completion = completion
             started?.resume()
@@ -435,7 +423,7 @@ private actor P117DelayedFilesRead {
         await withCheckedContinuation { started = $0 }
     }
 
-    func release(_ response: P117HumanReadResult<[P117HumanFileMetadata]>) {
+    func release(_ response: P117HumanReadResult<P117HumanFile>) {
         completion?.resume(returning: response)
         completion = nil
     }
@@ -476,30 +464,22 @@ extension Proposal031ThinGraphQLReadBoundaryTests {
         let reportReads = ["P031ReportMetadata", "P031ReportMetadata"]
         #expect(lazyOperations(server.requests) == reportReads)
 
-        model.clearRunSection(unlessOpen: .artifacts)
-        _ = await model.loadHumanFiles("run-01")
-        server.hasNewPublication = true
-        await model.refreshAll()
-        guard case .value(let publications) = model.humanFilesRead else {
-            Issue.record("Expected refreshed Files metadata")
-            return
-        }
-        #expect(publications.map(\.versionID) == ["other-03", "approval-01", "other-02"])
-        #expect(model.reportMetadataRead == nil)
-        let fileReads = reportReads + ["P117HumanFiles", "P117HumanFiles"]
-        #expect(lazyOperations(server.requests) == fileReads)
-
-        model.clearRunSection(unlessOpen: .timeline)
         server.hasMachineOutput = true
-        _ = await model.loadTimelineArtifactRows("run-01")
-        await model.refreshAll()
-        #expect(model.timelineArtifactsRead?.map(\.artifactID) == ["machine-01"])
-        let timelineReads = fileReads + ["P031Artifacts", "P031Stages", "P031Artifacts", "P031Stages"]
-        #expect(lazyOperations(server.requests) == timelineReads)
+        var reads = reportReads
+        for section in [P031RunDetailTab.stages, .timeline] {
+            model.clearRunSection(unlessOpen: section)
+            #expect(model.reportMetadataRead == nil)
+            #expect(model.machineArtifactsRead == nil)
+            _ = await model.loadMachineArtifacts("run-01", section: section)
+            await model.refreshAll()
+            #expect(model.machineArtifactsRead?.map(\.artifactID) == ["machine-01"])
+            reads += ["P031Artifacts", "P031Stages", "P031Artifacts", "P031Stages"]
+            #expect(lazyOperations(server.requests) == reads)
+        }
 
         model.clearRunSection(unlessOpen: .overview)
         await model.refreshAll()
-        #expect(lazyOperations(server.requests) == timelineReads)
+        #expect(lazyOperations(server.requests) == reads)
     }
 
     @Test("Overview offers diagnostics for an unloaded completed-stage artifact")
@@ -525,12 +505,12 @@ extension Proposal031ThinGraphQLReadBoundaryTests {
         server.hasMachineOutput = true
         let model = P031ThinReadDashboardModel(coordinator: makeP117Coordinator(server))
         await model.refreshAll()
-        _ = await model.loadTimelineArtifactRows("run-01")
-        #expect(model.timelineArtifactsRead?.count == 1)
+        _ = await model.loadMachineArtifacts("run-01", section: .timeline)
+        #expect(model.machineArtifactsRead?.count == 1)
         server.hasMachineOutput = false
         await model.refreshAll()
-        #expect(model.timelineArtifactsRead == nil)
-        #expect(model.timelineArtifactsUnavailable)
+        #expect(model.machineArtifactsRead == nil)
+        #expect(model.machineArtifactsUnavailable)
     }
 
     @Test("Automatic run replacement dismisses old material and fences its pending response")
@@ -541,8 +521,8 @@ extension Proposal031ThinGraphQLReadBoundaryTests {
         await model.refreshAll()
         try #require(model.runDetail?.runID == "run-01")
 
-        _ = await model.loadHumanFiles("run-01")
-        #expect(model.humanFilesRead != nil)
+        _ = await model.loadReportMetadata("run-01")
+        #expect(model.reportMetadataRead != nil)
         let reference = P117HumanFileReference.publication("approval-01")
         model.presentedHumanFile = reference
         let filePause = P117WirePause()
@@ -557,7 +537,7 @@ extension Proposal031ThinGraphQLReadBoundaryTests {
         await detailPause.waitUntilHeld()
         #expect(model.selectedRunID == "run-02")
         #expect(model.runDetail == nil)
-        #expect(model.humanFilesRead == nil)
+        #expect(model.reportMetadataRead == nil)
         #expect(model.presentedHumanFile == nil)
 
         filePause.release()
@@ -616,11 +596,14 @@ extension Proposal031ThinGraphQLReadBoundaryTests {
     }
 
     @Test("Both human material queries surface the GraphQL boundary denial as unavailable")
-    func testP117GraphQLForbiddenIsUnavailable() async {
+    func testP117GraphQLForbiddenIsUnavailable() async throws {
         let coordinator = makeP117Coordinator(P117ReadServer())
-        #expect(await coordinator.loadHumanFiles(runID: "run-forbidden") == .unavailable)
+        let files = P116HumanReadClient(transport: P117ReadServer())
+        for run in ["run-private", "run-forbidden", "run-failed"] {
+            await #expect(throws: P031GraphQLReadBoundaryError.self) { _ = try await files.list(runID: run) }
+        }
+        #expect(try await files.list(runID: "run-empty").isEmpty)
         #expect(await coordinator.loadHumanFile(.publication("version-forbidden")) == .unavailable)
-        #expect(await coordinator.loadHumanFiles(runID: "run-failed") == .failed)
         #expect(await coordinator.loadHumanFile(.publication("version-failed")) == .failed)
     }
 
@@ -636,7 +619,7 @@ extension Proposal031ThinGraphQLReadBoundaryTests {
 
     private func lazyOperations(_ requests: [P031GraphQLReadRequest]) -> [String] {
         requests.map(\.operationName).filter {
-            ["P117HumanFiles", "P117HumanFile", "P031ReportMetadata", "P031Artifacts", "P031Stages"].contains($0)
+            ["P116HumanFiles", "P117HumanFile", "P031ReportMetadata", "P031Artifacts", "P031Stages"].contains($0)
         }
     }
 }

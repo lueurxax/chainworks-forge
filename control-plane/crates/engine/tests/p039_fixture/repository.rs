@@ -88,7 +88,7 @@ pub(crate) async fn open_pool(path: &Path) -> (PgPool, Arc<db::writer::DbWriter>
     let url = format!("{}", path.display());
     // Startup recovery may publish progress before the test regains control.
     let pool = pg_fixture::registered(&url).await.unwrap();
-    let writer = db::writer::shared_writer_for(&pool).await.unwrap();
+    let writer = db::writer::shared_writer_for_sync(&pool).unwrap();
     (pool, writer)
 }
 

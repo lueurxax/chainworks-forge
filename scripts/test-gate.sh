@@ -36,13 +36,12 @@ fi
 export CHAINWORKS_P041_HELPERS="$ROOT_DIR/scripts/parity"
 export P041_GATE_OWNER_PID="$$"
 if [[ -f "$ROOT_DIR/scripts/cargo-cache-env.sh" ]]; then
-  CHAINWORKS_CARGO_CACHE_REPO_ROOT="$ROOT_DIR"
   CHAINWORKS_CARGO_WRAPPER=0
   # shellcheck source=scripts/cargo-cache-env.sh
   source "$ROOT_DIR/scripts/cargo-cache-env.sh"
 fi
 if [[ "${CHAINWORKS_GATE_ACTIVE:-0}" != 1 && -x "$ROOT_DIR/scripts/maybe-clean-build-caches.sh" ]]; then
-  "$ROOT_DIR/scripts/maybe-clean-build-caches.sh"
+  CHAINWORKS_CACHE_IGNORE_PID=$$ "$ROOT_DIR/scripts/maybe-clean-build-caches.sh"
 fi
 
 chainworks_test_gate_cargo_target_dir() {
@@ -51,30 +50,18 @@ chainworks_test_gate_cargo_target_dir() {
     return 0
   fi
 
-  local requested="${1:-}"
-  if [[ -z "$requested" ]]; then
-    requested="${HOME:-$ROOT_DIR}/Library/Caches/Chainworks Forge/cargo-target"
+  # Without the cache policy, build inside this checkout.
+  printf '%s\n' "${1:-$ROOT_DIR/control-plane/target}"
+}
+
+start_sccache_server() {
+  if declare -F chainworks_start_sccache_server >/dev/null 2>&1; then
+    chainworks_start_sccache_server
   fi
-  case "$requested" in
-    target|target/*|control-plane/target|control-plane/target/*|*/control-plane/target|*/control-plane/target/*)
-      local suffix="${requested#*/control-plane/target/}"
-      if [[ "$suffix" == "$requested" ]]; then
-        suffix="${requested#target/}"
-      fi
-      if [[ -z "$suffix" || "$suffix" == "$requested" || "$suffix" == "." ]]; then
-        suffix="default"
-      fi
-      local safe_suffix
-      safe_suffix="$(printf '%s' "$suffix" | sed -E 's#[/[:space:]]+#-#g; s#[^A-Za-z0-9._-]#_#g; s#^[-.]+##; s#[-.]+$##')"
-      printf '%s/%s\n' "${CHAINWORKS_GATE_CARGO_TARGET_ROOT:-${HOME:-$ROOT_DIR}/Library/Caches/Chainworks Forge/cargo-target/gates}" "${safe_suffix:-default}"
-      ;;
-    *)
-      printf '%s\n' "$requested"
-      ;;
-  esac
 }
 
 cargo() {
+  start_sccache_server
   if [[ "${CHAINWORKS_TEST_GATE_REMAP_CARGO_TARGET_DIR:-1}" =~ ^(1|true|TRUE|yes|YES)$ && -n "${CARGO_TARGET_DIR:-}" ]]; then
     local remapped_target
     remapped_target="$(chainworks_test_gate_cargo_target_dir "$CARGO_TARGET_DIR")"
@@ -131,6 +118,7 @@ P077_ROLLOUT_EVIDENCE_PATH="docs/reference/p077-rollout-dependency-evidence.md"
 P077_UI_EVIDENCE_PATH="docs/reference/p077-closeout-readiness-ui-evidence.md"
 
 FAST_TESTS=(
+  "Chainworks ForgeTests/Proposal116HumanPresentationTests"
   "Chainworks ForgeTests/Proposal081ApprovalActionAttemptStoreTests"
   "Chainworks ForgeTests/ArtifactPathClipboardTests"
   "Chainworks ForgeTests/CodexModelVariantTruthTests"
@@ -1003,6 +991,7 @@ p041_prefixed_run() {
 
 p041_supervised_run() {
   local _args_json
+  start_sccache_server
   _args_json="$(python3 -c 'import json, sys; print(json.dumps(sys.argv[1:]))' "$@")"
   P041_SUPERVISED_ARGS_JSON="$_args_json" python3 - <<'PY'
 import json
@@ -1367,7 +1356,7 @@ approved_remote_ui_hosts() {
 
 gate_requires_remote_ui_host() {
   case "${1:-}" in
-    ui-smoke|p111-ui|proposal-006|p006|proposal-012|p012|proposal-013|p013|proposal-014|p014|proposal-015|p015|proposal-022|p022|proposal-024|p024|proposal-036|p036|proposal-077-ui|p077-ui|proposal-093|p093|proposal-103|p103|proposal-117-ui|full)
+    ui-smoke|p111-ui|proposal-006|p006|proposal-012|p012|proposal-013|p013|proposal-014|p014|proposal-015|p015|proposal-022|p022|proposal-024|p024|proposal-036|p036|proposal-077-ui|p077-ui|proposal-093|p093|proposal-103|p103|proposal-116-ui|proposal-117-ui|full)
       return 0
       ;;
     *)
@@ -1893,6 +1882,7 @@ prepare_test_source_snapshot() {
   local stamp="$2"
   local snapshot="$GATE_SCRATCH/source-snapshot"
   local -a source_files=(
+    "examples/fixtures/p116/manifest-vectors.json"
     "Chainworks Forge/Views/RunsHomeView.swift"
     "Chainworks Forge/Models/RunsWorkbenchPresentationModel.swift"
     "Chainworks Forge/Support/P031ThinGraphQLReadBoundary.swift"
@@ -1909,6 +1899,24 @@ prepare_test_source_snapshot() {
   done
 
   printf '%s\n' "$snapshot"
+}
+
+# With a store exported by the P116 gate, the client must also follow a real
+# daemon restart. A skipped test exits with zero, so it leaves a receipt.
+run_p116_swift_tests() {
+  local -a tests=("Chainworks ForgeTests/Proposal116HumanPresentationTests" "Chainworks ForgeTests/DaemonLifecycleClientTests")
+  local fixture="${CHAINWORKS_P116_SWIFT_FIXTURE:-}" nonce=""
+  if [[ -n "$fixture" ]]; then
+    nonce="$(/usr/bin/uuidgen)"
+    rm -f "$fixture/swift-replay-receipt"
+    export TEST_RUNNER_CHAINWORKS_P116_SWIFT_FIXTURE="$fixture"
+    export TEST_RUNNER_CHAINWORKS_P116_SWIFT_REPLAY_NONCE="$nonce"
+    tests+=("Chainworks ForgeTests/Proposal116DaemonPortRecoveryTests")
+  fi
+  run_targeted_tests "proposal-116-swift" "${tests[@]}"
+  if [[ -n "$fixture" ]] && ! cmp -s "$fixture/swift-replay-receipt" <(printf '%s' "verified:$nonce"); then
+    die "The P116 client restart test did not run to its end"
+  fi
 }
 
 run_targeted_tests() {
@@ -2308,6 +2316,9 @@ Available gates:
   agent-context-skills  Provider-free mission context, frozen Agent Skills, and source-inventory gate
   review-context      Versioned review provenance, independent decisions, authorized evidence and handoff gate
   review-storage      PostgreSQL installation, authority, recovery, search and 20 load windows
+  proposal-116|p116   Immutable approval storage, engine, API and client restart proof on PostgreSQL
+  proposal-116-swift  Verified material, saved decision intent and lazy reads unit gate
+  proposal-116-ui     Approval and Files UI smoke (approved remote host only)
   execution-isolation Native execution-scoped source confinement, broker and restart proof
   proposal-117|p117   Versioned workflow API native checks and partial acceptance trials
   proposal-117-ui    Remote Files dashboard, selected version and withdrawal
@@ -2446,6 +2457,7 @@ case "$GATE" in
     guard_direct_run_insertion
     guard_xcode_cargo_cache_policy
     "$ROOT_DIR/scripts/tests/cache-lifecycle-test.sh"
+    "$ROOT_DIR/scripts/tests/cargo-worktree-isolation-test.sh"
     "$ROOT_DIR/scripts/tests/build-scratch-test.sh"
     guard_plan_tag_sync
     guard_proposal_number_hygiene
@@ -4378,6 +4390,23 @@ JSON
       "test --locked --offline -p engine --test p114_acceptance_replay -- --nocapture" \
       "test --locked --offline -p mcp-server --lib p114 -- --nocapture"
     log "Proposal 114 behavioral gate passed; paired and heldout live acceptance remain separate"
+    ;;
+  proposal-116|p116)
+    check_idle_environment allow_app
+    python3 "$ROOT_DIR/scripts/p116-proof-gate.py" --with-swift
+    log "P116 software checks passed; remote UI and operator-study evidence are separate."
+    ;;
+  proposal-116-swift)
+    check_idle_environment allow_app
+    run_p116_swift_tests
+    ;;
+  proposal-116-ui)
+    check_idle_environment strict
+    require_remote_ui_host
+    prepare_codesign_keychain
+    run_targeted_tests "proposal-116-ui" \
+      "Chainworks ForgeUITests/Chainworks_ForgeUITests/testP116VerifiedMaterialAndSupersession" \
+      "Chainworks ForgeUITests/Chainworks_ForgeUITests/testP116FilesAreLazyAndHumanOnly"
     ;;
   execution-isolation)
     python3 "$ROOT_DIR/scripts/execution-isolation-gate.py" "${@:2}"

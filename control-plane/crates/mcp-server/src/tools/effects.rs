@@ -21,51 +21,26 @@ const DECISION_JSON_MAX_BYTES: usize = 64 * 1024;
 const LAST_ERROR_MAX_BYTES: usize = 512;
 const RECONCILIATION_REPORT_SCHEMA_VERSION: &str = "p078_reconciliation_report_v1";
 
-fn redact_last_error(raw: Option<&str>) -> Option<String> {
-    Some(domain::error_sanitizer::sanitize_error_for_storage(
-        raw?,
-        LAST_ERROR_MAX_BYTES,
-    ))
-}
+fn redact_last_error(raw: Option<&str>) -> Option<String> { Some(domain::error_sanitizer::sanitize_error_for_storage(raw?, LAST_ERROR_MAX_BYTES,)) }
 
-struct ReconciliationReadback {
-    readback_source: String,
-    report_details: Value,
-    report_path: Option<String>,
-}
+struct ReconciliationReadback { readback_source: String, report_details: Value, report_path: Option<String>, }
 
-struct ReadbackProbeSpec {
-    matched_evidence_kind: &'static str,
-    relative_paths: &'static [&'static str],
-}
+struct ReadbackProbeSpec { matched_evidence_kind: &'static str, relative_paths: &'static[&'static str], }
 
-fn parse_json_or_string(raw: &str) -> Value {
-    serde_json::from_str(raw).unwrap_or_else(|_| Value::String(raw.to_string()))
-}
+fn parse_json_or_string(raw: &str) -> Value { serde_json::from_str(raw).unwrap_or_else(|_| Value::String(raw.to_string())) }
 
 fn require_str_arg<'a>(params: &'a Value, key: &str, err: &str) -> Result<&'a str> {
-    params
-        .get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| anyhow::anyhow!("{err}"))
+    params.get(key).and_then(Value::as_str).ok_or_else(|| anyhow::anyhow!("{err}"))
 }
 
-fn canonicalize_under_root(
-    canonical_root: &Path,
-    path: &str,
-    label: &str,
-) -> Result<std::path::PathBuf> {
-    let canonical = std::fs::canonicalize(path)
-        .with_context(|| format!("cannot canonicalize {label}: {path}"))?;
-    if !canonical.starts_with(canonical_root) {
-        anyhow::bail!("{label} escapes artifact_root containment");
-    }
+fn canonicalize_under_root(canonical_root: &Path, path: &str, label: &str,) -> Result<std::path::PathBuf> {
+    let canonical = std::fs::canonicalize(path).with_context(|| format!("cannot canonicalize {label}: {path}"))?;
+    if !canonical.starts_with(canonical_root) { anyhow::bail!("{label} escapes artifact_root containment"); }
     Ok(canonical)
 }
 
 fn readback_probe_spec(effect_kind: &EffectKind) -> ReadbackProbeSpec {
-    let (matched_evidence_kind, relative_paths): (&'static str, &'static [&'static str]) =
-        match effect_kind {
+    let (matched_evidence_kind, relative_paths): (&'static str, &'static [&'static str]) = match effect_kind {
             EffectKind::GitCommit => ("git_commit_receipt", &["git-commit.json", "release/git-commit.json", "commit.json"]),
             EffectKind::GitPush => ("git_push_receipt", &["git-push.json", "release/git-push.json"]),
             EffectKind::BuildArchive => ("release_manifest", &["manifest.json", "release/manifest.json"]),
@@ -79,178 +54,95 @@ fn readback_probe_spec(effect_kind: &EffectKind) -> ReadbackProbeSpec {
 fn candidate_probe_paths(effect: &SideEffect, artifact_root: &str) -> Vec<String> {
     let spec = readback_probe_spec(&effect.effect_kind);
     let mut candidates = Vec::new();
-    let roots = effect
-        .evidence_root
-        .as_deref()
-        .filter(|r| !r.trim().is_empty())
-        .into_iter()
-        .chain(std::iter::once(artifact_root));
+    let roots = effect.evidence_root.as_deref().filter(|r| !r.trim().is_empty()).into_iter().chain(std::iter::once(artifact_root));
     for root in roots {
         for relative in spec.relative_paths {
-            let value = Path::new(root)
-                .join(relative)
-                .to_string_lossy()
-                .into_owned();
-            if !candidates.contains(&value) {
-                candidates.push(value);
-            }
+            let value = Path::new(root).join(relative).to_string_lossy().into_owned();
+            if !candidates.contains(&value) { candidates.push(value); }
         }
     }
     candidates
 }
 
-async fn build_reconciliation_readback(
-    pool: &PgPool,
-    effect: &SideEffect,
-) -> Result<ReconciliationReadback> {
-    let run = runs::find_by_id(pool, effect.run_id)
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("effect {} references missing run", effect.id))?;
+async fn build_reconciliation_readback(pool: &PgPool, effect: &SideEffect,) -> Result<ReconciliationReadback> {
+    let run = runs::find_by_id(pool, effect.run_id).await?.ok_or_else(|| anyhow::anyhow!("effect {} references missing run", effect.id))?;
     if run.uses_versioned_outputs() {
         let receipt = engine::release::versioned_effect_receipt(pool, effect).await?;
         let probe = if receipt.is_none() && effect.effect_kind == EffectKind::GitPush {
-            Some(
-                engine::release::git_recovery::observe(pool, effect)
-                    .await
-                    .report,
-            )
+            Some(engine::release::git_recovery::observe(pool, effect).await.report,)
         } else if receipt.is_none() && effect.effect_kind == EffectKind::ConnectUpload {
             Some(engine::release::connect_recovery::observe(pool,effect).await.report)
         } else {None};
-        let source = if receipt.is_some() {
-            "verified_workflow_receipt"
-        } else if probe.as_ref().is_some_and(|p| p["status"] != "unavailable") {
+        let source = if receipt.is_some() { "verified_workflow_receipt" } else if probe.as_ref().is_some_and(|p| p["status"] != "unavailable") {
             if effect.effect_kind==EffectKind::GitPush {"git_receiver"} else {"connect_receiver"}
-        } else {
-            "side_effects_ledger"
-        };
+        } else { "side_effects_ledger" };
         return Ok(ReconciliationReadback {
             readback_source: source.to_owned(),
             report_details: serde_json::json!({
                 "schema_version": RECONCILIATION_REPORT_SCHEMA_VERSION,
-                "effect_kind": effect.effect_kind.to_string(),
-                "report_scope": "versioned_api",
-                "receipt": receipt,
-                "receiver_verification": probe,
-                "last_error_kind": effect.last_error_kind,
+                "effect_kind": effect.effect_kind.to_string(), "report_scope": "versioned_api",
+                "receipt": receipt, "receiver_verification": probe, "last_error_kind": effect.last_error_kind,
             }),
-            report_path: None,
-        });
+            report_path: None,});
     }
     let probe_spec = readback_probe_spec(&effect.effect_kind);
     let candidate_paths = candidate_probe_paths(effect, &run.artifact_root);
-    let matched_path = candidate_paths
-        .iter()
-        .find(|path| Path::new(path).is_file())
-        .cloned();
+    let matched_path = candidate_paths.iter().find(|path| Path::new(path).is_file()).cloned();
     let canonical_artifact_root = std::fs::canonicalize(&run.artifact_root)
         .with_context(|| format!("cannot canonicalize artifact_root: {}", run.artifact_root))?;
     const MAX_EVIDENCE_BYTES: u64 = 1_048_576;
-    let matched_payload = matched_path
-        .as_ref()
-        .map(|path| -> Result<Value> {
-            let canonical_path =
-                canonicalize_under_root(&canonical_artifact_root, path, "evidence path")?;
-            let meta = std::fs::metadata(&canonical_path)
-                .with_context(|| format!("stat evidence path: {path}"))?;
-            if meta.len() > MAX_EVIDENCE_BYTES {
-                anyhow::bail!(
-                    "evidence file exceeds {} byte limit ({} bytes)",
-                    MAX_EVIDENCE_BYTES,
-                    meta.len()
-                );
-            }
-            let raw = std::fs::read_to_string(&canonical_path)
-                .with_context(|| format!("read reconciliation evidence {path}"))?;
+    let matched_payload = matched_path.as_ref().map(|path| -> Result<Value> {
+            let canonical_path = canonicalize_under_root(&canonical_artifact_root, path, "evidence path")?;
+            let meta = std::fs::metadata(&canonical_path).with_context(|| format!("stat evidence path: {path}"))?;
+            if meta.len() > MAX_EVIDENCE_BYTES { anyhow::bail!("evidence file exceeds {} byte limit ({} bytes)", MAX_EVIDENCE_BYTES, meta.len()); }
+            let raw = std::fs::read_to_string(&canonical_path).with_context(|| format!("read reconciliation evidence {path}"))?;
             Ok(parse_json_or_string(&raw))
-        })
-        .transpose()?;
+        }).transpose()?;
 
-    let report_scope = match effect.evidence_root.as_deref() {
-        Some(root) if !root.trim().is_empty() => "evidence_root",
-        _ => "effect_scoped_fallback",
-    };
-    let readback_source = if matched_path.is_some() {
-        "filesystem_receipt_probe"
-    } else if report_scope == "evidence_root" {
+    let report_scope = match effect.evidence_root.as_deref() { Some(root) if !root.trim().is_empty() => "evidence_root", _ => "effect_scoped_fallback", };
+    let readback_source = if matched_path.is_some() { "filesystem_receipt_probe" } else if report_scope == "evidence_root" {
         "evidence_root_scan"
-    } else {
-        "effect_scoped_reconciliation_report"
-    };
+    } else { "effect_scoped_reconciliation_report" };
 
     let report_details = json!({
         "effect_kind": effect.effect_kind.to_string(),
         "matched_evidence_kind": matched_path.as_ref().map(|_| probe_spec.matched_evidence_kind),
-        "matched_path": matched_path,
-        "matched_payload": matched_payload,
-        "candidate_paths": candidate_paths,
-        "report_scope": report_scope,
-        "evidence_root": effect.evidence_root,
-        "artifact_root": run.artifact_root,
-        "observed_evidence_summary": effect
-            .observed_evidence_summary_json
-            .as_deref()
-            .map(parse_json_or_string),
+        "matched_path": matched_path, "matched_payload": matched_payload,
+        "candidate_paths": candidate_paths, "report_scope": report_scope,
+        "evidence_root": effect.evidence_root, "artifact_root": run.artifact_root,
+        "observed_evidence_summary": effect.observed_evidence_summary_json.as_deref().map(parse_json_or_string),
         "last_error_kind": effect.last_error_kind,
         "schema_version": RECONCILIATION_REPORT_SCHEMA_VERSION,
-        "generated_at": Utc::now().to_rfc3339(),
-    });
+        "generated_at": Utc::now().to_rfc3339(),});
 
-    let report_dir = match effect
-        .evidence_root
-        .as_deref()
-        .filter(|root| !root.trim().is_empty())
+    let report_dir = match effect.evidence_root.as_deref().filter(|root| !root.trim().is_empty())
     {
-        Some(root) => {
-            canonicalize_under_root(&canonical_artifact_root, root, "evidence_root")?
-                .join("reconciliation")
-        }
-        None => canonical_artifact_root
-            .join("side-effects")
-            .join(effect.id.to_string())
-            .join("reconciliation"),
+        Some(root) => { canonicalize_under_root(&canonical_artifact_root, root, "evidence_root")?.join("reconciliation") }
+        None => canonical_artifact_root.join("side-effects").join(effect.id.to_string()).join("reconciliation"),
     };
-    std::fs::create_dir_all(&report_dir)
-        .with_context(|| format!("create reconciliation report dir {}", report_dir.display()))?;
+    std::fs::create_dir_all(&report_dir).with_context(|| format!("create reconciliation report dir {}", report_dir.display()))?;
     let report_path = report_dir.join("reconciliation-report.json");
     let report_payload = json!({
         "schema_version": RECONCILIATION_REPORT_SCHEMA_VERSION,
-        "effect_id": effect.id.to_string(),
-        "effect_kind": effect.effect_kind.to_string(),
-        "readback_source": readback_source,
-        "report_details": report_details,
-    });
-    std::fs::write(
-        &report_path,
-        serde_json::to_vec_pretty(&report_payload).context("serialize reconciliation report")?,
-    )
+        "effect_id": effect.id.to_string(), "effect_kind": effect.effect_kind.to_string(),
+        "readback_source": readback_source, "report_details": report_details,});
+    std::fs::write(&report_path, serde_json::to_vec_pretty(&report_payload).context("serialize reconciliation report")?,)
     .with_context(|| format!("write reconciliation report {}", report_path.display()))?;
 
-    Ok(ReconciliationReadback {
-        readback_source: readback_source.to_string(),
-        report_details,
-        report_path: Some(report_path.to_string_lossy().into_owned()),
-    })
+    Ok(ReconciliationReadback {readback_source: readback_source.to_string(), report_details, report_path: Some(report_path.to_string_lossy().into_owned()),})
 }
 
 fn disposition_tool_spec(name: &str, desc: &str, decision_desc: &str) -> McpTool {
     tool_spec(
-        name,
-        desc,
+        name, desc,
         json!({
             "type": "object",
             "required": ["effect_id", "disposition_id", "decision_json", "idempotency_key"],
             "properties": {
                 "effect_id": { "type": "string", "description": "The side-effect ID" },
-                "disposition_id": {
-                    "type": "string",
-                    "description": "Unique disposition ID for domain-level audit idempotency"
-                },
+                "disposition_id": { "type": "string", "description": "Unique disposition ID for domain-level audit idempotency" },
                 "decision_json": { "type": "string", "description": decision_desc },
-                "idempotency_key": {
-                    "type": "string",
-                    "description": "UUIDv7 idempotency key for MCP transport-level retry safety"
-                }
+                "idempotency_key": { "type": "string", "description": "UUIDv7 idempotency key for MCP transport-level retry safety" }
             }
         }),
     )
@@ -265,12 +157,7 @@ pub fn tool_specs() -> Vec<McpTool> {
                 "type": "object",
                 "properties": {
                     "run_id": { "type": "string", "description": "Filter by run ID (optional)" },
-                    "first": {
-                        "type": "integer",
-                        "description": "Maximum number of results (1-100, default 50)",
-                        "minimum": 1,
-                        "maximum": 100
-                    }
+                    "first": { "type": "integer", "description": "Maximum number of results (1-100, default 50)", "minimum": 1, "maximum": 100 }
                 }
             }),
         ),
@@ -278,11 +165,8 @@ pub fn tool_specs() -> Vec<McpTool> {
             "effects.inspect",
             "Inspect a specific side-effect record by ID. Read-only.",
             json!({
-                "type": "object",
-                "required": ["effect_id"],
-                "properties": {
-                    "effect_id": { "type": "string", "description": "The side-effect ID to inspect" }
-                }
+                "type": "object", "required": ["effect_id"],
+                "properties": { "effect_id": {"type": "string", "description": "The side-effect ID to inspect"} }
             }),
         ),
         tool_spec(
@@ -293,11 +177,8 @@ pub fn tool_specs() -> Vec<McpTool> {
                 "or mutate external systems. Returns observed evidence and recommended disposition."
             ),
             json!({
-                "type": "object",
-                "required": ["effect_id"],
-                "properties": {
-                    "effect_id": { "type": "string", "description": "The side-effect ID to reconcile" }
-                }
+                "type": "object", "required": ["effect_id"],
+                "properties": { "effect_id": {"type": "string", "description": "The side-effect ID to reconcile"} }
             }),
         ),
         disposition_tool_spec(
@@ -332,33 +213,19 @@ pub fn tool_specs() -> Vec<McpTool> {
 
 // ── P081: Effect-disposition write unit ───────────────────────────────────────
 
-enum NativeReceiverCheck {
-    Git(engine::release::git_recovery::ReceiverCheck),
-    Connect(engine::release::connect_recovery::ReceiverCheck),
-}
+enum NativeReceiverCheck { Git(engine::release::git_recovery::ReceiverCheck), Connect(engine::release::connect_recovery::ReceiverCheck), }
 
 #[allow(clippy::too_many_arguments)]
 async fn apply_effect_disposition_write_unit(
-    pool: &PgPool,
-    command_type: &str,
-    tool_name: &str,
-    effect_id: &SideEffectId,
-    new_status: SideEffectStatus,
-    disposition_id: &str,
-    decision_json: &str,
-    decision_json_hash: &str,
-    principal: &auth::Principal,
-    now: chrono::DateTime<Utc>,
-    idempotency_key: Option<&str>,
-    idempotency_request_hash: Option<&str>,
-    boundary_row_id: Option<&str>,
-    request_id: Option<&str>,
+    pool: &PgPool, command_type: &str, tool_name: &str, effect_id: &SideEffectId,
+    new_status: SideEffectStatus, disposition_id: &str, decision_json: &str,
+    decision_json_hash: &str, principal: &auth::Principal, now: chrono::DateTime<Utc>,
+    idempotency_key: Option<&str>, idempotency_request_hash: Option<&str>,
+    boundary_row_id: Option<&str>, request_id: Option<&str>,
     receiver: Option<&NativeReceiverCheck>,
 ) -> Result<(String, DispositionOutcome, Option<serde_json::Value>)> {
     let caller_principal_id = principal.id.as_str();
-    let mut tx = db::writer::begin_repository_transaction(pool, "command.EffectDisposition")
-        .await
-        .context("effect disposition: begin write unit")?;
+    let mut tx = db::writer::begin_repository_transaction(pool, "command.EffectDisposition").await.context("effect disposition: begin write unit")?;
     if let (Some(_), Some(key)) = (receiver, idempotency_key) {
         // Two callers may both pass the transport precheck before the first
         // obtains the writer. Replay its atomic response without another journal.
@@ -366,63 +233,28 @@ async fn apply_effect_disposition_write_unit(
             "SELECT tool_name,caller_fingerprint,canonical_request_hash,result_json FROM mcp_command_idempotency WHERE idempotency_key=$1"
         ).bind(key).fetch_optional(&mut **tx).await?;
         if let Some((tool, caller, hash, response)) = prior {
-            anyhow::ensure!(
-                tool == tool_name
-                    && caller == caller_principal_id
-                    && Some(hash.as_str()) == idempotency_request_hash,
-                "IDEMPOTENCY_CONFLICT"
-            );
+            anyhow::ensure!(tool == tool_name && caller == caller_principal_id && Some(hash.as_str()) == idempotency_request_hash, "IDEMPOTENCY_CONFLICT");
             let reply: serde_json::Value = serde_json::from_str(&response)?;
-            let journal = reply["journal_id"]
-                .as_str()
-                .context("IDEMPOTENCY_IN_FLIGHT")?
-                .to_owned();
-            let outcome = if reply["status"] == "applied" {
-                DispositionOutcome::Applied
-            } else {
-                DispositionOutcome::AlreadyApplied
-            };
+            let journal = reply["journal_id"].as_str().context("IDEMPOTENCY_IN_FLIGHT")?.to_owned();
+            let outcome = if reply["status"] == "applied" { DispositionOutcome::Applied } else { DispositionOutcome::AlreadyApplied };
             receipt_access::admit_tx(&mut tx, effect_id, Some(&reply["receipt"]), principal).await?;
             tx.commit().await?;
             return Ok((journal, outcome, Some(reply["receipt"].clone())));
         }
     }
     let journal_id = uuid::Uuid::new_v4().to_string();
-    let payload = json!({
-        "effect_id": effect_id.as_ref(),
-        "new_status": new_status.to_string(),
-        "disposition_id": disposition_id,
-    });
+    let payload = json!({"effect_id": effect_id.as_ref(), "new_status": new_status.to_string(), "disposition_id": disposition_id,});
 
     db::repos::mcp_command_idempotency::claim_pending_for_command_tx(
-        &mut tx,
-        idempotency_key,
-        tool_name,
-        caller_principal_id,
-        idempotency_request_hash,
-        boundary_row_id,
-    )
-    .await
-    .context("effect disposition: claim mcp idempotency")?;
+        &mut tx, idempotency_key, tool_name, caller_principal_id,
+        idempotency_request_hash, boundary_row_id,
+    ).await.context("effect disposition: claim mcp idempotency")?;
 
     db::repos::command_journal::record_tx(
-        &mut tx,
-        &journal_id,
-        command_type,
-        &payload.to_string(),
-        None,
-        now,
-        Some("mcp"),
-        Some(caller_principal_id),
-        Some(&principal.class.to_string()),
-        Some(tool_name),
-        request_id,
-        None,
-        idempotency_key,
-        boundary_row_id,
-    )
-    .await
-    .context("effect disposition: record command journal")?;
+        &mut tx, &journal_id, command_type, &payload.to_string(),
+        None, now, Some("mcp"), Some(caller_principal_id), Some(&principal.class.to_string()),
+        Some(tool_name), request_id, None, idempotency_key, boundary_row_id,
+    ).await.context("effect disposition: record command journal")?;
 
     let (outcome, receipt) = if let Some(check) = receiver {
         let (applied, receipt) = match check {
@@ -433,28 +265,14 @@ async fn apply_effect_disposition_write_unit(
         };
         // A denied publication rolls back outputs, settlement, journal and cache claim together.
         receipt_access::admit_tx(&mut tx, effect_id, Some(&receipt), principal).await?;
-        (
-            if applied {
-                DispositionOutcome::Applied
-            } else {
-                DispositionOutcome::AlreadyApplied
-            },
-            Some(receipt),
-        )
+        (if applied {DispositionOutcome::Applied} else {DispositionOutcome::AlreadyApplied}, Some(receipt),)
     } else {
         let outcome = apply_operator_disposition_tx(
-            &mut tx,
-            effect_id,
-            new_status,
+            &mut tx, effect_id, new_status,
             "mcp_operator",
-            disposition_id,
-            decision_json,
-            decision_json_hash,
-            caller_principal_id,
+            disposition_id, decision_json, decision_json_hash, caller_principal_id,
             now,
-        )
-        .await
-        .context("effect disposition: apply disposition")?;
+        ).await.context("effect disposition: apply disposition")?;
 
         (outcome, None)
     };
@@ -462,46 +280,25 @@ async fn apply_effect_disposition_write_unit(
     if let Some(refusal) = ledger_refusal(&outcome, effect_id, disposition_id, tool_name) {
         // The ledger is unchanged. Without the stored refusal, a repeat of this
         // request would look like a command whose result was lost.
-        db::repos::command_journal::fail_entry_tx(&mut tx, &journal_id, Utc::now(), &refusal.to_string())
-            .await
-            .context("effect disposition: fail journal")?;
+        db::repos::command_journal::fail_entry_tx(&mut tx, &journal_id, Utc::now(), &refusal.to_string()).await.context("effect disposition: fail journal")?;
         if let Some(key) = idempotency_key {
             let reply = json!({
                 "_refused": { "reason": refusal.reason, "recommended_mcp_tool": refusal.recommended_mcp_tool },
-                "effect_id": effect_id.as_ref(),
-                "disposition_id": disposition_id,
-                "journal_id": journal_id,
-            });
+                "effect_id": effect_id.as_ref(), "disposition_id": disposition_id,
+                "journal_id": journal_id,});
             anyhow::ensure!(
                 db::repos::mcp_command_idempotency::update_result_tx(&mut tx, key, &reply.to_string(), None, Some(&journal_id)).await?,
-                "lost transport claim while refusing an effect disposition"
-            );
+                "lost transport claim while refusing an effect disposition");
         }
         tx.commit().await.context("effect disposition: commit refusal")?;
         return Err(refusal.into());
     }
-    db::repos::command_journal::complete_entry_tx(&mut tx, &journal_id, Utc::now())
-        .await
-        .context("effect disposition: complete journal")?;
+    db::repos::command_journal::complete_entry_tx(&mut tx, &journal_id, Utc::now()).await.context("effect disposition: complete journal")?;
     if let (Some(receipt), Some(key)) = (&receipt, idempotency_key) {
-        let reply = git_clear_reply(
-            &journal_id,
-            &outcome,
-            effect_id.as_ref(),
-            disposition_id,
-            receipt,
-        );
+        let reply = git_clear_reply(&journal_id, &outcome, effect_id.as_ref(), disposition_id, receipt,);
         anyhow::ensure!(
-            db::repos::mcp_command_idempotency::update_result_tx(
-                &mut tx,
-                key,
-                &reply.to_string(),
-                None,
-                Some(&journal_id)
-            )
-            .await?,
-            "lost transport claim during Git receipt recovery"
-        );
+            db::repos::mcp_command_idempotency::update_result_tx(&mut tx, key, &reply.to_string(), None, Some(&journal_id)).await?,
+            "lost transport claim during Git receipt recovery");
     }
     tx.commit().await.context("effect disposition: commit")?;
 
@@ -512,66 +309,35 @@ async fn apply_effect_disposition_write_unit(
 
 fn effect_summary_fields(e: &SideEffect) -> serde_json::Map<String, Value> {
     json!({
-        "id": e.id.to_string(),
-        "run_id": e.run_id.to_string(),
+        "id": e.id.to_string(), "run_id": e.run_id.to_string(),
         "stage_execution_id": e.stage_execution_id.to_string(),
-        "effect_kind": e.effect_kind.to_string(),
-        "effect_kind_raw": e.effect_kind.to_string(),
-        "status": e.status.to_string(),
-        "status_raw": e.status.to_string(),
-        "target_key": e.target_key,
-        "idempotency_key": e.idempotency_key,
+        "effect_kind": e.effect_kind.to_string(), "effect_kind_raw": e.effect_kind.to_string(),
+        "status": e.status.to_string(), "status_raw": e.status.to_string(),
+        "target_key": e.target_key, "idempotency_key": e.idempotency_key,
         "external_write_attempted": e.external_write_attempted,
         "attempt_budget_remaining": e.attempt_budget_remaining,
-        "last_error_kind": e.last_error_kind,
-        "created_at": e.created_at.to_rfc3339(),
+        "last_error_kind": e.last_error_kind, "created_at": e.created_at.to_rfc3339(),
         "updated_at": e.updated_at.to_rfc3339(),
-    })
-    .as_object()
-    .cloned()
-    .expect("effect summary object")
+    }).as_object().cloned().expect("effect summary object")
 }
 
-pub async fn handle_effects_list(
-    pool: &PgPool,
-    params: &Value,
-    principal: &auth::Principal,
-) -> Result<Value> {
-    let first = params
-        .get("first")
-        .and_then(Value::as_u64)
-        .map(|v| v.min(100) as u32)
-        .unwrap_or(50);
+pub async fn handle_effects_list(pool: &PgPool, params: &Value, principal: &auth::Principal,) -> Result<Value> {
+    let first = params.get("first").and_then(Value::as_u64).map(|v| v.min(100) as u32).unwrap_or(50);
     let run_id_filter = params.get("run_id").and_then(Value::as_str);
-    let effects = graphql_server::review_context::side_effects::unresolved(
-        pool,
-        principal,
-        run_id_filter,
-        first,
-    )
-    .await?;
+    let effects = graphql_server::review_context::side_effects::unresolved(pool, principal, run_id_filter, first,).await?;
 
-    let items: Vec<Value> = effects
-        .iter()
-        .map(|e| {
+    let items: Vec<Value> = effects.iter().map(|e| {
             let mut m = effect_summary_fields(e);
             m.insert("recommended_mcp_tool".into(), json!("effects.inspect or effects.reconcile"));
             Value::Object(m)
-        })
-        .collect();
+        }).collect();
     Ok(json!({ "unresolved_count": items.len(), "effects": items }))
 }
 
-async fn visible_effect(
-    pool: &PgPool,
-    params: &Value,
-    principal: &auth::Principal,
-) -> Result<SideEffect> {
+async fn visible_effect(pool: &PgPool, params: &Value, principal: &auth::Principal,) -> Result<SideEffect> {
     let effect_id_str = require_str_arg(params, "effect_id", MCP_ERROR_EFFECT_NOT_FOUND)?;
     let effect_id = SideEffectId::from_str(effect_id_str);
-    let effect = side_effects::find_by_id(pool, &effect_id)
-        .await?
-        .ok_or(db::repos::review_source_access::AccessError::NotFound)?;
+    let effect = side_effects::find_by_id(pool, &effect_id).await?.ok_or(db::repos::review_source_access::AccessError::NotFound)?;
 
     if receipt_access::contains_native_receipt(&effect) {
         receipt_access::admit(pool, &effect, None, principal).await?;
@@ -581,11 +347,7 @@ async fn visible_effect(
     Ok(effect)
 }
 
-pub async fn handle_effects_inspect(
-    pool: &PgPool,
-    params: &Value,
-    principal: &auth::Principal,
-) -> Result<Value> {
+pub async fn handle_effects_inspect(pool: &PgPool, params: &Value, principal: &auth::Principal,) -> Result<Value> {
     let effect = visible_effect(pool, params, principal).await?;
     let attempts = side_effects::list_attempts(pool, &effect.id).await?;
 
@@ -598,70 +360,47 @@ pub async fn handle_effects_inspect(
             "observed_evidence_summary": effect.observed_evidence_summary_json,
             "deadline_at": effect.deadline_at.map(|t| t.to_rfc3339()),
             "lease_expires_at": effect.lease_expires_at.map(|t| t.to_rfc3339()),
-            "recommended_mcp_tool": "effects.reconcile",
-            "retry_forbidden": true,
+            "recommended_mcp_tool": "effects.reconcile", "retry_forbidden": true,
             "attempts": attempts.iter().map(|a| json!({
                 "id": a.id.to_string(),
                 "attempt_number": a.attempt_number,
-                "attempt_kind": a.attempt_kind,
-                "started_at": a.started_at.to_rfc3339(),
+                "attempt_kind": a.attempt_kind, "started_at": a.started_at.to_rfc3339(),
                 "completed_at": a.completed_at.map(|t| t.to_rfc3339()),
-                "exit_status": a.exit_status,
-                "error_kind": a.error_kind,
+                "exit_status": a.exit_status, "error_kind": a.error_kind,
             })).collect::<Vec<_>>()
-        })
-        .as_object()
-        .cloned()
-        .expect("inspect fields object"),
-    );
+        }).as_object().cloned().expect("inspect fields object"),);
     Ok(Value::Object(out))
 }
 
 /// Read-only reconciliation readback. Does NOT mutate external systems.
-pub async fn handle_effects_reconcile(
-    pool: &PgPool,
-    params: &Value,
-    principal: &auth::Principal,
-) -> Result<Value> {
+pub async fn handle_effects_reconcile(pool: &PgPool, params: &Value, principal: &auth::Principal,) -> Result<Value> {
     let effect = visible_effect(pool, params, principal).await?;
     let readback = build_reconciliation_readback(pool, &effect).await?;
-    let recommended_action =
-        match readback.report_details["receiver_verification"]["status"].as_str() {
-            Some("verified") => {
-                "Use effects.clear_after_manual_verification after the executor lease expires"
-            }
+    let recommended_action = match readback.report_details["receiver_verification"]["status"].as_str() {
+            Some("verified") => { "Use effects.clear_after_manual_verification after the executor lease expires" }
             Some(_) => "Receiver or original dispatch could not be verified; keep the effect held",
             None => match effect.status {
                 SideEffectStatus::NeedsReconciliation | SideEffectStatus::Conflict => {
                     "Use effects.mark_unrecoverable or effects.clear_after_manual_verification"
                 }
-                SideEffectStatus::Unrecoverable => {
-                    "Use effects.clear_after_manual_verification after operator review"
-                }
-                SideEffectStatus::ExternallyObserved => {
-                    "Evidence observed externally; use effects.clear_after_manual_verification"
-                }
+                SideEffectStatus::Unrecoverable => { "Use effects.clear_after_manual_verification after operator review" }
+                SideEffectStatus::ExternallyObserved => { "Evidence observed externally; use effects.clear_after_manual_verification" }
                 _ => "Use effects.inspect for current state",
             },
         };
 
     Ok(json!({
-        "effect_id": effect.id.to_string(),
-        "status": effect.status.to_string(),
-        "status_raw": effect.status.to_string(),
-        "effect_kind": effect.effect_kind.to_string(),
+        "effect_id": effect.id.to_string(), "status": effect.status.to_string(),
+        "status_raw": effect.status.to_string(), "effect_kind": effect.effect_kind.to_string(),
         "target_key": effect.target_key,
         "external_write_attempted": effect.external_write_attempted,
         "last_error_kind": effect.last_error_kind,
         "last_error": redact_last_error(effect.last_error.as_deref()),
         "observed_evidence_summary": effect.observed_evidence_summary_json,
-        "evidence_root": effect.evidence_root,
-        "readback_source": readback.readback_source,
+        "evidence_root": effect.evidence_root, "readback_source": readback.readback_source,
         "readback_unavailable": readback.report_details["receiver_verification"]["status"] == "unavailable",
-        "report_details": readback.report_details,
-        "report_path": readback.report_path.clone(),
-        "reconciliation_report_path": readback.report_path,
-        "recommended_action": recommended_action,
+        "report_details": readback.report_details, "report_path": readback.report_path.clone(),
+        "reconciliation_report_path": readback.report_path, "recommended_action": recommended_action,
         "retry_forbidden": true,
         "updated_at": effect.updated_at.to_rfc3339()
     }))
@@ -673,48 +412,19 @@ fn parse_disposition_args<'a>(params: &'a Value) -> Result<(&'a str, SideEffectI
     let decision_json = require_str_arg(params, "decision_json", "decision_json is required")?;
     validate_uuid_format(effect_id_str, "effect_id")?;
     validate_uuid_format(disposition_id, "disposition_id")?;
-    if decision_json.len() > DECISION_JSON_MAX_BYTES {
-        anyhow::bail!(
-            "decision_json_too_large: decision_json exceeds {DECISION_JSON_MAX_BYTES} byte limit"
-        );
-    }
-    let decision_value: Value = serde_json::from_str(decision_json)
-        .map_err(|e| anyhow::anyhow!("decision_json must be valid JSON: {e}"))?;
+    if decision_json.len() > DECISION_JSON_MAX_BYTES { anyhow::bail!("decision_json_too_large: decision_json exceeds {DECISION_JSON_MAX_BYTES} byte limit"); }
+    let decision_value: Value = serde_json::from_str(decision_json).map_err(|e| anyhow::anyhow!("decision_json must be valid JSON: {e}"))?;
     validate_decision_v1_schema(&decision_value)?;
     Ok((effect_id_str, SideEffectId::from_str(effect_id_str), disposition_id, decision_json, compute_hash(decision_json)))
 }
 
-fn disposition_outcome_reply(
-    outcome: DispositionOutcome,
-    effect_id_str: &str,
-    new_status_label: &str,
-    disposition_id: &str,
-    journal_id: String,
-) -> Value {
+fn disposition_outcome_reply(outcome: DispositionOutcome, effect_id_str: &str, new_status_label: &str, disposition_id: &str, journal_id: String,) -> Value {
     if outcome == DispositionOutcome::Applied {
-        json!({
-            "status": "applied",
-            "effect_id": effect_id_str,
-            "new_status": new_status_label,
-            "disposition_id": disposition_id,
-            "journal_id": journal_id
-        })
-    } else {
-        json!({
-            "status": "already_applied",
-            "effect_id": effect_id_str,
-            "disposition_id": disposition_id,
-            "journal_id": journal_id
-        })
-    }
+        json!({"status": "applied", "effect_id": effect_id_str, "new_status": new_status_label, "disposition_id": disposition_id, "journal_id": journal_id})
+    } else { json!({"status": "already_applied", "effect_id": effect_id_str, "disposition_id": disposition_id, "journal_id": journal_id}) }
 }
 
-fn ledger_refusal(
-    outcome: &DispositionOutcome,
-    effect: &SideEffectId,
-    disposition_id: &str,
-    tool_name: &str,
-) -> Option<EffectRefusal> {
+fn ledger_refusal(outcome: &DispositionOutcome, effect: &SideEffectId, disposition_id: &str, tool_name: &str,) -> Option<EffectRefusal> {
     let (reason, detail) = match outcome {
         DispositionOutcome::Applied | DispositionOutcome::AlreadyApplied => return None,
         DispositionOutcome::PayloadMismatch => (
@@ -731,56 +441,31 @@ fn ledger_refusal(
 
 #[allow(clippy::too_many_arguments)]
 async fn apply_disposition_handler(
-    pool: &PgPool,
-    params: &Value,
-    principal: &auth::Principal,
-    command_type: &str,
-    tool_name: &str,
-    new_status: SideEffectStatus,
+    pool: &PgPool, params: &Value, principal: &auth::Principal,
+    command_type: &str, tool_name: &str, new_status: SideEffectStatus,
     new_status_label: &str,
     check_source_status: impl FnOnce(&SideEffect, &str) -> Result<()>,
 ) -> Result<Value> {
-    let (effect_id_str, effect_id, disposition_id, decision_json, decision_hash) =
-        parse_disposition_args(params)?;
-    let effect = side_effects::find_by_id(pool, &effect_id)
-        .await?
-        .ok_or_else(|| anyhow::anyhow!(MCP_ERROR_EFFECT_NOT_FOUND))?;
+    let (effect_id_str, effect_id, disposition_id, decision_json, decision_hash) = parse_disposition_args(params)?;
+    let effect = side_effects::find_by_id(pool, &effect_id).await?.ok_or_else(|| anyhow::anyhow!(MCP_ERROR_EFFECT_NOT_FOUND))?;
     check_source_status(&effect, effect_id_str)?;
     check_decision(&effect, &new_status, decision_json)?;
     let (journal_id, outcome, _) = apply_effect_disposition_write_unit(
-        pool,
-        command_type,
-        tool_name,
-        &effect_id,
-        new_status,
-        disposition_id,
-        decision_json,
-        &decision_hash,
-        principal,
-        Utc::now(),
+        pool, command_type, tool_name, &effect_id, new_status, disposition_id,
+        decision_json, &decision_hash, principal, Utc::now(),
         crate::request_context::current_idempotency_key().as_deref(),
         crate::request_context::current_idempotency_request_hash().as_deref(),
         crate::request_context::current_boundary_row_id().as_deref(),
         crate::request_context::current_request_id().as_deref(),
         None,
-    )
-    .await?;
+    ).await?;
     Ok(disposition_outcome_reply(outcome, effect_id_str, new_status_label, disposition_id, journal_id))
 }
 
-pub async fn handle_effects_mark_conflict(
-    pool: &PgPool,
-    params: &Value,
-    principal: &auth::Principal,
-) -> Result<Value> {
+pub async fn handle_effects_mark_conflict(pool: &PgPool, params: &Value, principal: &auth::Principal,) -> Result<Value> {
     apply_disposition_handler(
-        pool,
-        params,
-        principal,
-        "EffectsMarkConflict",
-        "effects.mark_conflict",
-        SideEffectStatus::Conflict,
-        "conflict",
+        pool, params, principal, "EffectsMarkConflict", "effects.mark_conflict",
+        SideEffectStatus::Conflict, "conflict",
         |effect, _| {
             if effect.status != SideEffectStatus::NeedsReconciliation {
                 return Err(invalid_transition(
@@ -790,118 +475,60 @@ pub async fn handle_effects_mark_conflict(
             }
             Ok(())
         },
-    )
-    .await
+    ).await
 }
 
-pub async fn handle_effects_mark_unrecoverable(
-    pool: &PgPool,
-    params: &Value,
-    principal: &auth::Principal,
-) -> Result<Value> {
+pub async fn handle_effects_mark_unrecoverable(pool: &PgPool, params: &Value, principal: &auth::Principal,) -> Result<Value> {
     apply_disposition_handler(
-        pool,
-        params,
-        principal,
-        "EffectsMarkUnrecoverable",
-        "effects.mark_unrecoverable",
-        SideEffectStatus::Unrecoverable,
-        "unrecoverable",
+        pool, params, principal, "EffectsMarkUnrecoverable", "effects.mark_unrecoverable",
+        SideEffectStatus::Unrecoverable, "unrecoverable",
         |effect, _| {
-            if !matches!(
-                effect.status,
-                SideEffectStatus::NeedsReconciliation
-                    | SideEffectStatus::Conflict
-                    | SideEffectStatus::Unrecoverable
-            ) {
-                return Err(invalid_transition(
-                    &effect.id,
-                    format!("cannot mark_unrecoverable from status {}", effect.status),
-                ));
+            if !matches!(effect.status, SideEffectStatus::NeedsReconciliation | SideEffectStatus::Conflict | SideEffectStatus::Unrecoverable) {
+                return Err(invalid_transition(&effect.id, format!("cannot mark_unrecoverable from status {}", effect.status),));
             }
             Ok(())
         },
-    )
-    .await
+    ).await
 }
 
-pub async fn handle_effects_clear_after_manual_verification(
-    pool: &PgPool,
-    params: &Value,
-    principal: &auth::Principal,
-) -> Result<Value> {
-    let (effect_id_str, effect_id, disposition_id, decision_json, decision_hash) =
-        parse_disposition_args(params)?;
+pub async fn handle_effects_clear_after_manual_verification(pool: &PgPool, params: &Value, principal: &auth::Principal,) -> Result<Value> {
+    let (effect_id_str, effect_id, disposition_id, decision_json, decision_hash) = parse_disposition_args(params)?;
     let effect = visible_effect(pool, params, principal).await?;
-    let native_delivery = matches!(effect.effect_kind, EffectKind::GitPush | EffectKind::ConnectUpload)
-        && runs::find_by_id(pool, effect.run_id)
-            .await?
+    let native_delivery = matches!(effect.effect_kind, EffectKind::GitPush | EffectKind::ConnectUpload) && runs::find_by_id(pool, effect.run_id).await?
             .is_some_and(|run| run.uses_versioned_outputs());
     if !native_delivery && !effect.status.is_unresolved() {
-        return Err(invalid_transition(
-            &effect.id,
-            format!("effect {effect_id_str} is already in terminal status {}", effect.status),
-        ));
+        return Err(invalid_transition(&effect.id, format!("effect {effect_id_str} is already in terminal status {}", effect.status),));
     }
-    if let Some((tool, reason)) = unresolving_decision(decision_json) {
-        return Err(invalid_decision(&effect.id, tool, reason));
-    }
+    if let Some((tool, reason)) = unresolving_decision(decision_json) { return Err(invalid_decision(&effect.id, tool, reason)); }
     let receiver = if native_delivery {
-        Some(if effect.effect_kind==EffectKind::GitPush {
-            NativeReceiverCheck::Git(engine::release::git_recovery::observe(pool,&effect).await)
-        } else {
+        Some(if effect.effect_kind==EffectKind::GitPush { NativeReceiverCheck::Git(engine::release::git_recovery::observe(pool, &effect).await) } else {
             NativeReceiverCheck::Connect(engine::release::connect_recovery::observe(pool,&effect).await)
         })
-    } else {
-        check_decision(&effect, &SideEffectStatus::Reconciled, decision_json)?;
-        None
-    };
+    } else { check_decision(&effect, &SideEffectStatus::Reconciled, decision_json)?; None };
     let (journal_id, outcome, receipt) = apply_effect_disposition_write_unit(
-        pool,
-        "EffectsClearAfterManualVerification",
-        "effects.clear_after_manual_verification",
-        &effect_id,
-        SideEffectStatus::Reconciled,
-        disposition_id,
-        decision_json,
-        &decision_hash,
-        principal,
-        Utc::now(),
+        pool, "EffectsClearAfterManualVerification", "effects.clear_after_manual_verification",
+        &effect_id, SideEffectStatus::Reconciled, disposition_id,
+        decision_json, &decision_hash, principal, Utc::now(),
         crate::request_context::current_idempotency_key().as_deref(),
         crate::request_context::current_idempotency_request_hash().as_deref(),
         crate::request_context::current_boundary_row_id().as_deref(),
         crate::request_context::current_request_id().as_deref(),
         receiver.as_ref(),
-    )
-    .await?;
+    ).await?;
 
-    if let Some(receipt) = receipt {
-        return Ok(git_clear_reply(&journal_id, &outcome, effect_id_str, disposition_id, &receipt));
-    }
+    if let Some(receipt) = receipt { return Ok(git_clear_reply(&journal_id, &outcome, effect_id_str, disposition_id, &receipt)); }
     Ok(disposition_outcome_reply(outcome, effect_id_str, "reconciled", disposition_id, journal_id))
 }
 
-fn git_clear_reply(
-    journal: &str,
-    outcome: &DispositionOutcome,
-    effect: &str,
-    disposition: &str,
-    receipt: &serde_json::Value,
-) -> serde_json::Value {
+fn git_clear_reply(journal: &str, outcome: &DispositionOutcome, effect: &str, disposition: &str, receipt: &serde_json::Value,) -> serde_json::Value {
     serde_json::json!({"journal_id":journal,"status":if *outcome==DispositionOutcome::Applied {"applied"} else {"already_applied"},
         "new_status":"reconciled","effect_id":effect,"disposition_id":disposition,"receipt":receipt})
 }
 
 const ALLOWED_DECISION_VALUES: &[&str] = domain::side_effect::OPERATOR_DECISIONS;
 
-fn check_decision(
-    effect: &SideEffect,
-    new_status: &SideEffectStatus,
-    decision_json: &str,
-) -> Result<()> {
-    effect
-        .decision_frees_key(new_status, decision_json)
-        .map_err(|reason| invalid_decision(&effect.id, "effects.clear_after_manual_verification", reason))?;
+fn check_decision(effect: &SideEffect, new_status: &SideEffectStatus, decision_json: &str,) -> Result<()> {
+    effect.decision_frees_key(new_status, decision_json).map_err(|reason| invalid_decision(&effect.id, "effects.clear_after_manual_verification", reason))?;
     Ok(())
 }
 
@@ -910,87 +537,48 @@ fn invalid_decision(effect: &SideEffectId, tool: &'static str, reason: String) -
 }
 
 fn invalid_transition(effect: &SideEffectId, detail: String) -> anyhow::Error {
-    EffectRefusal::not_applicable(
-        effect,
-        MCP_ERROR_INVALID_STATUS_TRANSITION,
-        format!("{MCP_ERROR_INVALID_STATUS_TRANSITION}: {detail}"),
-    )
-    .into()
+    EffectRefusal::not_applicable(effect, MCP_ERROR_INVALID_STATUS_TRANSITION, format!("{MCP_ERROR_INVALID_STATUS_TRANSITION}: {detail}"),).into()
 }
 
 fn validate_decision_v1_schema(value: &Value) -> Result<()> {
-    let obj = value.as_object().ok_or_else(|| {
-        anyhow::anyhow!("insufficient_evidence: decision_json must be a JSON object")
-    })?;
+    let obj = value.as_object().ok_or_else(|| {anyhow::anyhow!("insufficient_evidence: decision_json must be a JSON object")})?;
     let req_field = |key: &str, msg: &str| {
-        obj.get(key)
-            .and_then(Value::as_str)
-            .ok_or_else(|| anyhow::anyhow!("insufficient_evidence: decision_json {msg}"))
+        obj.get(key).and_then(Value::as_str).ok_or_else(|| anyhow::anyhow!("insufficient_evidence: decision_json {msg}"))
     };
     let schema_version = req_field("schema_version", "missing required field 'schema_version'")?;
     if schema_version != "side_effect_decision_v1" {
-        anyhow::bail!(
-            "insufficient_evidence: decision_json schema_version must be 'side_effect_decision_v1', got '{schema_version}'"
-        );
+        anyhow::bail!("insufficient_evidence: decision_json schema_version must be 'side_effect_decision_v1', got '{schema_version}'");
     }
     let decision = req_field("decision", "'decision' must be a non-null string")?;
     if !ALLOWED_DECISION_VALUES.contains(&decision) {
-        anyhow::bail!(
-            "insufficient_evidence: decision_json 'decision' must be one of {ALLOWED_DECISION_VALUES:?}, got '{decision}'"
-        );
+        anyhow::bail!("insufficient_evidence: decision_json 'decision' must be one of {ALLOWED_DECISION_VALUES:?}, got '{decision}'");
     }
     let notes = req_field("operator_notes", "'operator_notes' must be a non-null string")?;
-    if notes.trim().is_empty() {
-        anyhow::bail!("insufficient_evidence: decision_json 'operator_notes' must not be empty");
-    }
+    if notes.trim().is_empty() { anyhow::bail!("insufficient_evidence: decision_json 'operator_notes' must not be empty"); }
     Ok(())
 }
 
 fn validate_uuid_format(id_str: &str, field: &str) -> Result<()> {
     let parts: Vec<&str> = id_str.split('-').collect();
-    if id_str.len() != 36
-        || parts.len() != 5
-        || [
-            parts[0].len(),
-            parts[1].len(),
-            parts[2].len(),
-            parts[3].len(),
-            parts[4].len(),
-        ] != [8, 4, 4, 4, 12]
-        || !parts
-            .iter()
-            .all(|p| p.chars().all(|c| c.is_ascii_hexdigit()))
-    {
-        anyhow::bail!("invalid_disposition: {field} must be a valid UUID (got {id_str:?})");
-    }
+    if id_str.len() != 36 || parts.len() != 5 || [parts[0].len(), parts[1].len(), parts[2].len(), parts[3].len(), parts[4].len(),] != [8, 4, 4, 4, 12] || !parts
+            .iter().all(|p| p.chars().all(|c| c.is_ascii_hexdigit()))
+    { anyhow::bail!("invalid_disposition: {field} must be a valid UUID (got {id_str:?})"); }
     Ok(())
 }
 
 fn compute_hash(s: &str) -> String {
     use sha2::{Digest, Sha256};
-    Sha256::digest(s.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    Sha256::digest(s.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-pub async fn execute(
-    tool_name: &str,
-    params: Value,
-    pool: &PgPool,
-    principal: &auth::Principal,
-) -> Result<Value> {
+pub async fn execute(tool_name: &str, params: Value, pool: &PgPool, principal: &auth::Principal,) -> Result<Value> {
     match tool_name {
         "effects.list" => handle_effects_list(pool, &params, principal).await,
         "effects.inspect" => handle_effects_inspect(pool, &params, principal).await,
         "effects.reconcile" => handle_effects_reconcile(pool, &params, principal).await,
         "effects.mark_conflict" => handle_effects_mark_conflict(pool, &params, principal).await,
-        "effects.mark_unrecoverable" => {
-            handle_effects_mark_unrecoverable(pool, &params, principal).await
-        }
-        "effects.clear_after_manual_verification" => {
-            handle_effects_clear_after_manual_verification(pool, &params, principal).await
-        }
+        "effects.mark_unrecoverable" => { handle_effects_mark_unrecoverable(pool, &params, principal).await }
+        "effects.clear_after_manual_verification" => { handle_effects_clear_after_manual_verification(pool, &params, principal).await }
         _ => Err(anyhow::anyhow!("Unknown effects tool: {tool_name}")),
     }
 }
@@ -1000,23 +588,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn proposal_078_redact_last_error_none_returns_none() {
-        assert_eq!(redact_last_error(None), None);
-    }
+    fn proposal_078_redact_last_error_none_returns_none() { assert_eq!(redact_last_error(None), None); }
 
     #[test]
     fn proposal_078_redact_last_error_clean_short_string_passthrough() {
-        assert_eq!(
-            redact_last_error(Some("git push failed: network timeout")),
-            Some("git push failed: network timeout".to_string())
-        );
+        assert_eq!(redact_last_error(Some("git push failed: network timeout")), Some("git push failed: network timeout".to_string()));
     }
 
     #[test]
     fn proposal_078_redact_last_error_strips_bearer_token() {
-        let result =
-            redact_last_error(Some("Authorization: Bearer ghp_supersecrettoken123 failed"))
-                .unwrap();
+        let result = redact_last_error(Some("Authorization: Bearer ghp_supersecrettoken123 failed")).unwrap();
         assert!(!result.contains("ghp_supersecrettoken123"));
         assert!(result.contains("[redacted]"));
     }
@@ -1029,10 +610,7 @@ mod tests {
 
     #[test]
     fn proposal_078_redact_last_error_strips_ssh_path() {
-        let result = redact_last_error(Some(
-            "error reading /home/user/.ssh/id_rsa permission denied",
-        ))
-        .unwrap();
+        let result = redact_last_error(Some("error reading /home/user/.ssh/id_rsa permission denied",)).unwrap();
         assert!(!result.contains("/home/user/.ssh/id_rsa"));
         assert!(result.contains("[redacted]"));
     }

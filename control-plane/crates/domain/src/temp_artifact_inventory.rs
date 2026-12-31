@@ -13,52 +13,32 @@ pub struct ByteCountString(pub String);
 
 impl<'de> serde::Deserialize<'de> for ByteCountString {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        ByteCountString::new(String::deserialize(deserializer)?)
-            .map_err(|e| serde::de::Error::custom(e.to_string()))
+        ByteCountString::new(String::deserialize(deserializer)?).map_err(|e| serde::de::Error::custom(e.to_string()))
     }
 }
 
-impl Default for ByteCountString {
-    fn default() -> Self {
-        Self::zero()
-    }
-}
+impl Default for ByteCountString { fn default() -> Self {Self::zero()} }
 
 impl ByteCountString {
     pub fn new(s: impl Into<String>) -> Result<Self, ByteCountStringError> {
         let s = s.into();
         let bytes = s.as_bytes();
-        if bytes.is_empty() {
-            Err(ByteCountStringError::Empty)
-        } else if bytes[0] == b'-' {
+        if bytes.is_empty() { Err(ByteCountStringError::Empty) } else if bytes[0] == b'-' {
             Err(ByteCountStringError::Negative)
-        } else if !bytes.iter().all(u8::is_ascii_digit) {
-            Err(ByteCountStringError::NonDecimal)
-        } else if bytes.len() > 1 && bytes[0] == b'0' {
+        } else if !bytes.iter().all(u8::is_ascii_digit) { Err(ByteCountStringError::NonDecimal) } else if bytes.len() > 1 && bytes[0] == b'0' {
             Err(ByteCountStringError::LeadingZero)
-        } else {
-            Ok(Self(s))
-        }
+        } else { Ok(Self(s)) }
     }
-    pub fn zero() -> Self {
-        Self("0".to_string())
-    }
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
+    pub fn zero() -> Self { Self("0".to_string()) }
+    pub fn as_str(&self) -> &str { &self.0 }
 }
 
-impl std::fmt::Display for ByteCountString {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
+impl std::fmt::Display for ByteCountString { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {f.write_str(&self.0)} }
 
 crate::enum_text::impl_text_codec! {
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub enum ByteCountStringError {
-        Empty => "byte count string must not be empty",
-        Negative => "byte count string must not be negative",
+        Empty => "byte count string must not be empty", Negative => "byte count string must not be negative",
         NonDecimal => "byte count string must contain only decimal digits",
         LeadingZero => "byte count string must not have leading zeros",
     }
@@ -113,27 +93,20 @@ crate::enum_text::text_enums! {
 impl InventoryMode {
     pub fn from_env_str(s: &str) -> Option<Self> {
         match s {
-            "disabled" => Some(Self::Disabled),
-            "hidden_readback" => Some(Self::HiddenReadback),
-            "operator_visible" => Some(Self::OperatorVisible),
-            _ => None,
+            "disabled" => Some(Self::Disabled), "hidden_readback" => Some(Self::HiddenReadback),
+            "operator_visible" => Some(Self::OperatorVisible), _ => None,
         }
     }
 }
 
 pub fn current_inventory_mode() -> InventoryMode {
-    std::env::var("CHAINWORKS_TEMP_ARTIFACT_INVENTORY_MODE")
-        .ok()
-        .and_then(|s| InventoryMode::from_env_str(&s))
-        .unwrap_or(InventoryMode::Disabled)
+    std::env::var("CHAINWORKS_TEMP_ARTIFACT_INVENTORY_MODE").ok().and_then(|s| InventoryMode::from_env_str(&s)).unwrap_or(InventoryMode::Disabled)
 }
 
 crate::enum_text::shared_items! {
     [#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]];
     #[derive(Default)]
-    pub struct TempArtifactLimitsApplied {
-        pub limit: i32, pub timeout_ms: i32, pub scan_deadline_at: Option<String>, pub queue_wait_ms: u64,
-    }
+    pub struct TempArtifactLimitsApplied { pub limit: i32, pub timeout_ms: i32, pub scan_deadline_at: Option<String>, pub queue_wait_ms: u64, }
     #[derive(Default)]
     pub struct TempArtifactSummary {
         pub artifact_tree_count: usize, pub estimated_bytes: ByteCountString,
@@ -152,13 +125,8 @@ crate::enum_text::shared_items! {
         pub owner_inference: Option<String>, pub status_token: String, pub generated_at: String,
         pub partial_errors: Vec<String>,
     }
-    pub struct TempArtifactError {
-        pub code: InventoryErrorCode, pub message: String,
-        pub root_kind: Option<RootKind>, pub phase: Option<String>,
-    }
-    pub struct TempArtifactDryRunMutationGuard {
-        pub status: MutationGuardStatus, pub checked_at: String,
-    }
+    pub struct TempArtifactError { pub code: InventoryErrorCode, pub message: String, pub root_kind: Option<RootKind>, pub phase: Option<String>, }
+    pub struct TempArtifactDryRunMutationGuard { pub status: MutationGuardStatus, pub checked_at: String, }
     pub struct TempArtifactMutationGuard {
         pub status: MutationGuardStatus, pub checked_at: String,
         pub no_delete: bool, pub no_prune: bool, pub no_chmod: bool, pub no_persist: bool, pub no_retry: bool,
@@ -181,139 +149,72 @@ crate::enum_text::shared_items! {
     }
 }
 
-impl TempArtifactError {
-    pub fn redacted(code: InventoryErrorCode) -> Self {
-        Self {
-            code,
-            message: "<redacted>".to_string(),
-            root_kind: None,
-            phase: None,
-        }
-    }
-}
+impl TempArtifactError { pub fn redacted(code: InventoryErrorCode) -> Self {Self {code, message: "<redacted>".to_string(), root_kind: None, phase: None,}} }
 
 impl TempArtifactMutationGuard {
     pub fn new(status: MutationGuardStatus, checked_at: String, no_mutations: bool) -> Self {
-        Self {
-            status,
-            checked_at,
-            no_delete: no_mutations,
-            no_prune: no_mutations,
-            no_chmod: no_mutations,
-            no_persist: no_mutations,
-            no_retry: no_mutations,
-        }
+        Self { status, checked_at, no_delete: no_mutations, no_prune: no_mutations, no_chmod: no_mutations, no_persist: no_mutations, no_retry: no_mutations, }
     }
 }
 
 impl TempArtifactInventoryPayload {
     pub fn envelope(
-        status: InventoryStatus,
-        enabled_state: EnabledState,
-        mode: InventoryMode,
-        disabled_reason_code: Option<&str>,
-        errors: Vec<TempArtifactError>,
-        include_dry_run: bool,
-        no_mutations: bool,
+        status: InventoryStatus, enabled_state: EnabledState, mode: InventoryMode,
+        disabled_reason_code: Option<&str>, errors: Vec<TempArtifactError>,
+        include_dry_run: bool, no_mutations: bool,
     ) -> Self {
         let now = chrono::Utc::now().to_rfc3339();
         let guard_status = MutationGuardStatus::Skipped;
         Self {
             schema_version: TEMP_ARTIFACT_INVENTORY_SCHEMA_VERSION.to_string(),
-            status,
-            enabled_state,
-            mode,
+            status, enabled_state, mode,
             disabled_reason_code: disabled_reason_code.map(ToString::to_string),
-            generated_at: now.clone(),
-            limits_applied: TempArtifactLimitsApplied::default(),
-            summary: TempArtifactSummary::default(),
-            rows: Vec::new(),
+            generated_at: now.clone(), limits_applied: TempArtifactLimitsApplied::default(),
+            summary: TempArtifactSummary::default(), rows: Vec::new(),
             errors,
             dry_run: include_dry_run.then(|| TempArtifactDryRun {
                 schema_version: TEMP_ARTIFACT_DRY_RUN_SCHEMA_VERSION.to_string(),
-                generated_at: Some(now.clone()),
-                recommendation_counts: serde_json::Map::new(),
-                mutation_guard: TempArtifactDryRunMutationGuard {
-                    status: guard_status,
-                    checked_at: now.clone(),
-                },
+                generated_at: Some(now.clone()), recommendation_counts: serde_json::Map::new(),
+                mutation_guard: TempArtifactDryRunMutationGuard { status: guard_status, checked_at: now.clone(), },
             }),
             mutation_guard: TempArtifactMutationGuard::new(guard_status, now, no_mutations),
         }
     }
 
     pub fn disabled(mode: InventoryMode, include_dry_run: bool) -> Self {
-        Self::envelope(
-            InventoryStatus::Disabled,
-            EnabledState::Disabled,
-            mode,
-            Some("mode_disabled"),
-            Vec::new(),
-            include_dry_run,
-            true,
-        )
+        Self::envelope(InventoryStatus::Disabled, EnabledState::Disabled, mode, Some("mode_disabled"), Vec::new(), include_dry_run, true,)
     }
 
     pub fn not_wired(include_dry_run: bool) -> Self {
         Self::envelope(
-            InventoryStatus::Disabled,
-            EnabledState::Disabled,
-            InventoryMode::Disabled,
-            Some("backend_not_wired"),
-            Vec::new(),
-            include_dry_run,
+            InventoryStatus::Disabled, EnabledState::Disabled, InventoryMode::Disabled,
+            Some("backend_not_wired"), Vec::new(), include_dry_run,
             true,
         )
     }
 
-    pub fn error(
-        mode: InventoryMode,
-        code: InventoryErrorCode,
-        include_dry_run: bool,
-        no_mutations: bool,
-    ) -> Self {
-        Self::envelope(
-            InventoryStatus::Error,
-            EnabledState::Unknown,
-            mode,
-            None,
-            vec![TempArtifactError::redacted(code)],
-            include_dry_run,
-            no_mutations,
-        )
+    pub fn error(mode: InventoryMode, code: InventoryErrorCode, include_dry_run: bool, no_mutations: bool,) -> Self {
+        Self::envelope(InventoryStatus::Error, EnabledState::Unknown, mode, None, vec![TempArtifactError::redacted(code)], include_dry_run, no_mutations,)
     }
 
     pub fn timeout(mode: InventoryMode, include_dry_run: bool) -> Self {
         Self::envelope(
-            InventoryStatus::Timeout,
-            EnabledState::Unknown,
-            mode,
-            None,
-            vec![TempArtifactError::redacted(
-                InventoryErrorCode::DeadlineExceeded,
-            )],
-            include_dry_run,
-            false,
+            InventoryStatus::Timeout, EnabledState::Unknown, mode, None,
+            vec![TempArtifactError::redacted(InventoryErrorCode::DeadlineExceeded,)],
+            include_dry_run, false,
         )
     }
 
     pub fn resource_exhausted(mode: InventoryMode, include_dry_run: bool) -> Self {
         Self::envelope(
-            InventoryStatus::ResourceExhausted,
-            EnabledState::Unknown,
-            mode,
-            None,
-            vec![TempArtifactError::redacted(
-                InventoryErrorCode::ResourceExhausted,
-            )],
-            include_dry_run,
-            true,
+            InventoryStatus::ResourceExhausted, EnabledState::Unknown,
+            mode, None,
+            vec![TempArtifactError::redacted(InventoryErrorCode::ResourceExhausted,)],
+            include_dry_run, true,
         )
     }
 
-    pub fn integrity_error(mode: InventoryMode) -> Self {
-        Self::error(mode, InventoryErrorCode::InternalError, false, true)
-    }
+    pub fn integrity_error(mode: InventoryMode) -> Self { Self::error(mode, InventoryErrorCode::InternalError, false, true) }
 }
 
 pub const INVENTORY_LIMIT_MIN: i32 = 0;
@@ -346,13 +247,9 @@ fn get_process_path_hash_key() -> &'static [u8; 32] {
     })
 }
 
-pub fn init_process_path_hash_key() {
-    get_process_path_hash_key();
-}
+pub fn init_process_path_hash_key() { get_process_path_hash_key(); }
 
-pub fn process_path_hash_key_initialized() -> bool {
-    PROCESS_PATH_HASH_KEY.get().is_some()
-}
+pub fn process_path_hash_key_initialized() -> bool { PROCESS_PATH_HASH_KEY.get().is_some() }
 
 fn hmac_sha256(key: &[u8; 32], message: &[u8]) -> [u8; 32] {
     let (mut ipad, mut opad) = ([0x36u8; 64], [0x5Cu8; 64]);
@@ -360,68 +257,42 @@ fn hmac_sha256(key: &[u8; 32], message: &[u8]) -> [u8; 32] {
         ipad[i] ^= k;
         opad[i] ^= k;
     }
-    let inner = Sha256::new()
-        .chain_update(ipad)
-        .chain_update(message)
-        .finalize();
-    Sha256::new()
-        .chain_update(opad)
-        .chain_update(inner)
-        .finalize()
-        .into()
+    let inner = Sha256::new().chain_update(ipad).chain_update(message).finalize();
+    Sha256::new().chain_update(opad).chain_update(inner).finalize().into()
 }
 
 pub fn compute_path_hash(normalized_path_bytes: &[u8], root_kind: RootKind) -> String {
-    let mut message =
-        Vec::with_capacity(normalized_path_bytes.len() + 1 + root_kind.as_str().len());
+    let mut message = Vec::with_capacity(normalized_path_bytes.len() + 1 + root_kind.as_str().len());
     message.extend_from_slice(normalized_path_bytes);
     message.push(0x00);
     message.extend_from_slice(root_kind.as_str().as_bytes());
-    hmac_sha256(get_process_path_hash_key(), &message)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    hmac_sha256(get_process_path_hash_key(), &message).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 pub fn compute_path_hash_short(full_hash: &str, existing_short_hashes: &[&str]) -> String {
     debug_assert_eq!(full_hash.len(), PATH_HASH_HEX_LEN);
-    let len = (PATH_HASH_SHORT_MIN_LEN..PATH_HASH_SHORT_MAX_LEN)
-        .step_by(2)
-        .find(|&l| !existing_short_hashes.contains(&&full_hash[..l]))
+    let len = (PATH_HASH_SHORT_MIN_LEN..PATH_HASH_SHORT_MAX_LEN).step_by(2).find(|&l| !existing_short_hashes.contains(&&full_hash[..l]))
         .unwrap_or(PATH_HASH_SHORT_MAX_LEN);
     full_hash[..len].to_string()
 }
 
 pub fn validate_test_root_override(path: &str) -> Result<(), InventoryErrorCode> {
-    if path.is_empty()
-        || path.len() > INVENTORY_TEST_ROOT_MAX_UTF8_BYTES
-        || path.contains('\x00')
-        || !path.starts_with('/')
+    if path.is_empty() || path.len() > INVENTORY_TEST_ROOT_MAX_UTF8_BYTES || path.contains('\x00') || !path.starts_with('/')
         || path.split('/').any(|c| c == "..")
-    {
-        return Err(InventoryErrorCode::InvalidRootOverride);
-    }
+    { return Err(InventoryErrorCode::InvalidRootOverride); }
     Ok(())
 }
 
 pub fn validate_inventory_limit(limit: i32) -> Result<(), &'static str> {
-    (INVENTORY_LIMIT_MIN..=INVENTORY_LIMIT_MAX)
-        .contains(&limit)
-        .then_some(())
-        .ok_or("limit must be between 0 and 500 inclusive")
+    (INVENTORY_LIMIT_MIN..=INVENTORY_LIMIT_MAX).contains(&limit).then_some(()).ok_or("limit must be between 0 and 500 inclusive")
 }
 
 pub fn validate_inventory_timeout_ms(timeout_ms: i32) -> Result<(), &'static str> {
-    (INVENTORY_TIMEOUT_MS_MIN..=INVENTORY_TIMEOUT_MS_MAX)
-        .contains(&timeout_ms)
-        .then_some(())
-        .ok_or("timeout_ms must be between 1 and 5000 inclusive")
+    (INVENTORY_TIMEOUT_MS_MIN..=INVENTORY_TIMEOUT_MS_MAX).contains(&timeout_ms).then_some(()).ok_or("timeout_ms must be between 1 and 5000 inclusive")
 }
 
 pub fn validate_run_id(run_id: &str) -> Result<(), ()> {
-    if run_id.is_empty() || run_id.len() > RUN_ID_MAX_BYTES {
-        return Err(());
-    }
+    if run_id.is_empty() || run_id.len() > RUN_ID_MAX_BYTES { return Err(()); }
     uuid::Uuid::parse_str(run_id).map(|_| ()).map_err(|_| ())
 }
 
@@ -431,81 +302,55 @@ mod tests {
     use std::fmt::Debug;
 
     fn assert_enum_wire<T: Copy + Serialize + for<'de> Deserialize<'de> + PartialEq + Debug>(
-        cases: &[(T, &str)],
-        as_str_fn: fn(T) -> &'static str,
-        check_roundtrip: bool,
+        cases: &[(T, &str)], as_str_fn: fn(T) -> &'static str, check_roundtrip: bool,
     ) {
         for &(val, expected) in cases {
             assert_eq!(as_str_fn(val), expected, "as_str mismatch for {val:?}");
             let json = serde_json::to_string(&val).expect("serialize");
             assert_eq!(json, format!("\"{expected}\""));
-            if check_roundtrip {
-                assert_eq!(val, serde_json::from_str::<T>(&json).expect("deserialize"));
-            }
+            if check_roundtrip { assert_eq!(val, serde_json::from_str::<T> (&json).expect("deserialize")); }
         }
     }
 
-    fn pair_strs<T>(pairs: &[(T, &'static str)]) -> Vec<&'static str> {
-        pairs.iter().map(|(_, s)| *s).collect()
-    }
+    fn pair_strs<T>(pairs: &[(T, &'static str)]) -> Vec<&'static str> { pairs.iter().map(|(_, s)| *s).collect() }
 
-    fn reject_override(path: &str) {
-        assert_eq!(validate_test_root_override(path), Err(InventoryErrorCode::InvalidRootOverride));
-    }
+    fn reject_override(path: &str) { assert_eq!(validate_test_root_override(path), Err(InventoryErrorCode::InvalidRootOverride)); }
 
     fn load_fixture() -> serde_json::Value {
         // boundary-no-op: waveac-ac1 relocate live contracts out of docs/evidence
-        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../contracts/temp-inventory/status-by-field-matrix.fixture.json");
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../contracts/temp-inventory/status-by-field-matrix.fixture.json");
         let raw = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
         serde_json::from_str(&raw).expect("fixture must be valid JSON")
     }
 
     fn fixture_strs(v: &serde_json::Value, label: &str) -> Vec<String> {
-        v.as_array()
-            .unwrap_or_else(|| panic!("{label} must be an array"))
-            .iter()
-            .map(|e| e.as_str().expect("enum value must be a string").to_string())
+        v.as_array().unwrap_or_else(|| panic!("{label} must be an array")).iter().map(|e| e.as_str().expect("enum value must be a string").to_string())
             .collect()
     }
 
     #[test]
-    fn p089_temp_inventory_byte_count_string_accepts_zero() {
-        assert_eq!(ByteCountString::new("0").expect("zero").as_str(), "0");
-    }
+    fn p089_temp_inventory_byte_count_string_accepts_zero() { assert_eq!(ByteCountString::new("0").expect("zero").as_str(), "0"); }
 
     #[test]
-    fn p089_temp_inventory_byte_count_string_accepts_positive() {
-        assert_eq!(ByteCountString::new("12345").expect("positive").as_str(), "12345");
-    }
+    fn p089_temp_inventory_byte_count_string_accepts_positive() { assert_eq!(ByteCountString::new("12345").expect("positive").as_str(), "12345"); }
 
     #[test]
-    fn p089_temp_inventory_byte_count_string_accepts_over_2gb() {
-        assert_eq!(ByteCountString::new("3000000000").expect(">2GB").as_str(), "3000000000");
-    }
+    fn p089_temp_inventory_byte_count_string_accepts_over_2gb() { assert_eq!(ByteCountString::new("3000000000").expect(">2GB").as_str(), "3000000000"); }
 
     #[test]
-    fn p089_temp_inventory_byte_count_string_rejects_empty() {
-        assert_eq!(ByteCountString::new(""), Err(ByteCountStringError::Empty));
-    }
+    fn p089_temp_inventory_byte_count_string_rejects_empty() { assert_eq!(ByteCountString::new(""), Err(ByteCountStringError::Empty)); }
 
     #[test]
-    fn p089_temp_inventory_byte_count_string_rejects_negative() {
-        assert_eq!(ByteCountString::new("-1"), Err(ByteCountStringError::Negative));
-    }
+    fn p089_temp_inventory_byte_count_string_rejects_negative() { assert_eq!(ByteCountString::new("-1"), Err(ByteCountStringError::Negative)); }
 
     #[test]
     fn p089_temp_inventory_byte_count_string_rejects_non_decimal() {
-        for bad in ["1.5", "1e9", "abc"] {
-            assert_eq!(ByteCountString::new(bad), Err(ByteCountStringError::NonDecimal));
-        }
+        for bad in ["1.5", "1e9", "abc"] { assert_eq!(ByteCountString::new(bad), Err(ByteCountStringError::NonDecimal)); }
     }
 
     #[test]
     fn p089_temp_inventory_byte_count_string_rejects_leading_zero() {
-        for bad in ["01", "007"] {
-            assert_eq!(ByteCountString::new(bad), Err(ByteCountStringError::LeadingZero));
-        }
+        for bad in ["01", "007"] { assert_eq!(ByteCountString::new(bad), Err(ByteCountStringError::LeadingZero)); }
     }
 
     #[test]
@@ -517,66 +362,42 @@ mod tests {
     }
 
     #[test]
-    fn p089_temp_inventory_byte_count_string_serde_rejects_empty() {
-        assert!(serde_json::from_str::<ByteCountString>("\"\"").is_err());
-    }
+    fn p089_temp_inventory_byte_count_string_serde_rejects_empty() { assert!(serde_json::from_str::<ByteCountString> ("\"\"").is_err()); }
 
     #[test]
-    fn p089_temp_inventory_byte_count_string_serde_rejects_negative() {
-        assert!(serde_json::from_str::<ByteCountString>("\"-1\"").is_err());
-    }
+    fn p089_temp_inventory_byte_count_string_serde_rejects_negative() { assert!(serde_json::from_str::<ByteCountString> ("\"-1\"").is_err()); }
 
     #[test]
-    fn p089_temp_inventory_byte_count_string_serde_rejects_leading_zero() {
-        assert!(serde_json::from_str::<ByteCountString>("\"07\"").is_err());
-    }
+    fn p089_temp_inventory_byte_count_string_serde_rejects_leading_zero() { assert!(serde_json::from_str::<ByteCountString> ("\"07\"").is_err()); }
 
     #[test]
     fn p089_temp_inventory_byte_count_string_serde_rejects_non_decimal() {
-        for s in ["\"1e9\"", "\"1.5\"", "\"0x1\"", "\"abc\""] {
-            assert!(serde_json::from_str::<ByteCountString>(s).is_err(), "must reject {s}");
-        }
+        for s in ["\"1e9\"", "\"1.5\"", "\"0x1\"", "\"abc\""] { assert!(serde_json::from_str::<ByteCountString> (s).is_err(), "must reject {s}"); }
     }
 
     #[test]
-    fn p089_temp_inventory_byte_count_string_serde_rejects_numeric_value() {
-        assert!(serde_json::from_str::<ByteCountString>("42").is_err());
-    }
+    fn p089_temp_inventory_byte_count_string_serde_rejects_numeric_value() { assert!(serde_json::from_str::<ByteCountString> ("42").is_err()); }
 
     #[test]
-    fn p089_temp_inventory_inventory_status_serde_roundtrip() {
-        assert_enum_wire(InventoryStatus::ALL, InventoryStatus::as_str, true);
-    }
+    fn p089_temp_inventory_inventory_status_serde_roundtrip() { assert_enum_wire(InventoryStatus::ALL, InventoryStatus::as_str, true); }
 
     #[test]
-    fn p089_temp_inventory_enabled_state_serde_roundtrip() {
-        assert_enum_wire(EnabledState::ALL, EnabledState::as_str, false);
-    }
+    fn p089_temp_inventory_enabled_state_serde_roundtrip() { assert_enum_wire(EnabledState::ALL, EnabledState::as_str, false); }
 
     #[test]
-    fn p089_temp_inventory_lifecycle_classification_serde_roundtrip() {
-        assert_enum_wire(LifecycleClassification::ALL, LifecycleClassification::as_str, true);
-    }
+    fn p089_temp_inventory_lifecycle_classification_serde_roundtrip() { assert_enum_wire(LifecycleClassification::ALL, LifecycleClassification::as_str, true); }
 
     #[test]
-    fn p089_temp_inventory_dry_run_recommendation_serde_roundtrip() {
-        assert_enum_wire(DryRunRecommendation::ALL, DryRunRecommendation::as_str, true);
-    }
+    fn p089_temp_inventory_dry_run_recommendation_serde_roundtrip() { assert_enum_wire(DryRunRecommendation::ALL, DryRunRecommendation::as_str, true); }
 
     #[test]
-    fn p089_temp_inventory_mutation_guard_status_serde_roundtrip() {
-        assert_enum_wire(MutationGuardStatus::ALL, MutationGuardStatus::as_str, false);
-    }
+    fn p089_temp_inventory_mutation_guard_status_serde_roundtrip() { assert_enum_wire(MutationGuardStatus::ALL, MutationGuardStatus::as_str, false); }
 
     #[test]
-    fn p089_temp_inventory_root_kind_serde_roundtrip() {
-        assert_enum_wire(RootKind::ALL, RootKind::as_str, true);
-    }
+    fn p089_temp_inventory_root_kind_serde_roundtrip() { assert_enum_wire(RootKind::ALL, RootKind::as_str, true); }
 
     #[test]
-    fn p089_temp_inventory_error_code_serde_roundtrip() {
-        assert_enum_wire(InventoryErrorCode::ALL, InventoryErrorCode::as_str, false);
-    }
+    fn p089_temp_inventory_error_code_serde_roundtrip() { assert_enum_wire(InventoryErrorCode::ALL, InventoryErrorCode::as_str, false); }
 
     #[test]
     fn p089_temp_inventory_mode_from_env_str() {
@@ -584,17 +405,12 @@ mod tests {
             ("disabled", Some(InventoryMode::Disabled)),
             ("hidden_readback", Some(InventoryMode::HiddenReadback)),
             ("operator_visible", Some(InventoryMode::OperatorVisible)),
-            ("unknown_value", None),
-            ("", None),
-        ] {
-            assert_eq!(InventoryMode::from_env_str(raw), exp);
-        }
+            ("unknown_value", None), ("", None),
+        ] { assert_eq!(InventoryMode::from_env_str(raw), exp); }
     }
 
     #[test]
-    fn p089_temp_inventory_mode_default_is_disabled() {
-        assert_eq!(InventoryMode::default(), InventoryMode::Disabled);
-    }
+    fn p089_temp_inventory_mode_default_is_disabled() { assert_eq!(InventoryMode::default(), InventoryMode::Disabled); }
 
     #[test]
     fn p089_temp_inventory_request_bounds_are_consistent() {
@@ -616,9 +432,7 @@ mod tests {
     }
 
     #[test]
-    fn p089_temp_inventory_schema_version_constant() {
-        assert_eq!(TEMP_ARTIFACT_INVENTORY_SCHEMA_VERSION, "temp_artifact_inventory_v1");
-    }
+    fn p089_temp_inventory_schema_version_constant() { assert_eq!(TEMP_ARTIFACT_INVENTORY_SCHEMA_VERSION, "temp_artifact_inventory_v1"); }
 
     #[test]
     fn p089_temp_inventory_disabled_mode_no_scan_contract() {
@@ -687,53 +501,32 @@ mod tests {
     #[test]
     fn p089_temp_inventory_path_hash_short_caps_at_20_on_all_collisions() {
         let hash = compute_path_hash(b"/tmp/cap", RootKind::DiagnosticTestRoot);
-        let collisions: Vec<&str> = (PATH_HASH_SHORT_MIN_LEN..PATH_HASH_SHORT_MAX_LEN)
-            .step_by(2)
-            .map(|l| &hash[..l])
-            .collect();
+        let collisions: Vec<&str> = (PATH_HASH_SHORT_MIN_LEN..PATH_HASH_SHORT_MAX_LEN).step_by(2).map(|l| &hash[..l]).collect();
         assert_eq!(compute_path_hash_short(&hash, &collisions).len(), PATH_HASH_SHORT_MAX_LEN);
     }
 
     #[test]
     fn p089_temp_inventory_test_root_override_accepts_absolute_path() {
-        for p in ["/tmp/chainworks-test", "/var/folders/test"] {
-            assert!(validate_test_root_override(p).is_ok());
-        }
+        for p in ["/tmp/chainworks-test", "/var/folders/test"] { assert!(validate_test_root_override(p).is_ok()); }
     }
 
     #[test]
-    fn p089_temp_inventory_test_root_override_rejects_empty() {
-        reject_override("");
-    }
+    fn p089_temp_inventory_test_root_override_rejects_empty() { reject_override(""); }
 
     #[test]
-    fn p089_temp_inventory_test_root_override_rejects_relative_path() {
-        for bad in ["relative/path", "./current"] {
-            reject_override(bad);
-        }
-    }
+    fn p089_temp_inventory_test_root_override_rejects_relative_path() { for bad in ["relative/path", "./current"] {reject_override(bad);} }
 
     #[test]
-    fn p089_temp_inventory_test_root_override_rejects_tilde() {
-        reject_override("~/Desktop");
-    }
+    fn p089_temp_inventory_test_root_override_rejects_tilde() { reject_override("~/Desktop"); }
 
     #[test]
-    fn p089_temp_inventory_test_root_override_rejects_traversal() {
-        for bad in ["/tmp/foo/../bar", "/tmp/../etc"] {
-            reject_override(bad);
-        }
-    }
+    fn p089_temp_inventory_test_root_override_rejects_traversal() { for bad in ["/tmp/foo/../bar", "/tmp/../etc"] {reject_override(bad);} }
 
     #[test]
-    fn p089_temp_inventory_test_root_override_rejects_nul_byte() {
-        reject_override("/tmp/test\x00/injected");
-    }
+    fn p089_temp_inventory_test_root_override_rejects_nul_byte() { reject_override("/tmp/test\x00/injected"); }
 
     #[test]
-    fn p089_temp_inventory_test_root_override_rejects_over_4096_bytes() {
-        reject_override(&format!("/{}", "a".repeat(INVENTORY_TEST_ROOT_MAX_UTF8_BYTES)));
-    }
+    fn p089_temp_inventory_test_root_override_rejects_over_4096_bytes() { reject_override(&format!("/{}", "a".repeat(INVENTORY_TEST_ROOT_MAX_UTF8_BYTES))); }
 
     #[test]
     fn p089_temp_inventory_test_root_override_accepts_exactly_4096_bytes() {
@@ -743,19 +536,13 @@ mod tests {
     }
 
     #[test]
-    fn p089_temp_inventory_validate_limit_accepts_bounds() {
-        assert!([0, 250, 500].into_iter().all(|v| validate_inventory_limit(v).is_ok()));
-    }
+    fn p089_temp_inventory_validate_limit_accepts_bounds() { assert!([0, 250, 500].into_iter().all(|v| validate_inventory_limit(v).is_ok())); }
 
     #[test]
-    fn p089_temp_inventory_validate_limit_rejects_out_of_range() {
-        assert!([-1, 501].into_iter().all(|v| validate_inventory_limit(v).is_err()));
-    }
+    fn p089_temp_inventory_validate_limit_rejects_out_of_range() { assert!([- 1, 501].into_iter().all(|v| validate_inventory_limit(v).is_err())); }
 
     #[test]
-    fn p089_temp_inventory_validate_timeout_ms_accepts_bounds() {
-        assert!([1, 2500, 5000].into_iter().all(|v| validate_inventory_timeout_ms(v).is_ok()));
-    }
+    fn p089_temp_inventory_validate_timeout_ms_accepts_bounds() { assert!([1, 2500, 5000].into_iter().all(|v| validate_inventory_timeout_ms(v).is_ok())); }
 
     #[test]
     fn p089_temp_inventory_validate_timeout_ms_rejects_out_of_range() {
@@ -764,52 +551,34 @@ mod tests {
 
     #[test]
     fn p089_temp_inventory_validate_run_id_accepts_canonical_uuid_ids() {
-        for id in ["2c74aef7-739c-4ac6-baa0-f67ca36cc7ef", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"] {
-            assert!(validate_run_id(id).is_ok());
-        }
+        for id in ["2c74aef7-739c-4ac6-baa0-f67ca36cc7ef", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"] { assert!(validate_run_id(id).is_ok()); }
     }
 
     #[test]
-    fn p089_temp_inventory_validate_run_id_rejects_empty() {
-        assert!(validate_run_id("").is_err());
-    }
+    fn p089_temp_inventory_validate_run_id_rejects_empty() { assert!(validate_run_id("").is_err()); }
 
     #[test]
-    fn p089_temp_inventory_validate_run_id_rejects_absolute_path() {
-        assert!(["/etc", "/tmp/evil"].into_iter().all(|s| validate_run_id(s).is_err()));
-    }
+    fn p089_temp_inventory_validate_run_id_rejects_absolute_path() { assert!(["/etc", "/tmp/evil"].into_iter().all(|s| validate_run_id(s).is_err())); }
 
     #[test]
-    fn p089_temp_inventory_validate_run_id_rejects_traversal() {
-        assert!(["../../../etc", "foo/../bar"].into_iter().all(|s| validate_run_id(s).is_err()));
-    }
+    fn p089_temp_inventory_validate_run_id_rejects_traversal() { assert!(["../../../etc", "foo/../bar"].into_iter().all(|s| validate_run_id(s).is_err())); }
 
     #[test]
-    fn p089_temp_inventory_validate_run_id_rejects_path_separator() {
-        assert!(validate_run_id("foo/bar").is_err());
-    }
+    fn p089_temp_inventory_validate_run_id_rejects_path_separator() { assert!(validate_run_id("foo/bar").is_err()); }
 
     #[test]
-    fn p089_temp_inventory_validate_run_id_rejects_nul_byte() {
-        assert!(validate_run_id("foo\x00bar").is_err());
-    }
+    fn p089_temp_inventory_validate_run_id_rejects_nul_byte() { assert!(validate_run_id("foo\x00bar").is_err()); }
 
     #[test]
-    fn p089_temp_inventory_validate_run_id_rejects_dot_components() {
-        assert!([".", ".."].into_iter().all(|s| validate_run_id(s).is_err()));
-    }
+    fn p089_temp_inventory_validate_run_id_rejects_dot_components() { assert!([".", ".."].into_iter().all(|s| validate_run_id(s).is_err())); }
 
     #[test]
     fn p089_temp_inventory_validate_run_id_rejects_non_uuid_path_components() {
-        for bad in ["test-run-scoped-12345", "nonexistent-run-xyz", "abc123"] {
-            assert!(validate_run_id(bad).is_err());
-        }
+        for bad in ["test-run-scoped-12345", "nonexistent-run-xyz", "abc123"] { assert!(validate_run_id(bad).is_err()); }
     }
 
     #[test]
-    fn p089_temp_inventory_validate_run_id_rejects_overlong() {
-        assert!(validate_run_id(&"a".repeat(RUN_ID_MAX_BYTES + 1)).is_err());
-    }
+    fn p089_temp_inventory_validate_run_id_rejects_overlong() { assert!(validate_run_id(&"a".repeat(RUN_ID_MAX_BYTES+ 1)).is_err()); }
 
     #[test]
     fn p089_temp_inventory_validate_run_id_accepts_max_length() {
@@ -829,8 +598,7 @@ mod tests {
                 (path.extension().and_then(|e| e.to_str()) == Some("sql")
                     && std::fs::read_to_string(&path).expect("readable migration file").to_lowercase().contains("temp_artifact"))
                 .then(|| path.display().to_string())
-            })
-            .collect();
+            }).collect();
         assert!(offending.is_empty(), "no persistent inventory schema changes may be introduced for P089: {offending:?}");
     }
 
@@ -847,17 +615,13 @@ mod tests {
     fn p089_temp_inventory_status_by_field_matrix_fixture_matches_shipped_enums() {
         let fixture = load_fixture();
         for (domain, expected) in [
-            ("inventory_status", pair_strs(InventoryStatus::ALL)),
-            ("enabled_state", pair_strs(EnabledState::ALL)),
+            ("inventory_status", pair_strs(InventoryStatus::ALL)), ("enabled_state", pair_strs(EnabledState::ALL)),
             ("inventory_mode", pair_strs(InventoryMode::ALL)),
             ("lifecycle_classification", pair_strs(LifecycleClassification::ALL)),
             ("dry_run_recommendation", pair_strs(DryRunRecommendation::ALL)),
             ("mutation_guard_status", pair_strs(MutationGuardStatus::ALL)),
-            ("root_kind", pair_strs(RootKind::ALL)),
-            ("error_code", pair_strs(InventoryErrorCode::ALL)),
-        ] {
-            assert_eq!(fixture_strs(&fixture["enum_domains"][domain], domain), expected);
-        }
+            ("root_kind", pair_strs(RootKind::ALL)), ("error_code", pair_strs(InventoryErrorCode::ALL)),
+        ] { assert_eq!(fixture_strs(&fixture["enum_domains"][domain], domain), expected); }
     }
 
     #[test]

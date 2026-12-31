@@ -1,11 +1,7 @@
 // boundary-no-op: Wave N test-only compression; no boundary contract changes.
 use super::*;
 use db::repos::rollout_contract_checks::{RolloutContractEnforcementMode, RolloutContractLifecycleState};
-use domain::{
-    artifact::ArtifactFormat,
-    ids::{ArtifactId, IdeaId, RunId},
-    run::RunStatus,
-};
+use domain::{ artifact::ArtifactFormat, ids::{ArtifactId, IdeaId, RunId}, run::RunStatus, };
 use std::path::Path;
 use tempfile::TempDir;
 
@@ -14,31 +10,21 @@ const P084_PROPOSAL: &str = "docs/proposals/084-executable-rollout-gates-and-obs
 const READBACK_FIXTURE: &str = "control-plane/contracts/rollout/operator-readback/p084-full-surface.fixture.json";
 const UNSAFE_FIXTURE: &str = "control-plane/contracts/rollout/negative/unsafe-path-and-command.json";
 
-struct TestCtx {
-    dir: TempDir,
-    pool: PgPool,
-    run: Run,
-}
+struct TestCtx { dir: TempDir, pool: PgPool, run: Run, }
 
 impl TestCtx {
     async fn new() -> Self {
         let dir = TempDir::new().unwrap();
         let url = dir.path().join("test.db").display().to_string();
         let pool = crate::pg_fixture::open(&url).await.unwrap();
-        db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
-            .await
-            .expect("test shared DbWriter registration failed");
+        db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone()))).await.expect("test shared DbWriter registration failed");
         let mut run = test_run();
         run.workspace_root = dir.path().to_string_lossy().to_string();
         run.artifact_root = dir.path().join("run-artifacts").to_string_lossy().to_string();
         Self { dir, pool, run }
     }
 
-    async fn enforced() -> Self {
-        let mut ctx = Self::new().await;
-        apply_enforce_policy(&mut ctx.run);
-        ctx
-    }
+    async fn enforced() -> Self { let mut ctx = Self::new().await; apply_enforce_policy(&mut ctx.run); ctx }
 
     fn write_proposal(&self, proposal: &serde_json::Value) -> Artifact {
         let path = self.dir.path().join("approved-proposal.json");
@@ -46,21 +32,14 @@ impl TestCtx {
         test_artifact(&self.run, path.to_string_lossy().to_string())
     }
 
-    fn write_p084_contract(&self, contract: serde_json::Value) -> Artifact {
-        self.write_proposal(&p084_proposal("p084-r5", contract))
-    }
+    fn write_p084_contract(&self, contract: serde_json::Value) -> Artifact { self.write_proposal(&p084_proposal("p084-r5", contract)) }
 
     async fn preflight(&self, artifact: Option<&Artifact>) -> RolloutContractPreflightEvaluation {
-        implementation_run_start_rollout_contract_preflight(&self.pool, &self.run, artifact)
-            .await
-            .unwrap()
+        implementation_run_start_rollout_contract_preflight(&self.pool, &self.run, artifact).await.unwrap()
     }
 
     async fn lint_upsert(&self, artifact: &Artifact, mode: RolloutContractEnforcementMode) -> StoredRolloutContractCheck {
-        upsert_linted_contract_check(&self.pool, &self.run, artifact, &test_effective_policy(mode), 0)
-            .await
-            .unwrap()
-            .unwrap()
+        upsert_linted_contract_check(&self.pool, &self.run, artifact, &test_effective_policy(mode), 0).await.unwrap().unwrap()
     }
 
     fn read_projection(&self) -> serde_json::Value {
@@ -72,76 +51,40 @@ impl TestCtx {
         waiver["state"] = serde_json::json!("active");
         waiver["decision"] = serde_json::json!("waive");
         self.run.delivery_preflight_json = Some(serde_json::json!({
-            ROLLOUT_PREFLIGHT_POLICY_KEY: {
-                "enforcement_mode": audited_policy_record(Some("enforce"), Utc::now() + chrono::Duration::hours(1)),
-                "waiver": waiver,
-            }
+            ROLLOUT_PREFLIGHT_POLICY_KEY: { "enforcement_mode": audited_policy_record(Some("enforce"), Utc::now() + chrono::Duration::hours(1)),
+                "waiver": waiver, }
         }).to_string());
         waiver
     }
 }
 
 fn p084_proposal(revision: &str, contract: serde_json::Value) -> serde_json::Value {
-    serde_json::json!({
-        "source_proposal": P084_PROPOSAL,
-        "proposal_revision_id": revision,
-        "rollout_contract_v1": contract,
-    })
+    serde_json::json!({ "source_proposal": P084_PROPOSAL, "proposal_revision_id": revision, "rollout_contract_v1": contract, })
 }
 
 fn cutover_policy() -> serde_json::Value {
-    serde_json::json!({
-        "revision": "p084-cutover-v1",
-        "enforcement_mode_at_cutover": "enforce",
-        "applicable_to": "post_ready_implementation_starts",
-        "grandfathered_rendering": "not_applicable",
+    serde_json::json!({ "revision": "p084-cutover-v1",
+        "enforcement_mode_at_cutover": "enforce", "applicable_to": "post_ready_implementation_starts", "grandfathered_rendering": "not_applicable",
         "effective_timestamp_iso8601": "2026-05-02T00:00:00Z",
     })
 }
 
-fn stored_check(
-    status: RolloutContractStatus,
-    decision: RolloutContractDecision,
-    enforcement_mode: RolloutContractEnforcementMode,
+fn stored_check(status: RolloutContractStatus,
+    decision: RolloutContractDecision, enforcement_mode: RolloutContractEnforcementMode,
 ) -> StoredRolloutContractCheck {
     let now = Utc::now();
-    StoredRolloutContractCheck {
-        id: Uuid::new_v4(),
-        run_id: Uuid::new_v4(),
-        proposal_id: "proposal-084".into(),
-        proposal_revision_id: "p084-r5".into(),
-        proposal_content_hash: "sha256:abc".into(),
-        contract_object_hash: "sha256:def".into(),
-        content_snapshot_id: "snapshot".into(),
-        checker_version: CHECKER_VERSION.into(),
-        status,
-        decision,
-        lifecycle_state: RolloutContractLifecycleState::Terminal,
-        enforcement_mode,
-        failure_reasons: vec![],
-        diagnostics: vec![],
-        waiver: None,
-        rollback_disposition: default_rollback_disposition(),
-        projection_integrity: ProjectionIntegrity::Valid,
-        cutover_policy_revision: None,
-        redaction_state: "none".into(),
-        retry_count: 0,
-        preflight_timeout_seconds: 45,
-        created_at: now,
-        updated_at: now,
-    }
+    StoredRolloutContractCheck { id: Uuid::new_v4(),
+        run_id: Uuid::new_v4(), proposal_id: "proposal-084".into(), proposal_revision_id: "p084-r5".into(), proposal_content_hash: "sha256:abc".into(),
+        contract_object_hash: "sha256:def".into(), content_snapshot_id: "snapshot".into(), checker_version: CHECKER_VERSION.into(), status, decision,
+        lifecycle_state: RolloutContractLifecycleState::Terminal, enforcement_mode, failure_reasons: vec![], diagnostics: vec![], waiver: None,
+        rollback_disposition: default_rollback_disposition(), projection_integrity: ProjectionIntegrity::Valid, cutover_policy_revision: None,
+        redaction_state: "none".into(), retry_count: 0, preflight_timeout_seconds: 45, created_at: now, updated_at: now, }
 }
 
 fn test_run() -> Run {
-    Run {
-        id: RunId::new(),
-        idea_id: IdeaId::new(),
-        status: RunStatus::Running,
-        workflow_id: "proposal-implementation".into(),
-        workflow_title: "Proposal implementation".into(),
-        workspace_root: "/tmp/workspace".into(),
-        artifact_root: "/tmp/artifacts".into(),
-        started_at: Utc::now(),
+    Run { id: RunId::new(),
+        idea_id: IdeaId::new(), status: RunStatus::Running, workflow_id: "proposal-implementation".into(), workflow_title: "Proposal implementation".into(),
+        workspace_root: "/tmp/workspace".into(), artifact_root: "/tmp/artifacts".into(), started_at: Utc::now(),
         current_state: Some("state_7_implementation_started".into()),
         ..crate::test_records::run()
     }
@@ -149,43 +92,22 @@ fn test_run() -> Run {
 
 fn test_artifact(run: &Run, file_path: String) -> Artifact {
     write_valid_rollout_contract_fixtures(Path::new(&run.workspace_root));
-    let file_path = Path::new(&file_path)
-        .strip_prefix(&run.workspace_root)
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or(file_path);
-    Artifact {
-        id: ArtifactId::new(),
-        run_id: run.id,
-        stage_id: "approved".into(),
-        agent_id: "proposal".into(),
-        name: "approved_proposal".into(),
-        contract_id: "approved_proposal".into(),
-        format: ArtifactFormat::Json,
-        file_path,
-        checksum_sha256: None,
-        size_bytes: None,
-        provider: "test".into(),
-        model: None,
-        created_at: Utc::now(),
-        is_pinned: true,
-        report_kind: None,
-        report_version: None,
-        agent_execution_id: None,
-    }
+    let file_path = Path::new(&file_path).strip_prefix(&run.workspace_root).map(|p| p.to_string_lossy().to_string()).unwrap_or(file_path);
+    Artifact { id: ArtifactId::new(),
+        run_id: run.id, stage_id: "approved".into(), agent_id: "proposal".into(), name: "approved_proposal".into(), contract_id: "approved_proposal".into(),
+        format: ArtifactFormat::Json, file_path, checksum_sha256: None, size_bytes: None, provider: "test".into(), model: None, created_at: Utc::now(),
+        is_pinned: true, report_kind: None, report_version: None, agent_execution_id: None, }
 }
 
 fn write_valid_rollout_contract_fixtures(workspace_root: &Path) {
-    let fixtures = [
-        (READBACK_FIXTURE, br#"{"schema_version":"operator_readback_v1"}"#.as_slice()),
+    let fixtures = [(READBACK_FIXTURE, br#"{"schema_version":"operator_readback_v1"}"#.as_slice()),
         (UNSAFE_FIXTURE, br#"{"schema_version":"rollout_contract_v1"}"#.as_slice()),
         ("control-plane/contracts/rollout/negative/p084-self-contract-missing-readback-field.json", br#"{"schema_version":"rollout_contract_v1"}"#.as_slice()),
     ];
     for (rel, body) in fixtures {
         let path = workspace_root.join(rel);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        if !path.exists() {
-            std::fs::write(&path, body).unwrap();
-        }
+        if !path.exists() { std::fs::write(&path, body).unwrap(); }
     }
 }
 
@@ -200,80 +122,46 @@ fn copy_evidence_fixtures(dest_root: &Path, subdir: &str) {
 }
 
 fn valid_rollout_contract() -> serde_json::Value {
-    serde_json::json!({
-        "schema_version": ROLLOUT_CONTRACT_SCHEMA_VERSION,
-        "applicability": "required",
-        "gate_aliases": ["proposal-084", "p084"],
-        "commands": { "allowlist": ["./scripts/test-gate.sh proposal-084"] },
+    serde_json::json!({ "schema_version": ROLLOUT_CONTRACT_SCHEMA_VERSION,
+        "applicability": "required", "gate_aliases": ["proposal-084", "p084"], "commands": { "allowlist": ["./scripts/test-gate.sh proposal-084"] },
         "migrations": { "not_applicable": true, "justification": "No migration required for this test contract." },
-        "metrics": {
-            "adoption_metric": "new_applicable_proposals_with_passing_rollout_contract_percent",
-            "operational_metrics": ["rollout_contract_lint_total{proposal_id,status,failure_reason}"],
-        },
-        "readback_lanes": ["run_report", "mcp", "release_receipt", "graphql"],
-        "readback_fields": REQUIRED_OPERATOR_READBACK_FIELDS,
-        "readback_fixture": READBACK_FIXTURE,
-        "operator_report_fields": REQUIRED_OPERATOR_READBACK_FIELDS,
-        "hold_conditions": [],
+        "metrics": { "adoption_metric": "new_applicable_proposals_with_passing_rollout_contract_percent",
+            "operational_metrics": ["rollout_contract_lint_total{proposal_id,status,failure_reason}"], },
+        "readback_lanes": ["run_report", "mcp", "release_receipt", "graphql"], "readback_fields": REQUIRED_OPERATOR_READBACK_FIELDS,
+        "readback_fixture": READBACK_FIXTURE, "operator_report_fields": REQUIRED_OPERATOR_READBACK_FIELDS, "hold_conditions": [],
         "rollback_disposition": { "mode": "feature_flag_disable_or_enforcement_mode_permissive", "data_loss_risk": "none" },
-        "decision_vocabulary": ["pass", "fail", "waived", "not_applicable", "timeout"],
-        "negative_fixtures": { "unsafe_path_and_command": UNSAFE_FIXTURE },
+        "decision_vocabulary": ["pass", "fail", "waived", "not_applicable", "timeout"], "negative_fixtures": { "unsafe_path_and_command": UNSAFE_FIXTURE },
     })
 }
 
 fn audited_policy_record(mode: Option<&str>, expires_at: DateTime<Utc>) -> serde_json::Value {
-    let mut record = serde_json::json!({
-        "authorized": true,
-        "principal_id": "operator:test",
-        "audit_event_id": Uuid::new_v4().to_string(),
-        "reason_code": "p084_test_policy",
-        "expires_at": expires_at.to_rfc3339(),
+    let mut record = serde_json::json!({ "authorized": true,
+        "principal_id": "operator:test", "audit_event_id": Uuid::new_v4().to_string(), "reason_code": "p084_test_policy", "expires_at": expires_at.to_rfc3339(),
     });
-    if let Some(m) = mode {
-        record["mode"] = serde_json::json!(m);
-    }
+    if let Some(m) = mode { record["mode"] = serde_json::json!(m); }
     record
 }
 
 fn test_effective_policy(enforcement_mode: RolloutContractEnforcementMode) -> EffectivePreflightPolicy {
-    EffectivePreflightPolicy {
-        enforcement_mode,
-        enforcement_mode_reason_code: None,
-        enforcement_mode_supplied: true,
-        active_waiver: None,
-        failures: Vec::new(),
-        diagnostics: Vec::new(),
-    }
+    EffectivePreflightPolicy { enforcement_mode,
+        enforcement_mode_reason_code: None, enforcement_mode_supplied: true, active_waiver: None, failures: Vec::new(), diagnostics: Vec::new(), }
 }
 
 fn apply_enforce_policy(run: &mut Run) {
     run.delivery_preflight_json = Some(serde_json::json!({
-        ROLLOUT_PREFLIGHT_POLICY_KEY: {
-            "enforcement_mode": audited_policy_record(Some("enforce"), Utc::now() + chrono::Duration::hours(1)),
-        }
+        ROLLOUT_PREFLIGHT_POLICY_KEY: { "enforcement_mode": audited_policy_record(Some("enforce"), Utc::now() + chrono::Duration::hours(1)), }
     }).to_string());
 }
 
 async fn insert_test_command_journal(pool: &PgPool, id: &str, cmd: &str, principal_id: &str, class: &str) {
-    pg_test_support::execute!(
-        pool,
+    pg_test_support::execute!(pool,
         "INSERT INTO command_journal (id, command_type, payload_json, result_status, run_id, created_at, caller_surface, caller_principal_id, caller_principal_class, caller_tool, request_id) VALUES ($1, $2, '{}', 'completed', NULL, $3, 'test', $4, $5, 'test', NULL)",
-        id, cmd, Utc::now().to_rfc3339(), principal_id, class,
-    );
+        id, cmd, Utc::now().to_rfc3339(), principal_id, class,);
 }
 
-fn assert_eval(
-    eval: &RolloutContractPreflightEvaluation,
-    action: RolloutContractPreflightAction,
-    would_block: bool,
-    status: RolloutContractStatus,
-    decision: RolloutContractDecision,
-) {
-    assert_eq!(
-        (&eval.action, eval.would_block, &eval.check.status, &eval.check.decision),
-        (&action, would_block, &status, &decision),
-    );
-}
+fn assert_eval(eval: &RolloutContractPreflightEvaluation,
+    action: RolloutContractPreflightAction, would_block: bool, status: RolloutContractStatus, decision: RolloutContractDecision,
+) { assert_eq!((&eval.action, eval.would_block, &eval.check.status, &eval.check.decision), (&action, would_block, &status, &decision),); }
 
 fn assert_has_diag(check: &StoredRolloutContractCheck, expected: &str) {
     assert!(check.diagnostics.iter().any(|d| d == expected), "missing diagnostic {expected:?} in {:?}", check.diagnostics);
@@ -290,8 +178,7 @@ async fn registered_run_dir() -> (TempDir, PgPool, Run) {
 }
 
 async fn insert_idea(pool: &PgPool, id: IdeaId, title: &str, body: &str) {
-    db::repos::ideas::insert(pool, &domain::idea::Idea {
-        id, title: title.into(), body: body.into(), workspace_root_path: None, project_key: None,
+    db::repos::ideas::insert(pool, &domain::idea::Idea { id, title: title.into(), body: body.into(), workspace_root_path: None, project_key: None,
         status: domain::idea::IdeaStatus::Active, created_at: Utc::now(), archived_at: None,
     }).await.unwrap();
 }
@@ -300,16 +187,10 @@ async fn insert_idea(pool: &PgPool, id: IdeaId, title: &str, body: &str) {
 fn proposal_current_prompt_example_passes_freeze_readiness() {
     let workspace = TempDir::new().unwrap();
     std::fs::create_dir_all(workspace.path().join("control-plane/contracts/rollout")).unwrap();
-    let proposal = serde_json::json!({
-        "schema_version": "proposal_document_v1",
-        "proposal_id": "NNN",
-        "proposal_revision_id": "pNNN-r1",
-        "rollout_contract_v1": proposal_current_freeze_readiness_prompt_example(),
-    });
-    let failures = proposal_current_freeze_readiness_failures(
-        &serde_json::to_vec(&proposal).unwrap(),
-        &workspace.path().join(".chainworks/proposals/current/proposal.json"),
-        workspace.path().to_string_lossy().as_ref(),
+    let proposal = serde_json::json!({ "schema_version": "proposal_document_v1",
+        "proposal_id": "NNN", "proposal_revision_id": "pNNN-r1", "rollout_contract_v1": proposal_current_freeze_readiness_prompt_example(), });
+    let failures = proposal_current_freeze_readiness_failures(&serde_json::to_vec(&proposal).unwrap(),
+        &workspace.path().join(".chainworks/proposals/current/proposal.json"), workspace.path().to_string_lossy().as_ref(),
     ).unwrap();
     assert!(failures.is_empty(), "unexpected failures: {failures:?}");
 }
@@ -392,19 +273,14 @@ fn preflight_retries_only_infrastructure_errors() {
 fn rollout_contract_projection_path_uses_per_run_meta_root_when_available() {
     let mut run = test_run();
     run.chainworks_meta_root = Some(format!(".chainworks/runs/{}", run.id));
-    assert_eq!(
-        rollout_contract_check_projection_path(&run),
-        Path::new(&run.workspace_root).join(run.chainworks_meta_root.as_deref().unwrap()).join("readiness/rollout-contract-check.json"),
-    );
+    assert_eq!(rollout_contract_check_projection_path(&run),
+        Path::new(&run.workspace_root).join(run.chainworks_meta_root.as_deref().unwrap()).join("readiness/rollout-contract-check.json"),);
 }
 
 #[test]
 fn rollout_contract_projection_path_preserves_legacy_artifact_root_fallback() {
     let run = test_run();
-    assert_eq!(
-        rollout_contract_check_projection_path(&run),
-        Path::new(&run.artifact_root).join("readiness/rollout-contract-check.json"),
-    );
+    assert_eq!(rollout_contract_check_projection_path(&run), Path::new(&run.artifact_root).join("readiness/rollout-contract-check.json"),);
 }
 
 #[tokio::test]
@@ -460,29 +336,17 @@ async fn cancellation_requested_holds_before_contract_linting() {
 #[tokio::test]
 async fn p084_self_contract_normalizes_to_run_start_rollout_contract() {
     let ctx = TestCtx::new().await;
-    let artifact = ctx.write_proposal(&serde_json::json!({
-        "source_proposal": P084_PROPOSAL,
+    let artifact = ctx.write_proposal(&serde_json::json!({ "source_proposal": P084_PROPOSAL,
         "proposal_revision_id": "p084-r5",
-        "metrics": {
-            "adoption_metric": { "name": "new_applicable_proposals_with_passing_rollout_contract_percent" },
-            "operational_metrics": [
-                "rollout_contract_lint_total{proposal_id,status,failure_reason}",
-                "rollout_contract_permissive_dogfood_total{proposal_id,status,would_block}",
-            ],
-        },
+        "metrics": { "adoption_metric": { "name": "new_applicable_proposals_with_passing_rollout_contract_percent" },
+            "operational_metrics": ["rollout_contract_lint_total{proposal_id,status,failure_reason}",
+                "rollout_contract_permissive_dogfood_total{proposal_id,status,would_block}",], },
         "acceptance_criteria": [{ "id": "ac-006", "negative_fixture": "control-plane/contracts/rollout/negative/p084-self-contract-missing-readback-field.json" }],
-        "p084_self_contract": {
-            "applicability": "required",
-            "gate_aliases": ["proposal-084", "p084"],
-            "readback_fixture": READBACK_FIXTURE,
-            "readback_lanes": ["run_report", "release_receipt", "mcp", "graphql"],
-            "required_report_fields": REQUIRED_OPERATOR_READBACK_FIELDS,
-            "rollback_disposition": {
-                "mode": "feature_flag_disable_or_enforcement_mode_permissive",
-                "data_loss_risk": "none",
-                "steps": ["Move enforcement mode through an audited mutation."],
-            },
-        },
+        "p084_self_contract": { "applicability": "required",
+            "gate_aliases": ["proposal-084", "p084"], "readback_fixture": READBACK_FIXTURE,
+            "readback_lanes": ["run_report", "release_receipt", "mcp", "graphql"], "required_report_fields": REQUIRED_OPERATOR_READBACK_FIELDS,
+            "rollback_disposition": { "mode": "feature_flag_disable_or_enforcement_mode_permissive",
+                "data_loss_risk": "none", "steps": ["Move enforcement mode through an audited mutation."], }, },
     }));
     let check = ctx.lint_upsert(&artifact, RolloutContractEnforcementMode::Enforce).await;
     assert_eq!((evaluate_terminal_check(check.clone()).action, &check.status, &check.decision), (RolloutContractPreflightAction::Allow, &RolloutContractStatus::Pass, &RolloutContractDecision::Release));
@@ -497,12 +361,9 @@ async fn inline_contract_creates_pass_record_before_enqueue() {
     let ctx = TestCtx::new().await;
     let mut contract = valid_rollout_contract();
     contract["cutover_policy"] = cutover_policy();
-    contract["metrics"]["operational_metrics"] = serde_json::json!([
-        "rollout_contract_lint_total{proposal_id,status,failure_reason}",
-        "rollout_contract_enforcement_mode_total{proposal_id,mode}",
-        "rollout_contract_run_start_block_total{proposal_id,reason,enforcement_mode}",
-        "rollout_contract_permissive_dogfood_total{proposal_id,status,would_block}",
-    ]);
+    contract["metrics"]["operational_metrics"] = serde_json::json!(["rollout_contract_lint_total{proposal_id,status,failure_reason}",
+        "rollout_contract_enforcement_mode_total{proposal_id,mode}", "rollout_contract_run_start_block_total{proposal_id,reason,enforcement_mode}",
+        "rollout_contract_permissive_dogfood_total{proposal_id,status,would_block}",]);
     let artifact = ctx.write_p084_contract(contract);
     let check = ctx.lint_upsert(&artifact, RolloutContractEnforcementMode::Enforce).await;
     assert_eq!((evaluate_terminal_check(check.clone()).action, &check.status, &check.decision), (RolloutContractPreflightAction::Allow, &RolloutContractStatus::Pass, &RolloutContractDecision::Release));
@@ -517,10 +378,8 @@ async fn inline_contract_creates_pass_record_before_enqueue() {
 #[tokio::test]
 async fn legacy_inline_rollout_contract_alias_creates_pass_record() {
     let ctx = TestCtx::new().await;
-    let artifact = ctx.write_proposal(&serde_json::json!({
-        "source_proposal": "docs/proposals/089-temp-artifact-inventory.md",
-        "proposal_revision_id": "p089-r2",
-        "inline_rollout_contract_v1": valid_rollout_contract(),
+    let artifact = ctx.write_proposal(&serde_json::json!({ "source_proposal": "docs/proposals/089-temp-artifact-inventory.md",
+        "proposal_revision_id": "p089-r2", "inline_rollout_contract_v1": valid_rollout_contract(),
     }));
     let check = ctx.lint_upsert(&artifact, RolloutContractEnforcementMode::Enforce).await;
     assert_eq!((&check.status, &check.decision), (&RolloutContractStatus::Pass, &RolloutContractDecision::Release));
@@ -530,10 +389,8 @@ async fn legacy_inline_rollout_contract_alias_creates_pass_record() {
 #[tokio::test]
 async fn nested_rollout_contract_v1_under_rollout_creates_pass_record() {
     let ctx = TestCtx::new().await;
-    let artifact = ctx.write_proposal(&serde_json::json!({
-        "source_proposal": "docs/proposals/089-temp-artifact-inventory.md",
-        "proposal_revision_id": "p089-r13",
-        "rollout": { "rollout_contract_v1": valid_rollout_contract() },
+    let artifact = ctx.write_proposal(&serde_json::json!({ "source_proposal": "docs/proposals/089-temp-artifact-inventory.md",
+        "proposal_revision_id": "p089-r13", "rollout": { "rollout_contract_v1": valid_rollout_contract() },
     }));
     let check = ctx.lint_upsert(&artifact, RolloutContractEnforcementMode::Enforce).await;
     assert_eq!((&check.status, &check.decision), (&RolloutContractStatus::Pass, &RolloutContractDecision::Release));
@@ -545,11 +402,8 @@ async fn duplicate_rollout_contract_aliases_fail_closed_when_values_differ() {
     let ctx = TestCtx::new().await;
     let mut legacy = valid_rollout_contract();
     legacy["gate_aliases"] = serde_json::json!(["proposal-legacy"]);
-    let artifact = ctx.write_proposal(&serde_json::json!({
-        "source_proposal": "docs/proposals/089-temp-artifact-inventory.md",
-        "proposal_revision_id": "p089-r2",
-        "rollout_contract_v1": valid_rollout_contract(),
-        "inline_rollout_contract_v1": legacy,
+    let artifact = ctx.write_proposal(&serde_json::json!({ "source_proposal": "docs/proposals/089-temp-artifact-inventory.md",
+        "proposal_revision_id": "p089-r2", "rollout_contract_v1": valid_rollout_contract(), "inline_rollout_contract_v1": legacy,
     }));
     let check = ctx.lint_upsert(&artifact, RolloutContractEnforcementMode::Enforce).await;
     assert_eq!((&check.status, &check.decision), (&RolloutContractStatus::Fail, &RolloutContractDecision::Hold));
@@ -602,36 +456,28 @@ fn lint_rejects_control_characters_in_any_contract_string() {
 
 #[test]
 fn lint_rejects_public_extraction_failure_field() {
-    let lint = lint_with_fixtures(|c| {
-        c["p084_extraction_failures"] = serde_json::json!(["operator supplied"]);
-    });
+    let lint = lint_with_fixtures(|c| { c["p084_extraction_failures"] = serde_json::json!(["operator supplied"]); });
     assert!(lint.failures.iter().any(|f| f == "unknown_field: rollout_contract_v1.p084_extraction_failures is not allowed"));
 }
 
 #[test]
 fn lint_accepts_hold_conditions_detail_string_map() {
     let lint = lint_with_fixtures(|c| {
-        c["hold_conditions_detail"] = serde_json::json!({
-            "missing_gate_alias": "Both aliases must run the same proof slice.",
-            "missing_schema_proof": "Every referenced schema symbol needs proof.",
-        });
+        c["hold_conditions_detail"] = serde_json::json!({ "missing_gate_alias": "Both aliases must run the same proof slice.",
+            "missing_schema_proof": "Every referenced schema symbol needs proof.", });
     });
     assert!(lint.failures.is_empty(), "hold_conditions_detail map should be valid: {:?}", lint.failures);
 }
 
 #[test]
 fn lint_rejects_missing_readback_fixture_path() {
-    let lint = lint_with_fixtures(|c| {
-        c["readback_fixture"] = serde_json::json!("control-plane/contracts/rollout/operator-readback/missing.json");
-    });
+    let lint = lint_with_fixtures(|c| { c["readback_fixture"] = serde_json::json!("control-plane/contracts/rollout/operator-readback/missing.json"); });
     assert!(lint.failures.iter().any(|f| f.starts_with("missing_fixture_path: readback_fixture")));
 }
 
 #[test]
 fn lint_rejects_missing_negative_fixture_path() {
-    let lint = lint_with_fixtures(|c| {
-        c["negative_fixtures"]["missing"] = serde_json::json!("control-plane/contracts/rollout/negative/missing.json");
-    });
+    let lint = lint_with_fixtures(|c| { c["negative_fixtures"]["missing"] = serde_json::json!("control-plane/contracts/rollout/negative/missing.json"); });
     assert!(lint.failures.iter().any(|f| f.starts_with("missing_fixture_path: negative_fixtures.missing")));
 }
 
@@ -644,10 +490,8 @@ fn materialize_missing_rollout_fixture_placeholders_unblocks_declared_paths() {
     let neg = "control-plane/contracts/rollout/negative/p085-test-missing-affordance-row.json";
     contract["readback_fixture"] = serde_json::json!(rb);
     contract["negative_fixtures"] = serde_json::json!({ "missing_affordance_row": neg });
-    let data = serde_json::to_vec(&serde_json::json!({
-        "title": "P085 fixture materialization test",
-        "proposal_revision_id": "p085-test-r1",
-        "rollout_contract_v1": contract,
+    let data = serde_json::to_vec(&serde_json::json!({ "title": "P085 fixture materialization test",
+        "proposal_revision_id": "p085-test-r1", "rollout_contract_v1": contract,
     })).unwrap();
     let (proposal_path, root) = (dir.path().join("proposal.json"), dir.path().to_string_lossy());
     let before = approved_proposal_rollout_contract_lint_failures(&data, &proposal_path, &root).unwrap();
@@ -672,8 +516,7 @@ async fn policy_record_requires_operator_start_run_journal_entry() {
             assert!(failures.iter().any(|f| f.contains("must be a StartRun command")));
             assert!(failures.iter().any(|f| f.contains("principal class must be operator")));
         }
-        PolicyRecordValidation::Valid(_) => panic!("non-operator non-StartRun policy passed"),
-    }
+        PolicyRecordValidation::Valid(_) => panic!("non-operator non-StartRun policy passed"), }
 }
 
 #[tokio::test]
@@ -716,17 +559,12 @@ async fn preflight_does_not_fail_when_projection_write_is_denied() {
 async fn concurrent_preflight_reuses_same_terminal_record() {
     let ctx = TestCtx::new().await;
     let artifact = ctx.write_p084_contract(valid_rollout_contract());
-    let (first, second) = tokio::join!(
-        implementation_run_start_rollout_contract_preflight(&ctx.pool, &ctx.run, Some(&artifact)),
-        implementation_run_start_rollout_contract_preflight(&ctx.pool, &ctx.run, Some(&artifact)),
-    );
+    let (first, second) = tokio::join!(implementation_run_start_rollout_contract_preflight(&ctx.pool, &ctx.run, Some(&artifact)),
+        implementation_run_start_rollout_contract_preflight(&ctx.pool, &ctx.run, Some(&artifact)),);
     let (first, second) = (first.unwrap(), second.unwrap());
     assert_eq!((&first.action, &second.action, first.check.id), (&RolloutContractPreflightAction::Allow, &RolloutContractPreflightAction::Allow, second.check.id));
-    let terminal_count: i64 = pg_test_support::scalar!(
-        &ctx.pool,
-        "SELECT COUNT(*) FROM rollout_contract_checks WHERE run_id = $1 AND lifecycle_state = 'terminal'",
-        ctx.run.id.inner().to_string(),
-    );
+    let terminal_count: i64 = pg_test_support::scalar!(&ctx.pool,
+        "SELECT COUNT(*) FROM rollout_contract_checks WHERE run_id = $1 AND lifecycle_state = 'terminal'", ctx.run.id.inner().to_string(),);
     assert_eq!(terminal_count, 1);
 }
 
@@ -846,10 +684,8 @@ async fn sidecar_symlink_escape_creates_hold_record() {
     let outside = ctx.dir.path().join("outside-sidecar.json");
     std::fs::write(&outside, serde_json::to_vec(&valid_rollout_contract()).unwrap()).unwrap();
     std::os::unix::fs::symlink(&outside, fixture_dir.join("sidecar.json")).unwrap();
-    let artifact = ctx.write_proposal(&serde_json::json!({
-        "source_proposal": P084_PROPOSAL,
-        "proposal_revision_id": "p084-r5",
-        "rollout_contract_sidecar": "control-plane/contracts/rollout/sidecar.json",
+    let artifact = ctx.write_proposal(&serde_json::json!({ "source_proposal": P084_PROPOSAL,
+        "proposal_revision_id": "p084-r5", "rollout_contract_sidecar": "control-plane/contracts/rollout/sidecar.json",
     }));
     let eval = ctx.preflight(Some(&artifact)).await;
     assert_eq!((&eval.action, &eval.check.status), (&RolloutContractPreflightAction::Hold, &RolloutContractStatus::Fail));
@@ -880,29 +716,14 @@ async fn stale_existing_projection_allows_but_marks_would_block_under_permissive
     let artifact = ctx.write_p084_contract(valid_rollout_contract());
     let first = ctx.lint_upsert(&artifact, RolloutContractEnforcementMode::Permissive).await;
     write_rollout_contract_check_projection(&ctx.run, &first).unwrap();
-    let replacement = UpsertRolloutContractCheck {
-        id: Uuid::new_v4(),
-        run_id: first.run_id,
-        proposal_id: first.proposal_id.clone(),
-        proposal_revision_id: first.proposal_revision_id.clone(),
-        proposal_content_hash: first.proposal_content_hash.clone(),
-        contract_object_hash: first.contract_object_hash.clone(),
-        content_snapshot_id: first.content_snapshot_id.clone(),
-        checker_version: first.checker_version.clone(),
-        status: RolloutContractStatus::Pass,
-        decision: RolloutContractDecision::Release,
-        lifecycle_state: RolloutContractLifecycleState::Terminal,
-        enforcement_mode: RolloutContractEnforcementMode::Permissive,
-        failure_reasons: vec![],
-        diagnostics: vec!["replacement authoritative record".into()],
-        waiver: None,
-        rollback_disposition: first.rollback_disposition.clone(),
-        projection_integrity: ProjectionIntegrity::Valid,
-        cutover_policy_revision: None,
-        redaction_state: "none".into(),
-        retry_count: 0,
-        preflight_timeout_seconds: 45,
-    };
+    let replacement = UpsertRolloutContractCheck { id: Uuid::new_v4(),
+        run_id: first.run_id, proposal_id: first.proposal_id.clone(), proposal_revision_id: first.proposal_revision_id.clone(),
+        proposal_content_hash: first.proposal_content_hash.clone(), contract_object_hash: first.contract_object_hash.clone(),
+        content_snapshot_id: first.content_snapshot_id.clone(), checker_version: first.checker_version.clone(), status: RolloutContractStatus::Pass,
+        decision: RolloutContractDecision::Release, lifecycle_state: RolloutContractLifecycleState::Terminal,
+        enforcement_mode: RolloutContractEnforcementMode::Permissive, failure_reasons: vec![], diagnostics: vec!["replacement authoritative record".into()],
+        waiver: None, rollback_disposition: first.rollback_disposition.clone(), projection_integrity: ProjectionIntegrity::Valid, cutover_policy_revision: None,
+        redaction_state: "none".into(), retry_count: 0, preflight_timeout_seconds: 45, };
     rollout_contract_checks::upsert_rollout_contract_check(&ctx.pool, &replacement, first.updated_at + chrono::Duration::seconds(1)).await.unwrap();
     let eval = ctx.preflight(Some(&artifact)).await;
     assert_eq!((&eval.action, eval.would_block, &eval.check.status, &eval.check.projection_integrity), (&RolloutContractPreflightAction::Allow, true, &RolloutContractStatus::Stale, &ProjectionIntegrity::Stale));
@@ -955,29 +776,22 @@ async fn review_context_approved_sidecar_passes_real_enforce_preflight() {
     let proposal_path = dir.path().join("approved.json");
     let artifact = test_artifact(&run, proposal_path.to_string_lossy().into_owned());
     let enforce = test_effective_policy(RolloutContractEnforcementMode::Enforce);
-    for sidecar in [
-        "control-plane/contracts/rollout/review-context/rollout-contract.json",
+    for sidecar in ["control-plane/contracts/rollout/review-context/rollout-contract.json",
         // A frozen payload remains valid after its proposal is retired.
         "docs/proposals/113/rollout-contract.json",
     ] {
-        std::fs::write(&proposal_path, serde_json::to_vec(&serde_json::json!({
-            "proposal_id": "review-context",
-            "proposal_revision_id": "review-context-enforce-fixture",
-            "rollout_contract_sidecar": sidecar,
+        std::fs::write(&proposal_path, serde_json::to_vec(&serde_json::json!({ "proposal_id": "review-context",
+            "proposal_revision_id": "review-context-enforce-fixture", "rollout_contract_sidecar": sidecar,
         })).unwrap()).unwrap();
         let check = upsert_linted_contract_check(&pool, &run, &artifact, &enforce, 0).await.unwrap().unwrap();
         assert_eq!(check.status, RolloutContractStatus::Pass, "{sidecar}: {:?}", check.failure_reasons);
-        assert_eq!(
-        (&check.decision, evaluate_terminal_check(check.clone()).action),
-        (&RolloutContractDecision::Release, RolloutContractPreflightAction::Allow),
-    );
+        assert_eq!((&check.decision, evaluate_terminal_check(check.clone()).action),
+        (&RolloutContractDecision::Release, RolloutContractPreflightAction::Allow),);
     }
     std::fs::remove_file(dir.path().join("control-plane/contracts/rollout/review-context/failure-cases.fixture.json")).unwrap();
     let check = upsert_linted_contract_check(&pool, &run, &artifact, &enforce, 0).await.unwrap().unwrap();
-    assert_eq!(
-        (&check.status, &check.decision, evaluate_terminal_check(check.clone()).action),
-        (&RolloutContractStatus::Fail, &RolloutContractDecision::Hold, RolloutContractPreflightAction::Hold),
-    );
+    assert_eq!((&check.status, &check.decision, evaluate_terminal_check(check.clone()).action),
+        (&RolloutContractStatus::Fail, &RolloutContractDecision::Hold, RolloutContractPreflightAction::Hold),);
 }
 
 #[test]
@@ -1048,24 +862,17 @@ async fn assert_p115_lanes(pool: &PgPool, run_id: RunId, check: &StoredRolloutCo
         let gql = lane == "graphql";
         assert_eq!(rb["status"], status);
         assert_eq!(rb[if gql { "backendDecision" } else { "backend_decision" }], decision);
-        if status != "fail" {
-            assert_eq!(rb[if gql { "sourceLane" } else { "source_lane" }], lane);
-        }
+        if status != "fail" { assert_eq!(rb[if gql { "sourceLane" } else { "source_lane" }], lane); }
         if status != "missing_contract" {
             assert_eq!(rb[if gql { "newPostgresqlAdmissionEnabled" } else { "new_postgresql_admission_enabled" }], false);
             assert_eq!(rb[if gql { "historySearchAdmissionEnabled" } else { "history_search_admission_enabled" }], false);
         }
         if full {
-            let pairs: &[(&str, &str, serde_json::Value)] = &[
-                ("storageBackend", "storage_backend", serde_json::json!("postgresql_v1")),
-                ("routeEpoch", "route_epoch", serde_json::json!(1)),
-                ("routeAdmissionState", "route_admission_state", serde_json::json!("open")),
+            let pairs: &[(&str, &str, serde_json::Value)] = &[("storageBackend", "storage_backend", serde_json::json!("postgresql_v1")),
+                ("routeEpoch", "route_epoch", serde_json::json!(1)), ("routeAdmissionState", "route_admission_state", serde_json::json!("open")),
                 ("nativeBehavioralGateStatus", "native_behavioral_gate_status", serde_json::json!("not_run")),
-                ("placementTrialStatus", "placement_trial_status", serde_json::json!("not_run")),
-            ];
-            for (camel, snake, expected) in pairs {
-                assert_eq!(rb[if gql { *camel } else { *snake }], *expected);
-            }
+                ("placementTrialStatus", "placement_trial_status", serde_json::json!("not_run")),];
+            for (camel, snake, expected) in pairs { assert_eq!(rb[if gql { *camel } else { *snake }], *expected); }
             for field in REVIEW_STORAGE_READBACK_FIELDS {
                 let key = if gql { review_storage_readback_camel_key(field) } else { *field };
                 assert!(rb.as_object().unwrap().contains_key(key), "{lane} lane missing {key}");
@@ -1091,10 +898,8 @@ async fn review_storage_approved_sidecar_enforce_preflight_and_four_lane_parity(
     // 2. Valid review-storage sidecar passes enforce preflight with admissions closed and 15 P115 fields in all 4 lanes.
     let sidecar = "control-plane/contracts/rollout/review-storage/rollout-contract.json";
     let proposal_path = dir.path().join("approved.json");
-    std::fs::write(&proposal_path, serde_json::to_vec(&serde_json::json!({
-        "proposal_id": "review-storage",
-        "proposal_revision_id": "review-storage-enforce-fixture",
-        "rollout_contract_sidecar": sidecar,
+    std::fs::write(&proposal_path, serde_json::to_vec(&serde_json::json!({ "proposal_id": "review-storage",
+        "proposal_revision_id": "review-storage-enforce-fixture", "rollout_contract_sidecar": sidecar,
     })).unwrap()).unwrap();
     let artifact = test_artifact(&run, proposal_path.to_string_lossy().into_owned());
     let pass_eval = implementation_run_start_rollout_contract_preflight(&pool, &run, Some(&artifact)).await.unwrap();
@@ -1115,10 +920,8 @@ async fn review_storage_approved_sidecar_enforce_preflight_and_four_lane_parity(
 
     let declaration = dir.path().join(sidecar);
     let approved = std::fs::read_to_string(&declaration).unwrap();
-    for changed in [
-        approved.replace("review-storage-postgresql-only-v6", "review-storage-postgresql-only-v5"),
-        approved.replace("review-storage-postgresql-only-v6", "review-storage-postgresql-only-v4"),
-        format!("{approved} "),
+    for changed in [approved.replace("review-storage-postgresql-only-v6", "review-storage-postgresql-only-v5"),
+        approved.replace("review-storage-postgresql-only-v6", "review-storage-postgresql-only-v4"), format!("{approved} "),
     ] {
         std::fs::write(&declaration, changed).unwrap();
         let check = upsert_linted_contract_check(&pool, &run, &artifact, &enforce, 0).await.unwrap().unwrap();

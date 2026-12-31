@@ -1,11 +1,25 @@
 use async_graphql::*;
 use auth;
-use db::repos::projections::ApprovalInboxRow;
-use domain::approval::Approval;
+use db::repos::{
+    human_presentations::approvals::{self as presentations, ContextReadback},
+    projections::ApprovalInboxRow,
+};
+use domain::{approval::Approval, human_presentations::PresentationError};
+use std::sync::Arc;
 
 use crate::types::p031::{GqlDisabledReasonCode, GqlFreshnessState, GqlWritePathState};
 
+/// The presentation this caller may see. `visible` is false when a source of
+/// the saved version is denied to them.
+#[derive(Clone, Debug)]
+struct ApprovalPresentation {
+    contract: &'static str,
+    context: Option<ContextReadback>,
+    visible: bool,
+}
+
 #[derive(SimpleObject, Clone, Debug)]
+#[graphql(complex)]
 pub struct GqlApproval {
     pub id: ID,
     pub run_id: ID,
@@ -27,6 +41,106 @@ pub struct GqlApproval {
     pub disabled_reason: Option<String>,
     /// P072: Monotonic version for read-your-writes settlement tracking.
     pub settlement_version: Option<i64>,
+    /// One read and one source admission serve every presentation field.
+    #[graphql(skip)]
+    presentation: Arc<tokio::sync::OnceCell<ApprovalPresentation>>,
+}
+
+#[ComplexObject]
+impl GqlApproval {
+    async fn presentation_contract(&self, ctx: &Context<'_>) -> Result<&str> {
+        Ok(self.presentation(ctx).await?.contract)
+    }
+
+    async fn request_version(&self, ctx: &Context<'_>) -> Result<Option<i64>> {
+        Ok(self.presentation(ctx).await?.context.as_ref().map(|c| c.request_version))
+    }
+
+    async fn bundle_sha256(&self, ctx: &Context<'_>) -> Result<Option<String>> {
+        let context = self.presentation(ctx).await?.context.as_ref();
+        Ok(context.and_then(|c| c.bundle_sha256.clone()))
+    }
+
+    async fn human_file_version_id(&self, ctx: &Context<'_>) -> Result<Option<ID>> {
+        let context = self.presentation(ctx).await?.context.as_ref();
+        Ok(context.and_then(|c| c.version_id.clone()).map(ID))
+    }
+
+    async fn presentation_state(&self, ctx: &Context<'_>) -> Result<&str> {
+        let presentation = self.presentation(ctx).await?;
+        Ok(match (&presentation.context, presentation.contract) {
+            (Some(context), _) => &context.state,
+            (None, "legacy") => "legacy",
+            (None, "immutable_v1") if presentation.visible => "preparing",
+            _ => "unavailable",
+        })
+    }
+}
+
+impl GqlApproval {
+    async fn presentation(&self, ctx: &Context<'_>) -> Result<&ApprovalPresentation> {
+        self.presentation.get_or_try_init(|| self.read_presentation(ctx)).await
+    }
+
+    async fn read_presentation(&self, ctx: &Context<'_>) -> Result<ApprovalPresentation> {
+        crate::schema::require_operator_read(ctx).await?;
+        let principal = ctx.data::<auth::Principal>()?;
+        let run = self.run_id.parse().map_err(|_| Error::new("not_found"))?;
+        auth::review_context::require_run(principal, run).map_err(Error::new)?;
+        let pool = ctx.data::<sqlx::PgPool>()?;
+        let unavailable = |_| Error::new("material_unavailable");
+        let contract = match presentations::contract(pool, &self.id).await {
+            Ok(contract) => contract.as_str(),
+            // The frozen plan names a contract this server cannot honour.
+            Err(error) if error.is::<PresentationError>() => "unsupported",
+            Err(error) => return Err(unavailable(error)),
+        };
+        let mut presentation = ApprovalPresentation { contract, context: None, visible: true };
+        if contract == "unsupported" {
+            return Ok(presentation);
+        }
+        let mut context = presentations::readback(pool, &self.id).await.map_err(unavailable)?;
+        if let Some(version) = context.as_ref().and_then(|c| c.version_id.as_deref()) {
+            match presentations::admit_metadata_release(pool, run, version, &principal.id).await {
+                Ok(()) => {}
+                Err(error) if error.is::<PresentationError>() => {
+                    presentation.visible = false;
+                    return Ok(presentation);
+                }
+                Err(error) => return Err(unavailable(error)),
+            }
+        }
+        // A version that is being replaced must not be offered for a decision.
+        if let Some(context) = context.as_mut().filter(|c| c.state != "ready") {
+            context.version_id = None;
+            context.bundle_sha256 = None;
+        }
+        presentation.context = context;
+        Ok(presentation)
+    }
+
+    /// Drop a row that names a run or a source this caller may not see, and
+    /// disable the actions of a gate whose material is not ready.
+    pub(crate) async fn visible(mut self, ctx: &Context<'_>) -> Result<Option<Self>> {
+        let principal = ctx.data::<auth::Principal>()?;
+        let run = self.run_id.parse().map_err(|_| Error::new("not_found"))?;
+        if auth::review_context::require_run(principal, run).is_err() {
+            return Ok(None);
+        }
+        let presentation = self.presentation(ctx).await?;
+        if !presentation.visible {
+            return Ok(None);
+        }
+        let ready = presentation.contract == "legacy"
+            || presentation.context.as_ref().is_some_and(|c| c.state == "ready");
+        if !ready {
+            self.available_actions.clear();
+            self.write_path_state = GqlWritePathState::WritePathNotAvailable;
+            self.disabled_reason =
+                Some("Saved approval material is being prepared or is unavailable.".into());
+        }
+        Ok(Some(self))
+    }
 }
 
 impl From<Approval> for GqlApproval {
@@ -63,6 +177,7 @@ impl From<Approval> for GqlApproval {
             available_actions,
             disabled_reason,
             settlement_version: None,
+            presentation: Arc::default(),
         }
     }
 }
@@ -96,6 +211,7 @@ impl From<ApprovalInboxRow> for GqlApproval {
             available_actions,
             disabled_reason,
             settlement_version: None,
+            presentation: Arc::default(),
         }
     }
 }

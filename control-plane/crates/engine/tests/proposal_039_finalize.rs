@@ -1,3 +1,4 @@
+// boundary-no-op: test-only SQLite->PostgreSQL drift fixes (Wave AR2)
 // boundary-no-op: waveaj-aj2 test-only consolidation and SQLite->PG drift cleanup; APIs and boundaries unchanged.
 use anyhow::Result;
 use async_trait::async_trait;
@@ -38,9 +39,7 @@ async fn step_status(pool: &PgPool, op_id: &str, key: &str) -> String {
 async fn count_sql(pool: &PgPool, query: &'static str) -> i64 { pg_test_support::scalar!(i64; pool, query) }
 
 async fn open_pool(path: &Path) -> PgPool {
-    let pool = pg_fixture::open(&format!("{}", path.display())).await.unwrap();
-    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone()))).await.unwrap();
-    pool
+    pg_fixture::registered(&format!("{}", path.display())).await.unwrap()
 }
 
 async fn assert_counts(pool: &PgPool, checks: &[(&'static str, i64)]) {
@@ -531,7 +530,7 @@ async fn service_reconcile_verified_material_restores_prepared_without_effects_t
     assert_eq!(private_file_digests(&manifest.workspace.operation_root), before);
     let after: Vec<(String, String, Option<String>, String)> = sqlx::query_as("SELECT step_key,status,receipt_sha256,updated_at FROM run_continuation_steps WHERE operation_id=$1 ORDER BY step_key").bind(&op.operation_id).fetch_all(&f.pool).await.unwrap();
     assert_eq!(after, steps);
-    assert_counts(&f.pool, &[("SELECT COUNT(*) FROM runs", 1), ("SELECT COUNT(*) FROM run_continuation_inputs", 0), ("SELECT COUNT(*) FROM work_items WHERE kind='advance_run'", 0), ("SELECT SUM(attempt_count) FROM work_items WHERE kind='prepare_run_continuation'", 1), ("SELECT COUNT(*) FROM provider_sessions", 0)]).await;
+    assert_counts(&f.pool, &[("SELECT COUNT(*) FROM runs", 1), ("SELECT COUNT(*) FROM run_continuation_inputs", 0), ("SELECT COUNT(*) FROM work_items WHERE kind='advance_run'", 0), ("SELECT COALESCE(SUM(attempt_count), 0)::bigint FROM work_items WHERE kind='prepare_run_continuation'", 1), ("SELECT COUNT(*) FROM provider_sessions", 0)]).await;
     assert_source_guarded(&f, &op).await;
     let activation = f.activate(&service, &principal, &restored).await;
     assert_eq!(activation["status"], "accepted", "{activation:#}");
@@ -571,7 +570,7 @@ async fn service_reconcile_complete_manifest_with_unknown_step_stays_held_withou
     assert_eq!(still_held.phase, "needs_reconciliation");
     assert!(!still_held.worker_claimed && still_held.manifest_ref.is_none() && still_held.successor_run_id.is_none() && still_held.holds_json.contains("effect_outcome_unknown"));
     assert_eq!((private_file_digests(&root), step_status(&f.pool, &op.operation_id, "selected_inputs_and_target").await), (before, "unknown".into()));
-    assert_counts(&f.pool, &[("SELECT COUNT(*) FROM runs", 1), ("SELECT COUNT(*) FROM run_continuation_inputs", 0), ("SELECT COUNT(*) FROM work_items WHERE kind='advance_run'", 0), ("SELECT SUM(attempt_count) FROM work_items WHERE kind='prepare_run_continuation'", 1)]).await;
+    assert_counts(&f.pool, &[("SELECT COUNT(*) FROM runs", 1), ("SELECT COUNT(*) FROM run_continuation_inputs", 0), ("SELECT COUNT(*) FROM work_items WHERE kind='advance_run'", 0), ("SELECT COALESCE(SUM(attempt_count), 0)::bigint FROM work_items WHERE kind='prepare_run_continuation'", 1)]).await;
     assert_source_guarded(&f, &op).await;
 }
 

@@ -703,34 +703,31 @@ pub async fn newer_schema_refused(path: &Path, point: &cold::RecoveryPoint) -> R
     result
 }
 
-/// How long a change of a shared table waits before it lets the others pass.
-/// Must stay far below `REMOTE_DEADLINE`, which a waiting reader has to meet.
-const TABLE_WAIT: Duration = Duration::from_millis(50);
-
-/// Change the triggers of a table that other tests use at the same time.
-/// Such a change needs the table for itself, and everyone who asks for the
-/// table later queues behind it, even to read. A test that holds the table in
-/// an open transaction and reads it through a second connection would then wait
-/// for itself, and the server cannot see that. So give up the place in the
-/// queue soon and try again.
+/// Every test on this server uses the same tables, and a table lock that waits
+/// also stops everyone behind it. A test that then needs a second connection
+/// cannot finish its open transaction, so the lock is never granted. Give up
+/// the place in the queue quickly and try again.
 pub async fn change_shared_table(server: &PgPool, ddl: &str) -> Result<()> {
+    let started = std::time::Instant::now();
     loop {
         let mut tx = server.begin().await?;
-        sqlx::query("SELECT set_config('lock_timeout',$1,true)")
-            .bind(TABLE_WAIT.as_millis().to_string())
+        sqlx::query("SET LOCAL lock_timeout='100ms'")
             .execute(&mut *tx)
             .await?;
-        match sqlx::raw_sql(sqlx::AssertSqlSafe(ddl)).execute(&mut *tx).await {
+        let changed = sqlx::raw_sql(sqlx::AssertSqlSafe(ddl))
+            .execute(&mut *tx)
+            .await;
+        match changed {
             Ok(_) => return Ok(tx.commit().await?),
-            Err(error) => {
+            Err(sqlx::Error::Database(error))
+                if error.code().as_deref() == Some("55P03")
+                    && started.elapsed() < Duration::from_secs(30) =>
+            {
                 tx.rollback().await?;
-                let busy = error.as_database_error().and_then(|e| e.code());
-                if busy.as_deref() != Some("55P03") {
-                    return Err(error.into());
-                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
             }
+            Err(error) => return Err(error.into()),
         }
-        tokio::time::sleep(TABLE_WAIT).await;
     }
 }
 
@@ -833,10 +830,43 @@ impl WriteProbe {
             .await?)
     }
 
+    /// Drops the connection that carries the matching write, on every attempt.
+    /// The write never commits, but `dropped` still counts it.
+    pub async fn drop_connection(
+        repository: &PgPool,
+        table: &'static str,
+        events: &'static str,
+        condition: &'static str,
+    ) -> Result<Self> {
+        Self::install(
+            repository,
+            table,
+            events,
+            condition,
+            "PERFORM nextval(pg_get_serial_sequence('@log@','seq')); \
+             PERFORM pg_terminate_backend(pg_backend_pid())",
+        )
+        .await
+    }
+
+    /// A sequence keeps its value when the transaction that advanced it is lost.
+    pub async fn dropped(&self) -> Result<i64> {
+        let sql = format!(
+            "SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM public.{}_seq_seq",
+            self.name
+        );
+        Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .fetch_one(&self.server)
+            .await?)
+    }
+
     pub async fn remove(self) -> Result<()> {
         let name = self.name;
-        let ddl = format!("DROP FUNCTION public.{name}() CASCADE; DROP TABLE public.{name}");
-        change_shared_table(&self.server, &ddl).await?;
+        change_shared_table(
+            &self.server,
+            &format!("DROP FUNCTION public.{name}() CASCADE; DROP TABLE public.{name}"),
+        )
+        .await?;
         self.server.close().await;
         Ok(())
     }

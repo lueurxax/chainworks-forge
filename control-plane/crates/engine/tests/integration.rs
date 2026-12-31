@@ -592,7 +592,7 @@ fn base_start_run_cmd(idea_id: IdeaId,
 fn base_resolve_approval_cmd(approval_id: domain::ids::ApprovalId, run_id: RunId, stage_id: String,) -> domain::commands::ResolveApprovalCmd {
     domain::commands::ResolveApprovalCmd { approval_id,
         decision: domain::commands::ApprovalResolutionDecision::Approved, rationale: None, run_id, stage_id, idempotency_key: None,
-        request_id: Some(uuid::Uuid::new_v4().to_string()), }
+        request_id: Some(uuid::Uuid::new_v4().to_string()), request_version: None, bundle_sha256: None, }
 }
 
 fn int_prepare_review_context_start_cmd(idea_id: IdeaId,

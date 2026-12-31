@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 
 const FIXTURE: &str = r#"#!/usr/bin/env python3
 import json, os, sys
-case, capture = os.environ["CHAINWORKS_P111_TEST_CASE"], os.environ["CHAINWORKS_P111_TEST_CAPTURE"]
+case, capture = @CASE@, @CAPTURE@
 credentials = ("GEMINI_API_KEY", "GOOGLE_API_KEY", "AGY_ADC_AUTH")
 def record(event):
     with open(capture, "a") as out: print(json.dumps(event), file=out)
@@ -59,11 +59,14 @@ for line in sys.stdin:
     if method == "session/close": break
 "#;
 
-fn write_fixture_script(path: &Path, mode: u32) {
+/// The case and the capture path are part of the script: providers get a closed
+/// environment, which drops test variables like any other unknown name.
+fn write_fixture_script(path: &Path, mode: u32, case: &str, capture: &Path) {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).unwrap();
     }
-    std::fs::write(path, FIXTURE).unwrap();
+    let script = FIXTURE.replace("@CASE@", &json!(case).to_string()).replace("@CAPTURE@", &json!(capture).to_string());
+    std::fs::write(path, script).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
 }
 
@@ -87,17 +90,17 @@ fn p111_antigravity_runtime_uses_account_and_launch_contract() {
     ] {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
-        let (binary, home) = (root.join("agy-fixture"), root.join("home"));
+        let (binary, home, capture) = (root.join("agy-fixture"), root.join("home"), root.join("calls.jsonl"));
         let settings_path = home.join(".gemini/antigravity-cli/settings.json");
         std::fs::create_dir_all(settings_path.parent().unwrap()).unwrap();
         if let Some(settings) = settings {
             std::fs::write(&settings_path, settings).unwrap();
         }
-        write_fixture_script(&binary, 0o700);
+        write_fixture_script(&binary, 0o700, case, &capture);
         let output = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "p111_fixture_child", "--ignored", "--nocapture"])
             .env("CHAINWORKS_P111_TEST_CASE", case)
-            .env("CHAINWORKS_P111_TEST_CAPTURE", root.join("calls.jsonl"))
+            .env("CHAINWORKS_P111_TEST_CAPTURE", capture)
             .env("CHAINWORKS_ANTIGRAVITY_ACP_BINARY", binary)
             .env("HOME", home)
             .env("GEMINI_API_KEY", "fixture-not-a-credential")
@@ -120,11 +123,11 @@ fn p111_antigravity_pins_relative_override_and_path_before_probe_and_launch() {
     for (use_override, shadow_on_path) in [(true, false), (false, false), (false, true)] {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
-        let binary = root.join("relative-bin").join("agy");
-        write_fixture_script(&binary, 0o700);
+        let (binary, capture) = (root.join("relative-bin").join("agy"), root.join("calls.jsonl"));
+        write_fixture_script(&binary, 0o700, "ok", &capture);
         let mut path = Vec::new();
         if shadow_on_path {
-            write_fixture_script(&root.join("non-executable").join("agy"), 0o600);
+            write_fixture_script(&root.join("non-executable").join("agy"), 0o600, "ok", &capture);
             path.push("non-executable".into());
         }
         path.push("relative-bin".into());
@@ -134,7 +137,7 @@ fn p111_antigravity_pins_relative_override_and_path_before_probe_and_launch() {
             .args(["--exact", "p111_fixture_child", "--ignored", "--nocapture"])
             .current_dir(&root)
             .env("CHAINWORKS_P111_TEST_CASE", "ok")
-            .env("CHAINWORKS_P111_TEST_CAPTURE", root.join("calls.jsonl"))
+            .env("CHAINWORKS_P111_TEST_CAPTURE", &capture)
             .env("CHAINWORKS_P111_EXPECTED_EXECUTABLE", &binary)
             .env("HOME", root.join("home"))
             .env("PATH", std::env::join_paths(path).unwrap());
@@ -198,15 +201,15 @@ async fn p111_fixture_child() {
     for path in [&workspace, &worktree, &meta] {
         std::fs::create_dir(path).unwrap();
     }
+    let case = std::env::var("CHAINWORKS_P111_TEST_CASE").unwrap();
     let expected_executable = std::env::var_os("CHAINWORKS_P111_EXPECTED_EXECUTABLE");
     if let Some(expected) = &expected_executable {
         let installation = acp::adapters::antigravity::AntigravityAdapter::installation();
         assert_eq!(installation.path.as_deref(), expected.to_str());
         assert!(installation.available);
-        write_fixture_script(&worktree.join("relative-bin").join("agy"), 0o700);
+        write_fixture_script(&worktree.join("relative-bin").join("agy"), 0o700, &case, Path::new(&capture));
     }
 
-    let case = std::env::var("CHAINWORKS_P111_TEST_CASE").unwrap();
     let mut request: ExecutionRequest = serde_json::from_value(json!({
         "run_id": "00000000-0000-4000-8000-000000000111",
         "stage_id": "stage", "agent_id": "reviewer", "provider": "antigravity_acp",

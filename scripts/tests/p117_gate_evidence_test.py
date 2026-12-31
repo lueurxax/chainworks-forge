@@ -887,7 +887,7 @@ class GateEvidenceTests(unittest.TestCase):
                                 (stock.REFINE, 'failed') if scenario == 'incomplete' else (stock.END, 'completed'))
                             return {'current_state': state, 'status': status}
                         if tool == 'approvals.list':
-                            return [{'subject_id': 'approval', 'run_id': 'run'}]
+                            return [{'subject_id': 'approval', 'run_id': 'run', 'presentation_contract': 'legacy'}]
                         return {}
 
                     def rpc(self, method, params):

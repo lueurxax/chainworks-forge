@@ -26,15 +26,57 @@ fail-open, and throttled to once every 15 minutes by default. The underlying
 `scripts/clean-build-caches.sh` preserves active Cargo/Xcode paths and enforces
 these default pressure budgets:
 
-- shared Cargo target: 32 GiB
+- shared Cargo target root, all checkouts together: 32 GiB
 - repository-local Cargo target: 8 GiB
 - each worktree-local Cargo target: 8 GiB
+
+Each checkout builds in its own folder,
+`~/Library/Caches/Chainworks Forge/cargo-target/worktrees/<name>-<hash>`. The
+hash comes from the checkout path. Named gate targets are in its `gates`
+subfolder. Checkouts must not share a target folder: Cargo names workspace
+crates by their path inside the workspace and compares file times, so it
+accepts another checkout's build as fresh.
+
+`CHAINWORKS_SHARED_CARGO_TARGET_DIR` moves the root and keeps the
+per-checkout folders inside it. The scripts replace a
+`CHAINWORKS_GATE_CARGO_TARGET_ROOT` inside that root, because it comes from the
+daemon or from another checkout's environment.
+`CHAINWORKS_XCODE_CARGO_TARGET_DIR` and a gate root outside the shared root are
+used unchanged, so give each checkout its own path. After sourcing
+`scripts/cargo-cache-env.sh` in one checkout, source it again in the next one
+before running plain `cargo` there.
+
+Agents of the daemon use the same layout under `cargo-target/agents`.
+`CHAINWORKS_AGENT_CARGO_TARGET_DIR` moves that root. At launch the daemon sets
+`CARGO_TARGET_DIR` to the folder of the checkout that the agent builds and the
+gate root to its `gates` subfolder. `CHAINWORKS_SHARED_CARGO_TARGET_DIR` stays
+the root, so gates and `cargo-managed` started by the agent resolve the same
+folder. Plain `cargo` runs through the daemon's own wrapper in
+`~/Library/Caches/Chainworks Forge/bin/agents`. When the working directory or
+`--manifest-path` is in another checkout, the wrapper switches to the folder of
+that checkout. It leaves `--target-dir` and a `CARGO_TARGET_DIR` outside the
+root unchanged. A source copy without `.git`, and Cargo started by its absolute
+path, use the folder chosen at launch.
+
+Cleanup removes the folders of deleted checkouts first. Above the budget it
+then removes the folders that belong to no checkout (`debug`, `release`,
+`gates` and their `agents` counterparts), the least recently used checkout
+folders, and last the caller's own folder. It keeps a folder while a gate, a
+managed Cargo command or a provider process that uses it is alive.
 
 Managed builds default `CARGO_INCREMENTAL=0` because `sccache` is the canonical
 cross-run compiler cache. Set `CHAINWORKS_CARGO_INCREMENTAL=1` only for a
 bounded diagnostic session. Set `CHAINWORKS_AUTO_CACHE_CLEANUP=0` to disable
 automatic maintenance temporarily, or change the throttle with
 `CHAINWORKS_AUTO_CACHE_CLEANUP_INTERVAL_SECONDS`.
+
+`cargo-managed`, the gates and the app's daemon build start the `sccache` server
+before Cargo, with `/tmp` as its temporary folder. The job's own folder is too
+long for the server's socket on macOS and is deleted after the job. A supervised
+`review-storage` qualification does not start the server, because it fails when a
+process it started is still running at the end. If `sccache: path must be shorter
+than SUN_LEN` repeats while the server is running, Cargo has kept an earlier
+failure: delete `.rustc_info.json` in the target folder of this checkout.
 
 Manual inspection and cleanup remain available:
 
@@ -46,10 +88,12 @@ Manual inspection and cleanup remain available:
 Automatic maintenance skips Cargo target deletion when process visibility is
 unavailable or another artifact-writing Cargo command is active.
 
-Local test gates keep compiler intermediates, default Cargo targets and
-temporary files in a private directory for the duration of the gate. The
-launcher removes that directory after success or failure. Each gate prints its
-report directory under `~/Library/Application Support/Chainworks Forge/test-reports`.
+A gate started directly builds in the checkout folder described above and
+leaves it for the next run. A gate started through
+`scripts/with-build-scratch gate` keeps compiler intermediates, default Cargo
+targets and temporary files in a private directory for the duration of the
+gate. The launcher removes that directory after success or failure and prints
+the report directory under `~/Library/Application Support/Chainworks Forge/test-reports`.
 Use `CHAINWORKS_GATE_REPORT_ROOT` to choose another location. Xcode result
 bundles and gate logs stay in the report directory. `script/build_and_run.sh`
 requests a reusable application output directory through
@@ -155,8 +199,29 @@ triggers and functions on those tables only through `WriteProbe` or
 `change_shared_table` from the same helper. A plain `DROP FUNCTION ... CASCADE`
 queues for the whole table, and later readers queue behind it. A test that
 reads the table through a second connection while its own transaction holds
-it then fails after two seconds. The helper gives up its place after 50 ms
-and tries again.
+it then fails after two seconds. The helper gives up its place after
+100 ms, pauses for 50 ms and tries again for up to 30 seconds.
+
+### P116 immutable human material
+
+These gates check [saved approval material](immutable-human-approval-presentations.md).
+
+| Gate | What it runs |
+|---|---|
+| `proposal-116`, alias `p116` | Rust tests of `domain`, `workflow`, `db`, `engine`, `graphql-server`, `mcp-server` and `daemon` on PostgreSQL, then the Swift tests with a real daemon |
+| `proposal-116-swift` | Swift tests of verification, saved decisions, lazy reads and the daemon connection |
+| `proposal-116-ui` | Two UI tests of Approvals and Files, only on the approved remote Mac |
+
+`proposal-116` starts a disposable PostgreSQL server. To use another isolated server, set all three of `REVIEW_STORAGE_TEST_DATABASE_URL`, `REVIEW_STORAGE_TEST_INSTANCE` and `CHAINWORKS_REVIEW_STORAGE_TEST_POSTGRES`. The gate fails if a test filter matches no test. The daemon tests include a decision whose answer is lost before a restart. The gate then exports a store with a daemon binary and starts `proposal-116-swift` on it, so the client must follow the daemon to another port. A receipt shows that this test ran to its end. When `proposal-116-swift` runs alone, it leaves this test out.
+
+`CHAINWORKS_P116_CARGO_TARGET_DIR` changes the build directory and `CHAINWORKS_P116_TEST_THREADS` the number of test threads. Rust and Swift tests share the [manifest vectors](../../examples/fixtures/p116/manifest-vectors.json).
+
+```bash
+./scripts/test-gate.sh proposal-116
+ssh test@SMacBook.local "cd '/Users/test/chainworks-remote' && ./scripts/test-gate.sh proposal-116-ui"
+```
+
+The UI tests use fixture material. They check that Approve stays off until the current version is open, that a new version turns it off again, and that Files loads a body only after a click. A person's understanding of the material and live acceptance belong to [P118](../proposals/118-human-presentation-operator-study-and-retention-policy.md).
 
 ### `agent-context-skills`
 
@@ -1227,8 +1292,8 @@ granting permissions, opening projects, or running local UI tests:
   fixtures; this is not live cold-start evidence.
 
 All use managed, locked, offline Cargo and disable automatic cache cleanup for
-the run. `CHAINWORKS_XCODE_CARGO_TARGET_DIR` can select an existing shared gate
-cache. Canonical `build`, `fast`, `full` and remote UI gates retain their existing
+the run. `CHAINWORKS_XCODE_CARGO_TARGET_DIR` can select an existing gate cache of
+the same checkout. Canonical `build`, `fast`, `full` and remote UI gates retain their existing
 semantics; none of these offline gates substitutes for packaged-host acceptance.
 The implemented route is described in [headless runtime](xcode-headless-runtime.md).
 

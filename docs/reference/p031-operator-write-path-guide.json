@@ -63,11 +63,11 @@
       "external_workflow_kind": "mcp_terminal",
       "external_workflow_name_or_tool": "chainworks-control-plane: approvals.resolve",
       "required_identifiers": ["approval_id", "run_id", "stage_id"],
-      "minimum_parameter_shape": "{\"run_id\":\"<copied run_id>\",\"stage_id\":\"<copied stage_id>\",\"decision\":\"granted|rejected\",\"comment\":\"<optional operator comment>\"}",
+      "minimum_parameter_shape": "{\"approval_id\":\"00000000-0000-4000-8000-000000000002\",\"resolution\":\"approve\",\"caller_request_id\":\"00000000-0000-4000-8000-000000000004\",\"request_version\":1,\"bundle_sha256\":\"40435a97a98ded6cfad7290d87a08ebb435e486b5a47a20489e0fdcd975c735e\"}",
       "unavailable_reason": null,
-      "expected_success_output": "{\"resolved\":true,\"journal_id\":\"<uuid>\"}",
+      "expected_success_output": "{\"schema_version\":\"p083_lifecycle_response_v1\",\"status\":\"accepted\",\"request_id\":\"00000000-0000-4000-8000-000000000004\"}",
       "follow_up_id": "P031-FOLLOWUP-APPROVAL-WRITE-PATH",
-      "operator_notes": "The P031 UI shows approval diagnostics and copyable identifiers only; resolution remains an external MCP workflow.",
+      "operator_notes": "The app sends decisions through GraphQL. An MCP caller names the approval by approval_id, or by run_id and stage_id. The example is an immutable approval with the values of the single vector in examples/fixtures/p116/manifest-vectors.json. For a real request, use the version and digest that were opened and verified. Leave both out for a legacy approval. Use a new lowercase UUIDv4 for a new decision and repeat the same command on retry.",
       "validation_status": "validated"
     },
     {

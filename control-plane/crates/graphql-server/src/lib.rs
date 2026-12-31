@@ -1,4 +1,5 @@
 mod human_files;
+mod run_diagnostic;
 pub mod auth_layer;
 pub mod request_id;
 pub mod review_context;

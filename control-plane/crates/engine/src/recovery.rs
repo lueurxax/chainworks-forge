@@ -442,7 +442,7 @@ impl RecoveryService {
         crate::workflow_bundle::recover_runtime_exports(&self.pool).await?;
         let cancelled_terminal_invariant_repairs = self.repair_cancelled_run_terminal_invariants().await?;
         if cancelled_terminal_invariant_repairs > 0 { warn!(repaired = cancelled_terminal_invariant_repairs, "Startup recovery restored cancelled run terminal invariants"); }
-        let active_runs = runs::list_active(&self.pool).await?;
+        let active_runs = runs::list_recoverable(&self.pool).await?;
         let (runs_inspected, mut runs_repaired, mut work_items_requeued, now) = (active_runs.len(), cancelled_terminal_invariant_repairs as usize, 0usize, Utc::now());
         work_items_requeued += work_items::recover_terminal_run_advances(&self.pool, now).await? as usize;
         for run in &active_runs {
@@ -758,7 +758,7 @@ impl RecoveryService {
 
     pub async fn run_p092_retry_payload_recovery_for_active_runs(&self) -> Result<usize> {
         let (mut repaired, mut remaining) = (0usize, p092_recovery_batch_limit());
-        for run in runs::list_active(&self.pool).await? {
+        for run in runs::list_recoverable(&self.pool).await? {
             if remaining == 0 { break; }
             let summary = self.recover_p092_retry_payload_candidates_for_run(&run, remaining).await?;
             repaired += summary.repaired;

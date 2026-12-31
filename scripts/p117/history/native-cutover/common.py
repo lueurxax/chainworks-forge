@@ -237,6 +237,9 @@ def frozen_mode(workflow, mode):
     config = workflow['workflow']
     if mode == 'api' or 'artifact_transport' in (config.get('execution') or {}):
         config.setdefault('execution', {})['artifact_transport'] = {'api': 'versioned_api', 'files': 'files'}[mode]
+    if mode == 'files':  # only the API can keep the material of an immutable approval
+        for state in workflow['states'].values():
+            state.pop('presentation_contract', None)
     return workflow
 
 

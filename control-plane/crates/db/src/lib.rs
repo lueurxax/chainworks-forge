@@ -1,5 +1,6 @@
 pub mod evidence_spool;
 pub mod hot_read_guard;
+pub mod lock_file;
 pub mod metrics;
 pub mod p046_retry;
 pub mod pool;

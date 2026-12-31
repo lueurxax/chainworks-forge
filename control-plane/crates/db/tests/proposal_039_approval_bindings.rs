@@ -305,9 +305,25 @@ async fn binding_insert_failure_rolls_back_approval_and_supersession() {
     let (pool, run, evidence, _first_stage, first) = seed_bound().await;
     let next_stage = stage(&pool, run.id).await;
     let next = approval(run.id);
-    sqlx::query("CREATE TRIGGER fail_binding_insert BEFORE INSERT ON run_continuation_approval_bindings BEGIN SELECT RAISE(ABORT,'injected binding write failure'); END")
-        .execute(&pool).await.unwrap();
+    let store_id: uuid::Uuid = sqlx::query_scalar::<_, String>("SELECT current_setting('chainworks.store_id')")
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+        .parse()
+        .unwrap();
+    let trig = format!("fail_binding_insert_{}", uuid::Uuid::new_v4().simple());
+    let sql = format!(
+        "CREATE FUNCTION {trig}_fn() RETURNS TRIGGER LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected binding write failure'; END; $$; \
+         CREATE TRIGGER {trig} BEFORE INSERT ON public.publication_guards FOR EACH ROW WHEN (NEW.relation='run_continuation_approval_bindings' AND NEW.store_id='{store_id}') EXECUTE FUNCTION {trig}_fn();",
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).execute(&pool).await.unwrap();
     assert!(b::create(&pool, &next, next_stage, &evidence).await.is_err());
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP TRIGGER {trig} ON public.publication_guards; DROP FUNCTION {trig}_fn();"
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
     assert!(db::repos::approvals::find_by_id(&pool, next.id).await.unwrap().is_none());
     assert_eq!(current_binding(&pool, run.id).await.approval_id, first.id.to_string());
 }

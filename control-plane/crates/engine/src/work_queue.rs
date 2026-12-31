@@ -303,6 +303,44 @@ impl WorkQueue {
         Ok(requeued)
     }
 
+    /// Whether the claimed attempt went back to the queue. The projection only
+    /// follows that write, so its failure does not take the answer back.
+    pub(crate) async fn requeue_claimed_attempt(
+        &self,
+        claimed: &WorkItem,
+        error: &str,
+        expected: Option<domain::ids::AgentExecutionId>,
+    ) -> Result<bool> {
+        let requeued =
+            work_items::requeue_claimed_attempt(&self.pool, claimed, Utc::now(), error, expected)
+                .await?;
+        if requeued {
+            self.notify_ready();
+            if let Err(error) = self.refresh_scheduler_projection().await {
+                tracing::warn!(item_id = %claimed.id, %error, "Requeued attempt awaits the next scheduler projection refresh");
+            }
+        }
+        Ok(requeued)
+    }
+
+    /// `false` when the item has moved on to another attempt.
+    pub(crate) async fn fail_claimed_attempt(
+        &self,
+        claimed: &WorkItem,
+        error: &str,
+        expected: Option<domain::ids::AgentExecutionId>,
+    ) -> Result<bool> {
+        let Some(result) =
+            work_items::fail_claimed_attempt(&self.pool, claimed, error, expected, &self.capacity_config)
+                .await?
+        else {
+            return Ok(false);
+        };
+        self.notify_ready();
+        self.publish_scheduler_notification(result);
+        Ok(true)
+    }
+
     pub async fn requeue_running_advance_item(&self, id: &str, reason: &str) -> Result<bool> {
         let requeued =
             work_items::requeue_running_advance_work_item_by_id(&self.pool, id, Utc::now(), reason)

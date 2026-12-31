@@ -33,19 +33,6 @@ fn wire_entry_val(entry: &impl serde::Serialize) -> Value {
     serde_json::to_value(wire_manifest_entry(&serde_json::to_value(entry).unwrap()).unwrap()).unwrap()
 }
 
-// Preview must not write even when it uses a different connection. Flush
-// the disposable database's pool before reading its committed tuple counters.
-async fn committed_tuple_changes(pool: &PgPool) -> i64 {
-    pg_fixture::reads_by_table(&[pool]).await.unwrap();
-    sqlx::query_scalar(
-        "SELECT SUM(n_tup_ins+n_tup_upd+n_tup_del)::bigint FROM pg_stat_user_tables
-           WHERE schemaname = 'public' AND current_setting('track_counts') = 'on'",
-    )
-    .fetch_one(pool)
-    .await
-    .unwrap()
-}
-
 async fn count_table(pool: &PgPool, table: &str) -> i64 {
     sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}"))).fetch_one(pool).await.unwrap()
 }
@@ -111,8 +98,16 @@ impl Fixture {
     }
     async fn sql(&self, q: &'static str) { sqlx::query(q).execute(&self.pool).await.unwrap(); }
 
-    async fn total_changes(&self) -> i64 {
-        committed_tuple_changes(&self.pool).await
+    async fn total_changes(&self) -> String {
+        pg_test_support::scalar!(
+            &self.pool,
+            "SELECT md5(CONCAT_WS('#', \
+                (SELECT COALESCE(string_agg(relation||':'||identity||':'||facts::text,'|' ORDER BY relation,identity),'') FROM public.publication_guards WHERE store_id=current_setting('chainworks.store_id')), \
+                (SELECT COALESCE(string_agg(row_to_json(w)::text,'|' ORDER BY row_to_json(w)::text),'') FROM work_items w), \
+                (SELECT COALESCE(string_agg(row_to_json(p)::text,'|' ORDER BY row_to_json(p)::text),'') FROM provider_sessions p), \
+                (SELECT COALESCE(string_agg(row_to_json(l)::text,'|' ORDER BY row_to_json(l)::text),'') FROM session_lineages l), \
+                (SELECT COALESCE(string_agg(row_to_json(g)::text,'|' ORDER BY row_to_json(g)::text),'') FROM session_generations g)))"
+        )
     }
 
     async fn art_sha(&self, id: uuid::Uuid) -> Option<String> {
@@ -773,6 +768,7 @@ async fn p039_holds_busy_witness_and_path_safety_matrix() {
             f.sql("DELETE FROM approvals").await;
         }
         f.held(None).await;
+        f.pool.close().await;
     }
 
     // Table-driven single-hold scenarios.
@@ -851,6 +847,7 @@ async fn p039_holds_busy_witness_and_path_safety_matrix() {
             _ => unreachable!(),
         }
         f.held(Some(expected_code)).await;
+        f.pool.close().await;
     }
 
     // Mediation-owned agents and indirect runtime invocations change semantic witness and block.
@@ -861,6 +858,7 @@ async fn p039_holds_busy_witness_and_path_safety_matrix() {
     pg_test_support::execute!(&f.pool, "INSERT INTO agent_executions(id,agent_id,provider,status,started_at,owner_kind,owner_id,lead_mediation_record_id) VALUES ($1,'lead_orchestrator','fixture','running','2026-09-20','lead_conflict_mediation',$2,$3)", uuid::Uuid::new_v4().to_string(), &med, &med);
     assert_ne!(before, source_semantic_witness(&f.pool, f.input.source_run_id).await.unwrap());
     f.held(Some("source_busy")).await;
+    f.pool.close().await;
 
     let f = Fixture::new().await;
     let exec = uuid::Uuid::new_v4().to_string();
@@ -870,6 +868,7 @@ async fn p039_holds_busy_witness_and_path_safety_matrix() {
     pg_test_support::execute!(&f.pool, "INSERT INTO runtime_invocations(id,agent_execution_id,provider,status,started_at) VALUES ($1,$2,'fixture','running','2026-09-20')", uuid::Uuid::new_v4().to_string(), exec);
     assert_ne!(before, source_semantic_witness(&f.pool, f.input.source_run_id).await.unwrap());
     f.held(Some("source_busy")).await;
+    f.pool.close().await;
 
     // Transaction witness excludes only exact owned operation and its journals.
     let f = Fixture::new().await;

@@ -100,4 +100,5 @@ mod test_records;
 #[cfg(test)]
 extern crate self as domain;
 
+pub mod human_presentations;
 pub mod snapshot_integrity;

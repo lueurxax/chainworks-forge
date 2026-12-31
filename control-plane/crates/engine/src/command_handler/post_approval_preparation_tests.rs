@@ -127,6 +127,8 @@ fn resolve_cmd(approval_id: ApprovalId, run_id: RunId, rationale: Option<&str>) 
     Command::ResolveApproval(ResolveApprovalCmd { approval_id,
         decision: ApprovalResolutionDecision::Approved, rationale: rationale.map(str::to_owned), run_id, stage_id: "gate".into(), idempotency_key: None,
         request_id: Some(uuid::Uuid::new_v4().to_string()),
+        request_version: None,
+        bundle_sha256: None,
     })
 }
 

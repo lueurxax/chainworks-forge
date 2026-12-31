@@ -7,16 +7,11 @@ use domain::idea::{Idea, IdeaStatus};
 use domain::ids::{IdeaId, RunId};
 use domain::mediation::{LeadConflictMediationRecord, LeadMediationStatus};
 use domain::run::Run;
-use domain::workflow_conflict::{
-    WorkflowConflictReason, WorkflowConflictRecord, WorkflowConflictStatus,
-};
-use engine::agent_mission_context::{
-    finalize_mediation_prompt_v1, finalize_owner_prompt_v1, finalize_task_prompt_v1,
+use domain::workflow_conflict::{ WorkflowConflictReason, WorkflowConflictRecord, WorkflowConflictStatus, };
+use engine::agent_mission_context::{ finalize_mediation_prompt_v1, finalize_owner_prompt_v1, finalize_task_prompt_v1,
     p017_mediation_copy_truth, p058_mediation_copy_truth, preflight_run_mission_context,
-    validate_legacy_flat_invoke_agent, validate_persisted_v1_payload_prompt,
-    validate_persisted_v1_payload_prompt_with_copy_truth,
-    validate_persisted_v1_payload_prompt_with_truth, validate_persisted_v1_prompt,
-    MAX_IDEA_CONTEXT_BYTES, MAX_MISSION_CONTEXT_BYTES,
+    validate_legacy_flat_invoke_agent, validate_persisted_v1_payload_prompt, validate_persisted_v1_payload_prompt_with_copy_truth,
+    validate_persisted_v1_payload_prompt_with_truth, validate_persisted_v1_prompt, MAX_IDEA_CONTEXT_BYTES, MAX_MISSION_CONTEXT_BYTES,
 };
 use engine::command_handler::{compile_run_plan_for_run, CommandHandler, CommandResult};
 use engine::event_bus;
@@ -29,52 +24,30 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use workflow::plan::{
-    CompiledState, CompiledTask, CompiledTransition, DegradedOutputPolicy,
+use workflow::plan::{ CompiledState, CompiledTask, CompiledTransition, DegradedOutputPolicy,
     EscalationPolicySnapshot, EscalationTierSnapshot, ResolvedAgent, ResolvedSkill, RunPlan,
 };
 
-const MATRIX_PROFILES: [(&str, &str); 10] = [
-    ("codex_orchestrator_high", "gpt-6.1-sol"),
-    ("codex_architect_high", "gpt-6.1-sol"),
-    ("codex_audit_high", "gpt-6.1-sol"),
-    ("codex_writer_high", "gpt-6.1-sol"),
-    ("codex_builder_high", "gpt-6.1-sol"),
-    ("codex_orchestrator_acp", "gpt-6.1-sol"),
-    ("codex_ops_low", "gpt-6-luna"),
-    ("astra_orchestrator_critical", "gpt-6-astra"),
-    ("astra_audit_critical", "gpt-6-astra"),
-    ("astra_builder_critical", "gpt-6-astra"),
-];
+const MATRIX_PROFILES: [(&str, &str); 10] = [("codex_orchestrator_high", "gpt-6.1-sol"),
+    ("codex_architect_high", "gpt-6.1-sol"), ("codex_audit_high", "gpt-6.1-sol"), ("codex_writer_high", "gpt-6.1-sol"), ("codex_builder_high", "gpt-6.1-sol"),
+    ("codex_orchestrator_acp", "gpt-6.1-sol"), ("codex_ops_low", "gpt-6-luna"), ("astra_orchestrator_critical", "gpt-6-astra"),
+    ("astra_audit_critical", "gpt-6-astra"), ("astra_builder_critical", "gpt-6-astra"),];
 
 fn repository_root() -> PathBuf {
-    std::env::current_dir()
-        .unwrap()
-        .ancestors()
-        .find(|c| {
-            c.join("examples/workflows/full-mvp-live.yaml").is_file()
-                && c.join("control-plane/Cargo.toml").is_file()
-        })
-        .map(Path::to_path_buf)
+    std::env::current_dir().unwrap().ancestors()
+        .find(|c| { c.join("examples/workflows/full-mvp-live.yaml").is_file() && c.join("control-plane/Cargo.toml").is_file() }).map(Path::to_path_buf)
         .expect("inside Chainworks repo")
 }
 
 fn compile_workflow(wf: &str) -> RunPlan {
     let root = repository_root();
-    workflow::compiler::compile(
-        root.join("examples/workflows").join(wf).to_str().unwrap(),
-        root.join("examples/agents/agents.yaml").to_str().unwrap(),
-    )
+    workflow::compiler::compile(root.join("examples/workflows").join(wf).to_str().unwrap(), root.join("examples/agents/agents.yaml").to_str().unwrap(),)
     .expect("active workflow should compile")
 }
 
-fn compile_plan() -> RunPlan {
-    compile_workflow("full-mvp-live.yaml")
-}
+fn compile_plan() -> RunPlan { compile_workflow("full-mvp-live.yaml") }
 
-fn read_fixture<T: DeserializeOwned>(rel: &str) -> T {
-    serde_json::from_slice(&std::fs::read(repository_root().join(rel)).unwrap()).unwrap()
-}
+fn read_fixture<T: DeserializeOwned>(rel: &str) -> T { serde_json::from_slice(&std::fs::read(repository_root().join(rel)).unwrap()).unwrap() }
 
 fn task_for_name<'a>(plan: &'a RunPlan, state_id: &str, name: &str) -> (&'a CompiledState, &'a CompiledTask) {
     let s = &plan.states[state_id];
@@ -82,37 +55,23 @@ fn task_for_name<'a>(plan: &'a RunPlan, state_id: &str, name: &str) -> (&'a Comp
 }
 
 fn task_for_agent<'a>(plan: &'a RunPlan, agent_id: &str) -> (&'a CompiledState, &'a CompiledTask) {
-    plan.states
-        .values()
-        .find_map(|s| s.tasks.iter().find(|t| t.agent.agent_id == agent_id).map(|t| (s, t)))
-        .expect("agent task should exist")
+    plan.states.values().find_map(|s| s.tasks.iter().find(|t| t.agent.agent_id == agent_id).map(|t| (s, t))).expect("agent task should exist")
 }
 
 fn idea(title: &str, body: &str) -> Idea {
-    Idea {
-        title: title.into(),
-        body: body.into(),
-        workspace_root_path: Some("/workspace".into()),
-        status: IdeaStatus::Draft,
+    Idea { title: title.into(),
+        body: body.into(), workspace_root_path: Some("/workspace".into()), status: IdeaStatus::Draft,
         ..crate::test_records::test_idea()
     }
 }
 
 fn run(plan: &RunPlan, i: &Idea, state_id: &str) -> Run {
-    Run {
-        workflow_id: "full-mvp-live".into(),
-        workflow_title: "Full MVP".into(),
-        workspace_root: "/workspace".into(),
-        artifact_root: "/workspace/.chainworks".into(),
-        current_state: Some(state_id.into()),
-        worktree_root: Some("/workspace/.chainworks/worktrees/implementation".into()),
-        workflow_family: plan.workflow_family.clone(),
-        risk_class: plan.risk_class.clone(),
-        stack: plan.stack.clone(),
-        workflow_snapshot_hash: Some(plan.workflow_snapshot_hash.clone()),
-        catalog_snapshot_hash: Some(plan.catalog_snapshot_hash.clone()),
-        workflow_snapshot_json: Some(plan.workflow_snapshot_json.clone()),
-        catalog_snapshot_json: Some(plan.catalog_snapshot_json.clone()),
+    Run { workflow_id: "full-mvp-live".into(),
+        workflow_title: "Full MVP".into(), workspace_root: "/workspace".into(), artifact_root: "/workspace/.chainworks".into(),
+        current_state: Some(state_id.into()), worktree_root: Some("/workspace/.chainworks/worktrees/implementation".into()),
+        workflow_family: plan.workflow_family.clone(), risk_class: plan.risk_class.clone(), stack: plan.stack.clone(),
+        workflow_snapshot_hash: Some(plan.workflow_snapshot_hash.clone()), catalog_snapshot_hash: Some(plan.catalog_snapshot_hash.clone()),
+        workflow_snapshot_json: Some(plan.workflow_snapshot_json.clone()), catalog_snapshot_json: Some(plan.catalog_snapshot_json.clone()),
         chainworks_meta_root: Some("/workspace/.chainworks/runs/test".into()),
         ..crate::test_records::test_run(i.id)
     }
@@ -133,65 +92,23 @@ fn finalize_owner_v1(plan: &RunPlan, i: &Idea, s: &CompiledState, body: &str) ->
     finalize_owner_prompt_v1(plan, &run(plan, i, &s.id), s, i, body).unwrap()
 }
 
-fn caller() -> CallerContext {
-    CallerContext::mcp("operator", &PrincipalClass::Operator, "runs.start")
-}
+fn caller() -> CallerContext { CallerContext::mcp("operator", &PrincipalClass::Operator, "runs.start") }
 
-fn invoke_payload_base(
-    r: &Run,
-    stage: &str,
-    task: &str,
-    outputs: &[String],
-    a: &ResolvedAgent,
-    contract: Option<&str>,
-    prompt: String,
-) -> Value {
-    json!({
-        "run_id": r.id.to_string(),
-        "stage_id": stage,
-        "task_name": task,
-        "task_outputs": outputs,
-        "agent_id": a.agent_id,
-        "backend_profile_id": a.backend_profile_id,
-        "provider": a.provider,
-        "model": a.model,
-        "effort": a.effort,
-        "max_turns": a.max_turns,
-        "temperature": a.temperature,
-        "permission_profile": a.permission_profile,
-        "skill_ref": a.skill_ref,
-        "skill_role": a.skill_role,
-        "skill_snapshot_hash": a.skill_snapshot_hash,
-        "requested_mcp_server_ids": a.requested_mcp_server_ids,
-        "worktree_write_enabled": a.worktree_write_enabled,
-        "worktree_strategy": a.worktree_strategy,
-        "session_reuse_scope": a.session_reuse_scope,
-        "session_family_id": a.session_family_id,
-        "xcode_broker_required": a.xcode_broker_required,
-        "xcode_shim_injection_signal": a.xcode_shim_injection_signal,
-        "requires_xcode_host_execution": a.requires_xcode_host_execution,
-        "output_contract": contract,
-        "prompt": prompt,
+fn invoke_payload_base(r: &Run, stage: &str, task: &str, outputs: &[String], a: &ResolvedAgent, contract: Option<&str>, prompt: String,) -> Value {
+    json!({ "run_id": r.id.to_string(),
+        "stage_id": stage, "task_name": task, "task_outputs": outputs, "agent_id": a.agent_id, "backend_profile_id": a.backend_profile_id,
+        "provider": a.provider, "model": a.model, "effort": a.effort, "max_turns": a.max_turns, "temperature": a.temperature,
+        "permission_profile": a.permission_profile, "skill_ref": a.skill_ref, "skill_role": a.skill_role, "skill_snapshot_hash": a.skill_snapshot_hash,
+        "requested_mcp_server_ids": a.requested_mcp_server_ids, "worktree_write_enabled": a.worktree_write_enabled, "worktree_strategy": a.worktree_strategy,
+        "session_reuse_scope": a.session_reuse_scope, "session_family_id": a.session_family_id, "xcode_broker_required": a.xcode_broker_required,
+        "xcode_shim_injection_signal": a.xcode_shim_injection_signal, "requires_xcode_host_execution": a.requires_xcode_host_execution,
+        "output_contract": contract, "prompt": prompt,
     })
 }
 
-fn mediation_v1(
-    plan: &RunPlan,
-    r: &Run,
-    s: &CompiledState,
-    a: &ResolvedAgent,
-    i: &Idea,
-    origin: &str,
-    id: &str,
-    contract: &str,
-) -> Value {
-    let prompt = finalize_mediation_prompt_v1(
-        plan, r, s, a, i, origin, id, contract, "mediate the frozen evidence",
-    )
-    .unwrap();
-    let mut p = invoke_payload_base(
-        r, &s.id, &format!("mediation_{id}"), &["lead_resolution".into()], a, Some(contract), prompt,
-    );
+fn mediation_v1(plan: &RunPlan, r: &Run, s: &CompiledState, a: &ResolvedAgent, i: &Idea, origin: &str, id: &str, contract: &str,) -> Value {
+    let prompt = finalize_mediation_prompt_v1(plan, r, s, a, i, origin, id, contract, "mediate the frozen evidence",).unwrap();
+    let mut p = invoke_payload_base(r, &s.id, &format!("mediation_{id}"), &["lead_resolution".into()], a, Some(contract), prompt,);
     p["mediation_origin"] = json!(origin);
     p["conflict_or_escalation_id"] = json!(id);
     if origin == "p017_conflict" {
@@ -205,10 +122,8 @@ fn mediation_v1(
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ContextEvalCase {
-    case_id: String, run_id: String, idea_id: String, idea: ContextEvalIdea,
-    frozen_plan: ContextEvalPlan, dispatch_task: ContextEvalTask, task_body: String,
-    expected_context: Value,
+struct ContextEvalCase { case_id: String, run_id: String, idea_id: String, idea: ContextEvalIdea,
+    frozen_plan: ContextEvalPlan, dispatch_task: ContextEvalTask, task_body: String, expected_context: Value,
     #[serde(default)] required_prompt_substrings: Vec<String>,
     #[serde(default)] prohibited_mission_substrings: Vec<String>,
     negative_mutations: Vec<ContextEvalMutation>,
@@ -220,8 +135,7 @@ struct ContextEvalIdea { title: String, body: String }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ContextEvalPlan {
-    workflow_family: String, state_id: String, state_label: String, owner: ContextEvalAgent,
+struct ContextEvalPlan { workflow_family: String, state_id: String, state_label: String, owner: ContextEvalAgent,
     #[serde(default)] declared_tasks: Vec<ContextEvalTask>,
     #[serde(default)] transitions: Vec<ContextEvalTransition>,
     #[serde(default)] target_owners: HashMap<String, String>,
@@ -229,8 +143,7 @@ struct ContextEvalPlan {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ContextEvalTask {
-    task_name: String, agent: ContextEvalAgent,
+struct ContextEvalTask { task_name: String, agent: ContextEvalAgent,
     #[serde(default)] outputs: Vec<String>,
     #[serde(default)] parallel: bool,
     #[serde(default)] phase: u32,
@@ -238,8 +151,7 @@ struct ContextEvalTask {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ContextEvalAgent {
-    agent_id: String, provider: String,
+struct ContextEvalAgent { agent_id: String, provider: String,
     #[serde(default)] model: Option<String>,
     #[serde(default)] system_prompt: Option<String>,
     #[serde(default)] permission_profile: Option<String>,
@@ -262,24 +174,17 @@ struct ContextEvalMutation { json_pointer: String, replacement: Value }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ActiveReviewContextCase {
-    case_id: String, workflow_path: String, state_id: String, task_name: String,
+struct ActiveReviewContextCase { case_id: String, workflow_path: String, state_id: String, task_name: String,
     idea: ContextEvalIdea, task_body: String, expected_inputs: Vec<String>,
-    expected_output: String, expected_contract: String, expected_permission_profile: String,
-    expected_skill_ref: String, expected_system_prompt_clause: String,
-    expected_consumer_task: String, expected_consumer_agent: String,
-    expected_claim_ids: BTreeSet<String>, negative_mutations: Vec<PromptMutation>,
+    expected_output: String, expected_contract: String, expected_permission_profile: String, expected_skill_ref: String, expected_system_prompt_clause: String,
+    expected_consumer_task: String, expected_consumer_agent: String, expected_claim_ids: BTreeSet<String>, negative_mutations: Vec<PromptMutation>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-enum PromptMutation {
-    MissionJsonReplace { claim_id: String, json_pointer: String, replacement: Value },
-    SystemPromptRemove { claim_id: String, needle: String },
-    ProcedureRemove { claim_id: String, needle: String },
-    TaskInputRemove { claim_id: String, input: String },
-    TaskInputAdd { claim_id: String, input: String },
-    TaskBodyRemove { claim_id: String, needle: String },
+enum PromptMutation { MissionJsonReplace { claim_id: String, json_pointer: String, replacement: Value },
+    SystemPromptRemove { claim_id: String, needle: String }, ProcedureRemove { claim_id: String, needle: String },
+    TaskInputRemove { claim_id: String, input: String }, TaskInputAdd { claim_id: String, input: String }, TaskBodyRemove { claim_id: String, needle: String },
 }
 
 impl PromptMutation {
@@ -287,65 +192,47 @@ impl PromptMutation {
         match self {
             Self::MissionJsonReplace { claim_id, .. } | Self::SystemPromptRemove { claim_id, .. }
             | Self::ProcedureRemove { claim_id, .. } | Self::TaskInputRemove { claim_id, .. }
-            | Self::TaskInputAdd { claim_id, .. } | Self::TaskBodyRemove { claim_id, .. } => claim_id,
-        }
+            | Self::TaskInputAdd { claim_id, .. } | Self::TaskBodyRemove { claim_id, .. } => claim_id, }
     }
 }
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct InvokeAgentProducerFixture {
-    producer_id: String, source_file: String, function: String, classification: String, guard: String,
-}
+struct InvokeAgentProducerFixture { producer_id: String, source_file: String, function: String, classification: String, guard: String, }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SecurityPrepushSnapshotFixture {
-    schema_version: String, source_commit: String, workflow_snapshot: Value, catalog_snapshot: Value,
-}
+struct SecurityPrepushSnapshotFixture { schema_version: String, source_commit: String, workflow_snapshot: Value, catalog_snapshot: Value, }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SecurityPrepushGoldenPrompts {
-    schema_version: String, security_prompt: String, prepush_prompt: String,
-}
+struct SecurityPrepushGoldenPrompts { schema_version: String, security_prompt: String, prepush_prompt: String, }
 
 fn default_agent(id: &str, provider: &str) -> ResolvedAgent {
-    ResolvedAgent {
-        backend_profile_id: Some(format!("{id}_profile")),
-        max_turns: Some(8),
-        ..workflow_builders::resolved_agent(id, provider)
-    }
+    ResolvedAgent { backend_profile_id: Some(format!("{id}_profile")), max_turns: Some(8),..workflow_builders::resolved_agent(id, provider) }
 }
 
 fn context_eval_agent(f: &ContextEvalAgent) -> ResolvedAgent {
     let (skill_ref, skill_snapshot_hash, resolved_skill) = f.procedure.as_ref().map_or((None, None, None), |p| {
         (Some(p.id.clone()), Some(p.hash.clone()), Some(ResolvedSkill {
             id: p.id.clone(), skill_type: p.source_kind.clone(), injected_content: p.content.clone(), role: None,
-        }))
-    });
-    ResolvedAgent {
-        model: f.model.clone(), prompt: f.system_prompt.clone(), permission_profile: f.permission_profile.clone(),
+        }))});
+    ResolvedAgent { model: f.model.clone(), prompt: f.system_prompt.clone(), permission_profile: f.permission_profile.clone(),
         skill_ref, skill_snapshot_hash, resolved_skill, output_contract: f.output_contract.clone(),
         worktree_write_enabled: f.worktree_write_enabled, ..default_agent(&f.agent_id, &f.provider)
     }
 }
 
 fn context_eval_task(f: &ContextEvalTask) -> CompiledTask {
-    CompiledTask {
-        conditional_inputs: Vec::new(), agent: context_eval_agent(&f.agent), task_name: f.task_name.clone(),
+    CompiledTask { conditional_inputs: Vec::new(), agent: context_eval_agent(&f.agent), task_name: f.task_name.clone(),
         inputs: Vec::new(), outputs: f.outputs.clone(), output_policies: HashMap::new(),
-        output_schemas: HashMap::new(), parallel: f.parallel, phase: f.phase, selected_outputs_from: None,
-    }
+        output_schemas: HashMap::new(), parallel: f.parallel, phase: f.phase, selected_outputs_from: None, }
 }
 
 fn empty_state(id: String, label: String, owner: ResolvedAgent, is_end: bool) -> CompiledState {
-    CompiledState {
-        id, label, state_type: None, owner, is_manual_gate: false, is_end,
-        tasks: Vec::new(), post_approval_tasks: Vec::new(), transitions: Vec::new(),
-        loop_config: None, degraded_output_policy: DegradedOutputPolicy::default(),
-        dynamic_parallel: None, system_task: None,
-    }
+    CompiledState { id, label, state_type: None, owner, is_manual_gate: false, is_end,
+        tasks: Vec::new(), post_approval_tasks: Vec::new(), transitions: Vec::new(), loop_config: None, degraded_output_policy: DegradedOutputPolicy::default(),
+        dynamic_parallel: None, system_task: None, }
 }
 
 fn context_eval_plan(f: &ContextEvalPlan) -> RunPlan {
@@ -356,24 +243,16 @@ fn context_eval_plan(f: &ContextEvalPlan) -> RunPlan {
     for (state_id, owner_id) in &f.target_owners {
         states.insert(state_id.clone(), empty_state(state_id.clone(), state_id.clone(), default_agent(owner_id, "fixture"), true));
     }
-    RunPlan {
-        review_context_contract_version: None, review_obligation_schema_version: None, versioned_outputs: false,
+    RunPlan { review_context_contract_version: None, review_obligation_schema_version: None, versioned_outputs: false,
         initial_state: f.state_id.clone(), states, variables: HashMap::new(), artifact_paths: HashMap::new(),
-        workflow_family: Some(f.workflow_family.clone()), risk_class: None, stack: None,
-        legacy_broad_discovery_policy: Default::default(),
-        workflow_snapshot_hash: "1".repeat(64), catalog_snapshot_hash: "2".repeat(64),
-        workflow_snapshot_json: "{}".into(), catalog_snapshot_json: "{}".into(),
-        mission_context_version: Some("agent_mission_context_v1".into()),
-        dynamic_candidate_bindings: Vec::new(), run_plan_snapshot_format_version: None,
-        closeout_readiness_mode: None, escalation_policies: Vec::new(),
-    }
+        workflow_family: Some(f.workflow_family.clone()), risk_class: None, stack: None, legacy_broad_discovery_policy: Default::default(),
+        workflow_snapshot_hash: "1".repeat(64), catalog_snapshot_hash: "2".repeat(64), workflow_snapshot_json: "{}".into(), catalog_snapshot_json: "{}".into(),
+        mission_context_version: Some("agent_mission_context_v1".into()), dynamic_candidate_bindings: Vec::new(), run_plan_snapshot_format_version: None,
+        closeout_readiness_mode: None, escalation_policies: Vec::new(), }
 }
 
 fn extract_mission_context(prompt: &str) -> Value {
-    let raw = prompt
-        .split_once("## Mission Context\n")
-        .and_then(|(_, rest)| rest.split_once("\n\nFrozen precedence rules:"))
-        .map(|(ctx, _)| ctx)
+    let raw = prompt.split_once("## Mission Context\n").and_then(|(_, rest)| rest.split_once("\n\nFrozen precedence rules:")).map(|(ctx, _)| ctx)
         .expect("prompt must contain one bounded mission context block");
     serde_json::from_str(raw).expect("mission context must be JSON")
 }
@@ -385,55 +264,30 @@ fn replace_mission_context(prompt: &str, context: &Value) -> String {
 }
 
 fn score_context_case(f: &ContextEvalCase, prompt: &str, actual: &Value) -> Result<(), String> {
-    if prompt.matches("## Mission Context").count() != 1 {
-        return Err(format!("{} mission block cardinality", f.case_id));
-    }
-    if actual != &f.expected_context {
-        return Err(format!("{} mission context differs", f.case_id));
-    }
+    if prompt.matches("## Mission Context").count() != 1 { return Err(format!("{} mission block cardinality", f.case_id)); }
+    if actual != &f.expected_context { return Err(format!("{} mission context differs", f.case_id)); }
     let m = prompt.find("## Mission Context").ok_or_else(|| format!("{} mission missing", f.case_id))?;
     let p = prompt.find("Frozen precedence rules:").ok_or_else(|| format!("{} precedence missing", f.case_id))?;
     let b = prompt.rfind(&f.task_body).ok_or_else(|| format!("{} task body missing", f.case_id))?;
-    if !(m < p && p < b) {
-        return Err(format!("{} prompt ordering", f.case_id));
-    }
-    if f.required_prompt_substrings.iter().any(|r| !prompt.contains(r)) {
-        return Err(format!("{} required evidence missing", f.case_id));
-    }
+    if !(m < p && p < b) { return Err(format!("{} prompt ordering", f.case_id)); }
+    if f.required_prompt_substrings.iter().any(|r| !prompt.contains(r)) { return Err(format!("{} required evidence missing", f.case_id)); }
     let bytes = serde_json::to_string(actual).map_err(|e| e.to_string())?;
-    if f.prohibited_mission_substrings.iter().any(|x| bytes.contains(x)) {
-        return Err(format!("{} prohibited mission content", f.case_id));
-    }
+    if f.prohibited_mission_substrings.iter().any(|x| bytes.contains(x)) { return Err(format!("{} prohibited mission content", f.case_id)); }
     Ok(())
 }
 
-fn remove_once(s: &mut String, needle: &str, ctx: &str) {
-    assert!(s.contains(needle), "{ctx} mutation needle must exist");
-    *s = s.replacen(needle, "", 1);
-}
+fn remove_once(s: &mut String, needle: &str, ctx: &str) { assert!(s.contains(needle), "{ctx} mutation needle must exist"); *s = s.replacen(needle, "", 1); }
 
-fn apply_mission_source_mutation(
-    f: &ActiveReviewContextCase,
-    plan: &mut RunPlan,
-    task: &mut CompiledTask,
-    i: &mut Idea,
-    ptr: &str,
-    rep: &Value,
-) {
+fn apply_mission_source_mutation(f: &ActiveReviewContextCase, plan: &mut RunPlan, task: &mut CompiledTask, i: &mut Idea, ptr: &str, rep: &Value,) {
     let rep = rep.as_str().unwrap().to_string();
     match ptr {
-        "/mission/operator_request_title" => i.title = rep,
-        "/runtime/permission_profile" => task.agent.permission_profile = Some(rep),
+        "/mission/operator_request_title" => i.title = rep, "/runtime/permission_profile" => task.agent.permission_profile = Some(rep),
         "/runtime/procedure/source_kind" => task.agent.resolved_skill.as_mut().unwrap().skill_type = rep,
         "/assignment/declared_outputs/0" => {
             *task.outputs.first_mut().unwrap() = rep.clone();
             let s = plan.states.get_mut(&f.state_id).unwrap();
-            let frozen = s
-                .tasks
-                .iter_mut()
-                .chain(s.post_approval_tasks.iter_mut())
-                .find(|c| c.task_name == task.task_name && c.agent.agent_id == task.agent.agent_id)
-                .unwrap();
+            let frozen = s.tasks.iter_mut().chain(s.post_approval_tasks.iter_mut())
+                .find(|c| c.task_name == task.task_name && c.agent.agent_id == task.agent.agent_id).unwrap();
             *frozen.outputs.first_mut().unwrap() = rep;
         }
         "/assignment/consumers/0/task" => {
@@ -441,14 +295,10 @@ fn apply_mission_source_mutation(
             let next = s.tasks.iter().map(|c| c.phase).filter(|p| *p > task.phase).min().unwrap();
             s.tasks.iter_mut().find(|c| c.phase == next).unwrap().task_name = rep;
         }
-        other => panic!("{} unsupported pointer {other}", f.case_id),
-    }
+        other => panic!("{} unsupported pointer {other}", f.case_id), }
 }
 
-fn finalized_active_review_case(
-    f: &ActiveReviewContextCase,
-    mutation: Option<&PromptMutation>,
-) -> (CompiledTask, String, Value) {
+fn finalized_active_review_case(f: &ActiveReviewContextCase, mutation: Option<&PromptMutation>,) -> (CompiledTask, String, Value) {
     let wf = Path::new(&f.workflow_path).file_name().and_then(|v| v.to_str()).unwrap();
     let mut plan = compile_workflow(wf);
     let mut task = task_for_name(&plan, &f.state_id, &f.task_name).1.clone();
@@ -459,9 +309,7 @@ fn finalized_active_review_case(
             PromptMutation::MissionJsonReplace { json_pointer, replacement, .. } => {
                 apply_mission_source_mutation(f, &mut plan, &mut task, &mut i, json_pointer, replacement)
             }
-            PromptMutation::SystemPromptRemove { needle, .. } => {
-                remove_once(task.agent.prompt.as_mut().unwrap(), needle, &f.case_id)
-            }
+            PromptMutation::SystemPromptRemove { needle, .. } => { remove_once(task.agent.prompt.as_mut().unwrap(), needle, &f.case_id) }
             PromptMutation::ProcedureRemove { needle, .. } => {
                 remove_once(&mut task.agent.resolved_skill.as_mut().unwrap().injected_content, needle, &f.case_id)
             }
@@ -470,85 +318,45 @@ fn finalized_active_review_case(
                 task.inputs.retain(|c| c != input);
                 assert_eq!(task.inputs.len() + 1, n, "{}", f.case_id);
             }
-            PromptMutation::TaskInputAdd { input, .. } => {
-                assert!(!task.inputs.contains(input), "{}", f.case_id);
-                task.inputs.push(input.clone());
-            }
-            PromptMutation::TaskBodyRemove { needle, .. } => body_removal = Some(needle.as_str()),
-        }
+            PromptMutation::TaskInputAdd { input, .. } => { assert!(!task.inputs.contains(input), "{}", f.case_id); task.inputs.push(input.clone()); }
+            PromptMutation::TaskBodyRemove { needle, .. } => body_removal = Some(needle.as_str()), }
     }
     let direct = if task.inputs.iter().any(|x| x == "tests_result") {
         "Direct tests_result evidence: declared by the compiled task; assess it directly."
-    } else {
-        "Direct tests_result evidence: not declared by the compiled task; do not invent or fetch it."
-    };
-    let mut body = format!(
-        "{}\n\nDeclared task inputs: {}\nLogical output: {}\nOutput contract: {}.\n{direct}",
-        f.task_body,
-        serde_json::to_string(&task.inputs).unwrap(),
-        task.outputs.join(","),
-        task.agent.output_contract.as_deref().unwrap_or("none"),
-    );
-    if let Some(needle) = body_removal {
-        remove_once(&mut body, needle, &f.case_id);
-    }
+    } else { "Direct tests_result evidence: not declared by the compiled task; do not invent or fetch it." };
+    let mut body = format!("{}\n\nDeclared task inputs: {}\nLogical output: {}\nOutput contract: {}.\n{direct}",
+        f.task_body, serde_json::to_string(&task.inputs).unwrap(), task.outputs.join(","), task.agent.output_contract.as_deref().unwrap_or("none"),);
+    if let Some(needle) = body_removal { remove_once(&mut body, needle, &f.case_id); }
     let prompt = finalize_v1(&plan, &i, &plan.states[&f.state_id], &task, &body);
     let mission = extract_mission_context(&prompt);
     (task, prompt, mission)
 }
 
-fn ptr_str<'a>(v: &'a Value, pointer: &str) -> Option<&'a str> {
-    v.pointer(pointer).and_then(Value::as_str)
-}
+fn ptr_str<'a>(v: &'a Value, pointer: &str) -> Option<&'a str> { v.pointer(pointer).and_then(Value::as_str) }
 
-fn string_array(value: Option<&Value>) -> Vec<&str> {
-    value.and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect()
-}
+fn string_array(value: Option<&Value>) -> Vec<&str> { value.and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect() }
 
-fn score_active_review_case(
-    f: &ActiveReviewContextCase,
-    task: &CompiledTask,
-    prompt: &str,
-    mission: &Value,
-) -> BTreeSet<String> {
+fn score_active_review_case(f: &ActiveReviewContextCase, task: &CompiledTask, prompt: &str, mission: &Value,) -> BTreeSet<String> {
     let mut claims = BTreeSet::new();
-    let body = prompt
-        .rsplit_once("## Security Assignment")
-        .or_else(|| prompt.rsplit_once("## Pre-Push Assignment"))
-        .map(|(_, b)| b)
-        .unwrap_or_default();
+    let body = prompt.rsplit_once("## Security Assignment").or_else(|| prompt.rsplit_once("## Pre-Push Assignment")).map(|(_, b)| b).unwrap_or_default();
     if ptr_str(mission, "/mission/operator_request_title") == Some(&*f.idea.title)
         && ptr_str(mission, "/mission/operator_request_body") == Some(&*f.idea.body)
-    {
-        claims.insert("operator_objective".into());
-    }
-    if prompt.contains(&f.expected_system_prompt_clause) {
-        claims.insert("review_assignment".into());
-    }
+    { claims.insert("operator_objective".into()); }
+    if prompt.contains(&f.expected_system_prompt_clause) { claims.insert("review_assignment".into()); }
     if ptr_str(mission, "/runtime/procedure/kind") == Some("resolved")
         && ptr_str(mission, "/runtime/procedure/id") == Some(&*f.expected_skill_ref)
         && ptr_str(mission, "/runtime/procedure/source_kind") == Some("external")
-    {
-        claims.insert("external_procedure".into());
-    }
-    if ptr_str(mission, "/runtime/permission_profile") == Some(&*f.expected_permission_profile) {
-        claims.insert("permission_profile".into());
-    }
+    { claims.insert("external_procedure".into()); }
+    if ptr_str(mission, "/runtime/permission_profile") == Some(&*f.expected_permission_profile) { claims.insert("permission_profile".into()); }
     if string_array(mission.pointer("/assignment/declared_outputs")) == [f.expected_output.as_str()]
         && string_array(mission.pointer("/assignment/provider_outputs")) == [f.expected_output.as_str()]
         && body.contains(&format!("Logical output: {}", f.expected_output))
-    {
-        claims.insert("logical_output".into());
-    }
+    { claims.insert("logical_output".into()); }
     if task.agent.output_contract.as_deref() == Some(&*f.expected_contract)
         && body.contains(&format!("Output contract: {}.", f.expected_contract))
-    {
-        claims.insert("output_contract".into());
-    }
+    { claims.insert("output_contract".into()); }
     fn non_tests(v: &[String]) -> Vec<&str> { v.iter().filter(|x| *x != "tests_result").map(String::as_str).collect() }
-    if non_tests(&task.inputs) == non_tests(&f.expected_inputs) {
-        claims.insert("required_evidence_inputs".into());
-    }
+    if non_tests(&task.inputs) == non_tests(&f.expected_inputs) { claims.insert("required_evidence_inputs".into()); }
     let cond = prompt.contains("Inspect `tests_result` directly only when it is declared by the compiled task; otherwise do not invent or fetch it.");
     let has_t = task.inputs.iter().any(|x| x == "tests_result");
     if f.expected_inputs.iter().any(|x| x == "tests_result") {
@@ -566,19 +374,13 @@ fn score_active_review_case(
         ("Publish only the logical output `security_report` under `security_report_v1`; do not mutate source, proposal, approval, release, or external state.", "no_mutation_authority"),
         ("Return `block` when required evidence is missing, invalid, red, or contains an unresolved blocking finding.", "fail_closed"),
         ("Publish only the logical output `prepush_review_report` under `prepush_review_v1`; do not edit source, commit, push, approve, release, or cause external effects.", "no_release_authority"),
-    ] {
-        if prompt.contains(needle) {
-            claims.insert(claim.into());
-        }
-    }
+    ] { if prompt.contains(needle) { claims.insert(claim.into()); } }
     if mission.pointer("/assignment/consumers").and_then(Value::as_array).is_some_and(|v| {
         v.len() == 1
             && v[0]["kind"] == "task"
             && v[0]["task"] == f.expected_consumer_task
             && v[0]["agent_id"] == f.expected_consumer_agent
-    }) {
-        claims.insert("next_phase_consumer".into());
-    }
+    }) { claims.insert("next_phase_consumer".into()); }
     if body.contains("audit_report is invalid and security_report contains an unresolved blocking finding") {
         claims.insert("blocking_upstream_evidence".into());
     }
@@ -587,29 +389,19 @@ fn score_active_review_case(
 
 fn security_prepush_compatibility_prompts(plan: &RunPlan) -> (String, String) {
     let s = &plan.states["state_9_implementation_reviewed"];
-    let mut i = idea(
-        "Preserve pre-migration review prompts",
-        "Existing frozen runs must retain their exact inline security and pre-push procedures.",
-    );
+    let mut i = idea("Preserve pre-migration review prompts", "Existing frozen runs must retain their exact inline security and pre-push procedures.",);
     i.id = "00000000-0000-4000-8000-000000002829".parse().unwrap();
     let mut r = run(plan, &i, &s.id);
     r.id = "00000000-0000-4000-8000-000000002830".parse().unwrap();
-    let p = |name, body| {
-        let task = s.tasks.iter().find(|t| t.task_name == name).unwrap();
-        finalize_task_prompt_v1(plan, &r, s, task, &i, body).unwrap()
-    };
-    (
-        p("check_implementation_security", "## Security Assignment\nReview the historical inline security procedure."),
-        p("prepush_review", "## Pre-Push Assignment\nReview the historical inline pre-push procedure."),
-    )
+    let p = |name, body| { let task = s.tasks.iter().find(|t| t.task_name == name).unwrap(); finalize_task_prompt_v1(plan, &r, s, task, &i, body).unwrap() };
+    (p("check_implementation_security", "## Security Assignment\nReview the historical inline security procedure."),
+        p("prepush_review", "## Pre-Push Assignment\nReview the historical inline pre-push procedure."),)
 }
 
 #[test]
 fn ctx_007_and_008_compile_active_tasks_and_reject_each_prompt_mutation() {
     for case_id in ["CTX-007", "CTX-008"] {
-        let f: ActiveReviewContextCase = read_fixture(&format!(
-            "control-plane/crates/engine/tests/fixtures/agent_context/{case_id}.json"
-        ));
+        let f: ActiveReviewContextCase = read_fixture(&format!("control-plane/crates/engine/tests/fixtures/agent_context/{case_id}.json"));
         assert_eq!(f.case_id, case_id);
         let mutation_claims: BTreeSet<String> = f.negative_mutations.iter().map(|m| m.claim_id().into()).collect();
         assert_eq!(mutation_claims, f.expected_claim_ids, "{case_id} claim coverage");
@@ -642,18 +434,13 @@ fn active_review_tasks_cover_conditional_test_evidence_branches() {
         assert_eq!(task.agent.output_contract.as_deref(), Some(contract));
         assert_eq!(task.agent.resolved_skill.as_ref().map(|s| &*s.skill_type), Some("external"));
         let hdr = if contract == "security_report_v1" { "## Security Assignment" } else { "## Pre-Push Assignment" };
-        let f = ActiveReviewContextCase {
-            case_id: format!("{wf}:{name}"), workflow_path: format!("examples/workflows/{wf}"),
+        let f = ActiveReviewContextCase { case_id: format!("{wf}:{name}"), workflow_path: format!("examples/workflows/{wf}"),
             state_id: state.id.clone(), task_name: task.task_name.clone(),
             idea: ContextEvalIdea { title: "Conditional evidence compatibility".into(), body: "Use exactly the evidence declared by the compiled task.".into() },
-            task_body: format!("{hdr}\nReview the declared evidence."),
-            expected_inputs: inputs.iter().map(|s| s.to_string()).collect(),
-            expected_output: out.into(), expected_contract: contract.into(),
-            expected_permission_profile: task.agent.permission_profile.clone().unwrap(),
-            expected_skill_ref: task.agent.skill_ref.clone().unwrap(),
-            expected_system_prompt_clause: task.agent.prompt.clone().unwrap_or_default(),
-            expected_consumer_task: c_task.into(), expected_consumer_agent: c_agent.into(),
-            expected_claim_ids: BTreeSet::new(), negative_mutations: Vec::new(),
+            task_body: format!("{hdr}\nReview the declared evidence."), expected_inputs: inputs.iter().map(|s| s.to_string()).collect(),
+            expected_output: out.into(), expected_contract: contract.into(), expected_permission_profile: task.agent.permission_profile.clone().unwrap(),
+            expected_skill_ref: task.agent.skill_ref.clone().unwrap(), expected_system_prompt_clause: task.agent.prompt.clone().unwrap_or_default(),
+            expected_consumer_task: c_task.into(), expected_consumer_agent: c_agent.into(), expected_claim_ids: BTreeSet::new(), negative_mutations: Vec::new(),
         };
         let (bt, bp, bm) = finalized_active_review_case(&f, None);
         let base = score_active_review_case(&f, &bt, &bp, &bm);
@@ -661,9 +448,7 @@ fn active_review_tasks_cover_conditional_test_evidence_branches() {
         for r in [claim, "logical_output", "output_contract", "required_evidence_inputs", "next_phase_consumer"] {
             assert!(base.contains(r), "{} missing {r}", f.case_id);
         }
-        let m = if inputs.contains(&"tests_result") {
-            PromptMutation::TaskInputRemove { claim_id: claim.into(), input: "tests_result".into() }
-        } else {
+        let m = if inputs.contains(&"tests_result") { PromptMutation::TaskInputRemove { claim_id: claim.into(), input: "tests_result".into() } } else {
             PromptMutation::TaskInputAdd { claim_id: claim.into(), input: "tests_result".into() }
         };
         let (mt, mp, mm) = finalized_active_review_case(&f, Some(&m));
@@ -704,45 +489,27 @@ fn ctx_001_through_ctx_006_have_exact_positive_and_mutation_negative_scores() {
 
 #[test]
 fn pre_migration_v2_inline_snapshot_survives_external_bundle_migration() {
-    let f: SecurityPrepushSnapshotFixture = read_fixture(
-        "control-plane/crates/workflow/tests/fixtures/agent_context/security_prepush_catalog_v2.json",
-    );
-    let g: SecurityPrepushGoldenPrompts = read_fixture(
-        "control-plane/crates/workflow/tests/fixtures/agent_context/security_prepush_golden_prompts.json",
-    );
+    let f: SecurityPrepushSnapshotFixture = read_fixture("control-plane/crates/workflow/tests/fixtures/agent_context/security_prepush_catalog_v2.json",);
+    let g: SecurityPrepushGoldenPrompts = read_fixture("control-plane/crates/workflow/tests/fixtures/agent_context/security_prepush_golden_prompts.json",);
     assert_eq!(f.schema_version, "security_prepush_catalog_v2_fixture_v1");
     assert_eq!(f.source_commit, "465fa72a880333347fbc0988f788f0f82d8b2523");
     assert_eq!(g.schema_version, "security_prepush_golden_prompts_v1");
     assert_eq!(f.catalog_snapshot["catalog_snapshot_format_version"], 2);
-    for id in ["security_checker_core", "prepush_review_core"] {
-        assert!(f.catalog_snapshot["chainworks_compiled"]["skill_bundles"].get(id).is_none());
-    }
+    for id in ["security_checker_core", "prepush_review_core"] { assert!(f.catalog_snapshot["chainworks_compiled"]["skill_bundles"].get(id).is_none()); }
     let wf_json = serde_json::to_string(&f.workflow_snapshot).unwrap();
     let missing = "/tmp/chainworks-agent-context-missing-live-catalog/catalog.yaml";
-    let err = workflow::compiler::compile_from_snapshot_json(
-        &wf_json, &serde_json::to_string(&f.catalog_snapshot).unwrap(), missing,
-    )
+    let err = workflow::compiler::compile_from_snapshot_json(&wf_json, &serde_json::to_string(&f.catalog_snapshot).unwrap(), missing,)
     .expect_err("retired provider");
     assert!(format!("{err:#}").contains("unknown provider"));
 
     let mut cat = f.catalog_snapshot.clone();
     let profiles = cat["backend_profiles"].as_object_mut().unwrap();
     let supported = profiles["claude_prepush_medium"].clone();
-    for p in profiles.values_mut() {
-        if domain::provider::ProviderFamily::resolve(p["provider"].as_str().unwrap()).is_err() {
-            *p = supported.clone();
-        }
-    }
-    let plan = workflow::compiler::compile_from_snapshot_json(
-        &wf_json, &serde_json::to_string(&cat).unwrap(), missing,
-    )
-    .expect("inline replay");
+    for p in profiles.values_mut() { if domain::provider::ProviderFamily::resolve(p["provider"].as_str().unwrap()).is_err() { *p = supported.clone(); } }
+    let plan = workflow::compiler::compile_from_snapshot_json(&wf_json, &serde_json::to_string(&cat).unwrap(), missing,).expect("inline replay");
     let state = &plan.states["state_9_implementation_reviewed"];
     for name in ["check_implementation_security", "prepush_review"] {
-        assert_eq!(
-            state.tasks.iter().find(|t| t.task_name == name).unwrap().agent.resolved_skill.as_ref().unwrap().skill_type,
-            "inline"
-        );
+        assert_eq!(state.tasks.iter().find(|t| t.task_name == name).unwrap().agent.resolved_skill.as_ref().unwrap().skill_type, "inline");
     }
     let (sp, pp) = security_prepush_compatibility_prompts(&plan);
     assert_eq!(sp.as_bytes(), g.security_prompt.as_bytes());
@@ -753,35 +520,22 @@ fn pre_migration_v2_inline_snapshot_survives_external_bundle_migration() {
 #[test]
 #[ignore = "fixture regeneration requires explicit historical source paths"]
 fn regenerate_security_prepush_compatibility_fixtures() {
-    let plan = workflow::compiler::compile(
-        &std::env::var("CHAINWORKS_PREMIGRATION_WORKFLOW_PATH").expect("set CHAINWORKS_PREMIGRATION_WORKFLOW_PATH"),
+    let plan = workflow::compiler::compile(&std::env::var("CHAINWORKS_PREMIGRATION_WORKFLOW_PATH").expect("set CHAINWORKS_PREMIGRATION_WORKFLOW_PATH"),
         &std::env::var("CHAINWORKS_PREMIGRATION_CATALOG_PATH").expect("set CHAINWORKS_PREMIGRATION_CATALOG_PATH"),
-    )
-    .expect("historical workflow and catalog should compile");
+    ).expect("historical workflow and catalog should compile");
     let (sp, pp) = security_prepush_compatibility_prompts(&plan);
     let root = repository_root();
-    let snap = json!({
-        "schema_version": "security_prepush_catalog_v2_fixture_v1",
-        "source_commit": "465fa72a880333347fbc0988f788f0f82d8b2523",
-        "workflow_snapshot": serde_json::from_str::<Value>(&plan.workflow_snapshot_json).unwrap(),
-        "catalog_snapshot": serde_json::from_str::<Value>(&plan.catalog_snapshot_json).unwrap(),
-    });
-    let golden = json!({
-        "schema_version": "security_prepush_golden_prompts_v1",
-        "security_prompt": sp,
-        "prepush_prompt": pp,
-    });
+    let snap = json!({ "schema_version": "security_prepush_catalog_v2_fixture_v1",
+        "source_commit": "465fa72a880333347fbc0988f788f0f82d8b2523", "workflow_snapshot": serde_json::from_str::<Value>(&plan.workflow_snapshot_json).unwrap(),
+        "catalog_snapshot": serde_json::from_str::<Value>(&plan.catalog_snapshot_json).unwrap(), });
+    let golden = json!({ "schema_version": "security_prepush_golden_prompts_v1", "security_prompt": sp, "prepush_prompt": pp, });
     frozen_fixtures::record_legacy(&root, &serde_json::to_vec_pretty(&snap).unwrap()).unwrap();
-    std::fs::write(
-        root.join("control-plane/crates/workflow/tests/fixtures/agent_context/security_prepush_golden_prompts.json"),
+    std::fs::write(root.join("control-plane/crates/workflow/tests/fixtures/agent_context/security_prepush_golden_prompts.json"),
         serde_json::to_vec_pretty(&golden).unwrap(),
-    )
-    .unwrap();
+    ).unwrap();
 }
 
-fn is_cfg_test(attrs: &[syn::Attribute]) -> bool {
-    attrs.iter().any(|a| a.path().is_ident("cfg") && a.parse_args::<syn::Ident>().is_ok_and(|i| i == "test"))
-}
+fn is_cfg_test(attrs: &[syn::Attribute]) -> bool { attrs.iter().any(|a| a.path().is_ident("cfg") && a.parse_args::<syn::Ident>().is_ok_and(|i| i == "test")) }
 
 fn producer_function_span(source: &str, function: &str) -> Result<(usize, usize), String> {
     let sigs = ["async fn ", "pub async fn ", "fn ", "pub fn "];
@@ -789,51 +543,33 @@ fn producer_function_span(source: &str, function: &str) -> Result<(usize, usize)
     let (mut starts, mut off) = (Vec::new(), 0);
     for line in source.split_inclusive('\n') {
         let t = line.trim_start();
-        if target.iter().any(|s| t.starts_with(s)) {
-            starts.push((off, line.len() - t.len()));
-        }
+        if target.iter().any(|s| t.starts_with(s)) { starts.push((off, line.len() - t.len())); }
         off += line.len();
     }
-    if starts.len() != 1 {
-        return Err(format!("fn {function}: found {}", starts.len()));
-    }
+    if starts.len() != 1 { return Err(format!("fn {function}: found {}", starts.len())); }
     let (start, indent) = starts[0];
     let (mut end, mut rel) = (source.len(), 0);
     for (idx, line) in source[start..].split_inclusive('\n').enumerate() {
         let t = line.trim_start();
-        if idx > 0 && line.len() - t.len() == indent && sigs.iter().any(|p| t.starts_with(p)) {
-            end = start + rel;
-            break;
-        }
+        if idx > 0 && line.len() - t.len() == indent && sigs.iter().any(|p| t.starts_with(p)) { end = start + rel; break; }
         rel += line.len();
     }
     Ok((start, end))
 }
 
-fn validate_producer_inventory(
-    manifest: &[InvokeAgentProducerFixture],
-    sources: &HashMap<String, String>,
-) -> Result<(), String> {
+fn validate_producer_inventory(manifest: &[InvokeAgentProducerFixture], sources: &HashMap<String, String>,) -> Result<(), String> {
     let allowed = ["fresh_finalized", "copy_validated", "legacy_non_v1"];
     let (mut ids, mut classified) = (BTreeSet::new(), Vec::new());
     for e in manifest {
-        if !ids.insert(&e.producer_id) {
-            return Err(format!("duplicate {}", e.producer_id));
-        }
-        if !allowed.contains(&e.classification.as_str()) {
-            return Err(format!("{} bad class", e.producer_id));
-        }
+        if !ids.insert(&e.producer_id) { return Err(format!("duplicate {}", e.producer_id)); }
+        if !allowed.contains(&e.classification.as_str()) { return Err(format!("{} bad class", e.producer_id)); }
         let src = sources.get(&e.source_file).ok_or_else(|| format!("{} missing", e.producer_id))?;
         let (start, end) = producer_function_span(src, &e.function)?;
         let fn_src = &src[start..end];
         let raw: Vec<_> = fn_src.match_indices("WorkItemKind::InvokeAgent,").map(|(o, _)| start + o).collect();
-        if raw.len() != 1 {
-            return Err(format!("{} producer count {}", e.producer_id, raw.len()));
-        }
+        if raw.len() != 1 { return Err(format!("{} producer count {}", e.producer_id, raw.len())); }
         let guard_off = fn_src.find(&e.guard).ok_or_else(|| format!("{} missing guard", e.producer_id))?;
-        if start + guard_off >= raw[0] {
-            return Err(format!("{} guard order", e.producer_id));
-        }
+        if start + guard_off >= raw[0] { return Err(format!("{} guard order", e.producer_id)); }
         classified.push((e.source_file.as_str(), raw[0]));
     }
     for (file, src) in sources {
@@ -848,22 +584,11 @@ fn validate_producer_inventory(
 
 fn production_engine_sources(root: &Path) -> HashMap<String, String> {
     use syn::{spanned::Spanned, visit::Visit};
-    struct Modules {
-        dir: PathBuf,
-        base: PathBuf,
-        children: Vec<(PathBuf, PathBuf, bool)>,
-        in_test: bool,
-        excluded: Vec<std::ops::Range<usize>>,
-    }
+    struct Modules { dir: PathBuf, base: PathBuf, children: Vec<(PathBuf, PathBuf, bool)>, in_test: bool, excluded: Vec<std::ops::Range<usize>>, }
     impl Modules {
         fn record_fn(&mut self, attrs: &[syn::Attribute], span: proc_macro2::Span) -> bool {
-            if self.in_test {
-                return true;
-            }
-            if is_cfg_test(attrs) {
-                self.excluded.push(span.byte_range());
-                return true;
-            }
+            if self.in_test { return true; }
+            if is_cfg_test(attrs) { self.excluded.push(span.byte_range()); return true; }
             false
         }
     }
@@ -871,15 +596,12 @@ fn production_engine_sources(root: &Path) -> HashMap<String, String> {
         fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
             let parent = self.in_test;
             let is_test = parent || is_cfg_test(&item.attrs);
-            if is_test && !parent {
-                self.excluded.push(item.span().byte_range());
-            }
+            if is_test && !parent { self.excluded.push(item.span().byte_range()); }
             let name = item.ident.to_string();
             let explicit = item.attrs.iter().find(|a| a.path().is_ident("path")).map(|a| {
                 let syn::Expr::Lit(v) = &a.meta.require_name_value().unwrap().value else { panic!("path") };
                 let syn::Lit::Str(p) = &v.lit else { panic!("str") };
-                self.base.join(p.value())
-            });
+                self.base.join(p.value())});
             if let Some((_, items)) = &item.content {
                 let d = explicit.unwrap_or_else(|| self.dir.join(&name));
                 let od = std::mem::replace(&mut self.dir, d.clone());
@@ -891,69 +613,40 @@ fn production_engine_sources(root: &Path) -> HashMap<String, String> {
                 let ex = explicit.is_some();
                 let file = explicit.unwrap_or_else(|| {
                     let flat = self.dir.join(format!("{name}.rs"));
-                    if flat.exists() { flat } else { self.dir.join(&name).join("mod.rs") }
-                });
-                let dir = if ex || file.ends_with("mod.rs") {
-                    file.parent().unwrap().to_path_buf()
-                } else {
-                    file.with_extension("")
-                };
+                    if flat.exists() { flat } else { self.dir.join(&name).join("mod.rs") }});
+                let dir = if ex || file.ends_with("mod.rs") { file.parent().unwrap().to_path_buf() } else { file.with_extension("") };
                 self.children.push((file, dir, is_test));
             }
         }
-        fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
-            if !self.record_fn(&item.attrs, item.span()) {
-                syn::visit::visit_item_fn(self, item);
-            }
-        }
+        fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) { if !self.record_fn(&item.attrs, item.span()) { syn::visit::visit_item_fn(self, item); } }
         fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
-            if !self.record_fn(&item.attrs, item.span()) {
-                syn::visit::visit_impl_item_fn(self, item);
-            }
+            if !self.record_fn(&item.attrs, item.span()) { syn::visit::visit_impl_item_fn(self, item); }
         }
     }
     let base = root.join("control-plane/crates/engine/src").canonicalize().unwrap();
-    let rel = |p: &Path| {
-        p.strip_prefix(&base).unwrap().to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/")
-    };
+    let rel = |p: &Path| { p.strip_prefix(&base).unwrap().to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/") };
     let mut pending = vec![(base.join("lib.rs"), base.clone(), false)];
     let (mut visited, mut sources) = (HashSet::new(), HashMap::new());
     while let Some((file, dir, in_test)) = pending.pop() {
         let file = file.canonicalize().unwrap();
-        if !file.starts_with(&base) || !visited.insert((file.clone(), in_test)) {
-            continue;
-        }
+        if !file.starts_with(&base) || !visited.insert((file.clone(), in_test)) { continue; }
         let mut src = std::fs::read_to_string(&file).unwrap();
         let syntax = syn::parse_file(&src).unwrap();
-        let mut modules = Modules {
-            base: file.parent().unwrap().to_owned(),
-            dir,
-            in_test,
-            children: Vec::new(),
-            excluded: Vec::new(),
-        };
+        let mut modules = Modules { base: file.parent().unwrap().to_owned(), dir, in_test, children: Vec::new(), excluded: Vec::new(), };
         modules.visit_file(&syntax);
         pending.extend(modules.children);
-        if in_test {
-            continue;
-        }
-        for span in modules.excluded.into_iter().rev() {
-            src.replace_range(span, "\n");
-        }
+        if in_test { continue; }
+        for span in modules.excluded.into_iter().rev() { src.replace_range(span, "\n"); }
         sources.insert(rel(&file), src);
     }
     let mut dirs = vec![base.clone()];
     while let Some(dir) = dirs.pop() {
         for entry in std::fs::read_dir(dir).unwrap() {
             let p = entry.unwrap().path();
-            if p.is_dir() {
-                dirs.push(p);
-            } else if p.extension().is_some_and(|e| e == "rs")
+            if p.is_dir() { dirs.push(p); } else if p.extension().is_some_and(|e| e == "rs")
                 && !visited.contains(&(p.clone(), true))
                 && !visited.contains(&(p.clone(), false))
-            {
-                sources.insert(rel(&p), std::fs::read_to_string(&p).unwrap());
-            }
+            { sources.insert(rel(&p), std::fs::read_to_string(&p).unwrap()); }
         }
     }
     sources
@@ -961,20 +654,10 @@ fn production_engine_sources(root: &Path) -> HashMap<String, String> {
 
 #[test]
 fn invoke_agent_producer_manifest_is_closed_and_each_guard_is_mutation_sensitive() {
-    let manifest: Vec<InvokeAgentProducerFixture> = read_fixture(
-        "control-plane/crates/engine/tests/fixtures/agent_context/invoke_agent_producers.json",
-    );
-    let expected = BTreeSet::from([
-        "command_handler.targeted_retry",
-        "orchestrator.auto_contract_retry",
-        "orchestrator.dynamic_parallel",
-        "orchestrator.legacy_flat",
-        "orchestrator.owner_only",
-        "orchestrator.p017_mediation",
-        "orchestrator.p058_escalation_retry",
-        "orchestrator.standard_task",
-        "p058_deadline_resume.operator_resume",
-    ]);
+    let manifest: Vec<InvokeAgentProducerFixture> = read_fixture("control-plane/crates/engine/tests/fixtures/agent_context/invoke_agent_producers.json",);
+    let expected = BTreeSet::from(["command_handler.targeted_retry",
+        "orchestrator.auto_contract_retry", "orchestrator.dynamic_parallel", "orchestrator.legacy_flat", "orchestrator.owner_only",
+        "orchestrator.p017_mediation", "orchestrator.p058_escalation_retry", "orchestrator.standard_task", "p058_deadline_resume.operator_resume",]);
     assert_eq!(manifest.iter().map(|e| &*e.producer_id).collect::<BTreeSet<_>>(), expected);
     let sources = production_engine_sources(&repository_root());
     assert!(!sources.contains_key("executor/tests/mod.rs") && !sources.contains_key("orchestrator/tests/reviewer_retry.rs"));
@@ -988,80 +671,53 @@ fn invoke_agent_producer_manifest_is_closed_and_each_guard_is_mutation_sensitive
         src.replace_range(g..g + e.guard.len(), "removed_guard_for_mutation");
         assert!(validate_producer_inventory(&manifest, &m).unwrap_err().contains(&e.producer_id));
     }
-    for (file, append, expect) in [
-        ("orchestrator.rs", true, "unclassified InvokeAgent producer"),
+    for (file, append, expect) in [("orchestrator.rs", true, "unclassified InvokeAgent producer"),
         ("work_queue.rs", true, "unclassified InvokeAgent producer in work_queue.rs"),
         ("future/new_producer.rs", false, "unclassified InvokeAgent producer in future/new_producer.rs"),
     ] {
         let mut m = sources.clone();
         let snip = "\nfn mutation_only_unknown_producer() { WorkItemKind::InvokeAgent, }\n";
-        if append {
-            m.get_mut(file).unwrap().push_str(snip);
-        } else {
-            m.insert(file.into(), snip.into());
-        }
+        if append { m.get_mut(file).unwrap().push_str(snip); } else { m.insert(file.into(), snip.into()); }
         assert!(validate_producer_inventory(&manifest, &m).unwrap_err().contains(expect));
     }
 }
 
-fn assert_external_procedure_once(
-    plan: &RunPlan, review_idea: &Idea, agent_id: &str, skill_id: &str, clause: &str, hdr: &str, extras: &[&str],
-) {
+fn assert_external_procedure_once(plan: &RunPlan, review_idea: &Idea, agent_id: &str, skill_id: &str, clause: &str, hdr: &str, extras: &[&str],) {
     let (st, tk) = task_for_agent(plan, agent_id);
     assert_eq!(tk.agent.resolved_skill.as_ref().unwrap().skill_type, "external");
     assert!(!tk.agent.prompt.as_deref().unwrap_or_default().contains(clause));
     let p = finalize_v1(plan, review_idea, st, tk, &format!("{hdr}\nReview only the declared evidence."));
-    let (m, s, b) = (
-        p.find("## Mission Context").unwrap(),
-        p.find(&format!("## Skill: {skill_id}")).unwrap(),
-        p.find(hdr).unwrap(),
-    );
+    let (m, s, b) = (p.find("## Mission Context").unwrap(), p.find(&format!("## Skill: {skill_id}")).unwrap(), p.find(hdr).unwrap(),);
     assert!(m < s && s < b);
     assert_eq!(p.matches(clause).count(), 1);
-    for needle in extras {
-        assert!(p.contains(needle), "{agent_id} missing {needle}");
-    }
+    for needle in extras { assert!(p.contains(needle), "{agent_id} missing {needle}"); }
 }
 
-fn review_safety_idea() -> Idea {
-    idea("Review the implementation safely", "Preserve the frozen evidence and authority boundaries.")
-}
+fn review_safety_idea() -> Idea { idea("Review the implementation safely", "Preserve the frozen evidence and authority boundaries.") }
 
 #[test]
 fn v1_task_prompt_orders_mission_before_skill_and_projects_authoritative_outputs() {
     let plan = compile_plan();
     let (state, task) = task_for_agent(&plan, "code_writer");
-    let prompt = finalize_v1(
-        &plan,
-        &idea("Implement the approved request", "The feature works by default; do not add a flag."),
-        state, task, "## Task Body\nPerform the implementation.",
+    let prompt = finalize_v1(&plan,
+        &idea("Implement the approved request", "The feature works by default; do not add a flag."), state, task, "## Task Body\nPerform the implementation.",
     );
     assert_eq!(prompt.matches("## Mission Context").count(), 1);
-    let (sys, mis, skl, body) = (
-        prompt.find("## System Instructions").unwrap(), prompt.find("## Mission Context").unwrap(),
-        prompt.find("## Skill: code_writer_core").unwrap(), prompt.find("## Task Body").unwrap(),
-    );
+    let (sys, mis, skl, body) = (prompt.find("## System Instructions").unwrap(), prompt.find("## Mission Context").unwrap(),
+        prompt.find("## Skill: code_writer_core").unwrap(), prompt.find("## Task Body").unwrap(),);
     assert!(sys < mis && mis < skl && skl < body);
-    for needle in [
-        "\"operator_request_title\":\"Implement the approved request\"",
-        "\"permission_profile\":\"CODE_WRITE\"",
-        "\"engine_owned_outputs\":[\"changed_files_manifest\"]",
-        "\"provider_outputs\":[\"implementation_progress\",\"implementation_self_assessment\",\"tests_result\"]",
-        "\"kind\":\"resolved\"",
-    ] {
-        assert!(prompt.contains(needle));
-    }
+    for needle in ["\"operator_request_title\":\"Implement the approved request\"",
+        "\"permission_profile\":\"CODE_WRITE\"", "\"engine_owned_outputs\":[\"changed_files_manifest\"]",
+        "\"provider_outputs\":[\"implementation_progress\",\"implementation_self_assessment\",\"tests_result\"]", "\"kind\":\"resolved\"",
+    ] { assert!(prompt.contains(needle)); }
     validate_persisted_v1_prompt(&plan, &prompt).expect("fresh prompt validates");
 }
 
 #[test]
 fn implementation_auditor_uses_external_procedure_without_prompt_duplication() {
-    assert_external_procedure_once(
-        &compile_plan(), &review_safety_idea(),
-        "proposal_implementation_auditor", "proposal_implementation_audit",
-        "Use changed_files_manifest as canonical Git evidence", "## Task Body",
-        &["\"permission_profile\":\"RO_VERIFY\"", "\"provider_outputs\":[\"audit_report\"]"],
-    );
+    assert_external_procedure_once(&compile_plan(), &review_safety_idea(),
+        "proposal_implementation_auditor", "proposal_implementation_audit", "Use changed_files_manifest as canonical Git evidence", "## Task Body",
+        &["\"permission_profile\":\"RO_VERIFY\"", "\"provider_outputs\":[\"audit_report\"]"],);
 }
 
 #[test]
@@ -1070,9 +726,7 @@ fn security_and_prepush_external_procedures_inject_once_after_mission() {
     for (agent_id, skill_id, clause, hdr) in [
         ("security_checker", "security_checker_core", "read-only scanner results as evidence rather than as a substitute for reasoning", "## Security Assignment"),
         ("prepush_code_reviewer", "prepush_review_core", "Never reinterpret a blocking security or audit result as `pass`.", "## Pre-Push Assignment"),
-    ] {
-        assert_external_procedure_once(&plan, &review_idea, agent_id, skill_id, clause, hdr, &[]);
-    }
+    ] { assert_external_procedure_once(&plan, &review_idea, agent_id, skill_id, clause, hdr, &[]); }
 }
 
 #[test]
@@ -1089,15 +743,11 @@ fn mission_consumers_cover_next_phase_and_transitions() {
 fn consumer_grammar_covers_multi_transition_owner_and_terminal_shapes() {
     let (plan, i) = (compile_plan(), idea("Consumer grammar", "Preserve every downstream consumer shape."));
     let multi = plan.states.values().find(|s| s.transitions.len() > 1).unwrap();
-    let mp = match multi.tasks.iter().max_by_key(|t| t.phase) {
-        Some(t) => finalize_v1(&plan, &i, multi, t, "multi body"),
-        None => finalize_owner_v1(&plan, &i, multi, "multi body"),
-    };
+    let mp = match multi.tasks.iter().max_by_key(|t| t.phase) { Some(t) => finalize_v1(&plan, &i, multi, t, "multi body"),
+        None => finalize_owner_v1(&plan, &i, multi, "multi body"), };
     let consumers = extract_mission_context(&mp)["assignment"]["consumers"].as_array().unwrap().clone();
     assert_eq!(consumers.len(), multi.transitions.len());
-    for t in &multi.transitions {
-        assert!(consumers.iter().any(|c| c["kind"] == "transition" && c["target_state_id"] == t.to && c["when"] == t.condition));
-    }
+    for t in &multi.transitions { assert!(consumers.iter().any(|c| c["kind"] == "transition" && c["target_state_id"] == t.to && c["when"] == t.condition)); }
     let mut term = plan.states.values().find(|s| s.is_end).unwrap().clone();
     term.transitions.clear();
     let mut tplan = plan.clone();
@@ -1123,21 +773,16 @@ fn dynamic_post_approval_and_mediation_assignments_use_the_common_finalizer() {
     let dyn_state = plan.states.values().find(|s| s.dynamic_parallel.is_some()).unwrap();
     let dyn_agent: ResolvedAgent = serde_json::from_str(&plan.dynamic_candidate_bindings[0].resolved_agent_snapshot_json).unwrap();
     assert!(dyn_agent.permission_profile.is_some() && dyn_agent.skill_ref.is_some() && dyn_agent.skill_snapshot_hash.is_some());
-    let dyn_task = CompiledTask {
-        conditional_inputs: Vec::new(), agent: dyn_agent, task_name: "dynamic_review_fixture".into(),
+    let dyn_task = CompiledTask { conditional_inputs: Vec::new(), agent: dyn_agent, task_name: "dynamic_review_fixture".into(),
         inputs: vec!["proposal_current".into()], outputs: vec!["proposal_review_dynamic".into()],
-        output_policies: HashMap::new(), output_schemas: HashMap::new(),
-        parallel: true, phase: 0, selected_outputs_from: None,
-    };
+        output_policies: HashMap::new(), output_schemas: HashMap::new(), parallel: true, phase: 0, selected_outputs_from: None, };
     let dp = finalize_v1(&plan, &i, dyn_state, &dyn_task, "dynamic body");
     assert!(dp.contains("\"origin\":\"dynamic_parallel\"") && dp.matches("## Mission Context").count() == 1);
     let next_phase = dyn_state.tasks.iter().map(|t| t.phase).filter(|p| *p > dyn_task.phase).min().unwrap();
     let exp_next: Vec<_> = dyn_state.tasks.iter().filter(|t| t.phase == next_phase).collect();
     let d_cons = extract_mission_context(&dp)["assignment"]["consumers"].as_array().unwrap().clone();
     assert_eq!(d_cons.len(), exp_next.len());
-    for t in exp_next {
-        assert!(d_cons.iter().any(|c| c["kind"] == "task" && c["task"] == t.task_name && c["agent_id"] == t.agent.agent_id));
-    }
+    for t in exp_next { assert!(d_cons.iter().any(|c| c["kind"] == "task" && c["task"] == t.task_name && c["agent_id"] == t.agent.agent_id)); }
     let (ps, pt) = plan.states.values().find_map(|s| s.post_approval_tasks.first().map(|t| (s, t))).unwrap();
     assert!(finalize_v1(&plan, &i, ps, pt, "post body").contains("\"origin\":\"static\""));
     let ls = plan.states.values().find(|s| s.owner.agent_id == "lead_orchestrator").unwrap();
@@ -1159,8 +804,7 @@ fn active_catalog_preserves_procedure_kinds_and_does_not_duplicate_bundle_body_i
     for s in plan.states.values() {
         for a in std::iter::once(&s.owner).chain(s.tasks.iter().chain(&s.post_approval_tasks).map(|t| &t.agent)) {
             kinds.insert(a.resolved_skill.as_ref().map(|sk| &*sk.skill_type).unwrap_or("none"));
-            if matches!(
-                a.skill_ref.as_deref(),
+            if matches!(a.skill_ref.as_deref(),
                 Some("proposal_review_router_skill" | "code_writer_core" | "proposal_implementation_audit" | "security_checker_core" | "prepush_review_core")
             ) {
                 let sk = a.resolved_skill.as_ref().unwrap();
@@ -1215,19 +859,14 @@ fn persisted_v1_validation_rejects_structural_and_authority_mutations_without_re
     for ctx in [missing, extra, json!({"schema_version": "agent_mission_context_v1"})] {
         assert!(validate_persisted_v1_prompt(&plan, &replace_mission_context(&exact, &ctx)).is_err());
     }
-    for (field, rep) in [
-        ("run_id", json!(RunId::new().to_string())), ("stage_id", json!("different_state")),
+    for (field, rep) in [("run_id", json!(RunId::new().to_string())), ("stage_id", json!("different_state")),
         ("agent_id", json!("different_agent")), ("permission_profile", json!("BROADER_PROFILE")),
     ] {
         let mut mutated = payload.clone();
         mutated[field] = rep;
         assert!(validate_persisted_v1_payload_prompt(&plan, &mutated).is_err(), "{field}");
     }
-    let with_prompt = |ctx: Value| {
-        let mut p = payload.clone();
-        p["prompt"] = json!(replace_mission_context(&exact, &ctx));
-        p
-    };
+    let with_prompt = |ctx: Value| { let mut p = payload.clone(); p["prompt"] = json!(replace_mission_context(&exact, &ctx)); p };
     let diff = RunId::new().to_string();
     let mut coord_ctx = extract_mission_context(&exact);
     coord_ctx["run_id"] = json!(diff);
@@ -1245,9 +884,7 @@ fn persisted_v1_validation_rejects_structural_and_authority_mutations_without_re
     if let Some(c) = consumers.first_mut() {
         let (k, v) = if c["kind"] == "transition" { ("when", "true") } else { ("task", "different_consumer") };
         c[k] = json!(v);
-    } else {
-        consumers.push(json!({"kind": "task", "task": "injected_consumer", "agent_id": task.agent.agent_id}));
-    }
+    } else { consumers.push(json!({"kind": "task", "task": "injected_consumer", "agent_id": task.agent.agent_id})); }
     assert!(validate_persisted_v1_payload_prompt_with_truth(&plan, &r, &i, &with_prompt(consumer_ctx)).is_err());
 }
 
@@ -1257,37 +894,28 @@ fn persisted_mediation_copy_validation_rejects_coordinated_frozen_authority_subs
     let i = idea("Validate copied context", "Persisted bytes must remain authoritative.");
     plan.escalation_policies.push(EscalationPolicySnapshot {
         policy_id: "mission_context_test_policy".into(), schema_version: "p058_escalation_policy_v1".into(),
-        enabled_default: true, applies_to_agent_id: Some("code_writer".into()),
-        applies_to_backend_profile_id: None, applies_to_stage_id: None,
-        max_chain_attempts: 2, max_chain_wall_clock_seconds: 300,
-        triggers: vec!["contract_output_failure".into()],
+        enabled_default: true, applies_to_agent_id: Some("code_writer".into()), applies_to_backend_profile_id: None, applies_to_stage_id: None,
+        max_chain_attempts: 2, max_chain_wall_clock_seconds: 300, triggers: vec!["contract_output_failure".into()],
         tiers: vec![EscalationTierSnapshot { tier_id: "lead_mediation".into(), kind: "lead_mediation".into(), backend_profile_id: None, max_attempts: Some(1) }],
-        policy_hash: "sha256:mission-context-test-policy".into(),
-        digest_version: Some("escalation_blocker_digest_v1".into()), rollout_override_state: None,
-    });
+        policy_hash: "sha256:mission-context-test-policy".into(), digest_version: Some("escalation_blocker_digest_v1".into()), rollout_override_state: None, });
     let lead_state = plan.states.values().find(|s| s.owner.agent_id == "lead_orchestrator").unwrap();
     let (_, alt) = task_for_agent(&plan, "code_writer");
     let (mr, now) = (run(&plan, &i, &lead_state.id), Utc::now());
-    let conflict = WorkflowConflictRecord {
-        conflict_id: "conflict-canonical".into(), conflict_fingerprint: "sha256:mission-context-conflict".into(),
-        run_id: mr.id.to_string(), current_state_id: lead_state.id.clone(),
-        reason: WorkflowConflictReason::NoDeclarativeTransitionMatched,
+    let conflict = WorkflowConflictRecord { conflict_id: "conflict-canonical".into(), conflict_fingerprint: "sha256:mission-context-conflict".into(),
+        run_id: mr.id.to_string(), current_state_id: lead_state.id.clone(), reason: WorkflowConflictReason::NoDeclarativeTransitionMatched,
         operator_label: "No declarative transition matched".into(), status: WorkflowConflictStatus::LeadMediationPending,
         candidate_transition_hash: "sha256:empty".into(), lead_agent_id: Some(lead_state.owner.agent_id.clone()),
-        mediation_record_id: Some("mediation-conflict-canonical".into()),
-        created_at: now, updated_at: now, diagnostic_redaction_tier: "operator_safe".into(),
+        mediation_record_id: Some("mediation-conflict-canonical".into()), created_at: now, updated_at: now, diagnostic_redaction_tier: "operator_safe".into(),
         ..crate::test_records::workflow_conflict()
     };
-    let mediation = LeadConflictMediationRecord {
-        id: "mediation-conflict-canonical".into(), run_id: mr.id.to_string(),
+    let mediation = LeadConflictMediationRecord { id: "mediation-conflict-canonical".into(), run_id: mr.id.to_string(),
         conflict_id: conflict.conflict_id.clone(), conflict_fingerprint: conflict.conflict_fingerprint.clone(),
         lead_agent_id: lead_state.owner.agent_id.clone(), status: LeadMediationStatus::Queued,
         created_at: now, updated_at: now, ..crate::test_records::lead_mediation()
     };
     let p017 = p017_mediation_copy_truth(&plan, &mr, &conflict, &mediation).unwrap();
     let (policy, tier) = plan.escalation_policies.iter().find_map(|p| p.tiers.iter().find(|t| t.kind == "lead_mediation").map(|t| (p, t))).unwrap();
-    let ledger = EscalationLedger {
-        id: "ledger-canonical".into(), stage_id: lead_state.id.clone(), agent_id: "code_writer".into(),
+    let ledger = EscalationLedger { id: "ledger-canonical".into(), stage_id: lead_state.id.clone(), agent_id: "code_writer".into(),
         policy_id: policy.policy_id.clone(), policy_hash: policy.policy_hash.clone(), status_raw: "active".into(),
         current_tier_id: Some(tier.tier_id.clone()), current_tier_kind_raw: Some(tier.kind.clone()),
         chain_attempt_index: 1, trigger_raw: Some("contract_output_failure".into()),
@@ -1338,9 +966,7 @@ use db::test_postgres::registered_pool as test_pool;
 fn start_run_catalog(lead_prompt: &str) -> String {
     use std::fmt::Write;
     let mut cat = String::from("schema_version: 1\npermission_profiles:\n  ORCH: {}\ncontracts:\n  LeadResolutionContract:\n    format: json\n    required_fields: [resolution_mode]\nbackend_profiles:\n");
-    for (p, m) in MATRIX_PROFILES {
-        writeln!(cat, "  {p}:\n    provider: codex_acp\n    model: {m}\n    effort: high").unwrap();
-    }
+    for (p, m) in MATRIX_PROFILES { writeln!(cat, "  {p}:\n    provider: codex_acp\n    model: {m}\n    effort: high").unwrap(); }
     writeln!(cat, "agents:\n  - id: lead\n    system_role: lead\n    backend_profile: codex_orchestrator_high\n    permission_profile: ORCH\n    lead_resolution_contract: LeadResolutionContract\n    prompt: {lead_prompt}").unwrap();
     cat
 }
@@ -1349,22 +975,11 @@ fn start_run_fixture(root: &Path, idea_id: IdeaId) -> Command {
     let (wf, cat) = (root.join("workflow.yaml"), root.join("catalog.yaml"));
     std::fs::write(&wf, "workflow:\n  id: mission-start-test\n  family: mission_start_test\ninitial_state: done\nstates:\n  done:\n    label: Done\n    type: end\n    owner: lead\n").unwrap();
     std::fs::write(&cat, start_run_catalog("Lead the run.")).unwrap();
-    std::fs::copy(
-        repository_root().join("examples/agents/codex-model-variant-matrix.v1.json"),
-        root.join("codex-model-variant-matrix.v1.json"),
-    )
-    .unwrap();
-    Command::StartRun(StartRunCmd {
-        idea_id,
-        workflow_id: "mission-start-test".into(),
-        workflow_title: "Mission start test".into(),
-        workspace_root: root.to_string_lossy().into(),
-        artifact_root: root.join("artifacts").to_string_lossy().into(),
-        delivery_configuration_json: None,
-        workflow_yaml_path: wf.to_string_lossy().into(),
-        agent_catalog_yaml_path: cat.to_string_lossy().into(),
-        review_routing_json: None,
-        rollout_contract_preflight_policy_json: None,
+    std::fs::copy(repository_root().join("examples/agents/codex-model-variant-matrix.v1.json"), root.join("codex-model-variant-matrix.v1.json"),).unwrap();
+    Command::StartRun(StartRunCmd { idea_id,
+        workflow_id: "mission-start-test".into(), workflow_title: "Mission start test".into(), workspace_root: root.to_string_lossy().into(),
+        artifact_root: root.join("artifacts").to_string_lossy().into(), delivery_configuration_json: None, workflow_yaml_path: wf.to_string_lossy().into(),
+        agent_catalog_yaml_path: cat.to_string_lossy().into(), review_routing_json: None, rollout_contract_preflight_policy_json: None,
         closeout_readiness_mode: None,
     })
 }
@@ -1372,37 +987,25 @@ fn start_run_fixture(root: &Path, idea_id: IdeaId) -> Command {
 fn matrix_bridge_start_run_fixture(root: &Path, idea_id: IdeaId) -> Command {
     use std::fmt::Write;
     let cmd = start_run_fixture(root, idea_id);
-    let rows = [
-        ("lead", "Orchestrate", "codex_orchestrator_high", "Orchestrate the test."),
-        ("architect", "Architect", "codex_architect_high", "Architect the test."),
-        ("auditor", "Audit", "codex_audit_high", "Audit the test."),
-        ("writer", "Write", "codex_writer_high", "Write the test."),
-        ("builder", "Build", "codex_builder_high", "Build the test."),
-        ("routine_orchestrator", "Coordinate", "codex_orchestrator_acp", "Coordinate the test."),
-        ("operator", "Operate", "codex_ops_low", "Operate the test."),
+    let rows = [("lead", "Orchestrate", "codex_orchestrator_high", "Orchestrate the test."),
+        ("architect", "Architect", "codex_architect_high", "Architect the test."), ("auditor", "Audit", "codex_audit_high", "Audit the test."),
+        ("writer", "Write", "codex_writer_high", "Write the test."), ("builder", "Build", "codex_builder_high", "Build the test."),
+        ("routine_orchestrator", "Coordinate", "codex_orchestrator_acp", "Coordinate the test."), ("operator", "Operate", "codex_ops_low", "Operate the test."),
         ("critical_orchestrator", "Critical coordination", "astra_orchestrator_critical", "Coordinate the critical test."),
         ("critical_auditor", "Critical audit", "astra_audit_critical", "Audit the critical test."),
-        ("critical_builder", "Critical build", "astra_builder_critical", "Build the critical test."),
-    ];
+        ("critical_builder", "Critical build", "astra_builder_critical", "Build the critical test."),];
     let mut wf = String::from("workflow:\n  id: codex-variant-production-bridge\n  family: codex_variant_production_bridge\ninitial_state: work\nstates:\n  work:\n    label: Work\n    owner: lead\n    run:\n      parallel:\n");
     let mut cat = start_run_catalog("Orchestrate the test.");
     for (idx, (id, task, profile, prompt)) in rows.into_iter().enumerate() {
         writeln!(wf, "        - agent: {id}\n          task: {task}").unwrap();
-        if idx > 0 {
-            writeln!(cat, "  - id: {id}\n    backend_profile: {profile}\n    permission_profile: ORCH\n    prompt: {prompt}").unwrap();
-        }
+        if idx > 0 { writeln!(cat, "  - id: {id}\n    backend_profile: {profile}\n    permission_profile: ORCH\n    prompt: {prompt}").unwrap(); }
     }
     std::fs::write(root.join("workflow.yaml"), wf).unwrap();
     std::fs::write(root.join("catalog.yaml"), cat).unwrap();
     cmd
 }
 
-async fn assert_start_run_catalog_text_mutation_is_write_free(
-    pool: &PgPool,
-    handler: &CommandHandler,
-    case: &str,
-    mutate: impl FnOnce(String) -> String,
-) {
+async fn assert_start_run_catalog_text_mutation_is_write_free(pool: &PgPool, handler: &CommandHandler, case: &str, mutate: impl FnOnce(String) -> String,) {
     let root = tempfile::tempdir().unwrap();
     let valid = idea(&format!("Matrix admission {case}"), "Reject drift before writes.");
     ideas::insert(pool, &valid).await.unwrap();
@@ -1412,26 +1015,17 @@ async fn assert_start_run_catalog_text_mutation_is_write_free(
     let err = handler.handle(cmd, caller()).await.err().unwrap().to_string();
     assert!(err.contains("codex_model_variant_matrix_v1") || err.contains("duplicate YAML mapping key"), "{case}: {err}");
     for table in ["runs", "stage_executions", "work_items"] {
-        let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
-            .fetch_one(pool)
-            .await
-            .unwrap();
+        let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}"))).fetch_one(pool).await.unwrap();
         assert_eq!(count, 0, "{case}: {table}");
     }
 }
 
-async fn assert_start_run_catalog_mutation_is_write_free(
-    pool: &PgPool,
-    handler: &CommandHandler,
-    case: &str,
-    mutate: impl FnOnce(&mut serde_yaml::Mapping),
-) {
+async fn assert_start_run_catalog_mutation_is_write_free(pool: &PgPool, handler: &CommandHandler, case: &str, mutate: impl FnOnce(&mut serde_yaml::Mapping),) {
     assert_start_run_catalog_text_mutation_is_write_free(pool, handler, case, |text| {
         let mut cat: serde_yaml::Value = serde_yaml::from_str(&text).unwrap();
         mutate(cat.get_mut("backend_profiles").and_then(serde_yaml::Value::as_mapping_mut).unwrap());
         serde_yaml::to_string(&cat).unwrap()
-    })
-    .await;
+    }).await;
 }
 
 #[tokio::test]
@@ -1441,36 +1035,22 @@ async fn production_start_run_rejects_matrix_drift_before_any_run_stage_or_work_
     for (profile_id, _) in MATRIX_PROFILES {
         for (field, rep) in [("model", "gpt-5.6"), ("effort", "medium"), ("provider", "codex")] {
             assert_start_run_catalog_mutation_is_write_free(&pool, &handler, &format!("{profile_id}.{field}"), |profiles| {
-                profiles
-                    .get_mut(serde_yaml::Value::String(profile_id.into()))
-                    .and_then(serde_yaml::Value::as_mapping_mut)
-                    .unwrap()
+                profiles.get_mut(serde_yaml::Value::String(profile_id.into())).and_then(serde_yaml::Value::as_mapping_mut).unwrap()
                     .insert(serde_yaml::Value::String(field.into()), serde_yaml::Value::String(rep.into()));
-            })
-            .await;
+            }).await;
         }
         assert_start_run_catalog_mutation_is_write_free(&pool, &handler, &format!("missing {profile_id}"), |profiles| {
             profiles.remove(serde_yaml::Value::String(profile_id.into()));
-        })
-        .await;
+        }).await;
     }
     assert_start_run_catalog_mutation_is_write_free(&pool, &handler, "extra Codex profile", |profiles| {
         let extra = profiles.get(serde_yaml::Value::String("codex_builder_high".into())).unwrap().clone();
         profiles.insert(serde_yaml::Value::String("codex_extra".into()), extra);
-    })
-    .await;
-    assert_start_run_catalog_text_mutation_is_write_free(&pool, &handler, "duplicate root key", |c| {
-        format!("{c}schema_version: 1\n")
-    })
-    .await;
+    }).await;
+    assert_start_run_catalog_text_mutation_is_write_free(&pool, &handler, "duplicate root key", |c| { format!("{c}schema_version: 1\n") }).await;
     assert_start_run_catalog_text_mutation_is_write_free(&pool, &handler, "duplicate nested key", |c| {
-        c.replacen(
-            "    model: gpt-6.1-sol\n    effort: high",
-            "    model: gpt-6.1-sol\n    model: gpt-6-luna\n    effort: high",
-            1,
-        )
-    })
-    .await;
+        c.replacen("    model: gpt-6.1-sol\n    effort: high", "    model: gpt-6.1-sol\n    model: gpt-6-luna\n    effort: high", 1,)
+    }).await;
 }
 
 #[tokio::test]
@@ -1492,9 +1072,7 @@ async fn production_start_run_rejects_missing_or_oversized_idea_before_run_and_w
 #[tokio::test]
 // boundary-no-op: model fixture coverage only; runtime authorization is unchanged.
 async fn production_codex_variant_bridge_serializes_all_admitted_rows() {
-    use acp::adapters::{
-        codex::CodexAdapter, AcpAdapter, AcpLaunchSpec, AcpSessionNewSpec, LaunchResourceGuard,
-    };
+    use acp::adapters::{ codex::CodexAdapter, AcpAdapter, AcpLaunchSpec, AcpSessionNewSpec, LaunchResourceGuard, };
     use acp::AcpRuntimeManager;
     use std::os::unix::fs::PermissionsExt;
     let (pool, workspace, peer) = (test_pool().await, tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -1530,9 +1108,7 @@ send({{"jsonrpc":"2.0","id":m["id"],"result":{{"stopReason":"end_turn","sessionI
         fn prepare_launch_spec(&self, _: &acp::ExecutionRequest, _: &mut LaunchResourceGuard) -> anyhow::Result<AcpLaunchSpec> {
             Ok(AcpLaunchSpec::new(&self.script))
         }
-        fn prepare_session_new_spec(&self, req: &acp::ExecutionRequest) -> anyhow::Result<AcpSessionNewSpec> {
-            self.inner.prepare_session_new_spec(req)
-        }
+        fn prepare_session_new_spec(&self, req: &acp::ExecutionRequest) -> anyhow::Result<AcpSessionNewSpec> { self.inner.prepare_session_new_spec(req) }
     }
     let i = idea("Codex variant production bridge", "Carry all admitted assignments through the standard queue.");
     ideas::insert(&pool, &i).await.unwrap();
@@ -1541,8 +1117,7 @@ send({{"jsonrpc":"2.0","id":m["id"],"result":{{"stopReason":"end_turn","sessionI
     let CommandResult::RunStarted { run_id } = handler.handle(matrix_bridge_start_run_fixture(&ws_root, i.id), caller()).await.unwrap().result else {
         panic!("unexpected StartRun");
     };
-    let adapter = std::sync::Arc::new(ScriptedCodexAdapter {
-        inner: CodexAdapter::new_with_binary(script.to_string_lossy()),
+    let adapter = std::sync::Arc::new(ScriptedCodexAdapter { inner: CodexAdapter::new_with_binary(script.to_string_lossy()),
         script: script.to_string_lossy().into(),
     }) as std::sync::Arc<dyn AcpAdapter>;
     let runtime = std::sync::Arc::new(AcpRuntimeManager::new_with_adapters(vec![adapter]));
@@ -1563,14 +1138,9 @@ send({{"jsonrpc":"2.0","id":m["id"],"result":{{"stopReason":"end_turn","sessionI
     assert_eq!(queued, exp_q);
     tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
     for _ in 0..items.len() * 4 {
-        if std::fs::read_to_string(&observed_path).unwrap_or_default().lines().count() == exp_q.len() {
-            break;
-        }
-        let ok = match executor.process_next_item().await {
-            Ok(p) => p,
-            Err(e) if e.to_string().contains("valid required outputs") => true,
-            Err(e) => panic!("production bridge failed before ACP observation: {e:#}"),
-        };
+        if std::fs::read_to_string(&observed_path).unwrap_or_default().lines().count() == exp_q.len() { break; }
+        let ok = match executor.process_next_item().await { Ok(p) => p,
+            Err(e) if e.to_string().contains("valid required outputs") => true, Err(e) => panic!("production bridge failed before ACP observation: {e:#}"), };
         if !ok {
             let ws: Vec<_> = work_items::list_by_run(&pool, run_id).await.unwrap().into_iter().map(|it| format!("{}:{}", it.kind, it.status)).collect();
             let ag = sqlx::query_as::<_, (String, String)>("SELECT ae.agent_id, ae.status FROM agent_executions ae JOIN stage_executions se ON se.id = ae.stage_execution_id WHERE se.run_id = $1 ORDER BY ae.agent_id")
@@ -1643,16 +1213,11 @@ fn persisted_snapshot_quartet_exhausts_all_presence_states_and_never_falls_back(
     let (wf_path, cat_path) = (temp.path().join("workflow.yaml"), temp.path().join("agents.yaml"));
     std::fs::copy(root.join("examples/workflows/full-mvp-live.yaml"), &wf_path).unwrap();
     let mut cat = std::fs::read_to_string(root.join("examples/agents/agents.yaml")).unwrap();
-    for (profile, model, effort) in [
-        ("codex_orchestrator_high", "gpt-5.6", "custom-effort"),
-        ("codex_audit_high", "custom-model", "ultra"),
-        ("codex_writer_high", "gpt-6-sol", "high"),
+    for (profile, model, effort) in [("codex_orchestrator_high", "gpt-5.6", "custom-effort"),
+        ("codex_audit_high", "custom-model", "ultra"), ("codex_writer_high", "gpt-6-sol", "high"),
     ] {
-        cat = cat.replacen(
-            &format!("  {profile}:\n    provider: codex_acp\n    model: gpt-6.1-sol\n    effort: high"),
-            &format!("  {profile}:\n    provider: codex_acp\n    model: {model}\n    effort: {effort}"),
-            1,
-        );
+        cat = cat.replacen(&format!("  {profile}:\n    provider: codex_acp\n    model: gpt-6.1-sol\n    effort: high"),
+            &format!("  {profile}:\n    provider: codex_acp\n    model: {model}\n    effort: {effort}"), 1,);
     }
     std::fs::write(&cat_path, cat).unwrap();
     for skill in ["code-implementation", "implementation-audit", "prepush-review", "proposal-review-router", "security-review"] {
@@ -1672,11 +1237,8 @@ fn persisted_snapshot_quartet_exhausts_all_presence_states_and_never_falls_back(
     assert_eq!(replayed.catalog_snapshot_json, hist.catalog_snapshot_json);
     assert_eq!(replayed.workflow_snapshot_hash, hist.workflow_snapshot_hash);
     assert_eq!(replayed.catalog_snapshot_hash, hist.catalog_snapshot_hash);
-    let tuples: Vec<_> = replayed
-        .states.values()
-        .flat_map(|s| std::iter::once(&s.owner).chain(s.tasks.iter().map(|t| &t.agent)))
-        .map(|a| (a.model.as_deref(), a.effort.as_deref()))
-        .collect();
+    let tuples: Vec<_> = replayed.states.values().flat_map(|s| std::iter::once(&s.owner).chain(s.tasks.iter().map(|t| &t.agent)))
+        .map(|a| (a.model.as_deref(), a.effort.as_deref())).collect();
     for exp in [(Some("gpt-5.6"), Some("custom-effort")), (Some("custom-model"), Some("ultra")), (Some("gpt-6-sol"), Some("high"))] {
         assert!(tuples.contains(&exp), "{tuples:?}");
     }

@@ -3,7 +3,7 @@ REVOKE ALL ON SCHEMA forge FROM PUBLIC;
 SET LOCAL search_path = pg_catalog, forge, public;
 
 CREATE OR REPLACE FUNCTION forge.revision() RETURNS bigint
-LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$ SELECT 150::bigint $$;
+LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$ SELECT 151::bigint $$;
 
 CREATE OR REPLACE FUNCTION forge.valid_json(value text) RETURNS boolean
 LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$

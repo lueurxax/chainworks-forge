@@ -110,9 +110,11 @@ Design intent and work-in-progress lives under [`proposals/`](proposals). When a
 
 - [P112 — Enforce role permissions for ACP execution](https://github.com/lueurxax/chainworks-forge/blob/3dc91e088504cee81510d40f468ecef246bf0913/docs/proposals/112-acp-role-permission-enforcement.md) — Deferred security work extracted from P111; independent of the Antigravity replacement.
 
-- P116 covers immutable approval presentations. The original December replay and storage measurement artifacts were retired to Git history.
+- P116 is implemented: [immutable human approval presentations](reference/immutable-human-approval-presentations.md).
 
-- [P117 — Replace intermediate workflow files with versioned data through the Forge API](proposals/117-versioned-forge-api-without-intermediate-files.md) combines the implemented [review-context contract](reference/review-context.md), retained drafts, [review storage](reference/review-storage.md) and approval presentations. New `full-mvp-live` runs use the versioned transport from `idea_brief`. P116 and P117 propose a Files view for materials published for people, with a scoped list and on-demand opening. Temporary default-preset replay and ten-run measurement artifacts were retired to Git history.
+- [P117 — Replace intermediate workflow files with versioned data through the Forge API](proposals/117-versioned-forge-api-without-intermediate-files.md) combines the implemented [review-context contract](reference/review-context.md), retained drafts, [review storage](reference/review-storage.md) and [saved approval presentations](reference/immutable-human-approval-presentations.md). New `full-mvp-live` runs use the versioned transport from `idea_brief`. The [Files view](reference/immutable-human-approval-presentations.md#files-and-approval-ui) lists the material published for people and opens it on demand. Temporary default-preset replay and ten-run measurement artifacts were retired to Git history.
+
+- [P118 — Operator study of saved material and retention policy](proposals/118-human-presentation-operator-study-and-retention-policy.md) is active. It has a [protocol](proposals/118-control-artifacts/operator-study-protocol.md) and no results yet.
 
 - [P119 — Search latency and production admission](proposals/119-postgresql-execution-admission.md) covers search performance, a physical macOS restart and upgrades that change the daemon signature.
 

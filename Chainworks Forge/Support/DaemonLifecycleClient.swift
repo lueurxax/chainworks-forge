@@ -442,6 +442,15 @@ final class DaemonSubscription {
 
     deinit { readerTask.cancel(); socket.cancel(with: .goingAway, reason: nil) }
 
+    /// A refused feed must not look like a lost connection, which is worth one reconnect.
+    static func receptionError(closeCode: Int, error: Error) -> DaemonClientError {
+        switch closeCode {
+        case 1008, 4401, 4403: .graphqlErrors(["daemon subscriptions not permitted"])
+        case 1002, 1003: .graphqlErrors(["daemon subscription protocol error"])
+        default: .transport(error)
+        }
+    }
+
     private static func drive(
         socket: URLSessionWebSocketTask, bearerToken: String,
         continuation: AsyncStream<Result<DaemonStatus, DaemonClientError>>.Continuation
@@ -453,7 +462,10 @@ final class DaemonSubscription {
 
         while !Task.isCancelled {
             let msg: URLSessionWebSocketTask.Message
-            do { msg = try await socket.receive() } catch { failTransport(error); return }
+            do { msg = try await socket.receive() } catch {
+                continuation.yield(.failure(receptionError(closeCode: socket.closeCode.rawValue, error: error)))
+                continuation.finish(); return
+            }
             guard case .string(let text) = msg, let data = text.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let type = obj["type"] as? String else { continue }
@@ -525,17 +537,31 @@ private struct SchedulerReadbackData: Decodable {
 final class SchedulerHealthViewModel: ObservableObject {
     @Published private(set) var readback: SchedulerHealthReadback?
     @Published private(set) var lastError: DaemonClientError?
-    private let client: DaemonLifecycleClient
+    private let makeClient: @MainActor () -> DaemonLifecycleClient
+    private var readEpoch = UUID()
 
-    init(client: DaemonLifecycleClient) { self.client = client }
+    init(client: DaemonLifecycleClient) { makeClient = { client } }
+    private init(makeClient: @escaping @MainActor () -> DaemonLifecycleClient) { self.makeClient = makeClient }
 
     func refresh() async {
-        do { readback = try await client.schedulerReadback(); lastError = nil }
-        catch let error as DaemonClientError { lastError = error }
-        catch { lastError = .transport(error) }
+        let epoch = UUID()
+        readEpoch = epoch
+        do {
+            let result = try await makeClient().schedulerReadback()
+            guard readEpoch == epoch else { return }
+            readback = result; lastError = nil
+        } catch {
+            guard readEpoch == epoch else { return }
+            readback = nil; lastError = (error as? DaemonClientError) ?? .transport(error)
+        }
     }
 
-    static func bootstrap() -> SchedulerHealthViewModel { SchedulerHealthViewModel(client: DaemonLifecycleClient(endpoint: .operatorDefault())) }
+    static func bootstrap(
+        connection: P116OperatorConnection = P116OperatorConnection(),
+        client: @escaping @MainActor (DaemonClientEndpoint) -> DaemonLifecycleClient = { DaemonLifecycleClient(endpoint: $0) }
+    ) -> SchedulerHealthViewModel {
+        SchedulerHealthViewModel(makeClient: { client(connection.lifecycleEndpoint()) })
+    }
     var bannerIssue: SchedulerHealthBannerIssue? { SchedulerHealthPresentation.bannerIssue(for: readback) }
 }
 
@@ -620,41 +646,108 @@ enum DaemonOperatorTokenStore {
 final class DaemonStatusViewModel: ObservableObject {
     @Published private(set) var status: DaemonStatus?
     @Published private(set) var lastError: DaemonClientError?
+    /// Separate from `lastError`: a healthy snapshot does not mean the live feed is back.
+    @Published private(set) var subscriptionError: DaemonClientError?
     private static let defaultStartupRetryDelays = Array(repeating: Duration.milliseconds(250), count: 8) + Array(repeating: Duration.seconds(1), count: 28)
 
     var isUnavailable: Bool { status == nil }
-    var shouldDisplayBanner: Bool { status.map { $0.state != .ready } ?? true }
+    var shouldDisplayBanner: Bool { status.map { $0.state != .ready || subscriptionError != nil } ?? true }
 
-    private let client: DaemonLifecycleClient
+    private let makeClient: @MainActor () -> DaemonLifecycleClient
+    private let subscribe: @MainActor (DaemonLifecycleClient) -> AsyncStream<Result<DaemonStatus, DaemonClientError>>
+    private let followsDiscovery: Bool
     private var subscriptionTask: Task<Void, Never>?
+    private var subscriptionEndpoint: DaemonClientEndpoint?
+    private var wantsSubscription = false
+    private var streamEpoch = UUID()
+    private var readEpoch = UUID()
+    private var canRebind = true
 
-    init(client: DaemonLifecycleClient) { self.client = client }
+    init(client: DaemonLifecycleClient) {
+        makeClient = { client }; subscribe = Self.liveFrames; followsDiscovery = false
+    }
+    private init(
+        makeClient: @escaping @MainActor () -> DaemonLifecycleClient,
+        subscribe: @escaping @MainActor (DaemonLifecycleClient) -> AsyncStream<Result<DaemonStatus, DaemonClientError>>
+    ) {
+        self.makeClient = makeClient; self.subscribe = subscribe; followsDiscovery = true
+    }
     deinit { subscriptionTask?.cancel() }
 
     func refresh() async {
-        do { status = try await client.snapshot(); lastError = nil }
-        catch let error as DaemonClientError { status = nil; lastError = error }
-        catch { status = nil; lastError = .transport(error) }
+        canRebind = true
+        guard let client = await refreshSnapshot(), followsDiscovery, wantsSubscription else { return }
+        if subscriptionTask == nil || subscriptionEndpoint != client.endpoint { openSubscription(client) }
+    }
+
+    /// The client that answered, or nil when the read failed or a newer one took over.
+    private func refreshSnapshot() async -> DaemonLifecycleClient? {
+        let epoch = UUID(), client = makeClient()
+        readEpoch = epoch
+        do {
+            let result = try await client.snapshot()
+            guard readEpoch == epoch else { return nil }
+            status = result; lastError = nil
+            return client
+        } catch {
+            guard readEpoch == epoch else { return nil }
+            status = nil; lastError = (error as? DaemonClientError) ?? .transport(error)
+            return nil
+        }
     }
 
     func startSnapshotPlusSubscribe(startupRetryDelays: [Duration]? = nil) async {
-        subscriptionTask?.cancel()
+        let startupEpoch = UUID()
+        streamEpoch = startupEpoch; wantsSubscription = false
+        subscriptionTask?.cancel(); subscriptionTask = nil; subscriptionError = nil
         await refresh()
         for delay in startupRetryDelays ?? Self.defaultStartupRetryDelays {
-            guard status == nil, Self.isTransientStartupError(lastError) else { break }
+            guard streamEpoch == startupEpoch, status == nil, Self.isTransientStartupError(lastError) else { break }
             do { try await ContinuousClock().sleep(for: delay) } catch { return }
             guard !Task.isCancelled else { return }
             await refresh()
         }
-        let subscription = client.subscribe()
+        guard !Task.isCancelled, streamEpoch == startupEpoch else { return }
+        wantsSubscription = true
+        openSubscription(makeClient())
+    }
+
+    private func openSubscription(_ client: DaemonLifecycleClient) {
+        subscriptionTask?.cancel()
+        let epoch = UUID(), frames = subscribe(client)
+        streamEpoch = epoch; subscriptionEndpoint = client.endpoint
         subscriptionTask = Task { [weak self] in
-            for await frame in subscription.stream {
-                guard !Task.isCancelled, let self else { break }
+            var ending = DaemonClientError.transport(URLError(.networkConnectionLost))
+            read: for await frame in frames {
+                guard !Task.isCancelled, let self, self.streamEpoch == epoch else { return }
                 switch frame {
-                case .success(let status): await MainActor.run { self.apply(frame: status) }
-                case .failure(let error): await MainActor.run { self.lastError = error }; await self.refresh(); return
+                case .success(let status): self.apply(frame: status)
+                case .failure(let error): ending = error; break read
                 }
             }
+            await self?.feedEnded(ending, epoch: epoch, endpoint: client.endpoint)
+        }
+    }
+
+    /// Reopens the feed at most once, and only when the daemon moved to another endpoint.
+    private func feedEnded(_ error: DaemonClientError, epoch: UUID, endpoint: DaemonClientEndpoint) async {
+        guard !Task.isCancelled, streamEpoch == epoch else { return }
+        subscriptionError = error; subscriptionTask = nil
+        let current = await refreshSnapshot()
+        guard !Task.isCancelled, streamEpoch == epoch, followsDiscovery, wantsSubscription, canRebind,
+              Self.isTransientStartupError(error), let current, current.endpoint != endpoint else { return }
+        canRebind = false
+        openSubscription(current)
+    }
+
+    static func liveFrames(_ client: DaemonLifecycleClient) -> AsyncStream<Result<DaemonStatus, DaemonClientError>> {
+        let subscription = client.subscribe()
+        return AsyncStream { continuation in
+            let task = Task {
+                for await frame in subscription.stream { continuation.yield(frame) }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
         }
     }
 
@@ -666,6 +759,13 @@ final class DaemonStatusViewModel: ObservableObject {
         }
     }
 
-    func apply(frame: DaemonStatus) { status = frame; lastError = nil }
-    @MainActor static func bootstrap() -> DaemonStatusViewModel { DaemonStatusViewModel(client: DaemonLifecycleClient(endpoint: .operatorDefault())) }
+    func apply(frame: DaemonStatus) { status = frame; lastError = nil; subscriptionError = nil }
+
+    static func bootstrap(
+        connection: P116OperatorConnection = P116OperatorConnection(),
+        client: @escaping @MainActor (DaemonClientEndpoint) -> DaemonLifecycleClient = { DaemonLifecycleClient(endpoint: $0) },
+        subscription: @escaping @MainActor (DaemonLifecycleClient) -> AsyncStream<Result<DaemonStatus, DaemonClientError>> = DaemonStatusViewModel.liveFrames
+    ) -> DaemonStatusViewModel {
+        DaemonStatusViewModel(makeClient: { client(connection.lifecycleEndpoint()) }, subscribe: subscription)
+    }
 }

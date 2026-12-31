@@ -32,13 +32,9 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use domain::artifact_contracts::ImplementationSelfAssessmentSummary;
-use domain::closeout_readiness::{
-    CloseoutFingerprint, CloseoutReadiness, CloseoutReadinessDecision, CloseoutReadinessStatus,
-};
+use domain::closeout_readiness::{ CloseoutFingerprint, CloseoutReadiness, CloseoutReadinessDecision, CloseoutReadinessStatus, };
 use domain::closeout_readiness_mode::CloseoutReadinessModeResult;
-use domain::proposal_gate_result::{
-    ProposalGateFailureClassification, ProposalGateResult, ProposalGateStatus,
-};
+use domain::proposal_gate_result::{ ProposalGateFailureClassification, ProposalGateResult, ProposalGateStatus, };
 use domain::risk_lineage::{risks_satisfy_enter_manual_release, RiskAcceptanceLineage};
 
 /// Accepted latency budget for fingerprint computation per R14.
@@ -51,15 +47,10 @@ const FINGERPRINT_LATENCY_BUDGET_MS: u64 = 5_000;
 pub const NO_DIFF_CONVERGENCE_THRESHOLD: usize = 3;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct NoDiffConvergence {
-    pub consecutive_attempts: usize,
-    pub threshold: usize,
-}
+pub struct NoDiffConvergence { pub consecutive_attempts: usize, pub threshold: usize, }
 
 impl NoDiffConvergence {
-    fn triggered(self) -> bool {
-        self.threshold > 0 && self.consecutive_attempts >= self.threshold
-    }
+    fn triggered(self) -> bool { self.threshold > 0 && self.consecutive_attempts >= self.threshold }
 }
 
 /// Inputs required by the synthesizer.
@@ -112,66 +103,37 @@ pub struct SynthesizerResult {
 ///   - Applies gate_cause_routing
 ///   - Verifies fingerprint composition
 ///   - Returns fail-closed on fingerprint latency breach
-pub fn synthesize_implementation_closeout_readiness_for_state9(
-    inputs: SynthesizerInputs<'_>,
-) -> SynthesizerResult {
+pub fn synthesize_implementation_closeout_readiness_for_state9(inputs: SynthesizerInputs<'_>,) -> SynthesizerResult {
     let generation_id = format!("cr-{}", Uuid::new_v4());
 
     // Compute the current blocker digest once when an assessment is available.
     // Persisted on the readiness generation so the next synthesis can compare
     // against it for soft-convergence detection (BLK-011).
-    let current_blocker_digest = inputs
-        .self_assessment
-        .map(|assessment| compute_blocker_digest(assessment, inputs.gate_result));
+    let current_blocker_digest = inputs.self_assessment.map(|assessment| compute_blocker_digest(assessment, inputs.gate_result));
 
     // Fingerprint latency breach → fails closed.
     if inputs.fingerprint_latency_exceeded {
         return SynthesizerResult {
-            readiness: CloseoutReadiness {
-                run_id: inputs.run_id.to_string(),
-                stage_id: inputs.stage_id.to_string(),
-                status: CloseoutReadinessStatus::Unknown,
-                decision: CloseoutReadinessDecision::BlockWithEvidence,
-                generation_id,
-                readiness_mode: inputs.mode_result.effective_mode().as_str().to_string(),
-                diagnostic_reason: Some(
-                    "closeout_fingerprint_unavailable: latency budget exceeded".into(),
-                ),
-                primary_unblock: Some("Fingerprint unavailable — rerun or waive".into()),
-                code_blocker_count: 0,
-                handoff_owner: None,
-                risk_settlement_required: false,
-                fingerprint: None,
-                synthesized_at: Utc::now(),
-            },
-            current_blocker_digest,
-        };
+            readiness: CloseoutReadiness { run_id: inputs.run_id.to_string(),
+                stage_id: inputs.stage_id.to_string(), status: CloseoutReadinessStatus::Unknown, decision: CloseoutReadinessDecision::BlockWithEvidence,
+                generation_id, readiness_mode: inputs.mode_result.effective_mode().as_str().to_string(),
+                diagnostic_reason: Some("closeout_fingerprint_unavailable: latency budget exceeded".into(),),
+                primary_unblock: Some("Fingerprint unavailable — rerun or waive".into()), code_blocker_count: 0, handoff_owner: None,
+                risk_settlement_required: false, fingerprint: None, synthesized_at: Utc::now(), },
+            current_blocker_digest, };
     }
 
     // Diagnostic/unknown/malformed mode → fails closed per R14.
     // These states cannot enter manual release without an operator decision grounded
     // in enforcement truth.
     if inputs.mode_result.is_diagnostic() {
-        let mode_err = match inputs.mode_result {
-            CloseoutReadinessModeResult::Diagnostic(e) => e.to_string(),
-            _ => "unknown diagnostic reason".into(),
-        };
-        let mut readiness = build_readiness(
-            inputs,
-            generation_id,
-            CloseoutReadinessStatus::Blocked,
-            CloseoutReadinessDecision::AwaitOperatorDecision,
-            Some(format!(
-                "diagnostic_mode: {} — cannot enter manual release without operator decision grounded in enforcement truth",
-                mode_err
-            )),
-            Some("Resolve closeout_readiness_mode configuration"),
-        );
+        let mode_err = match inputs.mode_result { CloseoutReadinessModeResult::Diagnostic(e) => e.to_string(), _ => "unknown diagnostic reason".into(), };
+        let mut readiness = build_readiness(inputs,
+            generation_id, CloseoutReadinessStatus::Blocked, CloseoutReadinessDecision::AwaitOperatorDecision,
+            Some(format!("diagnostic_mode: {} — cannot enter manual release without operator decision grounded in enforcement truth", mode_err)),
+            Some("Resolve closeout_readiness_mode configuration"),);
         readiness.readiness_mode = "advisory".into();
-        return SynthesizerResult {
-            readiness,
-            current_blocker_digest,
-        };
+        return SynthesizerResult { readiness, current_blocker_digest, };
     }
 
     // Capture mode reference before inputs is consumed by gate_routed_readiness /
@@ -180,10 +142,7 @@ pub fn synthesize_implementation_closeout_readiness_for_state9(
 
     if let Some(review_routed) = route_implementation_review_status(&inputs, &generation_id) {
         let readiness = maybe_cap_advisory_decision(review_routed, mode_result);
-        return SynthesizerResult {
-            readiness,
-            current_blocker_digest,
-        };
+        return SynthesizerResult { readiness, current_blocker_digest, };
     }
 
     // Gate cause routing per R14 §architecture.gate_cause_routing.
@@ -193,10 +152,7 @@ pub fn synthesize_implementation_closeout_readiness_for_state9(
         // Advisory mode is diagnostic-only for manual release; refinement remains
         // an allowed repair route and must not be blocked by release-gate advisory state.
         let readiness = maybe_cap_advisory_decision(readiness, mode_result);
-        return SynthesizerResult {
-            readiness,
-            current_blocker_digest,
-        };
+        return SynthesizerResult { readiness, current_blocker_digest, };
     }
 
     // Gate allows entry (passed or waived with valid fingerprint).
@@ -205,25 +161,17 @@ pub fn synthesize_implementation_closeout_readiness_for_state9(
     // Advisory mode is diagnostic-only for manual release; refinement remains
     // an allowed repair route and must not be blocked by release-gate advisory state.
     let readiness = maybe_cap_advisory_decision(readiness, mode_result);
-    SynthesizerResult {
-        readiness,
-        current_blocker_digest,
-    }
+    SynthesizerResult { readiness, current_blocker_digest, }
 }
 
-pub fn synthesize_implementation_closeout_readiness_for_state9_with_runtime_guards(
-    inputs: SynthesizerInputs<'_>,
+pub fn synthesize_implementation_closeout_readiness_for_state9_with_runtime_guards(inputs: SynthesizerInputs<'_>,
     no_diff_convergence: Option<NoDiffConvergence>,
 ) -> SynthesizerResult {
     let mut result = synthesize_implementation_closeout_readiness_for_state9(inputs);
-    let Some(no_diff_convergence) = no_diff_convergence else {
-        return result;
-    };
+    let Some(no_diff_convergence) = no_diff_convergence else { return result; };
     if !no_diff_convergence.triggered()
         || result.readiness.decision != CloseoutReadinessDecision::ReturnToCodeRefine
-    {
-        return result;
-    }
+    { return result; }
 
     result.readiness.decision = CloseoutReadinessDecision::AwaitOperatorDecision;
     result.readiness.diagnostic_reason = Some(format!(
@@ -232,76 +180,44 @@ pub fn synthesize_implementation_closeout_readiness_for_state9_with_runtime_guar
          refinement budget",
         no_diff_convergence.consecutive_attempts
     ));
-    result.readiness.primary_unblock =
-        Some("Inspect no-diff code_writer attempts and adjust scope or instructions".into());
+    result.readiness.primary_unblock = Some("Inspect no-diff code_writer attempts and adjust scope or instructions".into());
     result
 }
 
 /// Advisory/legacy-fallback mode is diagnostic-only for manual release.
 /// Code refinement remains an allowed repair route: a release gate must never
 /// prevent the workflow from returning to implementation fixes.
-fn maybe_cap_advisory_decision(
-    mut r: CloseoutReadiness,
-    mode_result: &CloseoutReadinessModeResult,
-) -> CloseoutReadiness {
-    if mode_result.is_enforcement() {
-        return r;
-    }
+fn maybe_cap_advisory_decision(mut r: CloseoutReadiness, mode_result: &CloseoutReadinessModeResult,) -> CloseoutReadiness {
+    if mode_result.is_enforcement() { return r; }
     match r.decision {
         CloseoutReadinessDecision::EnterManualRelease => {
             let mode_str = mode_result.effective_mode().as_str();
             r.decision = CloseoutReadinessDecision::AwaitOperatorDecision;
-            r.diagnostic_reason = Some(format!(
-                "advisory_mode: {mode_str} — manual release is diagnostic-only until cutover to enforcement"
-            ));
+            r.diagnostic_reason = Some(format!("advisory_mode: {mode_str} — manual release is diagnostic-only until cutover to enforcement"));
         }
         _ => {}
     }
     r
 }
 
-fn route_implementation_review_status(
-    inputs: &SynthesizerInputs<'_>,
-    generation_id: &str,
-) -> Option<CloseoutReadiness> {
+fn route_implementation_review_status(inputs: &SynthesizerInputs<'_>, generation_id: &str,) -> Option<CloseoutReadiness> {
     let status = inputs.implementation_review_status?.trim();
-    if !matches!(status, "needs_code_fixes" | "invalid") {
-        return None;
-    }
+    if !matches!(status, "needs_code_fixes" | "invalid") { return None; }
 
     let (decision, reason, primary_unblock) = if inputs.loop_budget_remaining {
-        (
-            CloseoutReadinessDecision::ReturnToCodeRefine,
-            format!(
-                "implementation_review_summary.status={status} requires implementation refinement; release gate is not required for code-fix routing"
-            ),
-            "Resolve implementation review code blockers".to_string(),
-        )
+        (CloseoutReadinessDecision::ReturnToCodeRefine,
+            format!("implementation_review_summary.status={status} requires implementation refinement; release gate is not required for code-fix routing"),
+            "Resolve implementation review code blockers".to_string(),)
     } else {
-        (
-            CloseoutReadinessDecision::AwaitOperatorDecision,
-            format!(
-                "implementation_review_summary.status={status} requires refinement, but refinement loop budget is exhausted"
-            ),
-            "Operator decision required for exhausted implementation refinement budget"
-                .to_string(),
-        )
+        (CloseoutReadinessDecision::AwaitOperatorDecision,
+            format!("implementation_review_summary.status={status} requires refinement, but refinement loop budget is exhausted"),
+            "Operator decision required for exhausted implementation refinement budget".to_string(),)
     };
 
-    Some(CloseoutReadiness {
-        run_id: inputs.run_id.to_string(),
-        stage_id: inputs.stage_id.to_string(),
-        status: CloseoutReadinessStatus::NotReady,
-        decision,
-        generation_id: generation_id.to_string(),
-        readiness_mode: inputs.mode_result.effective_mode().as_str().to_string(),
-        diagnostic_reason: Some(reason),
-        primary_unblock: Some(primary_unblock),
-        code_blocker_count: 1,
-        handoff_owner: None,
-        risk_settlement_required: false,
-        fingerprint: inputs.fingerprint.clone(),
-        synthesized_at: Utc::now(),
+    Some(CloseoutReadiness { run_id: inputs.run_id.to_string(),
+        stage_id: inputs.stage_id.to_string(), status: CloseoutReadinessStatus::NotReady, decision, generation_id: generation_id.to_string(),
+        readiness_mode: inputs.mode_result.effective_mode().as_str().to_string(), diagnostic_reason: Some(reason), primary_unblock: Some(primary_unblock),
+        code_blocker_count: 1, handoff_owner: None, risk_settlement_required: false, fingerprint: inputs.fingerprint.clone(), synthesized_at: Utc::now(),
     })
 }
 
@@ -316,212 +232,113 @@ fn route_gate_cause(gate: &ProposalGateResult, budget_remaining: bool) -> Option
             // is treated as unauthorized — fails closed.
             match &gate.authorization_lineage {
                 None => Some(GateRouted::UnauthorizedWaiver),
-                Some(lineage) if lineage.current_fingerprint.trim().is_empty() => {
-                    Some(GateRouted::StaleWaiver)
-                }
+                Some(lineage) if lineage.current_fingerprint.trim().is_empty() => { Some(GateRouted::StaleWaiver) }
                 _ => None, // valid waived_current_fingerprint — continue matrix
             }
         }
 
         ProposalGateStatus::MissingDefinition => Some(GateRouted::AwaitGateDefinition),
-        ProposalGateStatus::Stale | ProposalGateStatus::Superseded => {
-            Some(GateRouted::RerunOrImportCurrentReceipt)
-        }
+        ProposalGateStatus::Stale | ProposalGateStatus::Superseded => { Some(GateRouted::RerunOrImportCurrentReceipt) }
         ProposalGateStatus::Unauthorized => Some(GateRouted::AwaitOperatorDecision),
         ProposalGateStatus::Failed => {
             // Per R14 §architecture.gate_cause_routing: use failure_classification
             // when present; fall back to budget_remaining heuristic.
             match &gate.failure_classification {
-                Some(ProposalGateFailureClassification::CodeOwnedBudgetRemaining) => {
-                    Some(GateRouted::ReturnToCodeRefine)
-                }
+                Some(ProposalGateFailureClassification::CodeOwnedBudgetRemaining) => { Some(GateRouted::ReturnToCodeRefine) }
                 Some(ProposalGateFailureClassification::BudgetExhausted)
-                | Some(ProposalGateFailureClassification::UnclearOrNonCodeOwned) => {
-                    Some(GateRouted::AwaitOperatorDecision)
-                }
-                None => {
-                    if budget_remaining {
-                        Some(GateRouted::ReturnToCodeRefine)
-                    } else {
-                        Some(GateRouted::AwaitOperatorDecision)
-                    }
-                }
+                | Some(ProposalGateFailureClassification::UnclearOrNonCodeOwned) => { Some(GateRouted::AwaitOperatorDecision) }
+                None => { if budget_remaining { Some(GateRouted::ReturnToCodeRefine) } else { Some(GateRouted::AwaitOperatorDecision) } }
             }
         }
-        ProposalGateStatus::Invalid => Some(GateRouted::AwaitOperatorDecision),
-    }
+        ProposalGateStatus::Invalid => Some(GateRouted::AwaitOperatorDecision), }
 }
 
-enum GateRouted {
-    AwaitGateDefinition,
-    RerunOrImportCurrentReceipt,
-    AwaitOperatorDecision,
-    ReturnToCodeRefine,
-    UnauthorizedWaiver,
-    StaleWaiver,
-}
+enum GateRouted { AwaitGateDefinition, RerunOrImportCurrentReceipt, AwaitOperatorDecision, ReturnToCodeRefine, UnauthorizedWaiver, StaleWaiver, }
 
-fn gate_routed_readiness(
-    inputs: SynthesizerInputs<'_>,
-    generation_id: String,
-    route: GateRouted,
-) -> CloseoutReadiness {
+fn gate_routed_readiness(inputs: SynthesizerInputs<'_>, generation_id: String, route: GateRouted,) -> CloseoutReadiness {
     let (status, decision, reason, unblock): (_, _, _, Option<String>) = match route {
-        GateRouted::AwaitGateDefinition => (
-            CloseoutReadinessStatus::Unknown,
+        GateRouted::AwaitGateDefinition => (CloseoutReadinessStatus::Unknown,
             CloseoutReadinessDecision::AwaitGateDefinition,
-            "gate missing_definition: closeout release gate not registered; register or import the governed gate before manual release"
-                .to_string(),
-            Some("Register or import the closeout release gate before manual release".into()),
-        ),
-        GateRouted::RerunOrImportCurrentReceipt => (
-            CloseoutReadinessStatus::Unknown,
+            "gate missing_definition: closeout release gate not registered; register or import the governed gate before manual release".to_string(),
+            Some("Register or import the closeout release gate before manual release".into()),),
+        GateRouted::RerunOrImportCurrentReceipt => (CloseoutReadinessStatus::Unknown,
             CloseoutReadinessDecision::AwaitOperatorDecision,
-            format!(
-                "gate {}: stale or superseded receipt — rerun or import a current receipt",
-                inputs.gate_result.status
-            ),
-            Some("Rerun or import current governed gate receipt".into()),
-        ),
-        GateRouted::AwaitOperatorDecision => (
-            CloseoutReadinessStatus::Blocked,
+            format!("gate {}: stale or superseded receipt — rerun or import a current receipt", inputs.gate_result.status),
+            Some("Rerun or import current governed gate receipt".into()),),
+        GateRouted::AwaitOperatorDecision => (CloseoutReadinessStatus::Blocked,
             CloseoutReadinessDecision::AwaitOperatorDecision,
-            format!(
-                "gate {}: {}",
-                inputs.gate_result.status,
-                inputs
-                    .gate_result
-                    .diagnostic_reason
-                    .as_deref()
-                    .unwrap_or("operator decision required")
-            ),
-            Some("Operator decision required for gate settlement".into()),
-        ),
-        GateRouted::ReturnToCodeRefine => (
-            CloseoutReadinessStatus::NotReady,
-            CloseoutReadinessDecision::ReturnToCodeRefine,
-            "gate failed: code work required; proposal gate failed with budget remaining"
-                .to_string(),
-            Some("Fix gate failures and re-run the closeout release gate".into()),
-        ),
-        GateRouted::UnauthorizedWaiver => (
-            CloseoutReadinessStatus::Blocked,
+            format!("gate {}: {}", inputs.gate_result.status, inputs.gate_result.diagnostic_reason.as_deref().unwrap_or("operator decision required")),
+            Some("Operator decision required for gate settlement".into()),),
+        GateRouted::ReturnToCodeRefine => (CloseoutReadinessStatus::NotReady,
+            CloseoutReadinessDecision::ReturnToCodeRefine, "gate failed: code work required; proposal gate failed with budget remaining".to_string(),
+            Some("Fix gate failures and re-run the closeout release gate".into()),),
+        GateRouted::UnauthorizedWaiver => (CloseoutReadinessStatus::Blocked,
             CloseoutReadinessDecision::AwaitOperatorDecision,
             "waived gate rejected: authorization_lineage missing — \
              unmanaged waivers are not permitted; re-submit with full lineage"
                 .to_string(),
-            Some("Re-submit gate waiver with authorization_lineage and current_fingerprint".into()),
-        ),
-        GateRouted::StaleWaiver => (
-            CloseoutReadinessStatus::Blocked,
+            Some("Re-submit gate waiver with authorization_lineage and current_fingerprint".into()),),
+        GateRouted::StaleWaiver => (CloseoutReadinessStatus::Blocked,
             CloseoutReadinessDecision::AwaitOperatorDecision,
             "waived gate rejected: current_fingerprint empty — \
              stale waivers without current fingerprint are not permitted"
                 .to_string(),
-            Some("Re-submit gate waiver with a non-empty current_fingerprint".into()),
-        ),
-    };
+            Some("Re-submit gate waiver with a non-empty current_fingerprint".into()),), };
 
-    build_readiness(
-        inputs,
-        generation_id,
-        status,
-        decision,
-        Some(reason),
-        unblock.as_deref(),
-    )
+    build_readiness(inputs, generation_id, status, decision, Some(reason), unblock.as_deref(),)
 }
 
-fn build_readiness(
-    inputs: SynthesizerInputs<'_>,
-    generation_id: String,
-    status: CloseoutReadinessStatus,
-    decision: CloseoutReadinessDecision,
-    diagnostic_reason: Option<String>,
+fn build_readiness(inputs: SynthesizerInputs<'_>,
+    generation_id: String, status: CloseoutReadinessStatus, decision: CloseoutReadinessDecision, diagnostic_reason: Option<String>,
     primary_unblock: Option<&str>,
 ) -> CloseoutReadiness {
-    CloseoutReadiness {
-        run_id: inputs.run_id.to_string(),
-        stage_id: inputs.stage_id.to_string(),
-        status,
-        decision,
-        generation_id,
-        readiness_mode: inputs.mode_result.effective_mode().as_str().to_string(),
-        diagnostic_reason,
-        primary_unblock: primary_unblock.map(str::to_string),
-        code_blocker_count: 0,
-        handoff_owner: None,
-        risk_settlement_required: false,
-        fingerprint: inputs.fingerprint,
-        synthesized_at: Utc::now(),
-    }
+    CloseoutReadiness { run_id: inputs.run_id.to_string(),
+        stage_id: inputs.stage_id.to_string(), status, decision, generation_id, readiness_mode: inputs.mode_result.effective_mode().as_str().to_string(),
+        diagnostic_reason, primary_unblock: primary_unblock.map(str::to_string), code_blocker_count: 0, handoff_owner: None, risk_settlement_required: false,
+        fingerprint: inputs.fingerprint, synthesized_at: Utc::now(), }
 }
 
 /// Compute a stable FNV-1a digest over the current blocking code task set.
 /// Used for soft convergence detection. Public so callers can persist and
 /// compare across invocations.
-pub fn compute_blocker_digest(
-    assessment: &ImplementationSelfAssessmentSummary,
-    gate: &ProposalGateResult,
-) -> String {
+pub fn compute_blocker_digest(assessment: &ImplementationSelfAssessmentSummary, gate: &ProposalGateResult,) -> String {
     const FNV_OFFSET: u64 = 14695981039346656037;
     const FNV_PRIME: u64 = 1099511628211;
     let mut h = FNV_OFFSET;
     let mut feed = |bytes: &[u8]| {
-        for b in bytes {
-            h ^= *b as u64;
-            h = h.wrapping_mul(FNV_PRIME);
-        }
+        for b in bytes { h ^= *b as u64; h = h.wrapping_mul(FNV_PRIME); }
     };
     let count = assessment.blocking_remaining_code_task_count.unwrap_or(0) as u64;
     feed(&count.to_le_bytes());
     feed(gate.status.as_str().as_bytes());
     feed(b"\x01");
-    for task in &assessment.remaining_code_tasks {
-        if task.blocking {
-            feed(task.summary.as_bytes());
-            feed(b"\x02");
-        }
-    }
+    for task in &assessment.remaining_code_tasks { if task.blocking { feed(task.summary.as_bytes()); feed(b"\x02"); } }
     format!("{h:016x}")
 }
 
 /// Apply the full R14 decision matrix after gate cause routing passes.
-fn apply_decision_matrix(
-    inputs: SynthesizerInputs<'_>,
-    generation_id: String,
-) -> CloseoutReadiness {
+fn apply_decision_matrix(inputs: SynthesizerInputs<'_>, generation_id: String,) -> CloseoutReadiness {
     let mode = inputs.mode_result.effective_mode();
     let assessment = inputs.self_assessment;
 
     // No self-assessment → unknown.
     let Some(assessment) = assessment else {
-        return build_readiness(
-            inputs,
-            generation_id,
-            CloseoutReadinessStatus::Unknown,
-            CloseoutReadinessDecision::AwaitOperatorDecision,
-            Some("implementation self-assessment unavailable".into()),
-            Some("Implementation self-assessment artifact required"),
-        );
+        return build_readiness(inputs,
+            generation_id, CloseoutReadinessStatus::Unknown, CloseoutReadinessDecision::AwaitOperatorDecision,
+            Some("implementation self-assessment unavailable".into()), Some("Implementation self-assessment artifact required"),);
     };
 
     // In enforcement mode, controlled reports must all be green before any Ready path.
     // None means reports haven't been wired yet (advisory compatibility) — still fails
     // closed in enforcement mode.
     if mode.is_enforcement() && inputs.controlled_reports_green != Some(true) {
-        return build_readiness(
-            inputs,
-            generation_id,
-            CloseoutReadinessStatus::Blocked,
-            CloseoutReadinessDecision::AwaitOperatorDecision,
+        return build_readiness(inputs,
+            generation_id, CloseoutReadinessStatus::Blocked, CloseoutReadinessDecision::AwaitOperatorDecision,
             Some(
                 "enforcement_mode: controlled reports required — audit, docs, security, \
                  prepush, and tests must be green before manual release"
-                    .into(),
-            ),
-            Some("Ensure all controlled reports are green"),
-        );
+                    .into(),),
+            Some("Ensure all controlled reports are green"),);
     }
 
     let blocking_code_tasks = assessment.blocking_remaining_code_task_count.unwrap_or(0);
@@ -533,42 +350,23 @@ fn apply_decision_matrix(
         // Soft convergence checkpoint: repeated identical blockers without diff or
         // gate progress route to AwaitOperatorDecision, without claiming P052 hard
         // budget exhaustion.
-        let is_soft_convergence = inputs
-            .previous_blocker_digest
-            .map(|prev| prev == blocker_digest.as_str())
-            .unwrap_or(false);
+        let is_soft_convergence = inputs.previous_blocker_digest.map(|prev| prev == blocker_digest.as_str()).unwrap_or(false);
 
         let (decision, reason) = if is_soft_convergence {
-            (
-                CloseoutReadinessDecision::AwaitOperatorDecision,
+            (CloseoutReadinessDecision::AwaitOperatorDecision,
                 "soft_convergence_checkpoint: repeated identical blockers without diff or gate \
                  progress — operator decision required"
-                    .to_string(),
-            )
+                    .to_string(),)
         } else if inputs.loop_budget_remaining {
-            (
-                CloseoutReadinessDecision::ReturnToCodeRefine,
-                format!(
-                    "{blocking_code_tasks} blocking code task(s) remain; budget remaining — returning to refine"
-                ),
-            )
+            (CloseoutReadinessDecision::ReturnToCodeRefine,
+                format!("{blocking_code_tasks} blocking code task(s) remain; budget remaining — returning to refine"),)
         } else {
-            (
-                CloseoutReadinessDecision::AwaitOperatorDecision,
-                format!(
-                    "{blocking_code_tasks} blocking code task(s) remain; budget exhausted — operator decision required"
-                ),
-            )
+            (CloseoutReadinessDecision::AwaitOperatorDecision,
+                format!("{blocking_code_tasks} blocking code task(s) remain; budget exhausted — operator decision required"),)
         };
 
-        let mut readiness = build_readiness(
-            inputs,
-            generation_id,
-            CloseoutReadinessStatus::NotReady,
-            decision,
-            Some(reason),
-            Some("Resolve blocking code tasks"),
-        );
+        let mut readiness = build_readiness(inputs,
+            generation_id, CloseoutReadinessStatus::NotReady, decision, Some(reason), Some("Resolve blocking code tasks"),);
         readiness.code_blocker_count = blocking_code_tasks as u32;
         return readiness;
     }
@@ -576,29 +374,17 @@ fn apply_decision_matrix(
     // Handoff tasks without code blockers.
     let handoff_tasks = assessment.handoff_task_count.unwrap_or(0);
     if handoff_tasks > 0 {
-        let handoff_owner = assessment
-            .handoff_tasks
-            .first()
-            .map(|t| t.owner_class.as_str().to_string());
+        let handoff_owner = assessment.handoff_tasks.first().map(|t| t.owner_class.as_str().to_string());
 
-        let mut readiness = build_readiness(
-            inputs,
-            generation_id,
-            CloseoutReadinessStatus::HandoffRequired,
-            CloseoutReadinessDecision::AwaitNonCodeHandoff,
-            Some(format!("{handoff_tasks} handoff task(s) require non-code settlement")),
-            Some("Settle handoff tasks through governed channels"),
-        );
+        let mut readiness = build_readiness(inputs,
+            generation_id, CloseoutReadinessStatus::HandoffRequired, CloseoutReadinessDecision::AwaitNonCodeHandoff,
+            Some(format!("{handoff_tasks} handoff task(s) require non-code settlement")), Some("Settle handoff tasks through governed channels"),);
         readiness.handoff_owner = handoff_owner;
         return readiness;
     }
 
     // Check risk lineage — risks must have typed accepted lineage.
-    let unaccepted_risk_count = inputs
-        .accepted_risks
-        .iter()
-        .filter(|r| r.validate().is_err())
-        .count();
+    let unaccepted_risk_count = inputs.accepted_risks.iter().filter(|r| r.validate().is_err()).count();
 
     if unaccepted_risk_count > 0
         || inputs.accepted_risks.is_empty() && !assessment.known_risks.is_empty()
@@ -610,14 +396,10 @@ fn apply_decision_matrix(
             if accepted_count < known_count
                 || !risks_satisfy_enter_manual_release(inputs.accepted_risks)
             {
-                let mut readiness = build_readiness(
-                    inputs,
-                    generation_id,
-                    CloseoutReadinessStatus::ReadyWithRisks,
-                    CloseoutReadinessDecision::AwaitOperatorDecision,
+                let mut readiness = build_readiness(inputs,
+                    generation_id, CloseoutReadinessStatus::ReadyWithRisks, CloseoutReadinessDecision::AwaitOperatorDecision,
                     Some("risks present: typed risk acceptance lineage required for enter_manual_release".into()),
-                    Some("Provide typed risk acceptance lineage"),
-                );
+                    Some("Provide typed risk acceptance lineage"),);
                 readiness.risk_settlement_required = true;
                 return readiness;
             }
@@ -629,13 +411,9 @@ fn apply_decision_matrix(
         && !risks_satisfy_enter_manual_release(inputs.accepted_risks);
 
     if has_unresolved_risks {
-        let mut readiness = build_readiness(
-            inputs,
-            generation_id,
-            CloseoutReadinessStatus::ReadyWithRisks,
-            CloseoutReadinessDecision::AwaitOperatorDecision,
-            Some("ready_with_risks: acceptance_required — typed lineage needed".into()),
-            Some("Settle risks through governed waiver or release-owner decision"),
+        let mut readiness = build_readiness(inputs,
+            generation_id, CloseoutReadinessStatus::ReadyWithRisks, CloseoutReadinessDecision::AwaitOperatorDecision,
+            Some("ready_with_risks: acceptance_required — typed lineage needed".into()), Some("Settle risks through governed waiver or release-owner decision"),
         );
         readiness.risk_settlement_required = true;
         return readiness;
@@ -644,117 +422,71 @@ fn apply_decision_matrix(
     // Risks present and all settled.
     if !assessment.known_risks.is_empty()
         && risks_satisfy_enter_manual_release(inputs.accepted_risks)
-    {
-        return build_readiness(
-            inputs,
-            generation_id,
-            CloseoutReadinessStatus::ReadyWithRisks,
-            CloseoutReadinessDecision::EnterManualRelease,
-            None,
-            None,
-        );
-    }
+    { return build_readiness(inputs, generation_id, CloseoutReadinessStatus::ReadyWithRisks, CloseoutReadinessDecision::EnterManualRelease, None, None,); }
 
     // All checks passed — ready for manual release.
-    build_readiness(
-        inputs,
-        generation_id,
-        CloseoutReadinessStatus::Ready,
-        CloseoutReadinessDecision::EnterManualRelease,
-        None,
-        None,
-    )
+    build_readiness(inputs, generation_id, CloseoutReadinessStatus::Ready, CloseoutReadinessDecision::EnterManualRelease, None, None,)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::Utc;
-    use domain::artifact_contracts::{
-        ImplementationSelfAssessmentStatus, ImplementationSelfAssessmentSummary,
-    };
-    use domain::closeout_readiness_mode::{
-        CloseoutReadinessMode, CloseoutReadinessModeError, CloseoutReadinessModeResult,
-    };
+    use domain::artifact_contracts::{ ImplementationSelfAssessmentStatus, ImplementationSelfAssessmentSummary, };
+    use domain::closeout_readiness_mode::{ CloseoutReadinessMode, CloseoutReadinessModeError, CloseoutReadinessModeResult, };
     use domain::proposal_gate_result::{ProposalGateLineage, ProposalGateResult};
     use domain::risk_lineage::{RiskAcceptanceLineage, RiskAcceptanceSource, RiskClassification};
 
-    fn closeout_inputs<'a>(
-        gate_result: &'a ProposalGateResult,
-        mode_result: &'a CloseoutReadinessModeResult,
-        self_assessment: Option<&'a ImplementationSelfAssessmentSummary>,
+    fn closeout_inputs<'a>(gate_result: &'a ProposalGateResult,
+        mode_result: &'a CloseoutReadinessModeResult, self_assessment: Option<&'a ImplementationSelfAssessmentSummary>,
     ) -> SynthesizerInputs<'a> {
-        SynthesizerInputs {
-            run_id: "run-1", stage_id: "state_9", gate_result, mode_result, self_assessment,
-            implementation_review_status: None, accepted_risks: &[], loop_budget_remaining: true,
-            fingerprint: None, fingerprint_latency_exceeded: false,
-            controlled_reports_green: None, previous_blocker_digest: None,
-        }
+        SynthesizerInputs { run_id: "run-1", stage_id: "state_9", gate_result, mode_result, self_assessment,
+            implementation_review_status: None, accepted_risks: &[], loop_budget_remaining: true, fingerprint: None, fingerprint_latency_exceeded: false,
+            controlled_reports_green: None, previous_blocker_digest: None, }
     }
 
-    fn advisory_mode() -> CloseoutReadinessModeResult {
-        CloseoutReadinessModeResult::Known(CloseoutReadinessMode::Advisory)
-    }
+    fn advisory_mode() -> CloseoutReadinessModeResult { CloseoutReadinessModeResult::Known(CloseoutReadinessMode::Advisory) }
 
-    fn enforcement_mode() -> CloseoutReadinessModeResult {
-        CloseoutReadinessModeResult::Known(CloseoutReadinessMode::Enforcement)
-    }
+    fn enforcement_mode() -> CloseoutReadinessModeResult { CloseoutReadinessModeResult::Known(CloseoutReadinessMode::Enforcement) }
 
     fn diagnostic_mode() -> CloseoutReadinessModeResult {
         CloseoutReadinessModeResult::Diagnostic(CloseoutReadinessModeError::Unknown("malformed_mode_value".into()))
     }
 
     fn passed_gate() -> ProposalGateResult {
-        ProposalGateResult {
-            gate_id: "p077:077".into(), proposal_id: "077".into(), run_id: "run-1".into(),
-            stage_id: "state_9".into(), status: ProposalGateStatus::Passed,
-            generation_id: "gate-gen-1".into(), diagnostic_reason: None, executor_version: None,
-            evidence_digest: None, exit_code: Some(0), elapsed_ms: Some(500), settled_at: Utc::now(),
-            authorization_lineage: None, failure_classification: None,
+        ProposalGateResult { gate_id: "p077:077".into(), proposal_id: "077".into(), run_id: "run-1".into(),
+            stage_id: "state_9".into(), status: ProposalGateStatus::Passed, generation_id: "gate-gen-1".into(), diagnostic_reason: None, executor_version: None,
+            evidence_digest: None, exit_code: Some(0), elapsed_ms: Some(500), settled_at: Utc::now(), authorization_lineage: None, failure_classification: None,
         }
     }
 
-    fn gate_with_status(status: ProposalGateStatus) -> ProposalGateResult {
-        ProposalGateResult { status, ..passed_gate() }
-    }
+    fn gate_with_status(status: ProposalGateStatus) -> ProposalGateResult { ProposalGateResult { status, ..passed_gate() } }
 
     fn waived_gate_with_lineage() -> ProposalGateResult {
         let mut g = gate_with_status(ProposalGateStatus::Waived);
-        g.authorization_lineage = Some(ProposalGateLineage {
-            principal: "operator".into(), capability: "gate.waive".into(),
+        g.authorization_lineage = Some(ProposalGateLineage { principal: "operator".into(), capability: "gate.waive".into(),
             journal_id: "journal-waive-1".into(), authority: "release-owner".into(),
             reason: "test waiver".into(), source_artifacts: vec!["review/prepush.json".into()],
-            run_id: "run-1".into(), proposal_id: "077".into(), stage_id: "state_9".into(),
-            workflow_digest: "wf-digest".into(), worktree_head: "abcdef1".into(),
-            dirty_or_changed_file_digest: "clean".into(), source_generation_ids: vec!["gen-1".into()],
-            current_fingerprint: "fp-abc12345".into(),
-        });
+            run_id: "run-1".into(), proposal_id: "077".into(), stage_id: "state_9".into(), workflow_digest: "wf-digest".into(), worktree_head: "abcdef1".into(),
+            dirty_or_changed_file_digest: "clean".into(), source_generation_ids: vec!["gen-1".into()], current_fingerprint: "fp-abc12345".into(), });
         g
     }
 
     fn complete_assessment() -> ImplementationSelfAssessmentSummary {
-        ImplementationSelfAssessmentSummary {
-            contract_id: "implementation_self_assessment_v2".into(),
-            artifact_path: "implementation/self-assessment.json".into(),
-            status: ImplementationSelfAssessmentStatus::Complete,
+        ImplementationSelfAssessmentSummary { contract_id: "implementation_self_assessment_v2".into(),
+            artifact_path: "implementation/self-assessment.json".into(), status: ImplementationSelfAssessmentStatus::Complete,
             implementation_complete: Some(true), verification_green: Some(true),
             remaining_code_task_count: Some(0), blocking_remaining_code_task_count: Some(0),
-            handoff_task_count: Some(0), blocking_review_handoff_task_count: Some(0),
-            owner_class_counts: Default::default(), target_stage_summaries: vec![],
-            remaining_code_tasks: vec![], handoff_tasks: vec![], known_risks: vec![],
-            tests_run: vec![], docs_impacted: vec![], validation_errors: vec![],
-            warnings: vec![], raw_artifact_available: true,
-        }
+            handoff_task_count: Some(0), blocking_review_handoff_task_count: Some(0), owner_class_counts: Default::default(), target_stage_summaries: vec![],
+            remaining_code_tasks: vec![], handoff_tasks: vec![], known_risks: vec![], tests_run: vec![], docs_impacted: vec![], validation_errors: vec![],
+            warnings: vec![], raw_artifact_available: true, }
     }
 
     fn valid_risk_lineage() -> RiskAcceptanceLineage {
-        RiskAcceptanceLineage {
-            risk_id: "RISK-001".into(), title: "Parallel release policy".into(),
+        RiskAcceptanceLineage { risk_id: "RISK-001".into(), title: "Parallel release policy".into(),
             classification: RiskClassification::Medium, authority: "release-owner".into(),
             journal_or_decision_id: "journal-abc".into(), source_generation_ids: vec!["gen-1".into()],
-            settled_at: Utc::now(), acceptance_source: RiskAcceptanceSource::TypedControlledRiskRow,
-            rationale: None,
-        }
+            settled_at: Utc::now(), acceptance_source: RiskAcceptanceSource::TypedControlledRiskRow, rationale: None, }
     }
 
     fn blocker_assessment(count: usize) -> ImplementationSelfAssessmentSummary {
@@ -764,9 +496,7 @@ mod tests {
         a
     }
 
-    fn reason_of(result: &SynthesizerResult) -> String {
-        result.readiness.diagnostic_reason.clone().unwrap_or_default()
-    }
+    fn reason_of(result: &SynthesizerResult) -> String { result.readiness.diagnostic_reason.clone().unwrap_or_default() }
 
     #[test]
     fn missing_gate_produces_await_gate_definition() {
@@ -781,11 +511,9 @@ mod tests {
     #[test]
     fn review_needs_code_fixes_returns_to_refine_even_when_release_gate_missing() {
         let (gate, assessment, mode) = (gate_with_status(ProposalGateStatus::MissingDefinition), complete_assessment(), enforcement_mode());
-        let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-            implementation_review_status: Some("needs_code_fixes"),
+        let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs { implementation_review_status: Some("needs_code_fixes"),
             controlled_reports_green: Some(true),
-            ..closeout_inputs(&gate, &mode, Some(&assessment))
-        });
+            ..closeout_inputs(&gate, &mode, Some(&assessment))});
         assert_eq!(result.readiness.decision, CloseoutReadinessDecision::ReturnToCodeRefine, "review-owned code blockers must route to refine before missing release gate checks");
         let reason = reason_of(&result);
         assert!(reason.contains("implementation_review_summary.status=needs_code_fixes"), "diagnostic_reason must name the review-owned routing source: got {reason}");
@@ -795,10 +523,8 @@ mod tests {
     fn code_blockers_with_budget_remaining_returns_to_code_refine() {
         let (gate, assessment, mode) = (passed_gate(), blocker_assessment(2), enforcement_mode());
         // Enforcement mode required: advisory caps ReturnToCodeRefine to AwaitOperatorDecision.
-        let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-            controlled_reports_green: Some(true),
-            ..closeout_inputs(&gate, &mode, Some(&assessment))
-        });
+        let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs { controlled_reports_green: Some(true),
+            ..closeout_inputs(&gate, &mode, Some(&assessment))});
         assert_eq!(result.readiness.decision, CloseoutReadinessDecision::ReturnToCodeRefine, "code blockers + budget remaining must return to code refine (enforcement mode)");
         assert_eq!(result.readiness.code_blocker_count, 2);
     }
@@ -808,10 +534,8 @@ mod tests {
         let (gate, mode) = (passed_gate(), advisory_mode());
         let mut assessment = complete_assessment();
         assessment.blocking_remaining_code_task_count = Some(1);
-        let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-            loop_budget_remaining: false,
-            ..closeout_inputs(&gate, &mode, Some(&assessment))
-        });
+        let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs { loop_budget_remaining: false,
+            ..closeout_inputs(&gate, &mode, Some(&assessment))});
         assert_eq!(result.readiness.decision, CloseoutReadinessDecision::AwaitOperatorDecision, "code blockers + exhausted budget must await operator decision");
     }
 
@@ -828,10 +552,8 @@ mod tests {
     #[test]
     fn green_gate_green_reports_zero_blockers_no_risks_enters_manual_release() {
         let (gate, assessment, mode) = (passed_gate(), complete_assessment(), enforcement_mode());
-        let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-            controlled_reports_green: Some(true),
-            ..closeout_inputs(&gate, &mode, Some(&assessment))
-        });
+        let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs { controlled_reports_green: Some(true),
+            ..closeout_inputs(&gate, &mode, Some(&assessment))});
         assert_eq!((&result.readiness.status, &result.readiness.decision), (&CloseoutReadinessStatus::Ready, &CloseoutReadinessDecision::EnterManualRelease));
     }
 
@@ -840,10 +562,8 @@ mod tests {
         let (gate, mode, risks) = (passed_gate(), enforcement_mode(), vec![valid_risk_lineage()]);
         let mut assessment = complete_assessment();
         assessment.known_risks = vec!["parallel release policy".into()];
-        let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-            accepted_risks: &risks, controlled_reports_green: Some(true),
-            ..closeout_inputs(&gate, &mode, Some(&assessment))
-        });
+        let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs { accepted_risks: &risks, controlled_reports_green: Some(true),
+            ..closeout_inputs(&gate, &mode, Some(&assessment))});
         assert_eq!((&result.readiness.status, &result.readiness.decision), (&CloseoutReadinessStatus::ReadyWithRisks, &CloseoutReadinessDecision::EnterManualRelease));
         assert!(!result.readiness.risk_settlement_required);
     }
@@ -851,10 +571,8 @@ mod tests {
     #[test]
     fn fingerprint_latency_exceeded_fails_closed() {
         let (gate, assessment, mode) = (passed_gate(), complete_assessment(), advisory_mode());
-        let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-            fingerprint_latency_exceeded: true,
-            ..closeout_inputs(&gate, &mode, Some(&assessment))
-        });
+        let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs { fingerprint_latency_exceeded: true,
+            ..closeout_inputs(&gate, &mode, Some(&assessment))});
         assert_eq!(result.readiness.status, CloseoutReadinessStatus::Unknown);
         assert_eq!(result.readiness.decision, CloseoutReadinessDecision::BlockWithEvidence, "fingerprint latency breach must fail closed with a typed evidence-blocking decision");
         assert!(reason_of(&result).contains("closeout_fingerprint_unavailable"), "diagnostic_reason must mention fingerprint unavailability");
@@ -870,10 +588,8 @@ mod tests {
     #[test]
     fn failed_gate_with_exhausted_budget_awaits_operator_decision() {
         let (gate, assessment, mode) = (gate_with_status(ProposalGateStatus::Failed), complete_assessment(), advisory_mode());
-        let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-            loop_budget_remaining: false,
-            ..closeout_inputs(&gate, &mode, Some(&assessment))
-        });
+        let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs { loop_budget_remaining: false,
+            ..closeout_inputs(&gate, &mode, Some(&assessment))});
         assert_eq!(result.readiness.decision, CloseoutReadinessDecision::AwaitOperatorDecision);
     }
 
@@ -890,10 +606,8 @@ mod tests {
     #[test]
     fn diagnostic_mode_fails_closed_cannot_enter_manual_release() {
         let (gate, assessment, mode) = (passed_gate(), complete_assessment(), diagnostic_mode());
-        let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-            controlled_reports_green: Some(true),
-            ..closeout_inputs(&gate, &mode, Some(&assessment))
-        });
+        let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs { controlled_reports_green: Some(true),
+            ..closeout_inputs(&gate, &mode, Some(&assessment))});
         assert_eq!(result.readiness.decision, CloseoutReadinessDecision::AwaitOperatorDecision, "diagnostic mode must fail closed with await_operator_decision");
         assert_ne!(result.readiness.decision, CloseoutReadinessDecision::EnterManualRelease, "diagnostic mode CANNOT enter manual release");
         let reason = reason_of(&result);
@@ -904,20 +618,16 @@ mod tests {
     fn unknown_malformed_mode_fails_closed() {
         let (gate, assessment) = (passed_gate(), complete_assessment());
         let mode = CloseoutReadinessModeResult::Diagnostic(CloseoutReadinessModeError::Malformed("conflicting values".into()));
-        let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-            controlled_reports_green: Some(true),
-            ..closeout_inputs(&gate, &mode, Some(&assessment))
-        });
+        let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs { controlled_reports_green: Some(true),
+            ..closeout_inputs(&gate, &mode, Some(&assessment))});
         assert_eq!((&result.readiness.decision, &result.readiness.status), (&CloseoutReadinessDecision::AwaitOperatorDecision, &CloseoutReadinessStatus::Blocked));
     }
 
     #[test]
     fn waived_gate_without_lineage_fails_closed() {
         let (gate, assessment, mode) = (gate_with_status(ProposalGateStatus::Waived), complete_assessment(), enforcement_mode());
-        let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-            controlled_reports_green: Some(true),
-            ..closeout_inputs(&gate, &mode, Some(&assessment))
-        });
+        let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs { controlled_reports_green: Some(true),
+            ..closeout_inputs(&gate, &mode, Some(&assessment))});
         assert_eq!(result.readiness.decision, CloseoutReadinessDecision::AwaitOperatorDecision, "waived gate without authorization_lineage must fail closed");
         assert_ne!(result.readiness.decision, CloseoutReadinessDecision::EnterManualRelease, "waived gate without lineage CANNOT enter manual release");
         let reason = reason_of(&result);
@@ -929,10 +639,8 @@ mod tests {
         let mut gate = waived_gate_with_lineage();
         gate.authorization_lineage.as_mut().unwrap().current_fingerprint.clear();
         let (assessment, mode) = (complete_assessment(), enforcement_mode());
-        let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-            controlled_reports_green: Some(true),
-            ..closeout_inputs(&gate, &mode, Some(&assessment))
-        });
+        let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs { controlled_reports_green: Some(true),
+            ..closeout_inputs(&gate, &mode, Some(&assessment))});
         assert_eq!(result.readiness.decision, CloseoutReadinessDecision::AwaitOperatorDecision, "waived gate with empty current_fingerprint must fail closed");
         let reason = reason_of(&result);
         assert!(reason.contains("current_fingerprint empty"), "diagnostic_reason must mention empty fingerprint: got {reason}");
@@ -941,10 +649,8 @@ mod tests {
     #[test]
     fn waived_gate_with_valid_lineage_and_fingerprint_continues_matrix() {
         let (gate, assessment, mode) = (waived_gate_with_lineage(), complete_assessment(), enforcement_mode());
-        let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-            controlled_reports_green: Some(true),
-            ..closeout_inputs(&gate, &mode, Some(&assessment))
-        });
+        let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs { controlled_reports_green: Some(true),
+            ..closeout_inputs(&gate, &mode, Some(&assessment))});
         assert_eq!(result.readiness.decision, CloseoutReadinessDecision::EnterManualRelease, "waived gate with valid lineage and fingerprint must continue to matrix");
     }
 
@@ -962,10 +668,8 @@ mod tests {
     #[test]
     fn enforcement_mode_with_failed_controlled_reports_fails_closed() {
         let (gate, assessment, mode) = (passed_gate(), complete_assessment(), enforcement_mode());
-        let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-            controlled_reports_green: Some(false),
-            ..closeout_inputs(&gate, &mode, Some(&assessment))
-        });
+        let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs { controlled_reports_green: Some(false),
+            ..closeout_inputs(&gate, &mode, Some(&assessment))});
         assert_eq!(result.readiness.decision, CloseoutReadinessDecision::AwaitOperatorDecision, "enforcement mode with failing controlled reports must fail closed");
     }
 
@@ -985,15 +689,12 @@ mod tests {
         let (gate, assessment, mode) = (passed_gate(), blocker_assessment(1), enforcement_mode());
         let r1 = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
             controlled_reports_green: Some(true), previous_blocker_digest: None,
-            ..closeout_inputs(&gate, &mode, Some(&assessment))
-        });
+            ..closeout_inputs(&gate, &mode, Some(&assessment))});
         assert_eq!(r1.readiness.decision, CloseoutReadinessDecision::ReturnToCodeRefine, "first occurrence with no previous digest must return to code refine (enforcement)");
         let digest = compute_blocker_digest(&assessment, &gate);
-        let r2 = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-            loop_budget_remaining: true, controlled_reports_green: Some(true),
+        let r2 = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs { loop_budget_remaining: true, controlled_reports_green: Some(true),
             previous_blocker_digest: Some(&digest),
-            ..closeout_inputs(&gate, &mode, Some(&assessment))
-        });
+            ..closeout_inputs(&gate, &mode, Some(&assessment))});
         assert_eq!(r2.readiness.decision, CloseoutReadinessDecision::AwaitOperatorDecision, "repeated identical blockers must trigger soft convergence → await_operator_decision");
         assert_ne!(r2.readiness.decision, CloseoutReadinessDecision::ReturnToCodeRefine, "soft convergence must NOT return to code refine");
         let reason = reason_of(&r2);
@@ -1005,8 +706,7 @@ mod tests {
         let (gate, assessment, mode) = (passed_gate(), blocker_assessment(1), enforcement_mode());
         let result = synthesize_implementation_closeout_readiness_for_state9_with_runtime_guards(
             SynthesizerInputs { controlled_reports_green: Some(true), ..closeout_inputs(&gate, &mode, Some(&assessment)) },
-            Some(NoDiffConvergence { consecutive_attempts: NO_DIFF_CONVERGENCE_THRESHOLD, threshold: NO_DIFF_CONVERGENCE_THRESHOLD }),
-        );
+            Some(NoDiffConvergence { consecutive_attempts: NO_DIFF_CONVERGENCE_THRESHOLD, threshold: NO_DIFF_CONVERGENCE_THRESHOLD }),);
         assert_eq!(result.readiness.decision, CloseoutReadinessDecision::AwaitOperatorDecision, "repeated no-diff code_writer completions must stop refinement before hard budget exhaustion");
         let reason = reason_of(&result);
         assert!(reason.contains("no_diff_convergence_checkpoint"), "diagnostic_reason must mention no_diff_convergence_checkpoint: got {reason}");
@@ -1017,8 +717,7 @@ mod tests {
         let (gate, assessment, mode) = (passed_gate(), blocker_assessment(1), enforcement_mode());
         let result = synthesize_implementation_closeout_readiness_for_state9_with_runtime_guards(
             SynthesizerInputs { controlled_reports_green: Some(true), ..closeout_inputs(&gate, &mode, Some(&assessment)) },
-            Some(NoDiffConvergence { consecutive_attempts: NO_DIFF_CONVERGENCE_THRESHOLD - 1, threshold: NO_DIFF_CONVERGENCE_THRESHOLD }),
-        );
+            Some(NoDiffConvergence { consecutive_attempts: NO_DIFF_CONVERGENCE_THRESHOLD - 1, threshold: NO_DIFF_CONVERGENCE_THRESHOLD }),);
         assert_eq!(result.readiness.decision, CloseoutReadinessDecision::ReturnToCodeRefine, "below-threshold no-diff history must still allow refinement");
     }
 
@@ -1032,8 +731,7 @@ mod tests {
         let digest1 = compute_blocker_digest(&assessment1, &gate);
         let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
             controlled_reports_green: Some(true), previous_blocker_digest: Some(&digest1),
-            ..closeout_inputs(&gate, &mode, Some(&assessment2))
-        });
+            ..closeout_inputs(&gate, &mode, Some(&assessment2))});
         assert_eq!(result.readiness.decision, CloseoutReadinessDecision::ReturnToCodeRefine, "different blockers must not trigger soft convergence (enforcement mode)");
     }
 }

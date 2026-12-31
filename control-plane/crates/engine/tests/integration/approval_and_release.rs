@@ -249,6 +249,36 @@ async fn test_post_approval_tasks_enqueued_after_approval() {
         "at least one InvokeAgent must target the commit_and_push post-approval task");
 }
 
+/// A real gate leaves the run waiting. Another open approval holds its
+/// follow-up task: it is queued and can be claimed only after the last wait.
+#[tokio::test]
+async fn test_post_approval_tasks_resume_the_waiting_run() {
+    for other_wait in [false, true] {
+        let pool = test_pool().await;
+        let (run_id, stage_exec_id) = ar_seed_release_run(&pool, RunStatus::WaitingApproval, Some("state_11_manual_release")).await;
+        seed_pending_approval(&pool, run_id, stage_exec_id, "state_11_manual_release", Some("manual_gate")).await;
+        approve_manual_release(&make_command_handler(pool.clone()), run_id).await;
+        if other_wait {
+            sqlx::query("INSERT INTO approvals(id,run_id,stage_id,decision,requested_at) VALUES($1,$2,'other','requested',$3)")
+                .bind(ApprovalId::new().to_string()).bind(run_id.to_string()).bind(Utc::now().to_rfc3339())
+                .execute(&pool).await.unwrap();
+        }
+        let orchestrator = test_orchestrator(&pool);
+        orchestrator.advance_run(run_id).await.unwrap();
+        if other_wait {
+            assert_eq!(runs::find_by_id(&pool, run_id).await.unwrap().unwrap().status, RunStatus::WaitingApproval);
+            assert!(ar_invoke_items(&pool, run_id).await.is_empty());
+            assert!(engine::executor::claim_next_invoke_agent_with_start(&pool).await.unwrap().is_none());
+            sqlx::query("UPDATE approvals SET decision='granted',decided_at=$1 WHERE run_id=$2 AND stage_id='other'")
+                .bind(Utc::now().to_rfc3339()).bind(run_id.to_string()).execute(&pool).await.unwrap();
+            orchestrator.advance_run(run_id).await.unwrap();
+        }
+        assert_eq!(runs::find_by_id(&pool, run_id).await.unwrap().unwrap().status, RunStatus::Running);
+        assert!(!ar_invoke_items(&pool, run_id).await.is_empty());
+        assert!(engine::executor::claim_next_invoke_agent_with_start(&pool).await.unwrap().is_some());
+    }
+}
+
 #[tokio::test]
 async fn test_end_state_with_tasks_does_not_short_circuit() {
     let pool = test_pool().await; let (run_id, _) = ar_seed_release_run(&pool, RunStatus::Running, Some("state_12_workflow_complete")).await;

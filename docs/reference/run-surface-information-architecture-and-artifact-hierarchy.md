@@ -61,13 +61,13 @@ The implemented `Runs` pane contract is:
 
 - `Overview`
 - `Stages`
-- `Artifacts`
+- `Files`
 - `Approvals`
 - `Timeline`
 - `Reports`
 - `System`
 
-`Overview` keeps high-frequency run status, stage, cost, elapsed time, rollout/readiness summary, and shell-owned diagnostic context.
+`Overview` keeps high-frequency run status, stage, cost, elapsed time, rollout/readiness summary, and shell-owned diagnostic context. For a blocked, waiting or finished run it can load the current diagnostic summary on request.
 
 `Stages` owns the workflow-map-derived operator truth that used to be spread across the long stack:
 
@@ -76,11 +76,12 @@ The implemented `Runs` pane contract is:
 - agent activity,
 - handoff trail,
 - loop/iteration telemetry,
-- focused timeline entry.
+- focused timeline entry,
+- the machine artifact list with authorized preview state, loaded when the pane opens.
 
-`Artifacts` owns the canonical hierarchy browser plus promoted artifacts and authorized preview state.
+`Files` lists the material published for people, one row per publication. It does not list machine artifacts. A row opens one saved version. The [saved material contract](immutable-human-approval-presentations.md#files-and-approval-ui) owns this pane and the decision flow of immutable approvals. The code keeps the tab identifier `artifacts`.
 
-`Approvals` owns inline approval rows and fail-closed P085 actionability. `Timeline` owns stage-grouped parallel agent readback and settled summaries under the [Timeline presentation contract](macos-operator-navigation.md#timeline). `Reports` owns report metadata and payload availability, plus the read-only temporary artifact inventory diagnostics panel, which is visible only when the `TempArtifactDiagnosticsVisible` preference is true and the backend reports `mode = operator_visible` — see [managed-temporary-artifact-inventory.md](managed-temporary-artifact-inventory.md#12-packaged-app-surface-contract). `System` owns daemon, scheduler, readiness, and recovery evidence.
+`Approvals` owns approval rows, fail-closed P085 actionability, saved decisions that wait for an answer, and decision history. `Timeline` owns stage-grouped parallel agent readback and settled summaries under the [Timeline presentation contract](macos-operator-navigation.md#timeline). `Reports` owns report metadata and payload availability, plus the read-only temporary artifact inventory diagnostics panel, which is visible only when the `TempArtifactDiagnosticsVisible` preference is true and the backend reports `mode = operator_visible` — see [managed-temporary-artifact-inventory.md](managed-temporary-artifact-inventory.md#12-packaged-app-surface-contract). `System` owns daemon, scheduler, readiness, and recovery evidence.
 
 ### Ideas owns compact projected status
 

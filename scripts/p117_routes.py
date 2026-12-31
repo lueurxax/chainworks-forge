@@ -29,6 +29,7 @@ import uuid
 import p117_route_answers as answers
 import p117_route_journal as journals
 from p117_evidence import ROOT, sha256
+from review_storage_fixture import approval_request
 
 PEER = Path(__file__).with_name('p117_route_peer.py')
 CATALOG = ROOT / 'examples/agents/agents.yaml'
@@ -333,8 +334,7 @@ def decide_gate(lab, supplier, scenario, run_id):
                               (run_id, pending['stage_id']))[0]
         supplier.cursor(run_id)
         refuse = stage['iteration'] in scenario.rejects.get(pending['stage_id'], ())
-        lab.client.call('approvals.resolve', {'approval_id': pending['id'], 'caller_request_id': str(uuid.uuid4()),
-                                              'resolution': 'reject' if refuse else 'approve'})
+        lab.client.call('approvals.resolve', approval_request(lab.client, pending['id'], 'reject' if refuse else 'approve'))
 
 
 def recover(lab, supplier, run_id, one_agent):

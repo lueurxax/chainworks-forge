@@ -15,47 +15,19 @@ use serde_json::{json, Value};
 use tokio::sync::{Mutex, Notify};
 use uuid::Uuid;
 
-fn read_args() -> Value {
-    json!({"filePath": "Fixture/Sentinel.txt"})
-}
+fn read_args() -> Value { json!({"filePath": "Fixture/Sentinel.txt"}) }
 
-fn read_rpc() -> Value {
-    json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "XcodeRead", "arguments": read_args()}})
-}
+fn read_rpc() -> Value { json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "XcodeRead", "arguments": read_args()}}) }
 
 #[derive(Default)]
-struct Calls {
-    failure_phase: Option<&'static str>,
-    inspections: usize,
-    restart_at_inspection: Option<usize>,
-    connect_io_error: Option<i32>,
-    connect_untrusted_error: bool,
-    cold: bool,
-    startup_error: bool,
-    startup_installation_drift: bool,
-    starts: usize,
-    opens: usize,
-    reads: Vec<Value>,
-    error: bool,
-    open_mapping: Option<Value>,
-    pause: bool,
-    schema_error: bool,
-    initialized_peers: usize,
-    workspace_contents: std::collections::HashMap<String, &'static str>,
-    pause_init: bool,
-    corrupt_read: bool,
-    hide_opened: bool,
-    pause_inspection: bool,
-    pause_read: bool,
+struct Calls { failure_phase: Option<&'static str>,
+    inspections: usize, restart_at_inspection: Option<usize>, connect_io_error: Option<i32>, connect_untrusted_error: bool, cold: bool, startup_error: bool,
+    startup_installation_drift: bool, starts: usize, opens: usize, reads: Vec<Value>, error: bool, open_mapping: Option<Value>, pause: bool, schema_error: bool,
+    initialized_peers: usize, workspace_contents: std::collections::HashMap<String, &'static str>, pause_init: bool, corrupt_read: bool, hide_opened: bool,
+    pause_inspection: bool, pause_read: bool,
 }
 
-struct Apple {
-    host: Mutex<HostSnapshot>,
-    calls: Mutex<Calls>,
-    sent: Notify,
-    resume: Notify,
-    pool: sqlx::PgPool,
-}
+struct Apple { host: Mutex<HostSnapshot>, calls: Mutex<Calls>, sent: Notify, resume: Notify, pool: sqlx::PgPool, }
 
 #[async_trait::async_trait]
 impl HeadlessHostInspector for Apple {
@@ -73,9 +45,7 @@ impl HeadlessHostInspector for Apple {
         if calls.failure_phase == Some("service_startup") { return Err(fixture_phase_error("headless_service_launch_api_unavailable")); }
         anyhow::ensure!(!calls.startup_error, "fixture_start_response_lost");
         calls.cold = false;
-        if calls.startup_installation_drift {
-            self.host.lock().await.generation.developer_dir = "/Other/Xcode.app/Contents/Developer".into();
-        }
+        if calls.startup_installation_drift { self.host.lock().await.generation.developer_dir = "/Other/Xcode.app/Contents/Developer".into(); }
         Ok(())
     }
 
@@ -83,23 +53,15 @@ impl HeadlessHostInspector for Apple {
         {
             let mut calls = self.calls.lock().await;
             calls.inspections += 1;
-            if calls.restart_at_inspection == Some(calls.inspections) {
-                self.host.lock().await.generation.start_usec += 1;
-            }
-            if matches!(
-                (calls.failure_phase, calls.inspections),
+            if calls.restart_at_inspection == Some(calls.inspections) { self.host.lock().await.generation.start_usec += 1; }
+            if matches!((calls.failure_phase, calls.inspections),
                 (Some("host_inspection"), 1)
                     | (Some("pre_open_validation"), 2)
                     | (Some("post_open_validation"), 3)
-            ) {
-                return Err(fixture_phase_error("headless_service_generation_changed"));
-            }
+            ) { return Err(fixture_phase_error("headless_service_generation_changed")); }
         }
         anyhow::ensure!(!self.calls.lock().await.cold, "fixture_service_absent");
-        if self.calls.lock().await.pause_inspection {
-            self.sent.notify_one();
-            self.resume.notified().await;
-        }
+        if self.calls.lock().await.pause_inspection { self.sent.notify_one(); self.resume.notified().await; }
         Ok(self.host.lock().await.clone())
     }
 }
@@ -109,16 +71,9 @@ struct Peer(Arc<Apple>);
 struct Trust;
 struct Holds(sqlx::PgPool);
 
-fn fixture_phase_error(code: &'static str) -> anyhow::Error {
-    anyhow::anyhow!("Authorization: Bearer fixture-secret /private/customer/project").context(code)
-}
+fn fixture_phase_error(code: &'static str) -> anyhow::Error { anyhow::anyhow!("Authorization: Bearer fixture-secret /private/customer/project").context(code) }
 
-struct FaultyJournal {
-    inner: Arc<dyn XcodeEffectJournal>,
-    fail_dispatch: bool,
-    fail_complete: bool,
-    commit_complete: bool,
-}
+struct FaultyJournal { inner: Arc<dyn XcodeEffectJournal>, fail_dispatch: bool, fail_complete: bool, commit_complete: bool, }
 
 #[async_trait::async_trait]
 impl XcodeEffectJournal for FaultyJournal {
@@ -143,16 +98,11 @@ impl HeadlessPeerFactory for Peers {
     async fn connect(&self, _host: &HostSnapshot, _deadline: tokio::time::Instant) -> Result<Box<dyn HeadlessPeer>> {
         let calls = self.0.calls.lock().await;
         if let Some(code) = calls.connect_io_error {
-            return Err(anyhow::Error::from(std::io::Error::from_raw_os_error(code))
-                .context("fixture-secret path=/private/customer/project")
+            return Err(anyhow::Error::from(std::io::Error::from_raw_os_error(code)).context("fixture-secret path=/private/customer/project")
                 .context("headless_bridge_spawn_failed"));
         }
-        if calls.connect_untrusted_error {
-            return Err(anyhow::anyhow!("fixture-secret".repeat(4096)));
-        }
-        if calls.failure_phase == Some("peer_connect") {
-            return Err(fixture_phase_error("headless_bridge_missing"));
-        }
+        if calls.connect_untrusted_error { return Err(anyhow::anyhow!("fixture-secret".repeat(4096))); }
+        if calls.failure_phase == Some("peer_connect") { return Err(fixture_phase_error("headless_bridge_missing")); }
         Ok(Box::new(Peer(self.0.clone())))
     }
 }
@@ -160,21 +110,15 @@ impl HeadlessPeerFactory for Peers {
 #[async_trait::async_trait]
 impl HeadlessPeer for Peer {
     async fn initialize(&mut self) -> Result<()> {
-        if self.0.calls.lock().await.failure_phase == Some("peer_initialize") {
-            return Err(fixture_phase_error("headless_bridge_eof"));
-        }
+        if self.0.calls.lock().await.failure_phase == Some("peer_initialize") { return Err(fixture_phase_error("headless_bridge_eof")); }
         anyhow::ensure!(!self.0.calls.lock().await.schema_error, "fixture_schema_drift");
-        if self.0.calls.lock().await.pause_init {
-            self.0.sent.notify_one();
-            self.0.resume.notified().await;
-        }
+        if self.0.calls.lock().await.pause_init { self.0.sent.notify_one(); self.0.resume.notified().await; }
         self.0.calls.lock().await.initialized_peers += 1;
         Ok(())
     }
 
     async fn open(&mut self, path: &str) -> Result<Value> {
-        let held: i64 = sqlx::query_scalar("SELECT count(*) FROM xcode_project_holds")
-            .fetch_one(&self.0.pool).await?;
+        let held: i64 = sqlx::query_scalar("SELECT count(*) FROM xcode_project_holds").fetch_one(&self.0.pool).await?;
         anyhow::ensure!(held == 1, "fixture_send_before_fence");
         let (error, mapping, pause) = {
             let mut calls = self.0.calls.lock().await;
@@ -185,9 +129,7 @@ impl HeadlessPeer for Peer {
             (calls.error, mapping, calls.pause)
         };
         self.0.sent.notify_one();
-        if pause {
-            self.0.resume.notified().await;
-        }
+        if pause { self.0.resume.notified().await; }
         match self.0.calls.lock().await.failure_phase {
             Some("workspace_open") => return Err(fixture_phase_error("headless_bridge_eof")),
             Some("response_decode") => return Ok(json!({"isError": false, "structuredContent": {"secret": "fixture-secret"}})),
@@ -197,9 +139,7 @@ impl HeadlessPeer for Peer {
         anyhow::ensure!(!error, "fixture_response_lost");
         if !self.0.calls.lock().await.hide_opened {
             let mut host = self.0.host.lock().await;
-            if !host.open_projects.contains(&path.into()) {
-                host.open_projects.push(path.into());
-            }
+            if !host.open_projects.contains(&path.into()) { host.open_projects.push(path.into()); }
         }
         Ok(json!({"isError": false, "structuredContent": mapping}))
     }
@@ -211,12 +151,8 @@ impl HeadlessPeer for Peer {
             let id = arguments["workspaceIdentifier"].as_str().unwrap();
             (calls.corrupt_read, calls.workspace_contents.get(id).copied().unwrap_or("known"))
         };
-        if self.0.calls.lock().await.pause_read {
-            self.0.sent.notify_one();
-            self.0.resume.notified().await;
-        }
-        Ok(json!({"isError": false, "structuredContent": {
-            "content": format!("1\t{content}"),
+        if self.0.calls.lock().await.pause_read { self.0.sent.notify_one(); self.0.resume.notified().await; }
+        Ok(json!({"isError": false, "structuredContent": { "content": format!("1\t{content}"),
             "filePath": if corrupt { json!("Foreign/Secret.txt") } else { arguments["filePath"].clone() },
             "fileSize": content.len(), "totalLines": 1, "linesRead": 1, "startLine": 1
         }}))
@@ -225,9 +161,7 @@ impl HeadlessPeer for Peer {
 
 #[async_trait::async_trait]
 impl acp::xcode_headless_runtime::HeadlessProjectTrust for Trust {
-    async fn check(&self, _project: &TrustedProject) -> Result<String> {
-        Ok("b".repeat(64))
-    }
+    async fn check(&self, _project: &TrustedProject) -> Result<String> { Ok("b".repeat(64)) }
 }
 
 #[async_trait::async_trait]
@@ -237,15 +171,9 @@ impl acp::xcode_coordinator::ProjectHoldCheck for Holds {
     }
 }
 
-struct Fixture {
-    _dir: tempfile::TempDir,
-    pool: sqlx::PgPool,
-    writer: Arc<DbWriter>,
-    journal: Arc<dyn XcodeEffectJournal>,
-    apple: Arc<Apple>,
-    controller: Arc<HeadlessWorkspaceController>,
-    project: Arc<TrustedProject>,
-    request: WorkspaceOpenRequest,
+struct Fixture { _dir: tempfile::TempDir,
+    pool: sqlx::PgPool, writer: Arc<DbWriter>, journal: Arc<dyn XcodeEffectJournal>, apple: Arc<Apple>, controller: Arc<HeadlessWorkspaceController>,
+    project: Arc<TrustedProject>, request: WorkspaceOpenRequest,
 }
 
 impl Fixture {
@@ -258,27 +186,12 @@ impl Fixture {
         let project = Arc::new(TrustedProject::resolve(root, None, acp::current_process_uid()).unwrap());
         let pool = crate::pg_fixture::open(&format!("{}", dir.path().join("db.sqlite").display())).await.unwrap();
         let writer = Arc::new(DbWriter::new(pool.clone()));
-        let request = WorkspaceOpenRequest {
-            run_id: Uuid::new_v4(),
-            owner_lineage: "fixture-owner".into(),
-            invocation_id: Uuid::new_v4(),
-            operation_key: Uuid::new_v4(),
-            permission_policy_digest: "a".repeat(64),
-            trust_policy_id: "trusted_local_project_v1".into(),
-            timeout: Duration::from_secs(10),
-        };
+        let request = WorkspaceOpenRequest { run_id: Uuid::new_v4(),
+            owner_lineage: "fixture-owner".into(), invocation_id: Uuid::new_v4(), operation_key: Uuid::new_v4(), permission_policy_digest: "a".repeat(64),
+            trust_policy_id: "trusted_local_project_v1".into(), timeout: Duration::from_secs(10), };
         let journal = Arc::new(DbXcodeEffectJournal::new(pool.clone(), writer.clone(), request.run_id, request.owner_lineage.clone()));
-        let apple = Arc::new(Apple {
-            host: Mutex::new(headless_host::fixture_host_snapshot(
-                "/fixture/home".into(),
-                "/fixture/tmp".into(),
-                vec![],
-            )),
-            calls: Mutex::new(Calls::default()),
-            sent: Notify::new(),
-            resume: Notify::new(),
-            pool: pool.clone(),
-        });
+        let apple = Arc::new(Apple { host: Mutex::new(headless_host::fixture_host_snapshot("/fixture/home".into(), "/fixture/tmp".into(), vec![],)),
+            calls: Mutex::new(Calls::default()), sent: Notify::new(), resume: Notify::new(), pool: pool.clone(), });
         let controller = Arc::new(HeadlessWorkspaceController::new(apple.clone(), Arc::new(Peers(apple.clone()))));
         Self { _dir: dir, pool, writer, journal, apple, controller, project, request }
     }
@@ -291,9 +204,7 @@ impl Fixture {
     }
 
     fn spawn_prepare(&self) -> tokio::task::JoinHandle<Result<acp::xcode_headless::PreparedWorkspace>> {
-        let (controller, project, request, journal) = (
-            self.controller.clone(), self.project.clone(), self.request.clone(), self.journal.clone(),
-        );
+        let (controller, project, request, journal) = (self.controller.clone(), self.project.clone(), self.request.clone(), self.journal.clone(),);
         tokio::spawn(async move { controller.prepare(project, request, journal).await })
     }
 
@@ -312,10 +223,8 @@ impl Fixture {
     }
 
     async fn install_completion_reject_probe(&self) -> crate::pg_fixture::WriteProbe {
-        crate::pg_fixture::WriteProbe::install(
-            &self.pool, "publication_guards", "UPDATE",
-            "NEW.relation='record_xcode_effect_attempts' AND ((NEW.facts->>'state') = 'succeeded')",
-            "RAISE EXCEPTION 'fixture'",
+        crate::pg_fixture::WriteProbe::install(&self.pool, "publication_guards", "UPDATE",
+            "NEW.relation='record_xcode_effect_attempts' AND ((NEW.facts->>'state') = 'succeeded')", "RAISE EXCEPTION 'fixture'",
         ).await.unwrap()
     }
 
@@ -338,46 +247,33 @@ impl Fixture {
 
     fn runtime(&self) -> Arc<acp::xcode_headless_runtime::HeadlessRuntime> {
         use acp::xcode_coordinator::*;
-        let coordinator = WorkspaceAccessCoordinator::new(
-            CoordinatorLimits { queue_capacity: 8, queue_timeout: Duration::from_secs(1) },
+        let coordinator = WorkspaceAccessCoordinator::new(CoordinatorLimits { queue_capacity: 8, queue_timeout: Duration::from_secs(1) },
             Arc::new(Holds(self.pool.clone())),
         ).unwrap();
-        let authority = FixtureJournalAuthority::open(
-            &self._dir.path().canonicalize().unwrap().join("authority"),
+        let authority = FixtureJournalAuthority::open(&self._dir.path().canonicalize().unwrap().join("authority"),
             &self._dir.path().join("db.sqlite"),
         ).unwrap();
         acp::xcode_headless_runtime::HeadlessRuntime::new_fixture(self.controller.clone(), coordinator, Arc::new(Trust), authority)
     }
 
     fn preparation_input(&self) -> acp::xcode_headless_runtime::HeadlessPreparationInput {
-        acp::xcode_headless_runtime::HeadlessPreparationInput {
-            run_id: self.request.run_id.into(),
-            invocation_id: self.request.invocation_id.into(),
-            owner_lineage: self.request.owner_lineage.clone(),
-            root: self.project.root().clone(),
-            project_selector: None,
-            permission_policy: json!({"xcode_headless": {"read": true, "gates": []}}),
-            timeout: Duration::from_secs(10),
-        }
+        acp::xcode_headless_runtime::HeadlessPreparationInput { run_id: self.request.run_id.into(),
+            invocation_id: self.request.invocation_id.into(), owner_lineage: self.request.owner_lineage.clone(), root: self.project.root().clone(),
+            project_selector: None, permission_policy: json!({"xcode_headless": {"read": true, "gates": []}}), timeout: Duration::from_secs(10), }
     }
 
     fn execution_request(&self) -> acp::ExecutionRequest {
-        serde_json::from_value(json!({
-            "run_id": self.request.run_id, "agent_execution_id": self.request.invocation_id,
-            "stage_id": "s", "agent_id": "a", "provider": "fixture",
-            "workspace_root": self.project.root().effective, "prompt": "read",
+        serde_json::from_value(json!({ "run_id": self.request.run_id, "agent_execution_id": self.request.invocation_id,
+            "stage_id": "s", "agent_id": "a", "provider": "fixture", "workspace_root": self.project.root().effective, "prompt": "read",
             "session_generation_id": "fixture-generation"
         })).unwrap()
     }
 
     async fn states(&self) -> Vec<String> {
-        sqlx::query_scalar("SELECT state FROM xcode_effect_attempts ORDER BY sequence")
-            .fetch_all(&self.pool).await.unwrap()
+        sqlx::query_scalar("SELECT state FROM xcode_effect_attempts ORDER BY sequence").fetch_all(&self.pool).await.unwrap()
     }
 
-    async fn holds(&self) -> i64 {
-        pg_test_support::scalar!(&self.pool, "SELECT count(*) FROM xcode_project_holds")
-    }
+    async fn holds(&self) -> i64 { pg_test_support::scalar!(&self.pool, "SELECT count(*) FROM xcode_project_holds") }
 
     async fn close(self) {
         self.controller.shutdown().await;
@@ -412,16 +308,11 @@ async fn cold_start_fencing_unknown_and_installation_drift() {
 
 #[tokio::test]
 async fn preparation_failures_preserve_phase_without_raw_error_and_keep_unknown_holds() {
-    for (phase, reason, source_code) in [
-        ("service_startup", "unavailable", "headless_service_launch_api_unavailable"),
-        ("service_startup_plan", "unavailable", "headless_status_unknown"),
-        ("host_inspection", "host_changed", "headless_service_generation_changed"),
-        ("peer_connect", "unavailable", "headless_bridge_missing"),
-        ("peer_initialize", "unavailable", "headless_bridge_eof"),
-        ("pre_open_validation", "host_changed", "headless_service_generation_changed"),
-        ("workspace_open", "unavailable", "headless_bridge_eof"),
-        ("response_decode", "contract_violation", "invalid_result"),
-        ("workspace_mapping", "mapping_mismatch", "headless_workspace_mapping_mismatch"),
+    for (phase, reason, source_code) in [("service_startup", "unavailable", "headless_service_launch_api_unavailable"),
+        ("service_startup_plan", "unavailable", "headless_status_unknown"), ("host_inspection", "host_changed", "headless_service_generation_changed"),
+        ("peer_connect", "unavailable", "headless_bridge_missing"), ("peer_initialize", "unavailable", "headless_bridge_eof"),
+        ("pre_open_validation", "host_changed", "headless_service_generation_changed"), ("workspace_open", "unavailable", "headless_bridge_eof"),
+        ("response_decode", "contract_violation", "invalid_result"), ("workspace_mapping", "mapping_mismatch", "headless_workspace_mapping_mismatch"),
         ("post_open_validation", "host_changed", "headless_service_generation_changed"),
     ] {
         let f = Fixture::new().await;
@@ -434,10 +325,7 @@ async fn preparation_failures_preserve_phase_without_raw_error_and_keep_unknown_
         assert!(serialized.len() <= 512, "unbounded diagnostic: {serialized}");
         assert!(diagnostic.contains(&format!("phase={phase}")), "lost {phase}: {diagnostic}");
         assert!(!diagnostic.contains("fixture-secret") && !diagnostic.contains("/private/customer"), "{diagnostic}");
-        if phase == "service_startup_plan" {
-            assert!(failure.effect_attempt_id.is_none());
-            f.assert_state_and_holds(&[], 0).await;
-        } else {
+        if phase == "service_startup_plan" { assert!(failure.effect_attempt_id.is_none()); f.assert_state_and_holds(&[], 0).await; } else {
             let recorded_attempt: String = pg_test_support::scalar!(&f.pool, "SELECT attempt_id FROM xcode_effect_attempts");
             assert_eq!(failure.effect_attempt_id.unwrap().to_string(), recorded_attempt);
             assert!(diagnostic.starts_with("headless_open_outcome_unknown"));
@@ -509,22 +397,15 @@ async fn runtime_gate_commit_and_prompt_contracts() {
     runtime.commit(&prepared, &req).unwrap();
     let active = runtime.begin_prompt(&req).unwrap();
     let now = chrono::Utc::now().timestamp_millis();
-    let peer = acp::XcodeShimProcessBinding {
-        pid: std::process::id(), uid: acp::current_process_uid(), parent_pid: None,
-        ancestor_pids: vec![], start_time_fingerprint: None, executable_fingerprint: None,
-    };
-    let gate = acp::XcodeShimDispatchRequest {
-        agent_execution_id: req.agent_execution_id,
+    let peer = acp::XcodeShimProcessBinding { pid: std::process::id(), uid: acp::current_process_uid(), parent_pid: None,
+        ancestor_pids: vec![], start_time_fingerprint: None, executable_fingerprint: None, };
+    let gate = acp::XcodeShimDispatchRequest { agent_execution_id: req.agent_execution_id,
         grant: acp::XcodeShimDispatchGrant::new("fixture", "secret", "lease", peer.clone(), now - 1000, now + 60000),
         attempt: acp::XcodeShimDispatchAttempt {
-            token_id: "fixture".into(), token_secret: "secret".into(), peer_process: peer, now_epoch_ms: now, active_prompt: true,
-        },
-        plan_input: acp::XcodeHostExecutorPlanInput {
-            invoked_tool: "chainworks-test-gate".into(), args: vec!["build".into()],
+            token_id: "fixture".into(), token_secret: "secret".into(), peer_process: peer, now_epoch_ms: now, active_prompt: true, },
+        plan_input: acp::XcodeHostExecutorPlanInput { invoked_tool: "chainworks-test-gate".into(), args: vec!["build".into()],
             cwd: root.to_string_lossy().into_owned(), workspace_root: root.to_string_lossy().into_owned(),
-            provider_env: Default::default(), simulator_candidates: vec![], toolchain_mapping_root: None,
-        },
-    };
+            provider_env: Default::default(), simulator_candidates: vec![], toolchain_mapping_root: None, }, };
     let key = Uuid::new_v4();
     let outcome = runtime.dispatch(req.agent_execution_id.unwrap(), key, gate.clone(), &acp::XcodeHostExecutorProcessConfig::default(), &acp::NoopXcodeRuntimeObservationSink).await.unwrap();
     assert_eq!((outcome.exit_status, outcome.process_output.unwrap().stdout.as_str()), (0, "fixture-output"));
@@ -564,9 +445,7 @@ async fn runtime_gate_commit_and_prompt_contracts() {
     wrong_inv.agent_execution_id = Some(domain::ids::AgentExecutionId::new());
     let mut wrong_root = req.clone();
     wrong_root.workspace_root = f._dir.path().to_string_lossy().into_owned();
-    for wrong in [wrong_run, wrong_inv, wrong_root] {
-        assert!(runtime.commit(&prepared, &wrong).is_err());
-    }
+    for wrong in [wrong_run, wrong_inv, wrong_root] { assert!(runtime.commit(&prepared, &wrong).is_err()); }
     runtime.commit(&prepared, &req).unwrap();
     let mut wrong_gen = req.clone();
     wrong_gen.session_generation_id = Some("foreign-generation".into());
@@ -605,9 +484,7 @@ async fn mapping_reuse_interleaved_reads_and_revalidation_contracts() {
             let mut req = f.execution_request();
             req.agent_execution_id = Some(input.invocation_id);
             let prepared = runtime.prepare(input, f.journal.clone()).await.unwrap();
-            if round == 0 {
-                initial_digests.push(prepared.binding_digest().to_owned());
-            } else {
+            if round == 0 { initial_digests.push(prepared.binding_digest().to_owned()); } else {
                 assert_eq!(prepared.binding_digest(), initial_digests[index]);
             }
             runtime.commit(&prepared, &req).unwrap();
@@ -703,9 +580,7 @@ async fn open_fencing_mapping_and_journal_error_contracts() {
     for missing in [false, true] {
         let f = Fixture::new().await;
         let mut mapping = json!({"workspaceIdentifier": "foreign-workspace-secret"});
-        if !missing {
-            mapping["workspacePath"] = json!(f._dir.path().canonicalize().unwrap().join("db.sqlite"));
-        }
+        if !missing { mapping["workspacePath"] = json!(f._dir.path().canonicalize().unwrap().join("db.sqlite")); }
         f.apple.calls.lock().await.open_mapping = Some(mapping.clone());
         let error = f.prepare().await.err().unwrap();
         let failure = error.downcast_ref::<HeadlessPreparationFailure>().unwrap();
@@ -713,9 +588,7 @@ async fn open_fencing_mapping_and_journal_error_contracts() {
         let saved = f.journal.get(failure.effect_attempt_id.unwrap()).await.unwrap().unwrap();
         let evidence = serde_json::to_string(&(failure, saved)).unwrap();
         assert!(!evidence.contains("foreign-workspace-secret"));
-        if let Some(path) = mapping["workspacePath"].as_str() {
-            assert!(!evidence.contains(path));
-        }
+        if let Some(path) = mapping["workspacePath"].as_str() { assert!(!evidence.contains(path)); }
         f.assert_unknown_hold_blocks_retry().await;
         f.close().await;
     }
@@ -793,9 +666,7 @@ async fn cancellation_timeout_and_capacity_contracts() {
             let successor = HeadlessWorkspaceController::new(f.apple.clone(), Arc::new(Peers(f.apple.clone())));
             f.apple.calls.lock().await.pause = false;
             assert!(successor.prepare(f.project.clone(), f.request.clone(), f.journal.clone()).await.is_err());
-        } else {
-            f.assert_state_and_holds(&["succeeded"], 0).await;
-        }
+        } else { f.assert_state_and_holds(&["succeeded"], 0).await; }
         assert_eq!(f.opens().await, 1);
         f.close().await;
     }
@@ -834,15 +705,10 @@ async fn cancellation_timeout_and_capacity_contracts() {
     f.apple.calls.lock().await.pause_init = true;
     let tasks: Vec<_> = (0..8).map(|_| f.spawn_prepare()).collect();
     tokio::time::timeout(Duration::from_secs(10), f.apple.sent.notified()).await.unwrap();
-    for _ in 0..32 {
-        tokio::task::yield_now().await;
-    }
+    for _ in 0..32 { tokio::task::yield_now().await; }
     let excess = tokio::time::timeout(Duration::from_millis(100), f.prepare()).await;
     assert!(excess.is_ok_and(|r| r.is_err()), "excess admission must reject without queueing");
-    for task in tasks {
-        task.abort();
-        let _ = task.await;
-    }
+    for task in tasks { task.abort(); let _ = task.await; }
     f.apple.resume.notify_one();
     f.controller.shutdown().await;
     assert_eq!(f.apple.calls.lock().await.opens, 0);
@@ -855,11 +721,7 @@ async fn drift_identity_and_shared_binding_revocation_contracts() {
     for restart in [false, true] {
         let f = Fixture::new().await;
         let mut prepared = f.prepare().await.unwrap();
-        if restart {
-            f.apple.host.lock().await.generation.start_usec += 1;
-        } else {
-            f.apple.host.lock().await.open_projects.clear();
-        }
+        if restart { f.apple.host.lock().await.generation.start_usec += 1; } else { f.apple.host.lock().await.open_projects.clear(); }
         f.assert_read_denied_without_io(&mut prepared).await;
         assert_eq!(f.apple.calls.lock().await.opens, 1);
         drop(prepared);
@@ -867,19 +729,13 @@ async fn drift_identity_and_shared_binding_revocation_contracts() {
     }
 
     // Generation drift at each boundary stops dispatch.
-    for (inspection, opens, reads, states, holds) in [
-        (2, 0, 0, None, 0),
-        (3, 0, 0, Some("unknown"), 1),
-        (4, 1, 0, Some("unknown"), 1),
-        (5, 1, 0, Some("succeeded"), 0),
-        (6, 1, 1, Some("succeeded"), 0),
+    for (inspection, opens, reads, states, holds) in [(2, 0, 0, None, 0),
+        (3, 0, 0, Some("unknown"), 1), (4, 1, 0, Some("unknown"), 1), (5, 1, 0, Some("succeeded"), 0), (6, 1, 1, Some("succeeded"), 0),
     ] {
         let f = Fixture::new().await;
         f.apple.calls.lock().await.restart_at_inspection = Some(inspection);
         let prepared = f.prepare().await;
-        if inspection < 5 {
-            assert!(prepared.is_err());
-        } else {
+        if inspection < 5 { assert!(prepared.is_err()); } else {
             let mut ws = prepared.unwrap();
             assert!(ws.read(read_args()).await.is_err() && ws.read(read_args()).await.is_err());
         }
@@ -900,9 +756,7 @@ async fn drift_identity_and_shared_binding_revocation_contracts() {
             std::fs::rename(path, path.with_extension("old")).unwrap();
             std::fs::create_dir(path).unwrap();
             std::fs::write(path.join("project.pbxproj"), "// replacement").unwrap();
-        } else {
-            f.apple.calls.lock().await.corrupt_read = true;
-        }
+        } else { f.apple.calls.lock().await.corrupt_read = true; }
         assert!(prepared.read(read_args()).await.is_err() && prepared.read(read_args()).await.is_err());
         let calls = f.apple.calls.lock().await;
         assert_eq!((calls.reads.len(), calls.opens), (usize::from(!replace), 1));
@@ -918,9 +772,7 @@ async fn drift_identity_and_shared_binding_revocation_contracts() {
         f.apple.calls.lock().await.hide_opened = hide_opened;
         assert!(f.prepare_new_key(other).await.is_err());
         assert_eq!(f.states().await, ["succeeded", "unknown"]);
-        if !hide_opened {
-            assert_eq!(f.holds().await, 1);
-        }
+        if !hide_opened { assert_eq!(f.holds().await, 1); }
         f.assert_read_denied_without_io(&mut first).await;
         drop(first);
         f.close().await;
@@ -946,10 +798,7 @@ async fn queued_and_in_flight_read_cancellation_and_budget_contracts() {
     let mut second = f.prepare_new_key(f.project.clone()).await.unwrap();
     f.apple.sent.notified().await;
     f.apple.calls.lock().await.pause_inspection = true;
-    let active = tokio::spawn(async move {
-        let result = first.read(read_args()).await;
-        (first, result)
-    });
+    let active = tokio::spawn(async move { let result = first.read(read_args()).await; (first, result) });
     tokio::time::timeout(Duration::from_secs(5), f.apple.sent.notified()).await.unwrap();
     assert!(tokio::time::timeout(Duration::from_millis(25), second.read(read_args())).await.is_err());
     f.apple.calls.lock().await.pause_inspection = false;
@@ -979,25 +828,15 @@ async fn queued_and_in_flight_read_cancellation_and_budget_contracts() {
     // Long-lived binding still bounds individual read and revalidation operations.
     for revalidation in [false, true] {
         let f = Fixture::new().await;
-        let mut workspace = f.controller.prepare_for_invocation(
-            f.project.clone(), f.request.clone(), f.journal.clone(),
+        let mut workspace = f.controller.prepare_for_invocation(f.project.clone(), f.request.clone(), f.journal.clone(),
             tokio::time::Instant::now() + Duration::from_secs(3600),
         ).await.unwrap();
         f.apple.sent.notified().await;
         f.configure_calls(|c| { c.pause_read = !revalidation; c.pause_inspection = revalidation; }).await;
         {
-            let operation = async {
-                if revalidation {
-                    workspace.revalidate().await
-                } else {
-                    workspace.read(read_args()).await.map(|_| ())
-                }
-            };
+            let operation = async { if revalidation { workspace.revalidate().await } else { workspace.read(read_args()).await.map(|_| ()) } };
             tokio::pin!(operation);
-            tokio::select! {
-                _ = f.apple.sent.notified() => {}
-                _ = &mut operation => panic!("fixture operation should wait"),
-            }
+            tokio::select! { _ = f.apple.sent.notified() => {} _ = &mut operation => panic!("fixture operation should wait"), }
             tokio::time::pause();
             tokio::time::advance(Duration::from_secs(61)).await;
             let result = tokio::time::timeout(Duration::from_millis(1), &mut operation).await;

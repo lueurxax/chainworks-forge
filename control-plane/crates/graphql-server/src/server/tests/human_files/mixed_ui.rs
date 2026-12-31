@@ -223,7 +223,7 @@ async fn serve_ui(
                 observed.push(name.to_string());
                 let matches = match position {
                     0 => {
-                        name == "P117HumanFiles"
+                        name == "P116HumanFiles"
                             && vars["runId"] == run.to_string()
                             && document.contains("humanFiles(")
                             && !document.contains("contentText")
@@ -231,7 +231,7 @@ async fn serve_ui(
                             && !document.contains("artifacts(")
                     }
                     1 | 2 => {
-                        name == "P117HumanFile"
+                        name == "P116HumanFile"
                             && vars["versionId"] == versions[position - 1]
                             && document.contains("humanFile(")
                             && document.contains("contentText")
@@ -288,7 +288,7 @@ async fn serve_ui(
                         1 => {
                             data["humanFile"]["versionId"] == versions[0]
                                 && data["humanFile"]["contentText"] == "Accepted revision 7"
-                                && data["humanFile"]["sha256"]
+                                && data["humanFile"]["components"][0]["sha256"]
                                     == db::evidence_spool::sha256_hex(b"Accepted revision 7")
                         }
                         2 => data.get("humanFile") == Some(&Value::Null),
@@ -321,7 +321,7 @@ async fn serve_ui(
     })
     .await
     .context("remote UI did not finish")??;
-    ensure!(*calls.lock().await == ["P117HumanFiles", "P117HumanFile", "P117HumanFile"]);
+    ensure!(*calls.lock().await == ["P116HumanFiles", "P116HumanFile", "P116HumanFile"]);
     let reader = Recipient::Principal {
         run_id: run,
         principal_id: "operator".into(),

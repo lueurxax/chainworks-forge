@@ -52,7 +52,21 @@ pub async fn enter_initial_gate(
     run: &domain::run::Run,
     stage: &StageExecution,
 ) -> Result<Option<domain::approval::Approval>> {
+    if saved_presentation(run, stage) {
+        return Ok(None);
+    }
     Box::pin(crate::session_store::transition::initial::paired(pool, run, stage)).await
+}
+
+/// The compact gate writer stores only the request, attempt and inbox. An
+/// immutable gate also needs its presentation request, which the relational
+/// approval writer creates in the same transaction.
+fn saved_presentation(run: &domain::run::Run, stage: &StageExecution) -> bool {
+    use domain::human_presentations::{contract_from_snapshot, PresentationContract};
+    matches!(
+        contract_from_snapshot(run.workflow_snapshot_json.as_deref(), &stage.stage_id),
+        Ok(PresentationContract::ImmutableV1)
+    )
 }
 
 pub async fn enter_claimed_gate(
@@ -61,6 +75,9 @@ pub async fn enter_claimed_gate(
     stage: &StageExecution,
     approval: &domain::approval::Approval,
 ) -> Result<bool> {
+    if saved_presentation(run, stage) {
+        return Ok(false);
+    }
     Box::pin(stage::manual(pool,run,stage,approval)).await
 }
 

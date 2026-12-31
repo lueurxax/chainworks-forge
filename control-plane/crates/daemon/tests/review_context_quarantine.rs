@@ -121,4 +121,10 @@ async fn quarantined_namespace_rejects_startup_before_workers_or_api() -> Result
 #[path = "human_files/http_reload.rs"]
 mod human_files;
 
+#[path = "human_files/approval_replay.rs"]
+mod approval_replay;
+
+#[path = "human_files/swift_client.rs"]
+mod swift_client;
+
 use db::test_postgres as pg_fixture;

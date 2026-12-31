@@ -27,11 +27,13 @@ The macOS thin UI is a **read-side consumer and human-gate resolver** of the Gra
 - It does **NOT** probe raw truth from SwiftData or filesystem (except for authorized artifact display).
 - **Server parity readiness**: if parity readiness is shown in the UI, it must be consumed from a daemon-owned GraphQL read surface derived from runtime artifacts, never from direct file reads.
 
+Files and Approvals also download [published material](immutable-human-approval-presentations.md#reads) from the same daemon over authenticated HTTP. GraphQL selects the version and gives the download addresses.
+
 MCP command/control — `runs.start`, `runs.cancel`, `approvals.resolve`, `stages.retry`, `ideas.create`, `steward.run_analysis` — lives on the operator-facing MCP surface and is invoked directly by operators (via MCP tools in CLI / automation / scripted clients) or by separate follow-up transport proposals. A client that issues MCP mutations ("command UI") is out of scope for the governed thin UI and for this reference document.
 
-Wherever this document mentions "controls", "actions", "mutations", or "command completion" it refers to the generic client / operator system, not to the governed read-only thin UI. For the current thin UI those rules apply vacuously: no mutation surfaces to enable/disable, no command-completion refresh to perform. Rules for freshness rendering, read-only evidence, subscription consumption, and projection ownership remain in force for all future UI work.
+Wherever this document mentions "controls", "actions", "mutations", or "command completion" it refers to the generic client / operator system. In the governed thin UI those rules apply only to the two approval mutations. Rules for freshness rendering, read-only evidence, subscription consumption, and projection ownership remain in force for all future UI work.
 
-Downstream proposal rule: new macOS UI features must start from this thin UI boundary. They may add server-owned GraphQL read fields, projections, subscriptions, and read-side presentation state. They must not restore Swift-local workflow truth, UI MCP calls, GraphQL mutations, raw artifact scans as truth, or old local-orchestrator fallback paths unless a later approved write-transport proposal explicitly changes this boundary.
+Downstream proposal rule: new macOS UI features must start from this thin UI boundary. They may add server-owned GraphQL read fields, projections, subscriptions, and read-side presentation state. They must not restore Swift-local workflow truth, UI MCP calls, other GraphQL mutations, raw artifact scans as truth, or old local-orchestrator fallback paths unless a later approved write-transport proposal explicitly changes this boundary.
 
 ## Thin UI Schema Contract
 
@@ -88,7 +90,10 @@ The client must not infer:
 | Stage list / progress | `stages(runId:)` | `db::repos::projections::list_stages_projection` | Implemented | Use projection-owned decision flags; disable dependent actions when `projectionLag` is true. |
 | Stage detail | `stage(id:)` plus `agentExecutions(stageExecutionId:)` | Canonical stage row enriched by stage summary projection and agent execution readback | Implemented | Use server-owned stage flags and execution truth; do not compute retry/reset/resume eligibility in Swift. **P065 expansion**: includes `retry_instruction` group and delivery status. |
 | Approval inbox | `approvalInbox` | `db::repos::projections::list_pending_inbox_projection` | Implemented | Render pending approvals from projection truth. Resolution is supported via governed GraphQL mutations or operator-side MCP action (`approvals.resolve`). |
-| Artifact viewer | `artifacts(runId:)` | artifact index projection / `db::repos::projections::list_artifacts_projection` | Implemented | Browse the server artifact hierarchy only; direct file open/export may happen only after server selection. |
+| Files | `humanFiles(runId:)`, `humanFile(versionId:)` | `db::repos::human_files`, `db::repos::human_presentations` | Implemented | List the material published for people. Load a body only when the operator opens a row. |
+| Decision history | `approvalHistory(runId:)` | `approvals` with their saved decision and version | Implemented | Show the decided version. A legacy row says that the presented version was not saved. |
+| Current diagnostic summary | `runDiagnosticSummary(runId:)` | Live run, approval and stage rows | Implemented | Load only when the operator asks. Show `formedAt`. |
+| Artifact viewer | `artifacts(runId:, stageId:)` | artifact index projection / `db::repos::projections::list_artifacts_projection` | Implemented | Browse the server artifact hierarchy in Stages; direct file open/export may happen only after server selection. `stageId` is optional. |
 | Side-effect ledger | `unresolvedSideEffects` | `db::repos::side_effects::list_unresolved` | Implemented | Render unresolved side effects from projection truth. Resolution is MCP-only. |
 | Scheduler health | `schedulerHealthSummary` | `scheduler_health_snapshots` projection | Deferred; client contract gap | Swift requests this field, but no resolver is exposed. Future readback must provide capacity, pressure, latency, and freshness. |
 | Startup recovery | `startupRecoverySummary` | `startup_recovery_readbacks` projection | Implemented | Render startup recovery progress, counts, and backpressure state. |
@@ -99,7 +104,7 @@ The client must not infer:
 | Run/Stage queue | `runQueueSummary(runId:)` and `stageQueueSummary(stageExecutionId:)` | `work_items` status counts | Implemented | Render pending, running, completed, failed, cancelled, and total counts; provider/reason summaries remain deferred. |
 | Queue position | `queuePositionHint` | `scheduler_queue_summaries` | Deferred; not exposed | Future non-ETA position hint for queued work. Current clients consume `runQueueSummary` and `stageQueueSummary`. |
 | Host interruption | `hostInterruptionEpochs` and `hostInterruptionAffectedExecutions` | `host_interruption_epochs` / `affected_executions` | Deferred; not exposed | Future GraphQL readback must provide host interruption history and affected executions. The storage and recovery contracts remain implemented. |
-| Report viewer | report metadata through `artifacts(runId:)`; dedicated report payload query remains future work | artifact/report projection and future payload owner | Partial | Report metadata can render; payload rendering stays disabled unless a server-owned GraphQL payload path exists. |
+| Report viewer | `reportMetadata(runId:)`; dedicated report payload query remains future work | artifact/report projection and future payload owner | Partial | Report metadata can render; payload rendering stays disabled unless a server-owned GraphQL payload path exists. |
 | Daemon lifecycle | `daemonStatus` and `daemonStatusChanged` | [local-daemon-lifecycle-supervision-and-packaging.md](local-daemon-lifecycle-supervision-and-packaging.md) | Implemented | Render daemon live/degraded/failed/unavailable state from the lifecycle read model; do not infer lifecycle state from arbitrary request failures. |
 | Storage health | `storageHealth` | `db::repos::storage_health::storage_health_with_writer` | Implemented | Render current health state of the storage subsystem, including DbWriter, WAL, projections, evidence spool, and freshness details. |
 | Agent work continuation status | `continuationStatus(agentExecutionId:)` | `db::repos::agent_work_continuations::{find_active_for_agent_execution,list_for_agent_execution}` | Implemented | Operator-only read of an `AgentExecution`'s active continuation record and full history; renders raw and display status, freshness, and `UNKNOWN` for unrecognised daemon values. Continuation mutations are MCP-only. See [agent-work-continuation.md](agent-work-continuation.md). |
@@ -236,7 +241,7 @@ The control-plane read contract owns server-published facts. The thin macOS UI o
 | Initial query failure to `unavailable` or `stale` | Contract row: Initial read timeout = 5 seconds. | Thin UI must test visible read-surface initial-failure rendering. A command UI must additionally disable surfaces that depend on the same initial read. |
 | Command-completion refresh timeout to `stale` | Contract row: Command-completion refresh timeout = 3 seconds. | Applies to a command-issuing client: must test accepted-command pending receipt plus stale transition before enabling follow-on mutations. Governed thin UI has no commands; vacuous. |
 | Foreground/reconnect refresh timeout | Contract row: Foreground/reconnect refresh timeout = 5 seconds. | Thin UI must test foreground/reconnect refresh state settlement for its read surfaces. |
-| Projection lag action safety | Contract row: Projection-lag grace window = 2 seconds. | A command-issuing client must disable actions that depend on projection flags until projection-backed queries catch up. Governed thin UI has no actions; vacuous. |
+| Projection lag action safety | Contract row: Projection-lag grace window = 2 seconds. | A command-issuing client must disable actions that depend on projection flags until projection-backed queries catch up. In the governed thin UI this covers the approval controls. |
 | Subscription disconnect action safety | Contract row: Subscription disconnect grace window = 10 seconds and state `refreshing_disconnected`. | A command-issuing client must disable destructive/state-changing actions during reconnect grace and mark `stale` after expiry. Governed thin UI renders the freshness state read-only; no actions to disable. |
 | Bounded polling fallback | Contract rows: interval = 5 seconds; backoff = 5s, 10s, 20s, then 30s max. | Thin UI may poll only visible implemented surfaces and must not poll deferred surfaces. |
 | Unauthorized read behavior | Executable proof: `proposal_043_graphql_reads_are_operator_only_v1`. | Thin UI must show read authorization error and never fall back to local storage. |
@@ -255,7 +260,8 @@ The control-plane read contract owns server-published facts. The thin macOS UI o
 | Stage status subscription | `stageStatusChanged(runId:)` emits projection-enriched stage decision and freshness fields. | Sufficient for P031 event patching. |
 | Approval resolved subscription | `approvalResolved` emits current resolved approval rows. | Sufficient for P031 event patching. |
 | Approval inbox | `approvalInbox` is projection-backed. | Sufficient for thin UI consumption. |
-| Artifact viewer | `artifacts(runId:)` | is projection-backed. | Sufficient for thin UI consumption. |
+| Artifact viewer | `artifacts(runId:, stageId:)` is projection-backed. | Sufficient for thin UI consumption. |
+| Files | `humanFiles(runId:)` returns metadata and `humanFile(versionId:)` returns one version. | Sufficient for thin UI consumption. |
 | Scheduler health | No `schedulerHealthSummary` resolver is exposed. Swift still requests its expected capacity, count, age, backpressure, latency, and freshness fields. | Deferred; client contract gap. |
 | Startup recovery | `startupRecoverySummary` returns recovered items, backpressured recovery counts, and affected runs. | Sufficient for thin UI recovery UI. |
 | Command latency | No `commandLatencySummary` resolver is exposed. A future query must return p95 latency for approve, retry, and cancel. | Deferred; existing latency metrics remain available. |
@@ -324,6 +330,7 @@ Governed macOS UI surfaces ship from this contract:
 - Stage list / progress;
 - Stage detail;
 - Approval inbox;
+- Files, decision history and the current diagnostic summary;
 - Artifact viewer.
 
 Report viewing may ship only as a partial surface where missing payload readback is visibly annotated as unavailable. Runtime health and experiment comparison remain hidden or placeholder-only until server-owned read surfaces exist.
@@ -331,7 +338,7 @@ Report viewing may ship only as a partial surface where missing payload readback
 The macOS thin UI owns the UI-side evidence for the **read-side** client contract:
 
 - reconnect timers;
-- live / refreshing_disconnected / stale / projection_lag / unavailable / unauthorized rendering on each surface (as badges or inline annotations, not disabled controls because the governed thin UI has no write controls);
+- live / refreshing_disconnected / stale / projection_lag / unavailable / unauthorized rendering on each surface (as badges or inline annotations; the approval controls are also disabled);
 - no SwiftData / local-service fallback for workflow truth;
 - subscription patching rules from the "Refresh and subscription posture" section.
 

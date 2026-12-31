@@ -2,13 +2,9 @@ use anyhow::Result;
 use async_graphql::http::ALL_WEBSOCKET_PROTOCOLS;
 use async_graphql_axum::{GraphQLProtocol, GraphQLRequest, GraphQLResponse, GraphQLWebSocket};
 use axum::{
-    extract::ws::{CloseFrame, Message},
-    extract::{Extension, WebSocketUpgrade},
-    http::StatusCode,
-    middleware,
-    response::{Html, IntoResponse, Json},
-    routing::get,
-    Router,
+    extract::ws::{CloseFrame, Message}, extract::{Extension, WebSocketUpgrade},
+    http::StatusCode, middleware, response::{Html, IntoResponse, Json},
+    routing::get, Router,
 };
 use domain::lifecycle::DaemonLifecycleState;
 use engine::lifecycle_reporter::LifecycleReporter;
@@ -20,10 +16,7 @@ use crate::schema::{attach_p081_collected_redactions, AppSchema, P081GraphqlReda
 use crate::types::session::P046LiveCredential;
 
 async fn graphql_playground() -> impl IntoResponse {
-    Html(async_graphql::http::playground_source(
-        async_graphql::http::GraphQLPlaygroundConfig::new("/graphql")
-            .subscription_endpoint("/graphql/ws"),
-    ))
+    Html(async_graphql::http::playground_source(async_graphql::http::GraphQLPlaygroundConfig::new("/graphql").subscription_endpoint("/graphql/ws"),))
 }
 
 /// Liveness probe (Proposal 042 §5.2). Returns 200 iff the process is
@@ -37,15 +30,12 @@ async fn graphql_playground() -> impl IntoResponse {
 /// - `state=ready`: `{state, schema_version, pid}`
 /// - `state=degraded`: adds `degraded: [{kind, since, ...}]`
 /// - `state=failed`: adds `failure: {kind, detail, since, backup_path?}`
-pub(crate) async fn health_handler(
-    Extension(reporter): Extension<LifecycleReporter>,
-) -> impl IntoResponse {
+pub(crate) async fn health_handler(Extension(reporter): Extension<LifecycleReporter>,) -> impl IntoResponse {
     let status = reporter.snapshot();
     let code = match status.state {
         DaemonLifecycleState::Starting
         | DaemonLifecycleState::Ready
-        | DaemonLifecycleState::Degraded => StatusCode::OK,
-        _ => StatusCode::SERVICE_UNAVAILABLE,
+        | DaemonLifecycleState::Degraded => StatusCode::OK, _ => StatusCode::SERVICE_UNAVAILABLE,
     };
     (code, Json(status))
 }
@@ -53,15 +43,9 @@ pub(crate) async fn health_handler(
 /// Readiness probe (Proposal 042 §5.2). Returns 200 only when the daemon
 /// is `Ready`; `Degraded` returns 503 so client bootstrap surfaces the
 /// condition to the user.
-pub(crate) async fn ready_handler(
-    Extension(reporter): Extension<LifecycleReporter>,
-) -> impl IntoResponse {
+pub(crate) async fn ready_handler(Extension(reporter): Extension<LifecycleReporter>,) -> impl IntoResponse {
     let status = reporter.snapshot();
-    let code = if status.state == DaemonLifecycleState::Ready {
-        StatusCode::OK
-    } else {
-        StatusCode::SERVICE_UNAVAILABLE
-    };
+    let code = if status.state == DaemonLifecycleState::Ready { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE };
     (code, Json(status))
 }
 
@@ -69,10 +53,7 @@ pub(crate) async fn ready_handler(
 /// ready. It exposes the same unauthenticated probe contract as the full
 /// router, but no mutations or subscriptions.
 pub fn build_probe_router(reporter: LifecycleReporter) -> Router {
-    Router::new()
-        .route("/health", get(health_handler))
-        .route("/ready", get(ready_handler))
-        .layer(Extension(reporter))
+    Router::new().route("/health", get(health_handler)).route("/ready", get(ready_handler)).layer(Extension(reporter))
 }
 
 pub(crate) const GRAPHQL_WS_UNAUTHORIZED_CLOSE_CODE: u16 = 4401;
@@ -85,8 +66,7 @@ pub(crate) const GRAPHQL_WS_POLICY_RELOAD_CLOSE_REASON: &str = "POLICY_RELOAD";
 const GRAPHQL_WS_INIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 async fn graphql_http_handler(
-    Extension(schema): Extension<AppSchema>,
-    Extension(principal): Extension<auth::Principal>,
+    Extension(schema): Extension<AppSchema>, Extension(principal): Extension<auth::Principal>,
     // P042 §9.3: the request-id middleware attaches this to every
     // inbound HTTP request; we inject it into the async-graphql request
     // data so mutation resolvers can stamp `CallerContext.request_id`
@@ -100,26 +80,20 @@ async fn graphql_http_handler(
     request = request.data(principal);
     let p081_redactions = P081GraphqlRedactionCollector::default();
     request = request.data(p081_redactions.clone());
-    if let Some(Extension(tid)) = token_id {
-        request = request.data(tid);
-    }
+    if let Some(Extension(tid)) = token_id { request = request.data(tid); }
     // Keep a copy of the id around so we can stamp every outbound
     // error with it even after we move the `RequestId` into request
     // data (R12 API-001 / AC-15: "GraphQL errors must include the
     // request id").
     let rid_for_errors: Option<String> = request_id.as_ref().map(|Extension(rid)| rid.0.clone());
-    if let Some(Extension(rid)) = request_id {
-        request = request.data(rid);
-    }
+    if let Some(Extension(rid)) = request_id { request = request.data(rid); }
     let mut response = schema.execute(request).await;
     if let Some(rid) = rid_for_errors {
         for err in response.errors.iter_mut() {
             // `ErrorExtensionValues::set` owns the value; clone for
             // each error so all entries in a multi-error response
             // carry the id independently.
-            err.extensions
-                .get_or_insert_with(async_graphql::ErrorExtensionValues::default)
-                .set("requestId", rid.clone());
+            err.extensions.get_or_insert_with(async_graphql::ErrorExtensionValues::default).set("requestId", rid.clone());
         }
     }
     add_p081_response_redactions(&mut response);
@@ -128,17 +102,9 @@ async fn graphql_http_handler(
 }
 
 fn add_p081_response_redactions(response: &mut async_graphql::Response) {
-    let redactions: Vec<_> = response
-        .errors
-        .iter()
-        .filter_map(p081_redaction_from_error)
-        .collect();
-    if redactions.is_empty() {
-        return;
-    }
-    response
-        .extensions
-        .insert("redactions".into(), async_graphql::Value::List(redactions));
+    let redactions: Vec<_> = response.errors.iter().filter_map(p081_redaction_from_error).collect();
+    if redactions.is_empty() { return; }
+    response.extensions.insert("redactions".into(), async_graphql::Value::List(redactions));
 }
 
 fn p081_redaction_from_error(err: &async_graphql::ServerError) -> Option<async_graphql::Value> {
@@ -159,10 +125,7 @@ fn p081_redaction_from_error(err: &async_graphql::ServerError) -> Option<async_g
 }
 
 fn path_segment_string(segment: &async_graphql::PathSegment) -> String {
-    match segment {
-        async_graphql::PathSegment::Field(field) => field.clone(),
-        async_graphql::PathSegment::Index(index) => index.to_string(),
-    }
+    match segment { async_graphql::PathSegment::Field(field) => field.clone(), async_graphql::PathSegment::Index(index) => index.to_string(), }
 }
 
 fn graphql_value_string(value: Option<&async_graphql::Value>) -> Option<String> {
@@ -185,57 +148,31 @@ fn p081_redaction_id(path: &str, reason_code: &str, row_id: Option<&str>) -> Str
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct P081WsClose {
-    code: u16,
-    reason: &'static str,
-}
+struct P081WsClose { code: u16, reason: &'static str, }
 
 impl P081WsClose {
-    const UNAUTHORIZED: Self = Self {
-        code: GRAPHQL_WS_UNAUTHORIZED_CLOSE_CODE,
-        reason: "UNAUTHORIZED",
-    };
-    const FORBIDDEN: Self = Self {
-        code: GRAPHQL_WS_FORBIDDEN_CLOSE_CODE,
-        reason: "FORBIDDEN",
-    };
-    const INIT_TIMEOUT: Self = Self {
-        code: GRAPHQL_WS_INIT_TIMEOUT_CLOSE_CODE,
-        reason: "CONNECTION_INIT_TIMEOUT",
-    };
+    const UNAUTHORIZED: Self = Self { code: GRAPHQL_WS_UNAUTHORIZED_CLOSE_CODE, reason: "UNAUTHORIZED", };
+    const FORBIDDEN: Self = Self { code: GRAPHQL_WS_FORBIDDEN_CLOSE_CODE, reason: "FORBIDDEN", };
+    const INIT_TIMEOUT: Self = Self { code: GRAPHQL_WS_INIT_TIMEOUT_CLOSE_CODE, reason: "CONNECTION_INIT_TIMEOUT", };
 }
 
 async fn p081_connection_init_data(
-    value: serde_json::Value,
-    principal_source: auth::LivePrincipalSource,
+    value: serde_json::Value, principal_source: auth::LivePrincipalSource,
 ) -> std::result::Result<async_graphql::Data, P081WsClose> {
     // Strict bearer grammar via auth::extract_bearer_token (exactly "Bearer <token>",
     // one SP, no surrounding whitespace, visible ASCII, non-empty token).
-    let header = value
-        .get("Authorization")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    let header = value.get("Authorization").and_then(|v| v.as_str()).unwrap_or("");
 
     match auth::extract_bearer_token(header) {
         Ok(token) => match principal_source.resolve_bearer(token) {
             Ok(principal) => {
-                if auth::derive_caller_class(&principal) != auth::CallerClass::UiOperator {
-                    return Err(P081WsClose::FORBIDDEN);
-                }
-                if !matches!(
-                    auth::is_subscription_allowed_by_principal_surface_policy(&principal),
-                    Some(true)
-                ) {
-                    return Err(P081WsClose::FORBIDDEN);
-                }
+                if auth::derive_caller_class(&principal) != auth::CallerClass::UiOperator { return Err(P081WsClose::FORBIDDEN); }
+                if !matches!(auth::is_subscription_allowed_by_principal_surface_policy(&principal), Some(true)) { return Err(P081WsClose::FORBIDDEN); }
                 // SEC-P081-M002: derive token_id for WS subscription audit correlation.
                 let token_id = auth::derive_token_id(token, &principal.id);
                 let mut data = async_graphql::Data::default();
                 data.insert(crate::auth_layer::GraphqlTokenId(token_id));
-                data.insert(P046LiveCredential {
-                    principal_id: principal.id.clone(),
-                    token_fingerprint: auth::token_fingerprint(token),
-                });
+                data.insert(P046LiveCredential {principal_id: principal.id.clone(), token_fingerprint: auth::token_fingerprint(token),});
                 data.insert(principal_source);
                 data.insert(principal);
                 Ok(data)
@@ -246,54 +183,30 @@ async fn p081_connection_init_data(
     }
 }
 
-pub async fn connection_init_data(
-    value: serde_json::Value,
-    table: auth::PrincipalTable,
-) -> std::result::Result<async_graphql::Data, async_graphql::Error> {
-    p081_connection_init_data(value, auth::LivePrincipalSource::new(table))
-        .await
-        .map_err(|close| async_graphql::Error::new(close.reason))
+pub async fn connection_init_data(value: serde_json::Value, table: auth::PrincipalTable,) -> std::result::Result<async_graphql::Data, async_graphql::Error> {
+    p081_connection_init_data(value, auth::LivePrincipalSource::new(table)).await.map_err(|close| async_graphql::Error::new(close.reason))
 }
 
 pub async fn connection_init_data_with_live_source(
-    value: serde_json::Value,
-    principal_source: auth::LivePrincipalSource,
+    value: serde_json::Value, principal_source: auth::LivePrincipalSource,
 ) -> std::result::Result<async_graphql::Data, async_graphql::Error> {
-    p081_connection_init_data(value, principal_source)
-        .await
-        .map_err(|close| async_graphql::Error::new(close.reason))
+    p081_connection_init_data(value, principal_source).await.map_err(|close| async_graphql::Error::new(close.reason))
 }
 
-fn connection_init_payload_from_message(
-    message: &Message,
-) -> std::result::Result<serde_json::Value, P081WsClose> {
+fn connection_init_payload_from_message(message: &Message,) -> std::result::Result<serde_json::Value, P081WsClose> {
     let bytes: Vec<u8> = match message {
         Message::Text(text) => text.as_str().as_bytes().to_vec(),
-        Message::Binary(bytes) => bytes.to_vec(),
-        _ => return Err(P081WsClose::INIT_TIMEOUT),
+        Message::Binary(bytes) => bytes.to_vec(), _ => return Err(P081WsClose::INIT_TIMEOUT),
     };
-    let value: serde_json::Value =
-        serde_json::from_slice(&bytes).map_err(|_| P081WsClose::INIT_TIMEOUT)?;
-    if value.get("type").and_then(|v| v.as_str()) != Some("connection_init") {
-        return Err(P081WsClose::INIT_TIMEOUT);
-    }
-    Ok(value
-        .get("payload")
-        .cloned()
-        .unwrap_or_else(|| serde_json::json!({})))
+    let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| P081WsClose::INIT_TIMEOUT)?;
+    if value.get("type").and_then(|v| v.as_str()) != Some("connection_init") { return Err(P081WsClose::INIT_TIMEOUT); }
+    Ok(value.get("payload").cloned().unwrap_or_else(|| serde_json::json!({})))
 }
 
 async fn send_p081_ws_close<S>(sink: &mut S, close: P081WsClose)
 where
     S: futures_util::Sink<Message> + Unpin,
-{
-    let _ = sink
-        .send(Message::Close(Some(CloseFrame {
-            code: close.code,
-            reason: close.reason.into(),
-        })))
-        .await;
-}
+{ let _ = sink.send(Message::Close(Some(CloseFrame {code: close.code, reason: close.reason.into(),}))).await; }
 
 /// WebSocket subscription handler with `connection_init` auth.
 ///
@@ -307,13 +220,10 @@ where
 /// middleware; authentication happens inside `connection_init` after the
 /// WebSocket handshake completes.
 async fn graphql_ws_handler(
-    ws: WebSocketUpgrade,
-    protocol: GraphQLProtocol,
-    Extension(schema): Extension<AppSchema>,
+    ws: WebSocketUpgrade, protocol: GraphQLProtocol, Extension(schema): Extension<AppSchema>,
     Extension(live_principal_source): Extension<auth::LivePrincipalSource>,
 ) -> impl IntoResponse {
-    ws.protocols(ALL_WEBSOCKET_PROTOCOLS)
-        .on_upgrade(move |stream| async move {
+    ws.protocols(ALL_WEBSOCKET_PROTOCOLS).on_upgrade(move |stream| async move {
             let principal_source = live_principal_source;
             let (mut sink, mut stream) = stream.split();
             let first = match tokio::time::timeout(GRAPHQL_WS_INIT_TIMEOUT, stream.next()).await {
@@ -335,22 +245,14 @@ async fn graphql_ws_handler(
                 return;
             }
             let replay = futures_util::stream::once(async move { Ok(first) }).chain(stream);
-            GraphQLWebSocket::new_with_pair(sink, replay, schema, protocol)
-                .on_connection_init(move |value: serde_json::Value| {
+            GraphQLWebSocket::new_with_pair(sink, replay, schema, protocol).on_connection_init(move |value: serde_json::Value| {
                     let source = principal_source.clone();
                     async move { connection_init_data_with_live_source(value, source).await }
-                })
-                .serve()
-                .await
+                }).serve().await
         })
 }
 
-pub async fn start(
-    schema: AppSchema,
-    addr: &str,
-    principal_table: auth::PrincipalTable,
-    reporter: LifecycleReporter,
-) -> Result<()> {
+pub async fn start(schema: AppSchema, addr: &str, principal_table: auth::PrincipalTable, reporter: LifecycleReporter,) -> Result<()> {
     start_with_extra_routes(schema, addr, Router::new(), principal_table, reporter).await
 }
 
@@ -364,10 +266,7 @@ pub async fn start(
 /// loopback-only probes used by supervisors and client bootstrap before
 /// a bearer token is in scope.
 pub async fn start_with_extra_routes(
-    schema: AppSchema,
-    addr: &str,
-    extra: Router,
-    principal_table: auth::PrincipalTable,
+    schema: AppSchema, addr: &str, extra: Router, principal_table: auth::PrincipalTable,
     reporter: LifecycleReporter,
 ) -> Result<()> {
     let app = build_router(schema, extra, principal_table, reporter);
@@ -382,11 +281,8 @@ pub async fn start_with_extra_routes(
 /// shutdown). Axum finishes in-flight requests before the serve future
 /// returns so clients see a clean close rather than a reset connection.
 pub async fn serve_with_listener_until<F>(
-    schema: AppSchema,
-    listener: tokio::net::TcpListener,
-    extra: Router,
-    principal_table: auth::PrincipalTable,
-    reporter: LifecycleReporter,
+    schema: AppSchema, listener: tokio::net::TcpListener, extra: Router,
+    principal_table: auth::PrincipalTable, reporter: LifecycleReporter,
     shutdown: F,
 ) -> Result<()>
 where
@@ -395,69 +291,38 @@ where
     let app = build_router(schema, extra, principal_table, reporter);
     let local_addr = listener.local_addr().ok();
     info!(addr = ?local_addr, "Server listening (GraphQL + MCP) — graceful shutdown armed");
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown)
-        .await?;
+    axum::serve(listener, app).with_graceful_shutdown(shutdown).await?;
     Ok(())
 }
 
 /// Serve the shared HTTP/WebSocket router with a reloadable principal source.
 /// The caller retains the source so revocation applies to later requests and streams.
 pub async fn serve_with_listener_until_with_live_principal_source<F>(
-    schema: AppSchema,
-    listener: tokio::net::TcpListener,
-    extra: Router,
-    principal_table: auth::PrincipalTable,
-    live_principal_source: auth::LivePrincipalSource,
-    reporter: LifecycleReporter,
-    shutdown: F,
+    schema: AppSchema, listener: tokio::net::TcpListener, extra: Router,
+    principal_table: auth::PrincipalTable, live_principal_source: auth::LivePrincipalSource,
+    reporter: LifecycleReporter, shutdown: F,
 ) -> Result<()>
 where
     F: std::future::Future<Output = ()> + Send + 'static,
 {
-    let app = build_router_with_live_principal_source(
-        schema,
-        extra,
-        principal_table,
-        live_principal_source,
-        reporter,
-    );
+    let app = build_router_with_live_principal_source(schema, extra, principal_table, live_principal_source, reporter,);
     let local_addr = listener.local_addr().ok();
     info!(addr = ?local_addr, "Server listening (GraphQL + MCP) — graceful shutdown armed");
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown)
-        .await?;
+    axum::serve(listener, app).with_graceful_shutdown(shutdown).await?;
     Ok(())
 }
 
-pub(crate) fn build_router(
-    schema: AppSchema,
-    extra: Router,
-    principal_table: auth::PrincipalTable,
-    reporter: LifecycleReporter,
-) -> Router {
-    build_router_with_live_principal_source(
-        schema,
-        extra,
-        principal_table.clone(),
-        auth::LivePrincipalSource::new(principal_table),
-        reporter,
-    )
+pub(crate) fn build_router(schema: AppSchema, extra: Router, principal_table: auth::PrincipalTable, reporter: LifecycleReporter,) -> Router {
+    build_router_with_live_principal_source(schema, extra, principal_table.clone(), auth::LivePrincipalSource::new(principal_table), reporter,)
 }
 
 pub(crate) fn build_router_with_live_principal_source(
-    schema: AppSchema,
-    extra: Router,
-    principal_table: auth::PrincipalTable,
-    live_principal_source: auth::LivePrincipalSource,
-    reporter: LifecycleReporter,
+    schema: AppSchema, extra: Router, principal_table: auth::PrincipalTable,
+    live_principal_source: auth::LivePrincipalSource, reporter: LifecycleReporter,
 ) -> Router {
     // SEC-003: Emit a one-time startup warning when the playground auth bypass
     // is active so it is visible in operator logs and never silently set in prod.
-    if std::env::var("CHAINWORKS_PLAYGROUND_AUTH")
-        .ok()
-        .map(|v| v == "skip")
-        .unwrap_or(false)
+    if std::env::var("CHAINWORKS_PLAYGROUND_AUTH").ok().map(|v| v == "skip").unwrap_or(false)
     {
         tracing::warn!(
             "CHAINWORKS_PLAYGROUND_AUTH=skip is set: GET /graphql playground HTML \
@@ -465,26 +330,16 @@ pub(crate) fn build_router_with_live_principal_source(
         );
     }
     let live_source = live_principal_source.clone();
-    Router::new()
-        .route(
-            "/graphql",
-            get(graphql_playground).post(graphql_http_handler),
-        )
-        .route("/human-files/{version}/components/{component}", get(crate::human_files::download))
-        .layer(middleware::from_fn(move |req, next| {
+    Router::new().route("/graphql", get(graphql_playground).post(graphql_http_handler),)
+        .route("/human-files/{version}/components/{component}", get(crate::human_files::download)).layer(middleware::from_fn(move |req, next| {
             let source = live_source.clone();
             async move { crate::auth_layer::require_auth_with_live_source(req, next, source).await }
-        }))
-        .route("/graphql/ws", get(graphql_ws_handler))
+        })).route("/graphql/ws", get(graphql_ws_handler))
         // P042 §5.2: liveness/readiness are unauthenticated loopback probes.
         // Mounted after the auth layer so the `require_auth` middleware
         // does not apply to them.
-        .route("/health", get(health_handler))
-        .route("/ready", get(ready_handler))
-        .layer(Extension(schema))
-        .layer(Extension(principal_table))
-        .layer(Extension(live_principal_source))
-        .layer(Extension(reporter))
+        .route("/health", get(health_handler)).route("/ready", get(ready_handler)).layer(Extension(schema)).layer(Extension(principal_table))
+        .layer(Extension(live_principal_source)).layer(Extension(reporter))
         // P042 §9.3 / R13 API-003: merge `extra` (MCP HTTP routes,
         // diagnostic endpoints…) BEFORE the request-id layer so the
         // layer wraps BOTH the GraphQL routes and the merged routes.
@@ -495,8 +350,7 @@ pub(crate) fn build_router_with_live_principal_source(
         // and the `mcp_caller` helper always observed `None`, which
         // dropped the correlation id from every `command_journal`
         // row landed via the MCP HTTP transport.
-        .merge(extra)
-        .layer(middleware::from_fn(crate::request_id::layer))
+        .merge(extra).layer(middleware::from_fn(crate::request_id::layer))
 }
 
 #[cfg(test)]
@@ -506,12 +360,7 @@ mod tests {
     use crate::test_fixtures::run::make_idea;
 
     fn make_run(id: RunId, idea_id: IdeaId) -> Run {
-        Run {
-            id,
-            status: RunStatus::Ready,
-            artifact_root: "/tmp/art".into(),
-            ..crate::test_records::test_run(idea_id)
-        }
+        Run { id, status: RunStatus::Ready, artifact_root: "/tmp/art".into(),..crate::test_records::test_run(idea_id) }
     }
 
     use axum::body::{to_bytes, Body};
@@ -559,9 +408,7 @@ mod tests {
         approvals::insert(pool, &approval).await.unwrap();
         (run_id, approval)
     }
-    fn make_approval(run_id: RunId, stage_id: &str) -> Approval {
-        Approval { stage_id: stage_id.to_string(), ..crate::test_records::test_approval(run_id) }
-    }
+    fn make_approval(run_id: RunId, stage_id: &str) -> Approval { Approval {stage_id: stage_id.to_string(),..crate::test_records::test_approval(run_id)} }
     fn graphql_app(pool: sqlx::PgPool, principal_table: auth::PrincipalTable, live_source: Option<auth::LivePrincipalSource>) -> Router {
         let schema = crate::schema::build_schema(pool.clone(), make_command_handler(pool), event_bus::new_bus(64), principal_table.clone(), test_reporter());
         match live_source {
@@ -589,12 +436,7 @@ mod tests {
         let pool = test_pool().await;
         let (_run_id, approval) = seed_approval_run(&pool).await;
         let app = graphql_app(pool, auth::PrincipalTable::test_fixture(), None);
-        let (status, json) = post_graphql(
-            &app,
-            Some(TEST_OPERATOR_TOKEN),
-            &approve_approval_mutation(approval.id),
-        )
-        .await;
+        let (status, json) = post_graphql(&app, Some(TEST_OPERATOR_TOKEN), &approve_approval_mutation(approval.id),).await;
         assert_eq!(status, StatusCode::OK);
         assert!(json.get("errors").is_none(), "authorized GraphQL HTTP mutation should succeed: {json}");
         assert!(json["data"]["approveApproval"]["journalId"].as_str().is_some(), "mutation response must expose journalId: {json}");
@@ -604,30 +446,20 @@ mod tests {
     async fn test_graphql_observer_class_cannot_invoke_approval_mutation() {
         let pool = test_pool().await;
         let (_run_id, approval) = seed_approval_run(&pool).await;
-        let principal_table = secure_principal_table(
-            r#"{"principals":[{"token":"observer-token-xxxxxxxxxxxxxxxxx","id":"observer","class":"observer"}]}"#,
-        );
+        let principal_table = secure_principal_table(r#"{"principals":[{"token":"observer-token-xxxxxxxxxxxxxxxxx","id":"observer","class":"observer"}]}"#,);
         let app = graphql_app(pool.clone(), principal_table, None);
-        let (status, json) = post_graphql(
-            &app,
-            Some("observer-token-xxxxxxxxxxxxxxxxx"),
-            &approve_approval_mutation(approval.id),
-        )
-        .await;
+        let (status, json) = post_graphql(&app, Some("observer-token-xxxxxxxxxxxxxxxxx"), &approve_approval_mutation(approval.id),).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(json["errors"][0]["message"], "forbidden");
         assert_eq!(
             json["extensions"]["redactions"][0]["redactionMode"], "drop_resource",
-            "P081 GraphQL denial responses must expose top-level extensions.redactions"
-        );
-        let journal_count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM command_journal")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+            "P081 GraphQL denial responses must expose top-level extensions.redactions");
+        let journal_count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM command_journal").fetch_one(&pool).await.unwrap();
         assert_eq!(journal_count.0, 0);
     }
 
     mod human_files;
+    mod p116_presentations;
 
     #[tokio::test]
     async fn test_graphql_rejects_missing_authorization_header() {
@@ -654,46 +486,25 @@ mod tests {
         let live_source = auth::LivePrincipalSource::new(principal_table.clone());
         let app = graphql_app(pool.clone(), principal_table, Some(live_source.clone()));
 
-        let (status, json) =
-            post_graphql(&app, Some(token), &approve_approval_mutation(approval.id)).await;
+        let (status, json) = post_graphql(&app, Some(token), &approve_approval_mutation(approval.id)).await;
         assert_eq!(status, StatusCode::OK);
         assert!(json.get("errors").is_none(), "initial mutation failed: {json}");
 
-        live_source.update(auth::PrincipalTable::test_fixture_graphql_query_only(
-            token,
-            "test-operator",
-        ));
+        live_source.update(auth::PrincipalTable::test_fixture_graphql_query_only(token, "test-operator",));
         let second_approval = make_approval(run_id, "state_6");
         approvals::insert(&pool, &second_approval).await.unwrap();
-        let (status, json) = post_graphql(
-            &app,
-            Some(token),
-            &approve_approval_mutation(second_approval.id),
-        )
-        .await;
+        let (status, json) = post_graphql(&app, Some(token), &approve_approval_mutation(second_approval.id),).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(json["errors"][0]["message"], "forbidden", "{json}");
 
-        live_source.update(auth::PrincipalTable::test_fixture_with_class(
-            token,
-            "test-operator",
-            auth::PrincipalClass::Observer,
-        ));
+        live_source.update(auth::PrincipalTable::test_fixture_with_class(token, "test-operator", auth::PrincipalClass::Observer,));
         let third_approval = make_approval(run_id, "state_6");
         approvals::insert(&pool, &third_approval).await.unwrap();
-        let (status, json) = post_graphql(
-            &app,
-            Some(token),
-            &approve_approval_mutation(third_approval.id),
-        )
-        .await;
+        let (status, json) = post_graphql(&app, Some(token), &approve_approval_mutation(third_approval.id),).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(json["errors"][0]["message"], "forbidden");
 
-        live_source.update(auth::PrincipalTable::test_fixture_disabled_token(
-            token,
-            "test-operator",
-        ));
+        live_source.update(auth::PrincipalTable::test_fixture_disabled_token(token, "test-operator",));
         let (status, _) = post_graphql(&app, Some(token), "{ runs { id } }").await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
@@ -720,19 +531,14 @@ mod tests {
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(json["errors"][0]["message"], "forbidden");
 
-        let (status, json) =
-            post_graphql(&app, Some(token), &approve_approval_mutation(approval.id)).await;
+        let (status, json) = post_graphql(&app, Some(token), &approve_approval_mutation(approval.id)).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(json["errors"][0]["message"], "forbidden");
     }
 
     #[tokio::test]
     async fn test_graphql_ws_rejects_missing_connection_init_auth() {
-        let err = p081_connection_init_data(
-            serde_json::json!({}),
-            auth::LivePrincipalSource::new(auth::PrincipalTable::test_fixture()),
-        )
-        .await
+        let err = p081_connection_init_data(serde_json::json!({}), auth::LivePrincipalSource::new(auth::PrincipalTable::test_fixture()),).await
         .expect_err("missing WS token must fail");
         assert_eq!(err, P081WsClose::UNAUTHORIZED);
         assert_eq!(GRAPHQL_WS_UNAUTHORIZED_CLOSE_CODE, 4401);
@@ -743,33 +549,25 @@ mod tests {
         let err = p081_connection_init_data(
             serde_json::json!({"Authorization":"Bearer bad-token"}),
             auth::LivePrincipalSource::new(auth::PrincipalTable::test_fixture()),
-        )
-        .await
-        .expect_err("unknown WS token must fail");
+        ).await.expect_err("unknown WS token must fail");
         assert_eq!(err, P081WsClose::UNAUTHORIZED);
         assert_eq!(GRAPHQL_WS_UNAUTHORIZED_CLOSE_CODE, 4401);
     }
 
     #[tokio::test]
     async fn test_graphql_ws_rejects_non_ui_caller_with_forbidden_close() {
-        let principal_table = secure_principal_table(
-            r#"{"principals":[{"token":"observer-token-xxxxxxxxxxxxxxxxx","id":"observer","class":"observer"}]}"#,
-        );
+        let principal_table = secure_principal_table(r#"{"principals":[{"token":"observer-token-xxxxxxxxxxxxxxxxx","id":"observer","class":"observer"}]}"#,);
         let err = p081_connection_init_data(
             serde_json::json!({"Authorization":"Bearer observer-token-xxxxxxxxxxxxxxxxx"}),
             auth::LivePrincipalSource::new(principal_table),
-        )
-        .await
-        .expect_err("observer GraphQL WS subscription must fail before subscribe");
+        ).await.expect_err("observer GraphQL WS subscription must fail before subscribe");
         assert_eq!(err, P081WsClose::FORBIDDEN);
         assert_eq!(GRAPHQL_WS_FORBIDDEN_CLOSE_CODE, 4403);
     }
 
     #[test]
     fn test_graphql_ws_connection_init_parser_requires_init_message() {
-        let err = connection_init_payload_from_message(&Message::Text(
-            r#"{"type":"subscribe","id":"1"}"#.into(),
-        ))
+        let err = connection_init_payload_from_message(&Message::Text(r#"{"type":"subscribe","id":"1"}"#.into(),))
         .expect_err("first WS frame must be connection_init");
         assert_eq!(err, P081WsClose::INIT_TIMEOUT);
         assert_eq!(GRAPHQL_WS_INIT_TIMEOUT_CLOSE_CODE, 4408);
@@ -808,11 +606,7 @@ mod tests {
             r#"{{"schema_version":3,"principals":[{{"token":"{token}","id":"test-operator","class":"operator","surface_policies":{{"graphql":{{"allow_queries":true,"allow_subscriptions":false,"allowed_mutations":["approveApproval","rejectApproval"]}}}}}}]}}"#
         ));
         for table in [no_graphql, subscriptions_disabled] {
-            let err = p081_connection_init_data(
-                serde_json::json!({"Authorization": format!("Bearer {token}")}),
-                auth::LivePrincipalSource::new(table),
-            )
-            .await
+            let err = p081_connection_init_data(serde_json::json!({"Authorization": format!("Bearer {token}")}), auth::LivePrincipalSource::new(table),).await
             .expect_err("removed/disabled subscription policy must fail");
             assert_eq!(err, P081WsClose::FORBIDDEN);
         }
@@ -827,10 +621,7 @@ mod tests {
     // ── Proposal 042 §5.2 health/ready probe tests ────────────────────
 
     async fn probe(router: Router, path: &str) -> (StatusCode, serde_json::Value) {
-        let response = router
-            .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
-            .await
-            .unwrap();
+        let response = router.oneshot(Request::builder().uri(path).body(Body::empty()).unwrap()).await.unwrap();
         let code = response.status();
         let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
         (code, serde_json::from_slice(&bytes).unwrap_or_default())
@@ -865,8 +656,7 @@ mod tests {
     #[tokio::test]
     async fn test_health_endpoint_returns_503_only_when_failed_or_shutdown() {
         for (state, expected_str) in [
-            (DaemonLifecycleState::Failed, "failed"),
-            (DaemonLifecycleState::Shutdown, "shutdown"),
+            (DaemonLifecycleState::Failed, "failed"), (DaemonLifecycleState::Shutdown, "shutdown"),
             (DaemonLifecycleState::Restarting, "restarting"),
         ] {
             let (code, body) = probe(build_probe_router(test_reporter_in_state(state)), "/health").await;

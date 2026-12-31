@@ -32,25 +32,16 @@ async fn database_rows(pool: &PgPool) -> BTreeMap<String, Vec<String>> {
     fn ident(name: &str) -> String {
         format!("\"{}\"", name.replace('"', "\"\""))
     }
-    let tables: Vec<String> = sqlx::query_scalar("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
-        .fetch_all(pool).await.unwrap();
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT table_name FROM information_schema.tables WHERE table_schema='forge' AND table_type='VIEW' ORDER BY table_name",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
     let mut result = BTreeMap::new();
     for table in tables {
-        let cols: Vec<String> =
-            sqlx::query_scalar("SELECT name FROM pragma_table_info($1) ORDER BY cid")
-                .bind(&table)
-                .fetch_all(pool)
-                .await
-                .unwrap();
-        let exprs: Vec<_> = cols.iter().map(|c| {
-            let n = ident(c);
-            format!("json_array(typeof({n}),CASE WHEN typeof({n})='blob' THEN hex({n}) ELSE {n} END)")
-        }).collect();
-        let mut rows: Vec<String> = sqlx::QueryBuilder::<sqlx::Postgres>::new("SELECT json_array(")
-            .push(exprs.join(","))
-            .push(") FROM ")
-            .push(ident(&table))
-            .build_query_scalar()
+        let query = format!("SELECT to_jsonb(t)::text FROM forge.{} t", ident(&table));
+        let mut rows: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(query.as_str()))
             .fetch_all(pool)
             .await
             .unwrap();
@@ -230,7 +221,7 @@ async fn structured_carried_reference_reopens_against_original_catalog_after_cur
             .unwrap()
             .unwrap();
 
-    sqlx::query("UPDATE work_items SET status='completed' WHERE run_id=$1 AND kind='advance_run'")
+    sqlx::query("UPDATE work_items SET status='completed', completed_at='2026-09-20T00:00:00Z' WHERE run_id=$1 AND kind='advance_run' AND status IN ('pending','running')")
         .bind(successor.to_string())
         .execute(&f.pool)
         .await
@@ -286,7 +277,7 @@ async fn structured_carried_reference_reopens_against_original_catalog_after_cur
     fs::write(&catalog, serde_yaml::to_string(&current).unwrap()).unwrap();
     drop(service);
     f.pool.close().await;
-    f.pool = pg_fixture::open(&format!(
+    f.pool = pg_fixture::registered(&format!(
         "{}",
         f.root.parent().unwrap().join("fixture.db").display()
     ))

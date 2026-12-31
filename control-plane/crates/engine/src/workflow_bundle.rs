@@ -18,6 +18,7 @@ use std::{
 use anyhow::{ensure, Context, Result};
 use db::{
     evidence_spool::{sha256_hex, write_spool_file},
+    lock_file::LockFile,
     repos::workflow_outputs,
 };
 use domain::ids::RunId;
@@ -302,7 +303,8 @@ fn read_regular_at(directory: &File, name: &str, limit: u64) -> Result<Vec<u8>> 
     Ok(bytes)
 }
 
-fn export_lock(directory: &File) -> Result<File> {
+// boundary-no-op: internal file lock ownership only; no API or authorization change.
+fn export_lock(directory: &File) -> Result<LockFile> {
     let lock = open_at(
         directory,
         OsStr::new(".export.lock"),
@@ -310,11 +312,7 @@ fn export_lock(directory: &File) -> Result<File> {
         0o600,
     )?;
     ensure!(lock.metadata()?.is_file(), "file_bundle_invalid_lock");
-    let result = unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-    if result != 0 {
-        return Err(std::io::Error::last_os_error().into());
-    }
-    Ok(lock)
+    Ok(LockFile::try_lock(lock, libc::LOCK_EX)?)
 }
 
 fn write_pointer(directory: &File, manifest: &Manifest) -> Result<()> {
@@ -361,4 +359,27 @@ fn write_pointer_value(directory: &File, value: &impl Serialize) -> Result<()> {
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn released_export_lock_is_free_while_a_forked_child_still_shares_it() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let directory = open_directory(&temp.path().canonicalize()?)?;
+        let lock = export_lock(&directory)?;
+        // Until it execs, a child forked by another thread shares the open file
+        // description of the lock, exactly like this duplicate.
+        let inherited = lock.try_clone()?;
+        assert!(
+            export_lock(&directory).is_err(),
+            "a held lock admits one owner"
+        );
+        drop(lock);
+        drop(export_lock(&directory)?);
+        drop(inherited);
+        Ok(())
+    }
 }

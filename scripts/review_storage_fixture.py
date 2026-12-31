@@ -154,6 +154,21 @@ def resources(client, uri):
     return json.loads(result['contents'][0]['text'])
 
 
+def approval_request(client, approval_id, resolution):
+    """The decision an operator sends. An immutable approval names the saved material that was opened."""
+    def presented():
+        return next((row for row in client.call('approvals.list', {}) if row['subject_id'] == approval_id
+                     and row.get('presentation_state') != 'preparing'), None)
+    row = wait_for(presented, description='a presented approval')
+    request = {'approval_id': approval_id, 'resolution': resolution, 'caller_request_id': str(uuid.uuid4())}
+    if row['presentation_contract'] != 'legacy':
+        manifest = resources(client, row['readback_ref'])['manifest_utf8']
+        if hashlib.sha256(manifest.encode()).hexdigest() != row['bundle_sha256']:
+            raise RuntimeError('saved manifest differs from the approval')
+        request.update(request_version=row['request_version'], bundle_sha256=row['bundle_sha256'])
+    return request
+
+
 def version(client, rid, number, name):
     return resources(client, f'chainworks://runs/{rid}/workflow-outputs/{number}/{name}')
 
@@ -307,6 +322,9 @@ def frozen_mode(workflow, mode):
     config = workflow['workflow']
     if mode == 'api' or 'artifact_transport' in (config.get('execution') or {}):
         config.setdefault('execution', {})['artifact_transport'] = {'api': 'versioned_api', 'files': 'files'}[mode]
+    if mode == 'files':  # only the API can keep the material of an immutable approval
+        for state in workflow['states'].values():
+            state.pop('presentation_contract', None)
     return workflow
 
 

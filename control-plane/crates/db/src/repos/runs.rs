@@ -241,7 +241,8 @@ pub async fn resume_post_approval_tasks(
     stage: domain::ids::StageExecutionId,
     legacy_files: bool,
 ) -> Result<bool> {
-    let mut tx = crate::writer::begin_repository_transaction(pool, "runs.resume_post_approval_tasks").await?;
+    let mut tx =
+        crate::writer::begin_repository_transaction(pool, "runs.resume_post_approval_tasks").await?;
     let granted = super::approvals::decision_for_attempt(
         &mut tx, run, state, Some(stage), legacy_files,
     ).await?;

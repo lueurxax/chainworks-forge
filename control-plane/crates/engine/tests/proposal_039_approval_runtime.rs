@@ -48,9 +48,10 @@ struct Source {
     versioned: bool,
     /// Agents that finished their turn but can be reused.
     idle: std::collections::BTreeSet<String>,
-}
+                }
 
 impl Source {
+
     async fn new(transport: &str, target: &str) -> Self {
         let temp = tempfile::tempdir().unwrap();
         let base = fs::canonicalize(temp.path()).unwrap();
@@ -98,7 +99,7 @@ impl Source {
         } else {
             let (path, id) = (metadata.join("proposals/current/proposal.md"), Uuid::new_v4());
             repository::write_mk(&path, seed.as_bytes());
-            repository::insert_artifact(&pool, id, run, "historical", "fixture", "proposal_current", "proposal_current", &path, seed.as_bytes()).await;
+        repository::insert_artifact(&pool, id, run, "historical", "fixture", "proposal_current", "proposal_current", &path, seed.as_bytes()).await;
             if versioned {
                 let path = metadata.join("audit/proposal-vs-implementation.json");
                 repository::write_mk(&path, HISTORY.as_bytes());
@@ -127,7 +128,7 @@ async fn accept_records(pool: &sqlx::PgPool, run: RunId, outputs: &[(&str, &str,
     let now = Utc::now().to_rfc3339();
     sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,iteration,attempt_number,started_at) VALUES ($1,$2,$3,'Earlier work','running',0,1,$4)")
         .bind(stage.to_string()).bind(run.to_string()).bind(REFINE).bind(&now).execute(pool).await.unwrap();
-    let stage_id = stage.to_string();
+        let stage_id = stage.to_string();
     let bodies = outputs.iter().map(|(name, _, body)| (name.to_string(), body.to_string())).collect();
     let schemas: serde_json::Map<_, _> = outputs.iter().map(|(name, contract, _)| (name.to_string(), json!([contract, "json"]))).collect();
     let request = workflow_outputs::CommitOutputs {
@@ -453,6 +454,8 @@ marker.with_name('left').write_text('')
             Command::ResolveApproval(ResolveApprovalCmd {
                 run_id: self.run.id, stage_id: GATE.into(), approval_id: approval.id, decision,
                 rationale: Some("Fresh review accepted".into()), idempotency_key: None, request_id: Some(Uuid::new_v4().to_string()),
+                request_version: None,
+                bundle_sha256: None,
             }),
             CallerContext::mcp("operator", &domain::PrincipalClass::Operator, "approvals.resolve"),
         ).await

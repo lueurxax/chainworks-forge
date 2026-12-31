@@ -1,6 +1,6 @@
 # Boundary-First API and Auth Contract Matrix
 
-**Status**: Implemented as repository truth for the P081 boundary contract. The matrix doc, executable fixture, validator, embedded last-known-good fallback, `audit_log` storage, `CallerClass` enum, `CallerContext.caller_class`, and principal-table `schema_version 3` reader have landed. The daemon-injected shared `BoundaryPolicy` is wired into the `CommandHandler`, GraphQL query/subscription/mutation paths, and the MCP `initialize`/`tools/list`/`tools/call` paths with mode-aware semantics (`shadow`, `enforce`, `read_only_safe_mode`, `legacy_compat`). `approval_mutation_idempotency` backs the `approveApproval` / `rejectApproval` retry contract, and the Swift operator shell injects `P081ApprovalActionAttemptStore` so approval actions reuse UUIDv7 idempotency keys across retries and app restarts until terminal success. The `mcp_command_idempotency` table plus dispatcher enforcement is wired for state-changing MCP tools and linked to `command_journal` before successful idempotency commits. GraphQL WebSocket pre-auth rejects with P081 close codes (`4401`, `4403`, `4408`), GraphQL denial responses include bounded `extensions.redactions`, and bounded operator diagnostics expose `boundaryRuntime`/`operatorAlerts` through GraphQL and MCP without raw audit rows. Swift readback preserves redaction accessibility metadata and native-alert lifecycle fields.
+**Status**: Implemented as repository truth for the P081 boundary contract. The matrix doc, executable fixture, validator, embedded last-known-good fallback, `audit_log` storage, `CallerClass` enum, `CallerContext.caller_class`, and principal-table `schema_version 3` reader have landed. The daemon-injected shared `BoundaryPolicy` is wired into the `CommandHandler`, GraphQL query/subscription/mutation paths, and the MCP `initialize`/`tools/list`/`tools/call` paths with mode-aware semantics (`shadow`, `enforce`, `read_only_safe_mode`, `legacy_compat`). The [approval retry contract](#approval-mutation-idempotency-contract) covers legacy and immutable approvals. The `mcp_command_idempotency` table plus dispatcher enforcement is wired for state-changing MCP tools and linked to `command_journal` before successful idempotency commits. GraphQL WebSocket pre-auth rejects with P081 close codes (`4401`, `4403`, `4408`), GraphQL denial responses include bounded `extensions.redactions`, and bounded operator diagnostics expose `boundaryRuntime`/`operatorAlerts` through GraphQL and MCP without raw audit rows. Swift readback preserves redaction accessibility metadata and native-alert lifecycle fields.
 **Proposal**: P081-v6 (retired into this reference doc after the R8 Implemented/Ready audit; git history retains the proposal and audit trail)
 **Matrix ID**: `p081-boundary-matrix-v1`
 **Machine-readable fixture**: [`boundary-first-api-auth-contract.json`](boundary-first-api-auth-contract.json)
@@ -16,6 +16,8 @@ action, how denied calls behave, and what redaction applies.
 The governed macOS UI remains a **GraphQL read/subscription** surface with `approveApproval`
 and `rejectApproval` as the only allowed UI mutations. All non-approval operator control
 remains **MCP-owned** for operators, agents, and automations.
+
+[Immutable approvals](immutable-human-approval-presentations.md) use the same boundary rows. The `approval_resolved` audit row is saved in the same transaction as the decision and the journal entry. If the audit row cannot be saved, the decision is rolled back. GraphQL, HTTP and MCP reads of saved material check run and source access each time.
 
 Request paths never read this file or the JSON fixture directly. Only daemon startup validation
 uses these artifacts. Live requests consume only the injected in-memory policy instance.
@@ -228,10 +230,19 @@ Wildcard actions (`runs.*`) are valid only when the row sets
 
 ## Approval Mutation Idempotency Contract
 
-`approveApproval` / `rejectApproval` use a client-supplied `idempotencyKey`
-(UUIDv7, one per operator action attempt; the Swift
-`ApprovalActionAttemptStore` owns key reuse across retries, duplicate-tap
-suppression, and app restarts until a terminal outcome):
+The GraphQL mutations `approveApproval` and `rejectApproval` take a lowercase UUIDv4 in
+`requestId`. The app [keeps this ID](swift-macos-boundary-contract.md#approval-action-attempt-store)
+across retries and restarts. Both contracts use the same ID space for one principal, so
+an ID that settled one approval cannot settle another.
+
+- **`immutable_v1`**: the decision row in `approval_presentation_decisions` stores the
+  complete command. The [same command again](immutable-human-approval-presentations.md#decisions-and-retries)
+  returns the first result. A different command with the same ID returns
+  `IDEMPOTENCY_CONFLICT`.
+- **Legacy**: the command must not carry `requestVersion` or `bundleSha256`.
+
+A command with an internal `idempotency_key` keeps these rules for
+`approval_mutation_idempotency` rows:
 
 - Same caller, `approval_id`, action, and key after committed success replays
   the original result with no second settlement, no new `command_journal` row,
@@ -327,9 +338,9 @@ Kill switches (startup-only; daemon restart required):
 
 ## Swift macOS Surface
 
-The SwiftUI operator app remains the only GraphQL mutation caller (approve/reject only).
+SwiftUI sends only the two approval mutations. The other operator mutations are outside the app's action boundary.
 For the macOS-side contract — accessibility parity for redacted-nil / drop_resource /
-actionability_false, the `ApprovalActionAttemptStore` idempotency-key ownership rules,
+actionability_false, the approval retry stores,
 window-state restoration after `4408 POLICY_RELOAD`, and macOS-native critical alert
 delivery (Dock badge, `NSStatusItem`/`MenuBarExtra`, `UNUserNotificationCenter`) — see
 [swift-macos-boundary-contract.md](swift-macos-boundary-contract.md).

@@ -99,3 +99,14 @@ extension RolloutDecisionSummary.RollbackDisposition {
         steps = try c.decodeIfPresent([String].self, forKey: P031FlexibleCodingKey("steps")) ?? []
     }
 }
+
+extension KeyedDecodingContainer {
+    /// Before its first rollout check, a run reports only how it carries artifacts.
+    /// That readback has no schema version and holds no decision to show.
+    func decodeRolloutDecisionIfRecorded(forKey key: Key) throws -> RolloutDecisionSummary? {
+        guard contains(key), try !decodeNil(forKey: key) else { return nil }
+        let readback = try nestedContainer(keyedBy: P031FlexibleCodingKey.self, forKey: key)
+        guard ["schema_version", "schemaVersion"].contains(where: { readback.contains(.init($0)) }) else { return nil }
+        return try decode(RolloutDecisionSummary.self, forKey: key)
+    }
+}

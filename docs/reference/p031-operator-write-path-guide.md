@@ -29,8 +29,10 @@ The governed SwiftUI app reads workflow truth through GraphQL projections and ma
 - **UI status:** Approval decisions are available in SwiftUI only through `approveApproval` and `rejectApproval`.
 - **External workflow:** `chainworks-control-plane: approvals.resolve`
 - **Required identifiers:** `approval_id`, `run_id`, `stage_id`
-- **Minimum parameters:** `{"run_id":"<copied run_id>","stage_id":"<copied stage_id>","decision":"granted|rejected","comment":"<optional operator comment>"}`
-- **Expected output:** `{"resolved":true,"journal_id":"<uuid>"}`
+- **Minimum parameters:** `{"approval_id":"<copied approval_id>","resolution":"approve|reject","caller_request_id":"<new lowercase UUIDv4>","comment":"<optional operator comment>"}`
+- **Immutable approvals:** also send `request_version` and `bundle_sha256` of the [version that was opened and verified](immutable-human-approval-presentations.md#decisions-and-retries). Leave both out for a legacy approval.
+- **Expected output:** `{"schema_version":"p083_lifecycle_response_v1","status":"accepted","request_id":"<the same UUIDv4>"}`
+- **Retry:** Send the same command with the same `caller_request_id`.
 - **Rule:** Use identifiers copied from the read-only UI. Do not construct non-approval command payloads inside governed SwiftUI.
 
 ### stages.retry

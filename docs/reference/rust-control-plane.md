@@ -127,6 +127,8 @@ for the full authentication and capability filtering reference.
 
 Queries: `ideas`, `idea`, `runs`, `run`, `stages`, `approvals`, `artifacts`, `storageHealth`, `p080Diagnostics`.
 
+The [saved approval material](immutable-human-approval-presentations.md#reads) has its own reads: `humanFiles`, `humanFile`, `approvalHistory` and an authenticated HTTP download of one part. The app reads report rows through `reportMetadata` and the current run state through `runDiagnosticSummary`.
+
 **Storage Health Readback:**
 The `storageHealth` query exposes the current health state of the storage subsystem, including `DbWriter`, WAL, projections, evidence spool, and freshness details, aligning with the P087 proposal for local storage tiering and read-path liveness. Specifically, it now exposes identity-bearing `ProjectionFreshnessV1` data through additive GraphQL fields such as `projectionFreshness` and `projectionFreshnessBySource`.
 
@@ -199,6 +201,7 @@ Resources follow two URI families:
 
 **Entity URIs** (P027 contract):
 - `run://{run_id}` -- full projection for a single run
+- [`run://{run_id}/human-files`](immutable-human-approval-presentations.md#reads) -- published material, with manifest and chunk resources for a saved approval version
 - `idea://{idea_id}` -- idea metadata
 - `artifact://{artifact_id}` -- artifact metadata
 - `report://{run_id}` -- execution report with stages and artifacts
@@ -722,7 +725,7 @@ migrated to a general owner model:
 
 ### Projection rebuild
 
-Resolving an approval commits the decision, command journal, work to advance the run, and the affected approval inbox, stage and run counters in one transaction. Repeating the request returns its durable journal identity. Background advancement and recovery may rebuild broader projections through `projections::rebuild_all_for_run()`. A full rebuild submits independent projections to the Class B writer together. The run-list enrichment follows those updates and the artifact-contract export. Command acknowledgement measures the decision transaction. Reaching the next workflow state also depends on this background work and the work queue.
+Resolving an approval commits the decision, command journal, work to advance the run, and the affected approval inbox, stage and run counters in one transaction. Repeating the request returns its durable journal identity. For an immutable approval this needs the [same complete command](immutable-human-approval-presentations.md#decisions-and-retries). Background advancement and recovery may rebuild broader projections through `projections::rebuild_all_for_run()`. A full rebuild submits independent projections to the Class B writer together. The run-list enrichment follows those updates and the artifact-contract export. Command acknowledgement measures the decision transaction. Reaching the next workflow state also depends on this background work and the work queue.
 
 This keeps projections eventually consistent with canonical tables within a single work item cycle.
 

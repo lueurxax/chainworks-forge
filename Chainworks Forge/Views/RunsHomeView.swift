@@ -99,6 +99,7 @@ struct RunsHomeView: View {
     @StateObject private var model: P031ThinReadDashboardModel
     @StateObject private var p046Model: P046SessionObservabilityModel
     @StateObject private var p083SessionsModel: P083IdentityHoldSessionsModel
+    @StateObject private var humanMaterialsModel: P116HumanMaterialsModel
     @ObservedObject var workbench: RunsWorkbenchPresentationModel
     @State private var selectedRunDetailTab: P031RunDetailTab = .overview
     @State private var selectedTimelineArtifact: P117TimelineArtifactSelection?
@@ -115,7 +116,9 @@ struct RunsHomeView: View {
             readTransport: P031URLSessionGraphQLReadTransport(endpoint: endpoint),
             subscriptionTransport: P031URLSessionGraphQLSubscriptionTransport(endpoint: endpoint)
         )
-        _model = StateObject(wrappedValue: P031ThinReadDashboardModel.bootstrap())
+        let connection = P116OperatorConnection()
+        _model = StateObject(wrappedValue: P031ThinReadDashboardModel.bootstrap(connection: connection))
+        _humanMaterialsModel = StateObject(wrappedValue: P116HumanMaterialsModel.forOperator(connection))
         _p046Model = StateObject(wrappedValue: P046SessionObservabilityModel.make(store: p046Store))
         _p083SessionsModel = StateObject(wrappedValue: P083IdentityHoldSessionsModel(endpoint: endpoint))
         self.workbench = workbench
@@ -125,11 +128,13 @@ struct RunsHomeView: View {
     @MainActor
     init(
         model: P031ThinReadDashboardModel, workbench: RunsWorkbenchPresentationModel, initialTab: P031RunDetailTab,
-        p046Model: P046SessionObservabilityModel? = nil, p083SessionsModel: P083IdentityHoldSessionsModel? = nil
+        p046Model: P046SessionObservabilityModel? = nil, p083SessionsModel: P083IdentityHoldSessionsModel? = nil,
+        humanMaterialsModel: P116HumanMaterialsModel
     ) {
         _model = StateObject(wrappedValue: model)
         _p046Model = StateObject(wrappedValue: p046Model ?? P046SessionObservabilityModel.noOp())
         _p083SessionsModel = StateObject(wrappedValue: p083SessionsModel ?? P083IdentityHoldSessionsModel.noOp())
+        _humanMaterialsModel = StateObject(wrappedValue: humanMaterialsModel)
         self.workbench = workbench
         _selectedRunDetailTab = State(initialValue: initialTab)
     }
@@ -139,6 +144,18 @@ struct RunsHomeView: View {
             runsSidebar.navigationSplitViewColumnWidth(min: 280, ideal: 320)
         } detail: {
             runDetailPane
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if let error = model.statusSubscriptionError {
+                HStack {
+                    Label("Run live updates unavailable", systemImage: "exclamationmark.arrow.trianglehead.2.clockwise.rotate.90")
+                    Text(error).font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Refresh") { Task { await model.refreshAll() } }
+                }
+                .padding(8).background(.thinMaterial)
+                .accessibilityIdentifier("run-live-feed-unavailable")
+            }
         }
         .inspector(isPresented: $isInspectorPresented) {
             RunInspectorView(model: model, workbench: workbench) {
@@ -165,6 +182,11 @@ struct RunsHomeView: View {
             selectedTimelineArtifact = nil
             p046Model.updateSelectedRun(newRunID)
             p083SessionsModel.updateSelectedRun(newRunID)
+            humanMaterialsModel.observe(runID: newRunID, rows: [], fresh: false)
+        }
+        .onChange(of: model.runDetail, initial: true) { _, detail in
+            guard detail?.runID == model.selectedRunID else { return }
+            humanMaterialsModel.observe(runID: detail?.runID, rows: detail?.approvalRows ?? [], fresh: detail?.freshness.state == .live)
         }
         .toolbar {
             if let freshness = model.runsHome?.freshness {
@@ -174,7 +196,12 @@ struct RunsHomeView: View {
                 .forgeVisibilityPriority(.low).forgeContentMarginsRemovedWhenAvailable()
             }
             ToolbarItem(placement: .primaryAction) {
-                Button { Task { await model.refreshAll() } } label: {
+                Button {
+                    Task {
+                        await model.refreshAll()
+                        if selectedRunDetailTab == .artifacts { await humanMaterialsModel.loadList(runID: model.selectedRunID) }
+                    }
+                } label: {
                     if model.isLoading { ProgressView().controlSize(.small) } else { Label("Refresh", systemImage: "arrow.clockwise") }
                 }.disabled(model.isLoading)
             }.forgeVisibilityPriority(.high)
@@ -461,7 +488,10 @@ struct RunsHomeView: View {
                         if let header = workbench.summaryHeader {
                             P036RunDetailSummaryCard(header: header) { NotificationCenter.default.post(name: .chainworksOpenSystemReadiness, object: nil) }
                         }
-                        if !workbench.inlineApprovals.isEmpty { approvalCard }
+                        if let runID = runDetail.runID, Self.diagnosableStatuses.contains(runDetail.rawStatus) {
+                            P116RunDiagnosticPane(runID: runID, model: humanMaterialsModel)
+                        }
+                        if !workbench.inlineApprovals.isEmpty { approvalCard(workbench.inlineApprovals) }
                         if let stageMap = workbench.stageMap {
                             P036OverviewCommandCenterCard(
                                 map: stageMap, activeAgents: workbench.activeTimelineAgents,
@@ -478,26 +508,16 @@ struct RunsHomeView: View {
                     case .stages:
                         if let stageMap = workbench.stageMap { P036StageMapCard(map: stageMap) }
                         if !p083SessionsModel.sessions.isEmpty { p083IdentityInbox(proxy: proxy) }
+                        stageArtifacts(runDetail)
                     case .artifacts:
-                        if let runID = runDetail.runID {
-                            P117HumanFilesView(
-                                runID: runID,
-                                listing: model.humanFilesRead,
-                                load: model.loadHumanFiles,
-                                open: { model.presentedHumanFile = $0 }
-                            )
-                        }
-                    case .approvals: approvalCard
+                        P116HumanFilesPane(
+                            runID: runDetail.runID ?? "", model: humanMaterialsModel,
+                            showParts: { model.presentedHumanFile = .publication($0) }
+                        )
+                    case .approvals: approvalsContent(runDetail)
                     case .timeline:
-                        let artifacts = model.timelineArtifactsRead ?? runDetail.artifactViewerRows
-                        if model.timelineArtifactsUnavailable {
-                            HStack {
-                                Text("Diagnostic artifacts are unavailable.")
-                                Button("Retry") {
-                                    if let id = runDetail.runID { Task { _ = await model.loadTimelineArtifactRows(id) } }
-                                }
-                            }
-                        }
+                        let artifacts = model.machineArtifactsRead ?? runDetail.artifactViewerRows
+                        if model.machineArtifactsUnavailable { machineArtifactsRetry(runDetail, section: .timeline) }
                         P036TimelineWorkbenchCard(
                             entries: timelineEntriesForSelectedRun(), activeAgents: workbench.activeTimelineAgents,
                             stageCards: workbench.stageMap?.stages ?? [], escalationChains: runDetail.escalationChains,
@@ -515,7 +535,7 @@ struct RunsHomeView: View {
                         )
                         .task(id: runDetail.runID) {
                             guard let runID = runDetail.runID else { return }
-                            _ = await model.loadTimelineArtifactRows(runID)
+                            _ = await model.loadMachineArtifacts(runID, section: .timeline)
                         }
                         .sheet(item: $selectedTimelineArtifact) { selection in
                             VStack(alignment: .trailing) {
@@ -536,7 +556,6 @@ struct RunsHomeView: View {
                                 runID: runID, result: model.reportMetadataRead, load: model.loadReportMetadata
                             )
                             TempArtifactInventoryView(runID: runID)
-
                         }
                     case .system:
                         if let health = workbench.freshnessAndHealth { P036SystemReadinessCard(health: health) }
@@ -567,13 +586,53 @@ struct RunsHomeView: View {
         }
     }
 
-    private var approvalCard: some View {
+    private static let diagnosableStatuses: Set<String> = ["blocked", "waiting_approval", "waitingApproval", "completed", "failed", "cancelled"]
+
+    // One container for all three states. A task on a changing branch would restart the read it has just finished.
+    private func stageArtifacts(_ runDetail: P031RunDetailPresentation) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let rows = model.machineArtifactsRead {
+                P031ArtifactViewerCard(rows: rows, focusedStageID: nil, loadArtifactPreview: model.loadArtifactPreview(artifactID:))
+            } else if model.machineArtifactsUnavailable {
+                machineArtifactsRetry(runDetail, section: .stages)
+            } else {
+                ProgressView("Loading artifacts…")
+            }
+        }
+        .task(id: runDetail.runID) {
+            guard let runID = runDetail.runID else { return }
+            _ = await model.loadMachineArtifacts(runID, section: .stages)
+        }
+    }
+
+    private func machineArtifactsRetry(_ runDetail: P031RunDetailPresentation, section: P031RunDetailTab) -> some View {
+        HStack {
+            Text("Diagnostic artifacts are unavailable.")
+            Button("Retry") {
+                if let id = runDetail.runID { Task { _ = await model.loadMachineArtifacts(id, section: section) } }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func approvalsContent(_ runDetail: P031RunDetailPresentation) -> some View {
+        let savedMaterial = runDetail.approvalRows.filter { $0.presentationContract == "immutable_v1" }
+        let inline = workbench.inlineApprovals.filter { row in !savedMaterial.contains { $0.approvalID == row.id } }
+        P116ApprovalPane(runID: runDetail.runID ?? "", rows: savedMaterial, model: humanMaterialsModel, refresh: { await model.refreshAll() })
+        if savedMaterial.isEmpty || !inline.isEmpty { approvalCard(inline) }
+        P116DecisionHistoryPane(model: humanMaterialsModel)
+    }
+
+    private func approvalCard(_ rows: [RunsWorkbenchPresentationModel.ApprovalRow]) -> some View {
         P036ApprovalWorkbenchCard(
-            rows: workbench.inlineApprovals,
+            rows: rows,
             onApprove: { await model.settleApproval($0, action: .approve) },
             onReject: { await model.settleApproval($0, action: .reject(reason: "inline_ui_reject")) },
-                                resolvingIDs: model.resolvingApprovalIDs,
-                                onOpenMaterial: { model.presentedHumanFile = .approval($0) }
+            resolvingIDs: model.resolvingApprovalIDs,
+            onOpenMaterial: { id in
+                let saved = model.runDetail?.approvalRows.first { $0.approvalID == id }?.presentationContext
+                model.presentedHumanFile = .approval(saved?.materialVersionID ?? id)
+            }
         )
     }
 
@@ -972,8 +1031,7 @@ enum P031RunDetailTab: String, CaseIterable, Identifiable {
 }
 
 private enum P117RunSectionContent {
-    case files(P117HumanReadResult<[P117HumanFileMetadata]>)
-    case timeline([P031ArtifactViewerPresentation]?)
+    case machineArtifacts([P031ArtifactViewerPresentation]?)
     case reports(P031ReportMetadataListPresentation)
 }
 
@@ -1066,8 +1124,7 @@ final class P031ThinReadDashboardModel: ObservableObject {
     private let loadRunsHomeAction: @Sendable (P031FreshnessSnapshot, Bool) async -> P031RunsHomePresentation
     private let loadRunDetailAction: @Sendable (String, P031FreshnessSnapshot) async -> P031RunDetailPresentation
     private let loadArtifactPreviewAction: (String) async -> P031ArtifactViewerPresentation?
-    private let loadTimelineArtifactRowsAction: @Sendable (String) async -> [P031ArtifactViewerPresentation]?
-    private let loadHumanFilesAction: @Sendable (String) async -> P117HumanReadResult<[P117HumanFileMetadata]>
+    private let loadMachineArtifactsAction: @Sendable (String) async -> [P031ArtifactViewerPresentation]?
     private let loadHumanFileAction: @Sendable (P117HumanFileReference) async -> P117HumanReadResult<P117HumanFile>
     private let loadReportMetadataAction: @Sendable (String) async -> P031ReportMetadataListPresentation
     private let saveHumanFileComponentAction: @Sendable (String, P117HumanFileComponent, URL) async throws -> Void
@@ -1089,6 +1146,14 @@ final class P031ThinReadDashboardModel: ObservableObject {
     private var daemonFreshness = P031FreshnessSnapshot(state: .refreshing)
     private var runStatusSubscriptionTask: Task<Void, Never>?
     private var allRunStatusSubscriptionTask: Task<Void, Never>?
+    private var allRunStatusFeedEpoch = UUID()
+    private var selectedRunStatusFeedEpoch = UUID()
+    @Published private(set) var allRunStatusSubscriptionError: String?
+    @Published private(set) var selectedRunStatusSubscriptionError: String?
+    var statusSubscriptionError: String? {
+        let errors = [allRunStatusSubscriptionError, selectedRunStatusSubscriptionError].compactMap { $0 }
+        return errors.isEmpty ? nil : errors.joined(separator: " ")
+    }
     private var runtimeTimelineSubscriptionTask: Task<Void, Never>?
     private var runtimeTimelinePublishTask: Task<Void, Never>?
     private var subscribedRunID: String?
@@ -1152,10 +1217,9 @@ final class P031ThinReadDashboardModel: ObservableObject {
     ) {
         self.settleApprovalAction = settleApprovalAction; self.restartDaemonAction = restartDaemonAction
         self.saveHumanFileComponentAction = saveHumanFileComponentAction
-        loadTimelineArtifactRowsAction = { runID in
+        loadMachineArtifactsAction = { runID in
             await coordinator.loadTimelineArtifactRows(runID: runID)
         }
-        loadHumanFilesAction = { runID in await coordinator.loadHumanFiles(runID: runID) }
         loadHumanFileAction = { reference in await coordinator.loadHumanFile(reference) }
         loadReportMetadataAction = { runID in
             await coordinator.loadReportMetadata(runID: runID, currentFreshness: P031FreshnessSnapshot(state: .refreshing))
@@ -1179,14 +1243,14 @@ final class P031ThinReadDashboardModel: ObservableObject {
         runtimeTimelineSubscriptionTask?.cancel(); runtimeTimelinePublishTask?.cancel()
     }
 
-    static func bootstrap(approvalActionAttemptStore: P081ApprovalActionAttemptStore = P081ApprovalActionAttemptStore()) -> P031ThinReadDashboardModel {
-        let endpoint = DaemonClientEndpoint.operatorDefault()
-        let readTransport = P031URLSessionGraphQLReadTransport(endpoint: endpoint)
-        let store = P031GraphQLWorkflowReadStore(readTransport: readTransport, subscriptionTransport: P031URLSessionGraphQLSubscriptionTransport(endpoint: endpoint))
+    static func bootstrap(
+        approvalActionAttemptStore: P081ApprovalActionAttemptStore = P081ApprovalActionAttemptStore(),
+        connection: P116OperatorConnection = P116OperatorConnection()
+    ) -> P031ThinReadDashboardModel {
+        let readTransport = P116ManagedGraphQLReadTransport(connection: connection)
+        let store = P031GraphQLWorkflowReadStore(readTransport: readTransport, subscriptionTransport: P116ManagedGraphQLSubscriptionTransport(connection: connection))
         let approvalMutationClient = P072ApprovalMutationClient(transport: readTransport)
         let coordinator = P031ThinWorkflowScreenCoordinator(store: store, writePathGuideData: P031OperatorWritePathGuideBootstrap.load().data)
-        let lifecycleClient = DaemonLifecycleClient(endpoint: endpoint)
-        let humanFileDownloader = P117HumanFileDownloader(endpoint: endpoint)
         return P031ThinReadDashboardModel(
             coordinator: coordinator,
             settleApprovalAction: { approvalID, action in
@@ -1200,9 +1264,10 @@ final class P031ThinReadDashboardModel: ObservableObject {
                     return nil
                 } catch { return P031ReadErrorPresenter.description(for: error) }
             },
-            loadSchedulerHealthAction: { try? await lifecycleClient.schedulerReadback() },
+            loadSchedulerHealthAction: { try? await DaemonLifecycleClient(endpoint: connection.lifecycleEndpoint()).schedulerReadback() },
             saveHumanFileComponentAction: { versionID, component, destination in
-                try await humanFileDownloader.save(versionID: versionID, component: component, to: destination)
+                let daemon = try await connection.resolve().destination
+                try await P117HumanFileDownloader(endpoint: daemon.endpoint).save(versionID: versionID, component: component, to: destination)
             }
         )
     }
@@ -1265,8 +1330,7 @@ final class P031ThinReadDashboardModel: ObservableObject {
         loadRunsHomeAction = { _, _ in runsHome }
         loadRunDetailAction = { _, _ in runDetail }
         loadArtifactPreviewAction = { id in runDetail.artifactViewerRows.first { $0.artifactID == id } }
-        loadTimelineArtifactRowsAction = { _ in runDetail.artifactViewerRows }
-        loadHumanFilesAction = { _ in .value([]) }
+        loadMachineArtifactsAction = { _ in runDetail.artifactViewerRows }
         loadHumanFileAction = { _ in .unavailable }
         loadReportMetadataAction = { _ in
             P031ReportMetadataListPresentation(
@@ -1386,8 +1450,25 @@ final class P031ThinReadDashboardModel: ObservableObject {
     }
 
     private func applyCoreReadback(_ core: (runs: P031RunsHomePresentation, approvals: P031ApprovalInboxPresentation, scheduler: SchedulerHealthReadback?)) {
-        runsFreshness = core.runs.freshness; approvalFreshness = core.approvals.freshness
-        runsHome = core.runs; approvalInbox = core.approvals; schedulerHealth = core.scheduler
+        applyRunsHomeRead(core.runs)
+        approvalFreshness = core.approvals.freshness; approvalInbox = core.approvals; schedulerHealth = core.scheduler
+    }
+
+    /// A failed read says nothing about which runs exist, so the last rows and detail stay
+    /// readable with their actions withdrawn.
+    private func applyRunsHomeRead(_ presentation: P031RunsHomePresentation) {
+        runsFreshness = presentation.freshness
+        guard let error = presentation.errorDescription, let previous = runsHome else { runsHome = presentation; return }
+        runsHome = P031RunsHomePresentation(
+            orientation: previous.orientation, rows: previous.rows, freshness: presentation.freshness,
+            refreshFeedbackText: presentation.refreshFeedbackText, emptyStateTitle: previous.emptyStateTitle, errorDescription: error
+        )
+        if let detail = runDetail, detail.runID == selectedRunID {
+            runDetailFreshness = presentation.freshness
+            runDetail = detail.withFailedRead(
+                freshness: presentation.freshness, refreshFeedbackText: P031ReadRefreshPresenter.feedbackText(for: .runDetail), errorDescription: error
+            )
+        }
     }
 
     func refreshAll() async {
@@ -1406,6 +1487,11 @@ final class P031ThinReadDashboardModel: ObservableObject {
         applyCoreReadback(core)
         daemonFreshness = daemonPresentation.freshness; daemonLifecycle = daemonPresentation
 
+        guard core.runs.errorDescription == nil else { return }
+        // Feeds never retry themselves; a successful refresh rebinds both, even while an old one still unwinds.
+        allRunStatusFeedEpoch = UUID()
+        allRunStatusSubscriptionTask?.cancel(); allRunStatusSubscriptionTask = nil
+        stopRunStatusSubscription()
         let availableRunIDs = core.runs.rows.map(\.runID)
         if selectedRunID.map(availableRunIDs.contains) != true {
             replaceRunSelection(with: availableRunIDs.first)
@@ -1419,6 +1505,8 @@ final class P031ThinReadDashboardModel: ObservableObject {
                     await refreshRunSection(requestedSection, runID: runID)
                 }
             }
+        } else {
+            startAllRunEscalationAttentionSubscription()
         }
         await refreshEscalationAttentionSnapshots(for: availableRunIDs)
     }
@@ -1444,23 +1532,19 @@ final class P031ThinReadDashboardModel: ObservableObject {
         }
         clearRunSection()
         runDetail = nil
+        selectedRunStatusSubscriptionError = nil
         isTopologyStaleAfterReconnect = false
         stopLiveSubscriptions()
         selectedRunID = runID
     }
 
-    var humanFilesRead: P117HumanReadResult<[P117HumanFileMetadata]>? {
-        if case .files(let result) = runSectionContent { return result }
-        return nil
-    }
-
-    var timelineArtifactsUnavailable: Bool {
-        if case .timeline(nil) = runSectionContent { return true }
+    var machineArtifactsUnavailable: Bool {
+        if case .machineArtifacts(nil) = runSectionContent { return true }
         return false
     }
 
-    var timelineArtifactsRead: [P031ArtifactViewerPresentation]? {
-        if case .timeline(let rows) = runSectionContent { return rows }
+    var machineArtifactsRead: [P031ArtifactViewerPresentation]? {
+        if case .machineArtifacts(let rows) = runSectionContent { return rows }
         return nil
     }
 
@@ -1476,12 +1560,9 @@ final class P031ThinReadDashboardModel: ObservableObject {
         runSectionContent = nil
     }
 
-    func loadTimelineArtifactRows(_ runID: String) async -> [P031ArtifactViewerPresentation]? {
-        await loadRunSection(.timeline, runID: runID, read: loadTimelineArtifactRowsAction, content: P117RunSectionContent.timeline) ?? nil
-    }
-
-    func loadHumanFiles(_ runID: String) async -> P117HumanReadResult<[P117HumanFileMetadata]> {
-        await loadRunSection(.artifacts, runID: runID, read: loadHumanFilesAction, content: P117RunSectionContent.files) ?? .unavailable
+    /// Stages and Timeline show the same machine artifacts. Each reads them only while it is open.
+    func loadMachineArtifacts(_ runID: String, section: P031RunDetailTab) async -> [P031ArtifactViewerPresentation]? {
+        await loadRunSection(section, runID: runID, read: loadMachineArtifactsAction, content: P117RunSectionContent.machineArtifacts) ?? nil
     }
 
     func openIndependentHumanFile(_ reference: P117HumanFileReference) {
@@ -1522,8 +1603,8 @@ final class P031ThinReadDashboardModel: ObservableObject {
 
     private func refreshRunSection(_ tab: P031RunDetailTab?, runID: String) async {
         switch tab {
-        case .artifacts: _ = await loadHumanFiles(runID)
-        case .timeline: _ = await loadTimelineArtifactRows(runID)
+        case .stages: _ = await loadMachineArtifacts(runID, section: .stages)
+        case .timeline: _ = await loadMachineArtifacts(runID, section: .timeline)
         case .reports: _ = await loadReportMetadata(runID)
         default: break
         }
@@ -1576,12 +1657,18 @@ final class P031ThinReadDashboardModel: ObservableObject {
         schedulerHealth = await loadSchedulerHealthAction()
     }
 
-    private func loadRunDetail(for runID: String, expectedSelectionEpoch: Int? = nil) async {
+    private func loadRunDetail(for runID: String, expectedSelectionEpoch: Int? = nil, expectedFeedEpoch: UUID? = nil) async {
         detailRequestEpoch += 1
         let thisDetailEpoch = detailRequestEpoch, targetSelectionEpoch = expectedSelectionEpoch ?? selectionEpoch
         ensureEscalationAttentionObserver()
         let presentation = await loadRunDetailAction(runID, runDetailFreshness)
-        guard selectedRunID == runID, selectionEpoch == targetSelectionEpoch, detailRequestEpoch == thisDetailEpoch else { return }
+        guard selectedRunID == runID, selectionEpoch == targetSelectionEpoch, detailRequestEpoch == thisDetailEpoch,
+              expectedFeedEpoch == nil || selectedRunStatusFeedEpoch == expectedFeedEpoch else { return }
+        if let error = presentation.errorDescription, let previous = runDetail, previous.runID == runID {
+            runDetailFreshness = presentation.freshness
+            runDetail = previous.withFailedRead(freshness: presentation.freshness, refreshFeedbackText: presentation.refreshFeedbackText, errorDescription: error)
+            return
+        }
 
         var adjustedEntries = presentation.activeAgentTimelineEntries
         if let existing = runDetail, existing.runID == runID {
@@ -1601,7 +1688,7 @@ final class P031ThinReadDashboardModel: ObservableObject {
         else { EscalationReadAdapterRegistry.shared.applyChains(presentation.escalationChains, for: runID) }
     }
 
-    private func refreshEscalationAttentionSnapshots(for runIDs: [String]) async {
+    private func refreshEscalationAttentionSnapshots(for runIDs: [String], isCurrent: () -> Bool = { true }) async {
         ensureEscalationAttentionObserver()
         let uniqueRunIDs = Array(Set(runIDs)).sorted()
         guard !uniqueRunIDs.isEmpty else { EscalationReadAdapterRegistry.shared.applyVisibleRunChains([:]); return }
@@ -1613,6 +1700,7 @@ final class P031ThinReadDashboardModel: ObservableObject {
                 chainsByRunID[runID] = (await loadRunDetailAction(runID, runDetailFreshness)).escalationChains
             }
         }
+        guard isCurrent() else { return }
         EscalationReadAdapterRegistry.shared.applyVisibleRunChains(chainsByRunID)
     }
 
@@ -1627,33 +1715,49 @@ final class P031ThinReadDashboardModel: ObservableObject {
 
     private func startAllRunEscalationAttentionSubscription() {
         guard allRunStatusSubscriptionTask == nil else { return }
-        let freshness = runsFreshness
+        let freshness = runsFreshness, epoch = UUID()
+        allRunStatusFeedEpoch = epoch
         allRunStatusSubscriptionTask = Task { [weak self] in
-            guard let self else { return }
+            defer { if let self, self.allRunStatusFeedEpoch == epoch { self.allRunStatusSubscriptionTask = nil } }
             do {
-                for try await _ in try self.subscribeAllRunStatusAction(freshness) {
-                    try Task.checkCancellation(); await self.refreshEscalationAttentionFromAllRuns()
+                guard let stream = try self?.subscribeAllRunStatusAction(freshness) else { return }
+                for try await _ in stream {
+                    try Task.checkCancellation()
+                    guard let self, self.allRunStatusFeedEpoch == epoch else { return }
+                    self.allRunStatusSubscriptionError = nil
+                    await self.refreshEscalationAttentionFromAllRuns(expectedFeedEpoch: epoch)
                 }
-            } catch {}
+                guard !Task.isCancelled, let self, self.allRunStatusFeedEpoch == epoch else { return }
+                self.allRunStatusSubscriptionError = "All-run updates ended. Refresh to reconnect."
+            } catch {
+                guard !(error is CancellationError), !Task.isCancelled, let self, self.allRunStatusFeedEpoch == epoch else { return }
+                self.allRunStatusSubscriptionError = P031ReadErrorPresenter.description(for: error)
+            }
         }
     }
 
     private func startRunStatusSubscription(for runID: String) {
         guard subscribedRunID != runID || runStatusSubscriptionTask == nil || runStatusSubscriptionTask?.isCancelled == true else { return }
         runStatusSubscriptionTask?.cancel(); subscribedRunID = runID
-        let freshness = runDetailFreshness, currentSelectionEpoch = selectionEpoch
+        let freshness = runDetailFreshness, currentSelectionEpoch = selectionEpoch, epoch = UUID()
+        selectedRunStatusFeedEpoch = epoch
         runStatusSubscriptionTask = Task { [weak self] in
-            guard let self else { return }
+            defer { if let self, self.selectedRunStatusFeedEpoch == epoch { self.runStatusSubscriptionTask = nil; self.subscribedRunID = nil } }
             do {
-                for try await event in try self.subscribeRunStatusAction(runID, freshness) {
+                guard let stream = try self?.subscribeRunStatusAction(runID, freshness) else { return }
+                for try await event in stream {
                     try Task.checkCancellation()
-                    guard self.selectedRunID == runID, self.selectionEpoch == currentSelectionEpoch else { return }
-                    await self.refreshSelectedRunAfterSubscriptionEvent(runID: event.runID)
+                    guard let self, self.selectedRunID == runID, self.selectionEpoch == currentSelectionEpoch, self.selectedRunStatusFeedEpoch == epoch else { return }
+                    self.selectedRunStatusSubscriptionError = nil
+                    await self.refreshSelectedRunAfterSubscriptionEvent(runID: event.runID, expectedFeedEpoch: epoch)
                 }
-            } catch is CancellationError { return }
-            catch {
-                guard self.selectedRunID == runID, self.selectionEpoch == currentSelectionEpoch else { return }
-                await self.refreshSelectedRunAfterSubscriptionEvent(runID: runID)
+                guard !Task.isCancelled, let self, self.selectedRunStatusFeedEpoch == epoch else { return }
+                self.selectedRunStatusSubscriptionError = "Selected-run updates ended. Refresh to reconnect."
+            } catch {
+                guard !(error is CancellationError), !Task.isCancelled, let self, self.selectedRunID == runID,
+                      self.selectionEpoch == currentSelectionEpoch, self.selectedRunStatusFeedEpoch == epoch else { return }
+                self.selectedRunStatusSubscriptionError = P031ReadErrorPresenter.description(for: error)
+                await self.refreshSelectedRunAfterSubscriptionEvent(runID: runID, expectedFeedEpoch: epoch)
             }
         }
     }
@@ -1705,7 +1809,10 @@ final class P031ThinReadDashboardModel: ObservableObject {
         resetRuntimeTimelineBuffer()
     }
 
-    private func stopRunStatusSubscription() { runStatusSubscriptionTask?.cancel(); runStatusSubscriptionTask = nil; subscribedRunID = nil }
+    private func stopRunStatusSubscription() {
+        selectedRunStatusFeedEpoch = UUID()
+        runStatusSubscriptionTask?.cancel(); runStatusSubscriptionTask = nil; subscribedRunID = nil
+    }
 
     private func recordRuntimeTimelineEvent(_ event: P031RuntimeTimelineEventPresentation) {
         let forcePublish = Self.isRuntimeTimelineTerminalEvent(event)
@@ -1758,20 +1865,25 @@ final class P031ThinReadDashboardModel: ObservableObject {
         event.surfaceLabel == "final_response" || event.eventKind == "session_completed" || event.eventKind == "session_failed"
     }
 
-    private func refreshSelectedRunAfterSubscriptionEvent(runID: String) async {
+    private func refreshSelectedRunAfterSubscriptionEvent(runID: String, expectedFeedEpoch: UUID) async {
         let expectedSelectionEpoch = selectionEpoch
         guard selectedRunID == runID else { return }
         let core = await fetchCoreReadback()
-        guard selectedRunID == runID, selectionEpoch == expectedSelectionEpoch else { return }
+        guard selectedRunID == runID, selectionEpoch == expectedSelectionEpoch, selectedRunStatusFeedEpoch == expectedFeedEpoch else { return }
         applyCoreReadback(core)
-        await refreshEscalationAttentionSnapshots(for: core.runs.rows.map(\.runID))
-        await loadRunDetail(for: runID, expectedSelectionEpoch: expectedSelectionEpoch)
+        if core.runs.errorDescription == nil {
+            await refreshEscalationAttentionSnapshots(for: core.runs.rows.map(\.runID), isCurrent: { self.selectedRunStatusFeedEpoch == expectedFeedEpoch })
+        }
+        guard selectedRunStatusFeedEpoch == expectedFeedEpoch else { return }
+        await loadRunDetail(for: runID, expectedSelectionEpoch: expectedSelectionEpoch, expectedFeedEpoch: expectedFeedEpoch)
     }
 
-    private func refreshEscalationAttentionFromAllRuns() async {
+    private func refreshEscalationAttentionFromAllRuns(expectedFeedEpoch: UUID) async {
         let runsPresentation = await loadRunsHomeAction(runsFreshness, false)
-        runsFreshness = runsPresentation.freshness; runsHome = runsPresentation
-        await refreshEscalationAttentionSnapshots(for: runsPresentation.rows.map(\.runID))
+        guard allRunStatusFeedEpoch == expectedFeedEpoch else { return }
+        applyRunsHomeRead(runsPresentation)
+        guard runsPresentation.errorDescription == nil else { return }
+        await refreshEscalationAttentionSnapshots(for: runsPresentation.rows.map(\.runID), isCurrent: { self.allRunStatusFeedEpoch == expectedFeedEpoch })
     }
 
     private static func restartPackagedDaemon() async -> String? {
@@ -3034,7 +3146,7 @@ private nonisolated func makeCallerRequestID() -> String { UUID().uuidString.low
 
 #if DEBUG
 #Preview("Stages") { P036RunsHomePreviewHost(initialTab: .stages).frame(width: 1200, height: 780) }
-#Preview("Artifacts") { P036RunsHomePreviewHost(initialTab: .artifacts).frame(width: 1200, height: 780) }
+#Preview("Files") { P036RunsHomePreviewHost(initialTab: .artifacts).frame(width: 1200, height: 780) }
 #Preview("Overview") { P036RunsHomePreviewHost(initialTab: .overview).frame(width: 1200, height: 780) }
 #Preview("Timeline") { P036RunsHomePreviewHost(initialTab: .timeline).frame(width: 1200, height: 780) }
 
@@ -3044,7 +3156,7 @@ private struct P036RunsHomePreviewHost: View {
     @StateObject private var workbench = RunsWorkbenchPresentationModel()
 
     var body: some View {
-        RunsHomeView(model: model, workbench: workbench, initialTab: initialTab).onAppear {
+        RunsHomeView(model: model, workbench: workbench, initialTab: initialTab, humanMaterialsModel: .noOp()).onAppear {
             if let runsHome = model.runsHome { workbench.populate(from: runsHome) }
             if let runDetail = model.runDetail { workbench.populate(from: runDetail) }
             workbench.populate(daemon: model.daemonLifecycle, scheduler: model.schedulerHealth)

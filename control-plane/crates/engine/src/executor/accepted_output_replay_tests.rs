@@ -3,6 +3,9 @@ use db::repos::workflow_outputs::{self, CommitOutputs};
 use domain::ids::{AgentExecutionId, IdeaId, StageExecutionId};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[path = "settlement_outage_tests.rs"]
+mod settlement_outage;
+
 struct UnexpectedProvider(Arc<AtomicUsize>);
 
 struct ProviderWithQueuedSubmissionFailure {
@@ -451,7 +454,7 @@ async fn review_storage_pre_accept_recovery_requires_exact_retry_basis() {
     }
     captured.payload_json = before_pin.to_string();
     let unavailable = || Err(anyhow::Error::new(db::review_storage::StorageError::Unavailable));
-    let retry = f.executor.reconcile_processing_result(&captured, Some(f.execution), unavailable()).await.unwrap_err();
+    let retry = f.executor.reconcile_processing_result(&captured, Some(f.execution), unavailable(), Patience::Once).await.unwrap_err();
     assert!(is_transient_persistence_contention_error(&retry), "first native delivery is captured before pin adds the exact execution's binding");
     for mode in ["stale_delivery", "changed_input_basis", "replaced_claim", "host_enabled"] {
         let mut stale = captured.clone();
@@ -464,7 +467,7 @@ async fn review_storage_pre_accept_recovery_requires_exact_retry_basis() {
             _ => unreachable!(),
         }
         stale.payload_json = payload.to_string();
-        let held = f.executor.reconcile_processing_result(&stale, Some(f.execution), unavailable()).await.unwrap_err();
+        let held = f.executor.reconcile_processing_result(&stale, Some(f.execution), unavailable(), Patience::Once).await.unwrap_err();
         assert!(held.is::<accepted_output_result::ProviderReconciliationRequired>(), "{mode}: {held:#}");
         assert!(!is_transient_persistence_contention_error(&held), "{mode}");
     }
@@ -670,7 +673,7 @@ async fn review_storage_post_accept_recovery_preserves_outcome_before_error_clas
         let expected = claimed_agent_execution_id_from_invoke_item(&captured);
         let error = anyhow::anyhow!("fixture unclassified error after accepted publication");
         assert!(!is_transient_persistence_contention_error(&error), "this regression must bypass the transient-error classifier");
-        let outcome = f.executor.reconcile_accepted_processing_result(&f.item, expected, Err(error)).await;
+        let outcome = f.executor.reconcile_accepted_processing_result(&f.item, expected, Err(error), Patience::Once).await;
         if mode == "completion_write_unavailable" {
             assert!(outcome.unwrap_err().is::<accepted_output_result::AcceptedOutputCompletionPending>());
             assert_eq!(f.item_row().await.status, WorkItemStatus::Running, "failed bookkeeping must retain accepted ownership for terminal recovery");

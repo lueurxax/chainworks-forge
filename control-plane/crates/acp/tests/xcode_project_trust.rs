@@ -9,27 +9,16 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 use std::path::PathBuf;
 
-struct Fixture {
-    _dir: tempfile::TempDir,
-    root: PathBuf,
-    directory: PathBuf,
-    project: TrustedProject,
-}
+struct Fixture { _dir: tempfile::TempDir, root: PathBuf, directory: PathBuf, project: TrustedProject, }
 
 fn write_bundle(dir: &std::path::Path) {
     fs::create_dir_all(dir.join("App.xcodeproj")).unwrap();
     fs::write(dir.join("App.xcodeproj/project.pbxproj"), b"fixture").unwrap();
 }
 
-fn read_json(path: &std::path::Path) -> serde_json::Value {
-    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
-}
+fn read_json(path: &std::path::Path) -> serde_json::Value { serde_json::from_slice(&fs::read(path).unwrap()).unwrap() }
 
-fn assert_files_preserved(before: &[(PathBuf, Vec<u8>)]) {
-    for (path, bytes) in before {
-        assert_eq!(fs::read(path).unwrap(), *bytes);
-    }
-}
+fn assert_files_preserved(before: &[(PathBuf, Vec<u8>)]) { for (path, bytes) in before {assert_eq!(fs::read(path).unwrap(), *bytes);} }
 
 impl Fixture {
     fn new() -> Self {
@@ -48,11 +37,7 @@ impl Fixture {
     async fn check(&self, project: &TrustedProject) -> String { self.store().check(project).await.unwrap() }
 
     fn record(&self) -> PathBuf {
-        fs::read_dir(&self.directory)
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .find(|p| p.extension().is_some_and(|e| e == "json"))
-            .unwrap()
+        fs::read_dir(&self.directory).unwrap().map(|e| e.unwrap().path()).find(|p| p.extension().is_some_and(|e| e == "json")).unwrap()
     }
 
     fn worktree_project(&self, strategy: &str) -> TrustedProject {
@@ -95,13 +80,10 @@ impl Fixture {
             "trust_policy_id": "trusted_local_project_v1",
             "trust_policy_digest": domain::xcode_contract::trust_policy_digest().unwrap(),
             "revoked_by": revoked.then_some("legacy-operator"),
-            "revoked_at": revoked.then_some("2026-09-27T11:00:00Z"),
-        });
+            "revoked_at": revoked.then_some("2026-09-27T11:00:00Z"),});
         let mut key_root = project.root().clone();
         if version == 2 { key_root.strategy = None; }
-        let (key_ns, val_ns) = if version == 2 {
-            ("cw.xcode.project-trust-key.v2", "cw.xcode.project-trust.v2")
-        } else {
+        let (key_ns, val_ns) = if version == 2 { ("cw.xcode.project-trust-key.v2", "cw.xcode.project-trust.v2") } else {
             ("cw.xcode.project-trust-key.v1", "cw.xcode.project-trust.v1")
         };
         let name = domain::xcode_contract::canonical_digest(key_ns, &serde_json::json!({"root": key_root, "project_key": project.key()})).unwrap();
@@ -188,9 +170,7 @@ async fn legacy_alias_corruption_cannot_be_ignored_or_repaired_by_grant() {
         let (reader_path, _) = f.legacy_grant(&reader, false);
         fs::write(if damaged_strategy == "dedicated" { writer_path } else { reader_path }, b"{broken").unwrap();
         let before = f.snapshot();
-        for project in [&writer, &reader] {
-            f.assert_all_ops_err(project, damaged_strategy).await;
-        }
+        for project in [&writer, &reader] { f.assert_all_ops_err(project, damaged_strategy).await; }
         assert_eq!(f.snapshot(), before);
     }
 }
@@ -223,13 +203,9 @@ async fn authoritative_worktree_record_never_falls_back_to_an_active_legacy_gran
         if corrupt {
             let current = f.snapshot().into_iter().find(|(p, _)| p != &legacy_path && p.extension().is_some_and(|e| e == "json")).unwrap().0;
             fs::write(current, b"{broken").unwrap();
-        } else {
-            f.revoke(&reader);
-        }
+        } else { f.revoke(&reader); }
         fs::write(legacy_path, legacy_bytes).unwrap();
-        for project in [&writer, &reader] {
-            assert!(f.store().check(project).await.is_err());
-        }
+        for project in [&writer, &reader] { assert!(f.store().check(project).await.is_err()); }
     }
 }
 
@@ -376,9 +352,7 @@ async fn trust_symlinks_hardlinks_and_permissive_modes_are_rejected() {
         let f = Fixture::new();
         f.grant(&f.project);
         let path = f.record();
-        if mode == "permissions" {
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-        } else {
+        if mode == "permissions" { fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap(); } else {
             let saved = f.root.join("record-backup");
             fs::rename(&path, &saved).unwrap();
             if mode == "symlink" { symlink(saved, &path).unwrap(); } else { fs::hard_link(saved, &path).unwrap(); }
@@ -465,9 +439,7 @@ fn previous_device(record: &mut serde_json::Value, component: &str, cross_boot: 
     let observation = &mut record["filesystem"][component];
     let historical_device = observation["device"].as_u64().unwrap() + 1;
     observation["device"] = historical_device.into();
-    if cross_boot {
-        observation["boot_session_uuid"] = "bff3189b-e088-45c2-88ee-c63941ba0ddb".into();
-    }
+    if cross_boot { observation["boot_session_uuid"] = "bff3189b-e088-45c2-88ee-c63941ba0ddb".into(); }
     record[if component == "root" { "root" } else { "project_key" }]["device"] = historical_device.to_string().into();
 }
 
@@ -482,15 +454,10 @@ async fn v3_native_apfs_grant_accepts_only_cross_boot_device_drift_without_rewri
                 assert_eq!(record["filesystem"][component]["persistent"]["filesystem"], "apfs");
                 assert!(record["filesystem"][component]["birth_sec"].as_i64().unwrap() > 0);
                 previous_device(record, component, cross_boot);
-            }
-        });
+            }});
         let before = f.snapshot();
         let result = f.store().check(&f.project).await;
-        if cross_boot {
-            assert!(result.is_ok(), "{result:?}");
-        } else {
-            assert_eq!(result.unwrap_err().to_string(), "persistent_identity_changed");
-        }
+        if cross_boot { assert!(result.is_ok(), "{result:?}"); } else { assert_eq!(result.unwrap_err().to_string(), "persistent_identity_changed"); }
         assert_eq!(f.snapshot(), before);
     }
 }
@@ -510,8 +477,7 @@ async fn v3_root_and_project_foreign_volume_replacement_and_unsupported_evidence
                     "missing" => { obs.as_object_mut().unwrap().remove("persistent"); }
                     "boot_mismatch" => obs["boot_session_uuid"] = "bff3189b-e088-45c2-88ee-c63941ba0ddb".into(),
                     _ => unreachable!(),
-                }
-            });
+                }});
             let before = f.snapshot();
             assert!(f.store().check(&f.project).await.is_err(), "{component}/{changed}");
             assert!(f.store().grant(&f.project, "operator").is_err(), "{component}/{changed}");
@@ -560,8 +526,7 @@ async fn legacy_repository_slots_never_authorize_and_old_device_slots_are_not_sc
             let old_name = domain::xcode_contract::canonical_digest(
                 "cw.xcode.project-trust-key.v1",
                 &serde_json::json!({"root": record["root"], "project_key": record["project_key"]}),
-            )
-            .unwrap();
+            ).unwrap();
             let old_path = f.directory.join(format!("{old_name}.json"));
             fs::rename(path, &old_path).unwrap();
             fs::write(&old_path, serde_json::to_vec(&record).unwrap()).unwrap();
@@ -570,20 +535,14 @@ async fn legacy_repository_slots_never_authorize_and_old_device_slots_are_not_sc
         let before = f.snapshot();
         let legacy_bytes = fs::read(&path).unwrap();
         f.assert_err(&f.project, "project_trust_required").await;
-        if old_device {
-            assert_eq!(f.store().revoke(&f.project, "operator").unwrap_err().to_string(), "project_trust_required");
-        }
+        if old_device { assert_eq!(f.store().revoke(&f.project, "operator").unwrap_err().to_string(), "project_trust_required"); }
         assert_eq!(f.snapshot(), before);
         f.grant(&f.project);
         assert_eq!(fs::read(&path).unwrap(), legacy_bytes);
         assert!(f.store().check(&f.project).await.is_ok());
         f.revoke(&f.project);
         f.assert_err(&f.project, "project_trust_revoked").await;
-        if old_device {
-            assert_eq!(fs::read(&path).unwrap(), legacy_bytes);
-        } else {
-            assert!(read_json(&path)["revoked_at"].is_string());
-        }
+        if old_device { assert_eq!(fs::read(&path).unwrap(), legacy_bytes); } else { assert!(read_json(&path)["revoked_at"].is_string()); }
     }
 }
 
@@ -596,14 +555,10 @@ async fn v3_evidence_is_mandatory_and_duplicate_identity_fields_are_rejected() {
         let mut record = read_json(&path);
         if damage != "duplicate" {
             record.as_object_mut().unwrap().remove("filesystem");
-            if damage == "legacy_version" {
-                record["version"] = 1.into();
-            }
+            if damage == "legacy_version" { record["version"] = 1.into(); }
         }
         let mut bytes = serde_json::to_string(&record).unwrap();
-        if damage == "duplicate" {
-            bytes = bytes.replacen("\"birth_sec\":", "\"birth_sec\":1,\"birth_sec\":", 1);
-        }
+        if damage == "duplicate" { bytes = bytes.replacen("\"birth_sec\":", "\"birth_sec\":1,\"birth_sec\":", 1); }
         fs::write(path, bytes).unwrap();
         let before = f.snapshot();
         f.assert_all_ops_err(&f.project, damage).await;

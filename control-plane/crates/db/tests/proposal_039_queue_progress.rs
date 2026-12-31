@@ -167,6 +167,13 @@ async fn missing_owner_progress(historical: bool, non_invoke: bool) {
         assert_eq!(claimed.id, id);
         assert_eq!(claimed.status, WorkItemStatus::Running);
         assert_eq!(claimed.attempt_count, 1);
+        // PG enforces per-run coordinator exclusion while an earlier item is running.
+        sqlx::query("UPDATE work_items SET status='completed', completed_at=$2 WHERE id=$1 AND status='running'")
+            .bind(&claimed.id)
+            .bind(Utc::now().to_rfc3339())
+            .execute(&f.pool)
+            .await
+            .unwrap();
     }
     assert!(f.claim(non_invoke).await.unwrap().is_none());
     for (id, original) in originals {
@@ -354,8 +361,20 @@ async fn ordinary_sql_errors_roll_back_quarantine_and_are_not_fence_denials() {
         f.valid("valid").await;
         let before = f.row("unowned").await;
         let valid_before = f.row("valid").await;
-        sqlx::raw_sql("CREATE TRIGGER fixture_claim_error BEFORE UPDATE OF status ON work_items WHEN NEW.id='valid' AND NEW.status='running' BEGIN SELECT RAISE(ABORT,'continuation_in_progress fixture_sql_failure'); END;")
-            .execute(&f.pool).await.unwrap();
+        let store_id: uuid::Uuid = sqlx::query_scalar::<_, String>("SELECT current_setting('chainworks.store_id')")
+            .fetch_one(&f.pool)
+            .await
+            .unwrap()
+            .parse()
+            .unwrap();
+        let trig = format!("fixture_claim_error_{}", uuid::Uuid::new_v4().simple());
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "CREATE FUNCTION {trig}_fn() RETURNS TRIGGER LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'continuation_in_progress fixture_sql_failure'; END; $$; \
+             CREATE TRIGGER {trig} BEFORE UPDATE OF status ON public.work_items FOR EACH ROW WHEN (NEW.id='valid' AND NEW.status='running' AND NEW.store_id='{store_id}') EXECUTE FUNCTION {trig}_fn();",
+        )))
+        .execute(&f.pool)
+        .await
+        .unwrap();
         let error = f.claim(non_invoke).await.unwrap_err();
         assert!(
             format!("{error:#}").contains("fixture_sql_failure"),
@@ -363,7 +382,12 @@ async fn ordinary_sql_errors_roll_back_quarantine_and_are_not_fence_denials() {
         );
         assert_eq!(f.row("unowned").await, before);
         assert_eq!(f.row("valid").await, valid_before);
-        pg_test_support::execute!(&f.pool, "DROP TRIGGER fixture_claim_error");
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "DROP TRIGGER {trig} ON public.work_items; DROP FUNCTION {trig}_fn();"
+        )))
+        .execute(&f.pool)
+        .await
+        .unwrap();
         assert_eq!(f.claim(non_invoke).await.unwrap().unwrap().id, "valid");
         f.assert_quarantined("unowned", &before).await;
         f.pool.close().await;

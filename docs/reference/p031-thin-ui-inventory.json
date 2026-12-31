@@ -8,7 +8,7 @@
     },
     {
       "path": "Chainworks Forge/Views/RunsHomeView.swift",
-      "description": "Primary GraphQL-only run list and run detail shell."
+      "description": "Run list and run detail shell. Workflow state comes from GraphQL."
     },
     {
       "path": "Chainworks Forge/Views/DaemonLifecycleSurface.swift",
@@ -21,6 +21,30 @@
     {
       "path": "Chainworks Forge/Support/P031ThinGraphQLReadBoundary.swift",
       "description": "P031 GraphQL read request validator, embedded operation owner, read store, coordinator, presenters, and test doubles."
+    },
+    {
+      "path": "Chainworks Forge/Models/HumanApprovalDecisionStore.swift",
+      "description": "Persists complete pending decisions and their local retry history."
+    },
+    {
+      "path": "Chainworks Forge/Models/HumanApprovalPresentation.swift",
+      "description": "Verifies the saved manifest, its required components and the selected approval context."
+    },
+    {
+      "path": "Chainworks Forge/Models/HumanMaterialsModel.swift",
+      "description": "Coordinates publication reads, current decisions, retries and history for the selected run."
+    },
+    {
+      "path": "Chainworks Forge/Support/HumanDecisionDestination.swift",
+      "description": "Checks the packaged daemon's discovery record and follows a restarted daemon only to the same store and principal."
+    },
+    {
+      "path": "Chainworks Forge/Support/HumanFileReadClient.swift",
+      "description": "Reads publication metadata through GraphQL and downloads selected components from the same daemon."
+    },
+    {
+      "path": "Chainworks Forge/Views/HumanFilesView.swift",
+      "description": "Shows Files, approvals, decision history and the current diagnostic summary."
     }
   ],
   "governed_graphql_documents": [],
@@ -42,6 +66,17 @@
         "P031DaemonStatusChanged",
         "P072ApproveApproval",
         "P072RejectApproval"
+      ]
+    },
+    {
+      "path": "Chainworks Forge/Support/HumanFileReadClient.swift",
+      "owner": "P116HumanDocuments",
+      "operation_names": [
+        "P116RunDiagnostic",
+        "P116HumanFiles",
+        "P116HumanFile",
+        "P116ApprovalIdentity",
+        "P116ApprovalHistory"
       ]
     }
   ],
@@ -319,6 +354,36 @@
       "group_id": "removed_write_controls",
       "line_contains": "forRemovedControlID: \"approvals.resolve\"",
       "reason": "The approval diagnostic state resolves guide data by removed control id without invoking the control."
+    },
+    {
+      "path": "Chainworks Forge/Models/HumanApprovalDecisionStore.swift",
+      "group_id": "raw_truth_probing",
+      "line_contains": "return try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey], options: .skipsHiddenFiles).map { url in",
+      "reason": "readHistory enumerates only retired client intents for the selected approval in Application Support. It does not discover workflow artifacts or infer settlement."
+    },
+    {
+      "path": "Chainworks Forge/Models/HumanApprovalDecisionStore.swift",
+      "group_id": "raw_truth_probing",
+      "line_contains": "let buckets = try manager.contentsOfDirectory(at: historyRoot, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)",
+      "reason": "repairExistingPermissions checks the private client intent history directories on reopen."
+    },
+    {
+      "path": "Chainworks Forge/Models/HumanApprovalDecisionStore.swift",
+      "group_id": "raw_truth_probing",
+      "line_contains": "let archives = try manager.contentsOfDirectory(at: bucket, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)",
+      "reason": "repairExistingPermissions checks permissions on archived intent JSON files inside a verified history directory."
+    },
+    {
+      "path": "Chainworks Forge/Views/HumanFilesView.swift",
+      "group_id": "removed_write_controls",
+      "line_contains": "Button(\"Approve\") {",
+      "reason": "The verified material pane uses the GraphQL approveApproval mutation through model.decide after canDecide checks the active version."
+    },
+    {
+      "path": "Chainworks Forge/Views/HumanFilesView.swift",
+      "group_id": "removed_write_controls",
+      "line_contains": "Button(\"Reject\") {",
+      "reason": "The verified material pane requires a reason and uses the GraphQL rejectApproval mutation through model.decide for the active version."
     }
   ],
   "forbidden_pattern_groups": [

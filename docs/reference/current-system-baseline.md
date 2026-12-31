@@ -25,7 +25,7 @@ At the current baseline, the product includes:
 
 - YAML-defined workflows and agent catalogs,
 - a compiled execution engine with resume, approvals, loops, and artifact persistence,
-- GraphQL-only thin UI boundary ensuring governed SwiftUI workflow truth is read from server projections,
+- a thin SwiftUI client that reads workflow state from server-owned GraphQL projections,
 - boundary-first API authorization and audit policy through a daemon-injected `BoundaryPolicy` shared by GraphQL, MCP, and approval actionability paths,
 - durable execution-truth ownership and invariants: PostgreSQL records for command idempotency leases, shutdown receipts and signal side-effects, post-cancel late-output overflow latches, enforcement-mode state/audit, rollback audit, durable monotonic clock samples, and provider cancellation intents with `identity_ambiguous` holds; `Run.p083RolloutContractReadback` GraphQL field with `RollbackDispositionJSON` output validation; operator-only execution-truth command tools/mutations for provider-session shutdown, process-absent confirmation, rollback execution, enforcement-mode changes, run retry, and side-effect force-reconcile; bounded operational metric labels under `db::metrics::P083_REQUIRED_METRICS`,
 - lead conflict mediation for same-run resolution of workflow conflicts,
@@ -55,7 +55,7 @@ At the current baseline, the product includes:
 - [provider settings and diagnostics](provider-platform.md), [current catalog and frozen provider bindings](provider-binding-truth.md),
 - an operator shell with consolidated Runs, Ideas, Definitions, and Settings surfaces; run progress, recovery, comparison, artifact inspection, and approvals,
 - [stage-grouped parallel agent Timeline lanes](macos-operator-navigation.md#timeline) with immutable attempt identity, honest quiet/stream-loss cues, execution-bound escalation and artifacts, and inspection/focus-protected live follow,
-- segmented run surfaces with deterministic pane routing, a focused timeline inspector, and shared hierarchical artifact browsing,
+- segmented run panes with a focused timeline, material published for people in Files and machine artifacts in Stages,
 - a proposal-loop feedback-fidelity layer with review-corpus bundling, backlog carry-forward, writer coverage, and targeted rereview,
 - an implemented Forge design-system and brand-application layer across shell, run, setup, and recovery surfaces,
 - idea archive/restore lifecycle,
@@ -82,6 +82,7 @@ When implementation landed outside proposal closeout, the following code surface
 | MCP tool and capability registry | `control-plane/crates/domain/src/capabilities.rs`, `control-plane/crates/mcp-server/src/tools/mod.rs`, `control-plane/crates/mcp-server/src/tools/` | [mcp-northbound-control-plane-server.md](mcp-northbound-control-plane-server.md), [rust-control-plane.md](rust-control-plane.md) |
 | GraphQL read, approval mutation, and subscription boundary | `control-plane/crates/graphql-server/src/schema.rs` | [query-projections-and-client-consumption-contract.md](query-projections-and-client-consumption-contract.md), [ui-action-boundary.md](ui-action-boundary.md) |
 | Swift local GraphQL enforcement and approval-only mutation path | `Chainworks Forge/Support/P031ThinGraphQLReadBoundary.swift` | [ui-action-boundary.md](ui-action-boundary.md), [swift-macos-boundary-contract.md](swift-macos-boundary-contract.md) |
+| Saved approval material, decisions bound to its exact version, and the verified handoff to implementation | `control-plane/crates/db/src/repos/human_presentations.rs`, `control-plane/crates/db/src/repos/human_presentations/`, `control-plane/crates/engine/src/human_presentations.rs`, `Chainworks Forge/Models/HumanMaterialsModel.swift` | [immutable-human-approval-presentations.md](immutable-human-approval-presentations.md) |
 | Daemon lifecycle, startup-probe endpoint publication, failed-serve mode, and audit checkpointing | `control-plane/crates/daemon/src/main.rs`, `Chainworks Forge/Views/DaemonLifecycleSurface.swift` | [local-daemon-lifecycle-supervision-and-packaging.md](local-daemon-lifecycle-supervision-and-packaging.md), [rust-control-plane.md](rust-control-plane.md) |
 | Storage health, hot-read guards, evidence spool, maintenance repair, and projection maintenance | `control-plane/crates/db/src/`, `control-plane/crates/mcp-server/src/tools/storage.rs`, `control-plane/crates/graphql-server/src/types/storage.rs` | [rust-control-plane.md](rust-control-plane.md), [mcp-northbound-control-plane-server.md](mcp-northbound-control-plane-server.md) |
 | Agent continuation and lead-directed resumption | `control-plane/crates/mcp-server/src/tools/agents.rs`, `control-plane/crates/engine/src/` | [agent-work-continuation.md](agent-work-continuation.md) |
@@ -123,7 +124,7 @@ Use these reference docs as the current source of truth:
 | Live provider-backed proposal loop | [live-provider-execution-slice.md](live-provider-execution-slice.md) |
 | Operator shell | [operator-experience.md](operator-experience.md) |
 | macOS operator navigation and read-model UX | [macos-operator-navigation.md](macos-operator-navigation.md) |
-| Run surface IA and artifact hierarchy | [run-surface-information-architecture-and-artifact-hierarchy.md](run-surface-information-architecture-and-artifact-hierarchy.md) |
+| Run surface IA, Files and stage artifacts | [run-surface-information-architecture-and-artifact-hierarchy.md](run-surface-information-architecture-and-artifact-hierarchy.md) |
 | Provider/settings platform | [provider-platform.md](provider-platform.md) |
 | Provider/model provenance | [provider-binding-truth.md](provider-binding-truth.md) |
 | Stop/cancel truth | [run-control.md](run-control.md) |
@@ -160,12 +161,13 @@ That boundary is owned by [operator-experience.md](operator-experience.md).
 
 ### UI Action Boundary
 
-The macOS UI is a GraphQL-only observer and approval console.
+The macOS UI observes workflow state and lets an authorized operator approve or reject a pending request.
 
 Current baseline:
 
 - production workflow truth is read from GraphQL projections,
-- UI state is limited to presentation, server-derived caches, and freshness handling,
+- Files and Approvals read the [bytes of saved material](immutable-human-approval-presentations.md#reads) from the same daemon over authenticated HTTP,
+- the app saves the [complete decision command](immutable-human-approval-presentations.md#files-and-approval-ui) before it sends it, and only the server confirms the result,
 - UI mutations are limited to `approveApproval` and `rejectApproval`,
 - all non-approval operator actions are MCP-only,
 - governed UI screens provide diagnostic identifiers and instructions for MCP-owned workflows when an action is external.

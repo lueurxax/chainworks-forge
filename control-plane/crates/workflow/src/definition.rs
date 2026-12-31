@@ -59,6 +59,11 @@ pub struct WorkflowState {
     pub owner: String,
     pub approval: Option<String>,
     pub approval_policy: Option<String>,
+    /// Frozen human-decision contract. Absence preserves legacy approvals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation_contract: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<String>,
     pub run: Option<RunBlock>,
     pub run_after_approval: Option<RunBlock>,
     #[serde(rename = "loop")]

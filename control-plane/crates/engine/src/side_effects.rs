@@ -1,3 +1,4 @@
+// boundary-no-op: waveav-av1 token-invariant formatting compaction; engine boundary contracts unchanged.
 use anyhow::{anyhow, Context, Result};
 use chrono::{DateTime, Duration, Utc};
 use sqlx::{Postgres, PgPool, Transaction};

@@ -170,7 +170,7 @@ final class RunsWorkbenchPresentationModel: ObservableObject {
     func populate(daemon: P031DaemonLifecyclePresentation?, scheduler: SchedulerHealthReadback?) {
         let isReady: Bool = {
             guard daemon?.state == .ready else { return false }
-            guard let health = scheduler?.health else { return true }
+            guard let health = scheduler?.health, !health.isStale else { return false }
             let state = health.sustainedBackpressureState.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             return ["", "none", "clear", "healthy", "idle"].contains(state) && health.oldestQueuedAgeMs < 5 * 60 * 1000
         }()
@@ -180,7 +180,7 @@ final class RunsWorkbenchPresentationModel: ObservableObject {
             schedulerHealth: scheduler?.health.map { "Queued: \($0.queuedCount) / Active: \($0.activeAgentExecutions)" },
             mcpHubStatus: scheduler?.health.map { $0.isStale ? "Disconnected" : "Connected" } ?? "Unknown",
             capabilitiesStatus: scheduler.map { $0.activeProviders.isEmpty ? "Unavailable" : "Validated" } ?? "Pending",
-            isSystemReady: isReady, isReadinessDeferred: daemon == nil
+            isSystemReady: isReady, isReadinessDeferred: daemon == nil || scheduler?.health == nil
         )
     }
 

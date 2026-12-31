@@ -63,6 +63,16 @@ pub struct Detail {
 }
 
 pub async fn publish_tx(conn: &mut PgConnection, req: &Publication<'_>) -> Result<String> {
+    publish_version_tx(conn, req, uuid::Uuid::new_v4().to_string()).await
+}
+
+/// The caller chose the identity because its saved bytes already name it.
+/// A replayed key still returns the version stored under that key.
+pub(super) async fn publish_version_tx(
+    conn: &mut PgConnection,
+    req: &Publication<'_>,
+    id: String,
+) -> Result<String> {
     ensure!(
         conn.is_in_transaction(),
         "publication requires a transaction"
@@ -131,7 +141,6 @@ pub async fn publish_tx(conn: &mut PgConnection, req: &Publication<'_>) -> Resul
             manifest.len() as i64,
         )
     };
-    let id = uuid::Uuid::new_v4().to_string();
     sqlx::query("INSERT INTO human_file_publications(version_id,run_id,publication_key,title,published_at,approval_id,audience_principal,mime_type,sha256,byte_length,sources_json,request_hash) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)")
         .bind(&id).bind(&run).bind(req.key).bind(req.title).bind(chrono::Utc::now().to_rfc3339()).bind(req.approval_id).bind(req.audience_principal).bind(mime).bind(sha).bind(size).bind(serde_json::to_string(req.sources)?).bind(request_hash).execute(&mut *conn).await?;
     for (part, input) in parts.iter().zip(req.parts) {
@@ -609,6 +618,33 @@ impl PartStream {
         Ok(Some(bytes))
     }
 
+}
+
+/// Read one content-addressed body whole. Every chunk, the length and the
+/// complete digest must match before any byte is returned.
+pub(super) async fn read_object(pool: &PgPool, sha256: &str, byte_length: u64) -> Result<Vec<u8>> {
+    use futures_util::TryStreamExt;
+    let size = usize::try_from(byte_length)?;
+    let mut body = Vec::with_capacity(size);
+    let mut chunks = sqlx::query_as::<_, (i64, String, Vec<u8>)>(
+        "SELECT ordinal,chunk_sha256,body FROM human_file_chunks WHERE object_sha256=$1 ORDER BY ordinal",
+    )
+    .bind(sha256)
+    .fetch(pool);
+    let mut next = 0;
+    while let Some((ordinal, hash, bytes)) = chunks.try_next().await? {
+        ensure!(
+            ordinal == next && sha256_hex(&bytes) == hash && bytes.len() <= size - body.len(),
+            "component integrity mismatch"
+        );
+        body.extend_from_slice(&bytes);
+        next += 1;
+    }
+    ensure!(
+        body.len() == size && sha256_hex(&body) == sha256,
+        "component integrity mismatch"
+    );
+    Ok(body)
 }
 
 async fn workflow_reader(

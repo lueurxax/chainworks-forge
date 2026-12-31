@@ -7,54 +7,29 @@
 use anyhow::{Context, Result};
 use chrono::Utc;
 use db::{
-    repos::{
-        review_source_access::{self as access, PolicyRule, Recipient, SourceProvenance},
-        rollout_contract_checks::{
-            RolloutContractDecision, RolloutContractStatus, StoredRolloutContractCheck,
-        },
-        workflow_outputs::{self as outputs, CommitOutputs},
-    },
-    review_storage::{
-        self as storage, bodies, candidates, cleanup, recovery, search, StorageError,
-        POSTGRES_BACKEND,
-    },
-    write_class::WriteLane,
-    writer::{
-        begin_registered_immediate_transaction, class_a_operation, register_shared_writer, DbWriter,
-    },
+    repos::{ review_source_access::{self as access, PolicyRule, Recipient, SourceProvenance},
+        rollout_contract_checks::{ RolloutContractDecision, RolloutContractStatus, StoredRolloutContractCheck, },
+        workflow_outputs::{self as outputs, CommitOutputs}, },
+    review_storage::{ self as storage, bodies, candidates, cleanup, recovery, search, StorageError, POSTGRES_BACKEND, }, write_class::WriteLane,
+    writer::{ begin_registered_immediate_transaction, class_a_operation, register_shared_writer, DbWriter, },
 };
-use domain::{
-    artifact::{Artifact, ArtifactFormat},
-    ids::{ArtifactId, IdeaId, RunId, StageExecutionId},
-    review_context::SourceReference,
-    run::{Run, RunStatus},
+use domain::{ artifact::{Artifact, ArtifactFormat},
+    ids::{ArtifactId, IdeaId, RunId, StageExecutionId}, review_context::SourceReference, run::{Run, RunStatus},
 };
-use engine::{
-    review_storage_activation::{
-        self as activation, ActivationError, AdmissionTarget, OperatingBudgets,
-    },
-    rollout_contract_preflight::{
-        implementation_run_start_rollout_contract_preflight, review_storage_readback_camel_key,
-        rollout_contract_readback_for_lane, RolloutContractPreflightAction,
-        REVIEW_STORAGE_READBACK_FIELDS,
-    },
+use engine::{ review_storage_activation::{ self as activation, ActivationError, AdmissionTarget, OperatingBudgets, },
+    rollout_contract_preflight::{ implementation_run_start_rollout_contract_preflight, review_storage_readback_camel_key,
+        rollout_contract_readback_for_lane, RolloutContractPreflightAction, REVIEW_STORAGE_READBACK_FIELDS, },
 };
 use serde_json::{json, Value};
 use sqlx::PgPool;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{ collections::{BTreeMap, BTreeSet}, path::{Path, PathBuf}, sync::Arc, };
 use tempfile::TempDir;
 
 const CONTRACT_REL: &str = "control-plane/contracts/rollout/review-storage/rollout-contract.json";
 const READBACK_REL: &str = "control-plane/contracts/rollout/review-storage/operator-readback.fixture.json";
 const FAILURE_CASES_REL: &str = "control-plane/contracts/rollout/review-storage/failure-cases.fixture.json";
 
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).ancestors().nth(3).expect("repo root").to_path_buf()
-}
+fn repo_root() -> PathBuf { PathBuf::from(env!("CARGO_MANIFEST_DIR")).ancestors().nth(3).expect("repo root").to_path_buf() }
 
 async fn open_registered(url: &str) -> Result<PgPool> {
     let pool = crate::pg_fixture::open(url).await?;
@@ -64,8 +39,7 @@ async fn open_registered(url: &str) -> Result<PgPool> {
 
 async fn insert_owner_rows(pool: &PgPool, title: &str, with_stage: bool) -> Result<(RunId, String)> {
     let (run, idea, stage) = (RunId::new(), IdeaId::new().to_string(), StageExecutionId::new().to_string());
-    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES ($1,$2,'test','now')")
-        .bind(&idea).bind(title).execute(pool).await?;
+    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES ($1,$2,'test','now')").bind(&idea).bind(title).execute(pool).await?;
     sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state) VALUES ($1,$2,'running','wf','wf','unused','unused','2026-12-10T00:00:00Z','review')")
         .bind(run.to_string()).bind(idea).execute(pool).await?;
     if with_stage {
@@ -81,9 +55,7 @@ async fn setup_owner_at(url: &str) -> Result<(PgPool, RunId, String)> {
     Ok((pool, run, stage))
 }
 
-async fn setup_owner() -> Result<(PgPool, RunId, String)> {
-    setup_owner_at("").await
-}
+async fn setup_owner() -> Result<(PgPool, RunId, String)> { setup_owner_at("").await }
 
 async fn setup_postgres() -> Result<(TempDir, PgPool, RunId, String, PgPool)> {
     let dir = TempDir::new()?;
@@ -95,98 +67,34 @@ async fn setup_postgres() -> Result<(TempDir, PgPool, RunId, String, PgPool)> {
     Ok((dir, pool, run, stage, pg))
 }
 
-fn commit_req<'a>(
-    run_id: RunId,
-    stage_execution_id: &'a str,
-    idempotency_key: &'a str,
-    expected_generation: i64,
-    inputs: &'a [String],
-    outputs: &'a BTreeMap<String, String>,
-) -> CommitOutputs<'a> {
-    CommitOutputs {
-        run_id,
-        stage_execution_id,
-        agent_execution_id: None,
-        expected_generation,
-        idempotency_key,
-        inputs,
-        outputs,
-    }
-}
+fn commit_req<'a>(run_id: RunId,
+    stage_execution_id: &'a str, idempotency_key: &'a str, expected_generation: i64, inputs: &'a [String], outputs: &'a BTreeMap<String, String>,
+) -> CommitOutputs<'a> { CommitOutputs { run_id, stage_execution_id, agent_execution_id: None, expected_generation, idempotency_key, inputs, outputs, } }
 
-async fn commit_one(
-    pool: &PgPool,
-    run: RunId,
-    stage: &str,
-    key: &str,
-    expected_gen: i64,
-    inputs: &[String],
-    name: &str,
-    body: &str,
-) -> Result<i64> {
+async fn commit_one(pool: &PgPool, run: RunId, stage: &str, key: &str, expected_gen: i64, inputs: &[String], name: &str, body: &str,) -> Result<i64> {
     let vals = BTreeMap::from([(name.into(), body.into())]);
     outputs::commit(pool, &commit_req(run, stage, key, expected_gen, inputs, &vals)).await
 }
 
-async fn commit_prepared_with_tx(
-    pool: &PgPool,
-    label: &str,
-    prepared: &outputs::PreparedCommit<'_>,
-    commit: bool,
-) -> Result<i64> {
+async fn commit_prepared_with_tx(pool: &PgPool, label: &str, prepared: &outputs::PreparedCommit<'_>, commit: bool,) -> Result<i64> {
     let op = class_a_operation("workflow_outputs.commit", WriteLane::CriticalBarrier, label);
     let mut tx = begin_registered_immediate_transaction(pool, op, "test").await?;
     let result = outputs::commit_prepared_tx(&mut tx, prepared).await;
-    if commit {
-        let gen = result?;
-        tx.commit().await?;
-        Ok(gen)
-    } else {
-        tx.rollback().await?;
-        result
-    }
+    if commit { let gen = result?; tx.commit().await?; Ok(gen) } else { tx.rollback().await?; result }
 }
 
-async fn do_search(
-    pool: &PgPool,
-    recipient: &Recipient,
-    query: &str,
-    limit: u32,
-    cursor: Option<String>,
-) -> Result<search::SearchPage> {
-    search::search(
-        pool,
-        recipient,
-        &search::SearchRequest {
-            query: query.into(),
-            language: "en".into(),
-            review_pass_id: None,
-            limit,
-            cursor,
-        },
-    )
-    .await
+async fn do_search(pool: &PgPool, recipient: &Recipient, query: &str, limit: u32, cursor: Option<String>,) -> Result<search::SearchPage> {
+    search::search(pool, recipient, &search::SearchRequest { query: query.into(), language: "en".into(), review_pass_id: None, limit, cursor, },).await
 }
 
 async fn revoke_source(pool: &PgPool, run: RunId, recipient: &Recipient, source: &str) -> Result<()> {
-    access::configure(
-        pool,
-        run,
-        0,
-        &[PolicyRule { recipient: recipient.clone(), source_name: source.into(), allowed: false }],
-    )
-    .await
-    .map(|_| ())
+    access::configure(pool, run, 0, &[PolicyRule { recipient: recipient.clone(), source_name: source.into(), allowed: false }],).await.map(|_| ())
 }
 
-fn principal(run_id: RunId, id: &str) -> Recipient {
-    Recipient::Principal { run_id, principal_id: id.into() }
-}
+fn principal(run_id: RunId, id: &str) -> Recipient { Recipient::Principal { run_id, principal_id: id.into() } }
 
 fn source_ref(run_id: RunId, name: &str, producing_generation: i64, sha: String) -> SourceProvenance {
-    SourceProvenance::WorkflowOutput {
-        source: SourceReference { run_id, name: name.into(), producing_generation, source_sha256: sha },
-    }
+    SourceProvenance::WorkflowOutput { source: SourceReference { run_id, name: name.into(), producing_generation, source_sha256: sha }, }
 }
 
 fn stage_review_storage_fixtures(dir: &Path) -> Result<()> {
@@ -199,75 +107,39 @@ fn stage_review_storage_fixtures(dir: &Path) -> Result<()> {
 }
 
 fn test_run(workspace_root: &Path) -> Run {
-    Run {
-        id: RunId::new(),
-        idea_id: IdeaId::new(),
-        status: RunStatus::Running,
-        workflow_id: "proposal-implementation".to_string(),
-        workflow_title: "Proposal implementation".to_string(),
-        workspace_root: workspace_root.to_string_lossy().to_string(),
-        artifact_root: workspace_root.join(".chainworks").to_string_lossy().to_string(),
-        started_at: Utc::now(),
+    Run { id: RunId::new(),
+        idea_id: IdeaId::new(), status: RunStatus::Running, workflow_id: "proposal-implementation".to_string(),
+        workflow_title: "Proposal implementation".to_string(), workspace_root: workspace_root.to_string_lossy().to_string(),
+        artifact_root: workspace_root.join(".chainworks").to_string_lossy().to_string(), started_at: Utc::now(),
         current_state: Some("state_7_implementation_started".to_string()),
         delivery_preflight_json: Some(
             json!({
                 "rollout_contract_preflight": {
-                    "enforcement_mode": {
-                        "authorized": true,
-                        "principal_id": "operator:test",
-                        "audit_event_id": RunId::new().to_string(),
-                        "reason_code": "p115_test_policy",
-                        "expires_at": (Utc::now() + chrono::Duration::hours(1)).to_rfc3339(),
-                        "mode": "enforce",
-                    }
+                    "enforcement_mode": { "authorized": true,
+                        "principal_id": "operator:test", "audit_event_id": RunId::new().to_string(), "reason_code": "p115_test_policy",
+                        "expires_at": (Utc::now() + chrono::Duration::hours(1)).to_rfc3339(), "mode": "enforce", }
                 }
-            })
-            .to_string(),
-        ),
+            }).to_string(),),
         ..test_records::run()
     }
 }
 
 async fn insert_p115_idea_and_run(pool: &PgPool, run: &Run) -> Result<()> {
-    db::repos::ideas::insert(
-        pool,
-        &domain::idea::Idea {
-            id: run.idea_id,
-            title: "P115".into(),
-            body: "review-storage".into(),
-            status: domain::idea::IdeaStatus::Active,
-            created_at: Utc::now(),
+    db::repos::ideas::insert(pool,
+        &domain::idea::Idea { id: run.idea_id,
+            title: "P115".into(), body: "review-storage".into(), status: domain::idea::IdeaStatus::Active, created_at: Utc::now(),
             ..test_records::idea()
-        },
-    )
-    .await?;
+        },).await?;
     db::repos::runs::insert(pool, run).await
 }
 
 fn test_artifact(run: &Run, relative_or_abs_path: &Path) -> Artifact {
-    let file_path = relative_or_abs_path
-        .strip_prefix(&run.workspace_root)
-        .map(|p| p.to_string_lossy().to_string())
+    let file_path = relative_or_abs_path.strip_prefix(&run.workspace_root).map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|_| relative_or_abs_path.to_string_lossy().to_string());
-    Artifact {
-        id: ArtifactId::new(),
-        run_id: run.id,
-        stage_id: "approved".to_string(),
-        agent_id: "proposal".to_string(),
-        name: "approved_proposal".to_string(),
-        contract_id: "approved_proposal".to_string(),
-        format: ArtifactFormat::Json,
-        file_path,
-        checksum_sha256: None,
-        size_bytes: None,
-        provider: "test".to_string(),
-        model: None,
-        created_at: Utc::now(),
-        is_pinned: true,
-        report_kind: None,
-        report_version: None,
-        agent_execution_id: None,
-    }
+    Artifact { id: ArtifactId::new(),
+        run_id: run.id, stage_id: "approved".to_string(), agent_id: "proposal".to_string(), name: "approved_proposal".to_string(),
+        contract_id: "approved_proposal".to_string(), format: ArtifactFormat::Json, file_path, checksum_sha256: None, size_bytes: None,
+        provider: "test".to_string(), model: None, created_at: Utc::now(), is_pinned: true, report_kind: None, report_version: None, agent_execution_id: None, }
 }
 
 fn assert_storage_err(err: &anyhow::Error, code: &str, retryable: bool) {
@@ -287,8 +159,7 @@ async fn scalar_i64(pool: &PgPool, sql: &'static str, run: RunId, gen: Option<i6
 }
 
 async fn accepted_event_ids(pool: &PgPool, run: RunId) -> Result<Vec<i64>> {
-    Ok(sqlx::query_scalar("SELECT event_id FROM review_storage_acceptances WHERE run_id=$1 ORDER BY event_id")
-        .bind(run.to_string()).fetch_all(pool).await?)
+    Ok(sqlx::query_scalar("SELECT event_id FROM review_storage_acceptances WHERE run_id=$1 ORDER BY event_id").bind(run.to_string()).fetch_all(pool).await?)
 }
 
 async fn last_verified_backup_id(pool: &PgPool) -> Result<String> {
@@ -296,9 +167,7 @@ async fn last_verified_backup_id(pool: &PgPool) -> Result<String> {
 }
 
 async fn accepted_candidate_id(pool: &PgPool, run: RunId, gen: Option<i64>) -> Result<String> {
-    let sql = if gen.is_some() {
-        "SELECT candidate_id FROM review_storage_acceptances WHERE run_id=$1 AND generation=$2"
-    } else {
+    let sql = if gen.is_some() { "SELECT candidate_id FROM review_storage_acceptances WHERE run_id=$1 AND generation=$2" } else {
         "SELECT candidate_id FROM review_storage_acceptances WHERE run_id=$1"
     };
     let mut q = sqlx::query_scalar(sql).bind(run.to_string());
@@ -309,8 +178,7 @@ async fn accepted_candidate_id(pool: &PgPool, run: RunId, gen: Option<i64>) -> R
 fn write_approved_proposal(dir: &Path, filename: &str, revision_id: &str) -> Result<PathBuf> {
     stage_review_storage_fixtures(dir)?;
     let proposal = dir.join(filename);
-    std::fs::write(&proposal, serde_json::to_vec(&json!({
-        "proposal_id": "review-storage",
+    std::fs::write(&proposal, serde_json::to_vec(&json!({ "proposal_id": "review-storage",
         "proposal_revision_id": revision_id,
         "rollout_contract_sidecar": CONTRACT_REL
     }))?)?;
@@ -331,34 +199,20 @@ async fn approved_readback_check(pool: &PgPool, run_id: RunId) -> Result<(TempDi
 fn readback_snake_key(key: &str) -> String {
     let mut snake = String::new();
     for ch in key.chars() {
-        if ch.is_ascii_uppercase() {
-            snake.push('_');
-            snake.push(ch.to_ascii_lowercase());
-        } else {
-            snake.push(ch);
-        }
+        if ch.is_ascii_uppercase() { snake.push('_'); snake.push(ch.to_ascii_lowercase()); } else { snake.push(ch); }
     }
     snake
 }
 
 fn normalized_readback(value: &Value) -> Value {
     match value {
-        Value::Object(object) => Value::Object(
-            object.iter().map(|(k, v)| (readback_snake_key(k), normalized_readback(v))).collect(),
-        ),
-        Value::Array(values) => Value::Array(values.iter().map(normalized_readback).collect()),
-        other => other.clone(),
-    }
+        Value::Object(object) => Value::Object(object.iter().map(|(k, v)| (readback_snake_key(k), normalized_readback(v))).collect(),),
+        Value::Array(values) => Value::Array(values.iter().map(normalized_readback).collect()), other => other.clone(), }
 }
 
 /// A dropped field, stale operational value, divergent reason, or wrong GraphQL
 /// mapping must fail even when the other three lanes still report correctly.
-async fn assert_four_lane_readback(
-    pool: &PgPool,
-    run_id: RunId,
-    check: &StoredRolloutContractCheck,
-    expected: Value,
-) -> Result<Value> {
+async fn assert_four_lane_readback(pool: &PgPool, run_id: RunId, check: &StoredRolloutContractCheck, expected: Value,) -> Result<Value> {
     let fixture: Value = serde_json::from_slice(&std::fs::read(repo_root().join(READBACK_REL))?)?;
     let mut baseline = None;
     for lane in ["run_report", "mcp", "release_receipt", "graphql"] {
@@ -374,15 +228,9 @@ async fn assert_four_lane_readback(
         }
         let mut normalized = normalized_readback(&actual);
         assert_eq!(normalized["source_lane"], lane);
-        for (field, expected_value) in expected.as_object().context("expected fields")? {
-            assert_eq!(normalized[field], *expected_value, "{lane}: {field}");
-        }
+        for (field, expected_value) in expected.as_object().context("expected fields")? { assert_eq!(normalized[field], *expected_value, "{lane}: {field}"); }
         normalized.as_object_mut().context("readback object")?.remove("source_lane");
-        if let Some(first) = &baseline {
-            assert_eq!(&normalized, first, "semantic readback mismatch in {lane}");
-        } else {
-            baseline = Some(normalized);
-        }
+        if let Some(first) = &baseline { assert_eq!(&normalized, first, "semantic readback mismatch in {lane}"); } else { baseline = Some(normalized); }
     }
     baseline.context("four readback lanes")
 }
@@ -397,61 +245,32 @@ async fn case_zero_hit_lagging_search_has_four_lane_readback() -> Result<()> {
     assert_eq!(page.coverage, "lagging");
     assert!(page.hits.is_empty() && page.next_cursor.is_none() && !page.position.is_empty());
     assert!(page.position.parse::<i64>().is_err(), "public position must be opaque");
-    let readback = assert_four_lane_readback(
-        &pool, run, &check,
-        json!({
-            "status": "pass", "backend_decision": "release", "failure_reasons": [],
-            "hold_conditions": [], "storage_backend": "postgresql_v1", "route_epoch": 1,
-            "route_admission_state": "open", "accepted_run_generation": 1,
-            "accepted_receipt_id": receipt["candidate_id"],
-            "search_coverage": "lagging", "search_position": page.position,
-            "search_policy_revision": null, "recovery_gap": null,
-            "new_postgresql_admission_enabled": false, "history_search_admission_enabled": false,
-            "native_behavioral_gate_status": "not_run", "placement_trial_status": "not_run"
-        }),
-    ).await?;
-    let expires = chrono::DateTime::parse_from_rfc3339(
-        readback["search_snapshot_expires_at"].as_str().context("snapshot expiry")?,
-    )?.timestamp_millis();
+    let readback = assert_four_lane_readback(&pool, run, &check,
+        json!({ "status": "pass", "backend_decision": "release", "failure_reasons": [],
+            "hold_conditions": [], "storage_backend": "postgresql_v1", "route_epoch": 1, "route_admission_state": "open", "accepted_run_generation": 1,
+            "accepted_receipt_id": receipt["candidate_id"], "search_coverage": "lagging", "search_position": page.position,
+            "search_policy_revision": null, "recovery_gap": null, "new_postgresql_admission_enabled": false, "history_search_admission_enabled": false,
+            "native_behavioral_gate_status": "not_run", "placement_trial_status": "not_run"}),).await?;
+    let expires = chrono::DateTime::parse_from_rfc3339(readback["search_snapshot_expires_at"].as_str().context("snapshot expiry")?,)?.timestamp_millis();
     let now = Utc::now().timestamp_millis();
     assert!(expires > now && expires <= now + 600_000, "snapshot must have a bounded TTL");
     sqlx::query("UPDATE review_storage_search_snapshots SET expires_at_ms=0").execute(&pool).await?;
-    assert_four_lane_readback(
-        &pool, run, &check,
-        json!({ "search_coverage": null, "search_position": null, "search_snapshot_expires_at": null }),
-    ).await?;
+    assert_four_lane_readback(&pool, run, &check, json!({ "search_coverage": null, "search_position": null, "search_snapshot_expires_at": null }),).await?;
     Ok(())
 }
 
 #[test]
 fn normative_fixture_inventory_covers_all_cases() -> Result<()> {
     let fixture: Value = serde_json::from_slice(&std::fs::read(repo_root().join(FAILURE_CASES_REL))?)?;
-    let actual_ids: BTreeSet<String> = fixture["cases"]
-        .as_array().context("missing cases array")?
-        .iter()
-        .map(|c| c["case_id"].as_str().context("missing case_id").map(str::to_owned))
-        .collect::<Result<_>>()?;
-    let expected_ids: BTreeSet<String> = [
-        "complete-pass-sibling-and-settlement-crash",
-        "same-destination-one-winner",
-        "accepted-replay-before-postgresql",
-        "repair-outage-does-not-hold-writer",
-        "typed-exact-read-results",
-        "mixed-source-revoke-before-observation",
-        "backup-pause-interruption-and-verification",
-        "restore-known-suffix-or-hold-gap",
-        "route-transfer-fences-old-candidate",
-        "route-policy-or-runtime-mismatch",
-        "placement-primary-interval-controls-decision",
-        "admission-requires-all-proof-and-budgets",
-        "operating-budget-missing",
-        "missing-declaration-holds-scheduling",
-        "static-pass-does-not-enable-storage",
-        "out-of-order-projector-checkpoint",
-        "daemon-only-keychain-roles-and-process-canary",
-        "disable-new-admission-preserves-existing-route",
-        "expired-lease-and-binary-scope-cleanup",
-        "managed-postgresql-install-and-maintenance",
+    let actual_ids: BTreeSet<String> = fixture["cases"].as_array().context("missing cases array")?.iter()
+        .map(|c| c["case_id"].as_str().context("missing case_id").map(str::to_owned)).collect::<Result<_>>()?;
+    let expected_ids: BTreeSet<String> = ["complete-pass-sibling-and-settlement-crash",
+        "same-destination-one-winner", "accepted-replay-before-postgresql", "repair-outage-does-not-hold-writer", "typed-exact-read-results",
+        "mixed-source-revoke-before-observation", "backup-pause-interruption-and-verification", "restore-known-suffix-or-hold-gap",
+        "route-transfer-fences-old-candidate", "route-policy-or-runtime-mismatch", "placement-primary-interval-controls-decision",
+        "admission-requires-all-proof-and-budgets", "operating-budget-missing", "missing-declaration-holds-scheduling", "static-pass-does-not-enable-storage",
+        "out-of-order-projector-checkpoint", "daemon-only-keychain-roles-and-process-canary", "disable-new-admission-preserves-existing-route",
+        "expired-lease-and-binary-scope-cleanup", "managed-postgresql-install-and-maintenance",
     ].into_iter().map(str::to_owned).collect();
     assert_eq!(actual_ids, expected_ids);
     Ok(())
@@ -466,11 +285,8 @@ async fn case_complete_pass_sibling_and_settlement_crash() -> Result<()> {
     let sibling_gen = commit_one(&pool, run, &stage, "sibling", g1, &[], "proposal_review_sibling", "sibling-ok").await?;
     assert_eq!((g1, sibling_gen), (1, 2));
 
-    let pass = BTreeMap::from([
-        ("proposal_review_a".into(), "pass-source-1".into()),
-        ("proposal_review_b".into(), "pass-source-2".into()),
-        ("proposal_review_c".into(), "pass-source-3".into()),
-    ]);
+    let pass = BTreeMap::from([("proposal_review_a".into(), "pass-source-1".into()),
+        ("proposal_review_b".into(), "pass-source-2".into()), ("proposal_review_c".into(), "pass-source-3".into()),]);
     let req = commit_req(run, &stage, "complete-pass", g1, &[], &pass);
     let prepared = outputs::prepare(&pool, &req).await?;
     // Simulate interruption before SQLite settlement commit: rollback the tx.
@@ -594,48 +410,32 @@ async fn case_mixed_source_revoke_before_observation() -> Result<()> {
     let (pool, run, stage) = setup_owner().await?;
     let (_workspace, check) = approved_readback_check(&pool, run).await?;
     let (caller_a, caller_b) = (principal(run, "caller-a"), principal(run, "caller-b"));
-    for (key, name, body, inputs) in [
-        ("pub", "proposal_review_public", "public-only-term shared", vec![]),
+    for (key, name, body, inputs) in [("pub", "proposal_review_public", "public-only-term shared", vec![]),
         ("sec", "proposal_review_restricted", "restricted-only-term secretbytes", vec![]),
         ("mix", "score_lift_backlog", "restricted-only-term merged segment", vec!["proposal_review_public".to_owned(), "proposal_review_restricted".to_owned()]),
-    ] {
-        let gen = outputs::current_generation(&pool, run).await?;
-        commit_one(&pool, run, &stage, key, gen, &inputs, name, body).await?;
-    }
-    for eid in accepted_event_ids(&pool, run).await? {
-        search::project_event(&pool, eid).await?;
-    }
+    ] { let gen = outputs::current_generation(&pool, run).await?; commit_one(&pool, run, &stage, key, gen, &inputs, name, body).await?; }
+    for eid in accepted_event_ids(&pool, run).await? { search::project_event(&pool, eid).await?; }
 
     let before = do_search(&pool, &caller_a, "restricted-only-term", 1, None).await?;
     assert!(before.total == 2 && before.next_cursor.is_some());
-    assert_four_lane_readback(
-        &pool, run, &check,
-        json!({ "search_coverage": "complete", "search_position": before.position, "search_policy_revision": null, "accepted_run_generation": 3 }),
-    ).await?;
+    assert_four_lane_readback(&pool, run, &check,
+        json!({ "search_coverage": "complete", "search_position": before.position, "search_policy_revision": null, "accepted_run_generation": 3 }),).await?;
 
     revoke_source(&pool, run, &caller_a, "proposal_review_restricted").await?;
-    assert_four_lane_readback(
-        &pool, run, &check,
-        json!({
-            "search_coverage": null, "search_position": null,
+    assert_four_lane_readback(&pool, run, &check,
+        json!({ "search_coverage": null, "search_position": null,
             "search_snapshot_expires_at": null, "search_policy_revision": 1,
-            "new_postgresql_admission_enabled": false, "history_search_admission_enabled": false
-        }),
-    ).await?;
+            "new_postgresql_admission_enabled": false, "history_search_admission_enabled": false}),).await?;
     let expired_err = do_search(&pool, &caller_a, "restricted-only-term", 1, before.next_cursor).await.unwrap_err();
     assert!(expired_err.to_string().contains("search_snapshot_expired"));
 
     let denied = do_search(&pool, &caller_a, "restricted-only-term", 10, None).await?;
     let absent = do_search(&pool, &caller_a, "absent-only-term", 10, None).await?;
-    assert_eq!(
-        (denied.total, denied.hits.len(), &denied.coverage, &denied.next_cursor),
-        (absent.total, absent.hits.len(), &absent.coverage, &absent.next_cursor),
-    );
+    assert_eq!((denied.total, denied.hits.len(), &denied.coverage, &denied.next_cursor),
+        (absent.total, absent.hits.len(), &absent.coverage, &absent.next_cursor),);
     assert_eq!(denied.hits.len(), 0);
-    assert_four_lane_readback(
-        &pool, run, &check,
-        json!({ "search_coverage": "complete", "search_position": absent.position, "search_policy_revision": 1, "accepted_run_generation": 3 }),
-    ).await?;
+    assert_four_lane_readback(&pool, run, &check,
+        json!({ "search_coverage": "complete", "search_position": absent.position, "search_policy_revision": 1, "accepted_run_generation": 3 }),).await?;
     assert_eq!(do_search(&pool, &caller_b, "restricted-only-term", 10, None).await?.total, 2);
     Ok(())
 }
@@ -673,9 +473,7 @@ async fn lose_review_bodies(pool: &PgPool, pg: &PgPool, run: RunId) -> Result<()
     for statement in [
         "DELETE FROM public.review_storage_decisions WHERE candidate_id IN (SELECT candidate_id FROM public.review_storage_candidates WHERE run_id=$1)",
         "DELETE FROM public.review_storage_outputs WHERE candidate_id IN (SELECT candidate_id FROM public.review_storage_candidates WHERE run_id=$1)",
-    ] {
-        sqlx::query(statement).bind(run.to_string()).execute(&mut *tx).await?;
-    }
+    ] { sqlx::query(statement).bind(run.to_string()).execute(&mut *tx).await?; }
     let lost = sqlx::query("DELETE FROM public.review_storage_candidates WHERE run_id=$1").bind(run.to_string()).execute(&mut *tx).await?;
     anyhow::ensure!(lost.rows_affected() > 0, "missing loss fixture");
     tx.commit().await?;
@@ -711,19 +509,12 @@ async fn case_restore_known_suffix_or_hold_gap() -> Result<()> {
     assert_eq!(crate::pg_fixture::repair(&pool, &receipt.destination).await?, vec![(run.to_string(), 3)]);
     assert_eq!(storage::route(&pool, run).await?.state, "held");
     let g3_receipt = candidates::accepted_receipt(&pool, run, "g3").await?.context("g3 receipt")?;
-    assert_four_lane_readback(
-        &pool, run, &check,
-        json!({
-            "status": "pass", "backend_decision": "release", "failure_reasons": [],
-            "hold_conditions": [], "storage_backend": "postgresql_v1",
-            "route_admission_state": "held", "accepted_run_generation": 3,
-            "accepted_receipt_id": g3_receipt["candidate_id"],
-            "recovery_point_id": receipt.backup_id,
-            "recovery_gap": {"generation": 3, "reason": "accepted_data_missing"},
-            "search_policy_revision": 1,
-            "new_postgresql_admission_enabled": false, "history_search_admission_enabled": false
-        }),
-    ).await?;
+    assert_four_lane_readback(&pool, run, &check,
+        json!({ "status": "pass", "backend_decision": "release", "failure_reasons": [],
+            "hold_conditions": [], "storage_backend": "postgresql_v1", "route_admission_state": "held", "accepted_run_generation": 3,
+            "accepted_receipt_id": g3_receipt["candidate_id"], "recovery_point_id": receipt.backup_id,
+            "recovery_gap": {"generation": 3, "reason": "accepted_data_missing"}, "search_policy_revision": 1,
+            "new_postgresql_admission_enabled": false, "history_search_admission_enabled": false}),).await?;
     Ok(())
 }
 
@@ -770,24 +561,15 @@ async fn case_missing_declaration_holds_scheduling() -> Result<()> {
     insert_p115_idea_and_run(&pool, &run).await?;
     let eval = implementation_run_start_rollout_contract_preflight(&pool, &run, None).await?;
     assert!(eval.action == RolloutContractPreflightAction::Hold && eval.would_block);
-    assert_eq!(
-        (&eval.check.status, &eval.check.decision),
-        (&RolloutContractStatus::MissingContract, &RolloutContractDecision::Hold),
-    );
-    assert_four_lane_readback(
-        &pool, run.id, &eval.check,
-        json!({
-            "status": "missing_contract", "backend_decision": "hold",
+    assert_eq!((&eval.check.status, &eval.check.decision), (&RolloutContractStatus::MissingContract, &RolloutContractDecision::Hold),);
+    assert_four_lane_readback(&pool, run.id, &eval.check,
+        json!({ "status": "missing_contract", "backend_decision": "hold",
             "failure_reasons": ["missing_rollout_contract_check"],
-            "hold_conditions": ["missing_rollout_contract_check"]
-        }),
-    ).await?;
+            "hold_conditions": ["missing_rollout_contract_check"]}),).await?;
     for lane in ["run_report", "mcp", "release_receipt", "graphql"] {
         let rb = rollout_contract_readback_for_lane(&pool, run.id, &eval.check, lane).await?;
         assert_eq!(rb["status"], "missing_contract");
-        if lane == "graphql" {
-            assert_eq!((&rb["backendDecision"], &rb["sourceLane"]), (&json!("hold"), &json!("graphql")));
-        } else {
+        if lane == "graphql" { assert_eq!((&rb["backendDecision"], &rb["sourceLane"]), (&json!("hold"), &json!("graphql"))); } else {
             assert_eq!((&rb["backend_decision"], &rb["source_lane"]), (&json!("hold"), &json!(lane)));
         }
     }
@@ -806,24 +588,14 @@ async fn case_static_pass_does_not_enable_storage() -> Result<()> {
     let artifact = test_artifact(&run, &proposal_path);
     let eval = implementation_run_start_rollout_contract_preflight(&pool, &run, Some(&artifact)).await?;
     assert_eq!(eval.action, RolloutContractPreflightAction::Allow);
-    assert_eq!(
-        (&eval.check.status, &eval.check.decision),
-        (&RolloutContractStatus::Pass, &RolloutContractDecision::Release),
-    );
+    assert_eq!((&eval.check.status, &eval.check.decision), (&RolloutContractStatus::Pass, &RolloutContractDecision::Release),);
 
     let fixture: Value = serde_json::from_slice(&std::fs::read(repo_root().join(READBACK_REL))?)?;
-    for (k, v) in [
-        ("status", json!("pass")),
-        ("backend_decision", json!("release")),
-        ("new_postgresql_admission_enabled", json!(false)),
-        ("history_search_admission_enabled", json!(false)),
-        ("storage_backend", json!(POSTGRES_BACKEND)),
-        ("cutover_policy_revision", json!("review-storage-postgresql-only-v6")),
-        ("native_behavioral_gate_status", json!("not_run")),
-        ("placement_trial_status", json!("not_run")),
-    ] {
-        assert_eq!(fixture[k], v, "fixture {k}");
-    }
+    for (k, v) in [("status", json!("pass")),
+        ("backend_decision", json!("release")), ("new_postgresql_admission_enabled", json!(false)), ("history_search_admission_enabled", json!(false)),
+        ("storage_backend", json!(POSTGRES_BACKEND)), ("cutover_policy_revision", json!("review-storage-postgresql-only-v6")),
+        ("native_behavioral_gate_status", json!("not_run")), ("placement_trial_status", json!("not_run")),
+    ] { assert_eq!(fixture[k], v, "fixture {k}"); }
     for lane in ["run_report", "mcp", "release_receipt", "graphql"] {
         let readback = rollout_contract_readback_for_lane(&pool, run.id, &eval.check, lane).await?;
         let lane_fixture = fixture["parity_lanes"][lane].as_object().context("missing readback lane")?;
@@ -836,14 +608,8 @@ async fn case_static_pass_does_not_enable_storage() -> Result<()> {
             let actual = readback.get(field).with_context(|| format!("{lane}: missing {field}"))?;
             if key == "action_id" {
                 assert_eq!(actual, &format!("rollout_contract_check:{}", eval.check.id));
-            } else {
-                assert_eq!(actual, expected, "{lane}: {field}");
-            }
-            if key == "source_lane" {
-                assert_eq!(actual, lane);
-            } else {
-                assert_eq!(normalized_readback(expected), fixture[&key], "{lane}: {key}");
-            }
+            } else { assert_eq!(actual, expected, "{lane}: {field}"); }
+            if key == "source_lane" { assert_eq!(actual, lane); } else { assert_eq!(normalized_readback(expected), fixture[&key], "{lane}: {key}"); }
         }
         let canonical = normalized_readback(&readback);
         assert_eq!((&canonical["status"], &canonical["backend_decision"]), (&json!("pass"), &json!("release")));
@@ -872,8 +638,7 @@ async fn case_out_of_order_projector_checkpoint() -> Result<()> {
 
     let lagging = do_search(&pool, &alice, "delayedeleven", 10, None).await?;
     assert!(lagging.coverage == "lagging" && lagging.hits.is_empty() && lagging.next_cursor.is_none());
-    assert_four_lane_readback(
-        &pool, run, &check,
+    assert_four_lane_readback(&pool, run, &check,
         json!({ "search_coverage": "lagging", "search_position": lagging.position, "accepted_run_generation": 3, "storage_backend": "postgresql_v1", "route_admission_state": "open" }),
     ).await?;
     assert_eq!(outputs::read_at(&pool, run, "proposal_review_b", 2).await?.context("exact read during lag")?.content, "delayedeleven");
@@ -881,8 +646,7 @@ async fn case_out_of_order_projector_checkpoint() -> Result<()> {
     assert_eq!(search::project_event(&pool, events[1]).await?, events[2]);
     let complete = do_search(&pool, &alice, "delayedeleven", 10, None).await?;
     assert!(complete.coverage == "complete" && complete.hits.len() == 1);
-    assert_four_lane_readback(
-        &pool, run, &check,
+    assert_four_lane_readback(&pool, run, &check,
         json!({ "search_coverage": "complete", "search_position": complete.position, "accepted_run_generation": 3, "storage_backend": "postgresql_v1", "route_admission_state": "open" }),
     ).await?;
     Ok(())
@@ -891,10 +655,8 @@ async fn case_out_of_order_projector_checkpoint() -> Result<()> {
 /// Case: daemon-only-keychain-roles-and-process-canary
 #[test]
 fn case_daemon_only_keychain_roles_and_process_canary() -> Result<()> {
-    for forbidden in [
-        "PGPASSWORD", "PGHOST", "PGSSLMODE", "PGSERVICEFILE",
-        "CHAINWORKS_REVIEW_STORAGE_CONFIG", "CHAINWORKS_REVIEW_STORAGE_PASSWORD",
-        "CHAINWORKS_REVIEW_STORAGE_PROBE_KEYCHAIN", "DATABASE_URL",
+    for forbidden in ["PGPASSWORD", "PGHOST", "PGSSLMODE", "PGSERVICEFILE",
+        "CHAINWORKS_REVIEW_STORAGE_CONFIG", "CHAINWORKS_REVIEW_STORAGE_PASSWORD", "CHAINWORKS_REVIEW_STORAGE_PROBE_KEYCHAIN", "DATABASE_URL",
     ] {
         let err = acp::storage_credentials::provider_environment(&[(forbidden.to_owned(), "synthetic-canary-secret".to_owned())]).unwrap_err();
         assert!(!err.to_string().contains("synthetic-canary-secret"));
@@ -950,35 +712,24 @@ async fn case_expired_lease_and_binary_scope_cleanup() -> Result<()> {
 /// Case: placement-primary-interval-controls-decision
 #[test]
 fn case_placement_primary_interval_controls_decision() -> Result<()> {
-    let reference: Value = serde_json::from_slice(
-        include_bytes!("../src/review_storage_activation/postgresql-reference-v1.json"),
-    )?;
-    assert_activation_err(
-        &activation::validate_placement_comparison_json(&json!({"passed": true, "windows": []})).unwrap_err(),
-        "placement_metric_regression",
-        |e| matches!(e, ActivationError::PlacementMetricRegression),
-    );
+    let reference: Value = serde_json::from_slice(include_bytes!("../src/review_storage_activation/postgresql-reference-v1.json"),)?;
+    assert_activation_err(&activation::validate_placement_comparison_json(&json!({"passed": true, "windows": []})).unwrap_err(),
+        "placement_metric_regression", |e| matches!(e, ActivationError::PlacementMetricRegression),);
 
-    let mut passing = json!({
-        "schema_version":"review_storage_comparison_v6","phase":"load","passed":true,
-        "revision":"review-storage-postgresql-only-v6",
-        "declaration_sha256":"d84fa8c76ba0472412cc066b4a50467febd31dcfce581d888d74f6a41087363a",
+    let mut passing = json!({ "schema_version":"review_storage_comparison_v6","phase":"load","passed":true,
+        "revision":"review-storage-postgresql-only-v6", "declaration_sha256":"d84fa8c76ba0472412cc066b4a50467febd31dcfce581d888d74f6a41087363a",
         "reference_sha256":"dc3e4e04a34d4627d8d905983190ae74030750a9cb188c413cc2cc8e57e6f267",
-        "failures":[],"regressions":[],"response_diagnostics":[],"windows":[],"metrics":{}
-    });
+        "failures":[],"regressions":[],"response_diagnostics":[],"windows":[],"metrics":{}});
     let sample = json!({"count":20,"p50_ms":70,"p95_ms":100,"p99_ms":112,"max_ms":112});
     let command = json!({"response":sample,"effect":sample});
     let mut n = 0;
     for tier in [10, 1] {
         for pair in 1..=10 {
             n += 1;
-            passing["windows"].as_array_mut().unwrap().push(json!({
-                "directory":format!("{tier}-{pair}-P"), "window_sha256":"a".repeat(64),
-                "started_ns":n*2,"ended_ns":n*2+1,"instance":n.to_string(),
-                "backend":"postgresql_v1","runtime_events":{"blocking":[]},"wal_peak_bytes":1,
+            passing["windows"].as_array_mut().unwrap().push(json!({ "directory":format!("{tier}-{pair}-P"), "window_sha256":"a".repeat(64),
+                "started_ns":n*2,"ended_ns":n*2+1,"instance":n.to_string(), "backend":"postgresql_v1","runtime_events":{"blocking":[]},"wal_peak_bytes":1,
                 "shutdown":{"passed":true,"interrupted":tier*2,"resumed_receipts":tier*2,"accepted":tier*40,"rejected_without_effect":1},
-                "concurrency":tier, "active_acp":tier*2, "fresh_publication_p95_ms":438,
-                "operator":{"retry":command,"approve":command}, "run_list_p95_ms":80,
+                "concurrency":tier, "active_acp":tier*2, "fresh_publication_p95_ms":438, "operator":{"retry":command,"approve":command}, "run_list_p95_ms":80,
                 "writer_queue":{"p95_ms":0},"writer_lock":{"p95_ms":20},"errors":0,"global_lock_p95_max_ms":12
             }));
         }
@@ -1004,16 +755,10 @@ fn case_placement_primary_interval_controls_decision() -> Result<()> {
     let mut stale = passing.clone();
     stale["revision"] = "review-storage-postgresql-only-v4".into();
     assert!(activation::validate_placement_comparison_json(&stale).is_err());
-    for (field, invalid) in [
-        ("/windows/0/errors", 1),
-        ("/windows/1/fresh_publication_p95_ms", 439),
-        ("/windows/18/run_list_p95_ms", 500),
-        ("/windows/11/operator/retry/response/p95_ms", 2000),
-        ("/windows/1/global_lock_p95_max_ms", 500),
-        ("/windows/1/writer_queue/p95_ms", 500),
-        ("/windows/1/writer_lock/p95_ms", 500),
-        ("/metrics/1:approve:effect:p99/candidate_ms", 5000),
-        ("/metrics/10:retry:response:p95/count", 199),
+    for (field, invalid) in [("/windows/0/errors", 1),
+        ("/windows/1/fresh_publication_p95_ms", 439), ("/windows/18/run_list_p95_ms", 500), ("/windows/11/operator/retry/response/p95_ms", 2000),
+        ("/windows/1/global_lock_p95_max_ms", 500), ("/windows/1/writer_queue/p95_ms", 500), ("/windows/1/writer_lock/p95_ms", 500),
+        ("/metrics/1:approve:effect:p99/candidate_ms", 5000), ("/metrics/10:retry:response:p95/count", 199),
     ] {
         let mut bad = passing.clone();
         *bad.pointer_mut(field).unwrap() = invalid.into();
@@ -1029,60 +774,40 @@ fn case_placement_primary_interval_controls_decision() -> Result<()> {
 async fn case_admission_requires_all_proof_and_budgets() -> Result<()> {
     let (pool, run, _stage) = setup_owner().await?;
     let (_workspace, check) = approved_readback_check(&pool, run).await?;
-    let budgets = OperatingBudgets {
-        rpo_seconds: 60,
-        rto_seconds: 120,
-        backup_pause_seconds: 60,
-        minimum_free_disk_bytes: 10 * 1024 * 1024 * 1024,
-        new_paid_services_allowed: false,
-        max_recurring_cost_usd: Some(0.0),
-    };
+    let budgets = OperatingBudgets { rpo_seconds: 60,
+        rto_seconds: 120, backup_pause_seconds: 60, minimum_free_disk_bytes: 10 * 1024 * 1024 * 1024, new_paid_services_allowed: false,
+        max_recurring_cost_usd: Some(0.0), };
     for target in [AdmissionTarget::Placement, AdmissionTarget::Search] {
-        assert_activation_err(
-            &activation::attest_and_enable_target(&pool, 0, budgets.clone(), target).await.unwrap_err(),
-            "review_storage_native_proof_required",
-            |e| matches!(e, ActivationError::ProofRequired),
-        );
+        assert_activation_err(&activation::attest_and_enable_target(&pool, 0, budgets.clone(), target).await.unwrap_err(),
+            "review_storage_native_proof_required", |e| matches!(e, ActivationError::ProofRequired),);
     }
     let status = activation::readback(&pool).await?;
     assert_eq!((&status["new_postgresql_admission_enabled"], &status["history_search_admission_enabled"]), (&json!(false), &json!(false)));
     assert_eq!((&status["reason"], &status["search_reason"]), (&json!("native_proof_required"), &json!("search_quality_proof_required")));
-    assert_four_lane_readback(
-        &pool, run, &check,
-        json!({
-            "status": "pass", "backend_decision": "release", "failure_reasons": [],
-            "hold_conditions": [], "storage_backend": "postgresql_v1",
-            "new_postgresql_admission_enabled": false, "history_search_admission_enabled": false,
-            "native_behavioral_gate_status": "not_run", "placement_trial_status": "not_run"
-        }),
-    ).await?;
+    assert_four_lane_readback(&pool, run, &check,
+        json!({ "status": "pass", "backend_decision": "release", "failure_reasons": [],
+            "hold_conditions": [], "storage_backend": "postgresql_v1", "new_postgresql_admission_enabled": false, "history_search_admission_enabled": false,
+            "native_behavioral_gate_status": "not_run", "placement_trial_status": "not_run"}),).await?;
     Ok(())
 }
 
 /// Case: operating-budget-missing
 #[test]
 fn case_operating_budget_missing() -> Result<()> {
-    let valid = json!({
-        "rpo_seconds": 60, "rto_seconds": 120, "backup_pause_seconds": 60,
-        "minimum_free_disk_bytes": 10737418240_u64, "new_paid_services_allowed": false
-    });
+    let valid = json!({ "rpo_seconds": 60, "rto_seconds": 120, "backup_pause_seconds": 60,
+        "minimum_free_disk_bytes": 10737418240_u64, "new_paid_services_allowed": false});
     let parsed = activation::parse_and_validate_operating_budgets(&valid)?;
     for key in ["rpo_seconds", "rto_seconds", "backup_pause_seconds", "minimum_free_disk_bytes", "new_paid_services_allowed"] {
         let mut incomplete = valid.clone();
         incomplete.as_object_mut().unwrap().remove(key);
-        assert_activation_err(
-            &activation::parse_and_validate_operating_budgets(&incomplete).unwrap_err(),
-            "operating_budget_missing",
-            |e| matches!(e, ActivationError::OperatingBudgetMissing),
-        );
+        assert_activation_err(&activation::parse_and_validate_operating_budgets(&incomplete).unwrap_err(),
+            "operating_budget_missing", |e| matches!(e, ActivationError::OperatingBudgetMissing),);
     }
     let mut paid = valid.clone();
     paid["new_paid_services_allowed"] = json!(true);
     assert_eq!(activation::parse_and_validate_operating_budgets(&paid).unwrap_err().to_string(), "operating_budget_exceeded");
-    let exceeded_recovery = json!({
-        "backup_pause_ms": 61000.0, "restore_with_archive_ms": 1000.0, "restore_without_archive_ms": 1000.0,
-        "archive_loss_interval_ms": 1000.0, "available_disk_bytes": 10737418240_u64, "budgets": {"new_paid_services": 0}
-    });
+    let exceeded_recovery = json!({ "backup_pause_ms": 61000.0, "restore_with_archive_ms": 1000.0, "restore_without_archive_ms": 1000.0,
+        "archive_loss_interval_ms": 1000.0, "available_disk_bytes": 10737418240_u64, "budgets": {"new_paid_services": 0}});
     assert_eq!(activation::validate_measured_budgets_against_recovery(&parsed, &exceeded_recovery).unwrap_err().to_string(), "operating_budget_exceeded");
     Ok(())
 }
@@ -1094,10 +819,8 @@ async fn case_daemon_only_keychain_roles_and_process_canary_postgres() -> Result
     let (_dir, _pool, _run, _stage, pg) = setup_postgres().await?;
     storage::backend::provision_roles(&pg, None).await?;
     let report = storage::backend::verify_role_separation(&pg).await?;
-    assert_eq!(
-        (report.migration_role.as_str(), report.runtime_role.as_str(), report.backup_role.as_str()),
-        ("review_storage_migration", "review_storage_runtime", "review_storage_backup"),
-    );
+    assert_eq!((report.migration_role.as_str(), report.runtime_role.as_str(), report.backup_role.as_str()),
+        ("review_storage_migration", "review_storage_runtime", "review_storage_backup"),);
     for table in ["review_storage_candidates", "review_storage_outputs", "review_storage_decisions"] {
         assert!(report.verified_tables.iter().any(|t| t == table), "missing {table}");
     }

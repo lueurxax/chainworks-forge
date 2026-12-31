@@ -158,21 +158,54 @@ async fn activation_rolls_back_every_durable_boundary_before_commit() {
     let request = uuid::Uuid::new_v4().to_string();
     let intent = "e".repeat(64);
     let identity = identity(&request, &intent, ACTIVATE);
-    for event in [
-        "INSERT ON run_continuation_inputs",
-        "INSERT ON runs",
-        "UPDATE OF installed ON run_continuation_inputs",
-        "INSERT ON work_items WHEN NEW.kind='advance_run'",
-        "UPDATE OF phase ON run_continuations WHEN NEW.phase='activated'",
-        "INSERT ON run_continuation_commands",
+    let store_id: uuid::Uuid = sqlx::query_scalar::<_, String>("SELECT current_setting('chainworks.store_id')")
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+        .parse()
+        .unwrap();
+    for (event, table) in [
+        (
+            format!("INSERT ON public.publication_guards FOR EACH ROW WHEN (NEW.relation='run_continuation_inputs' AND NEW.store_id='{store_id}')"),
+            "public.publication_guards",
+        ),
+        (
+            format!("INSERT ON public.publication_guards FOR EACH ROW WHEN (NEW.relation='runs' AND NEW.store_id='{store_id}')"),
+            "public.publication_guards",
+        ),
+        (
+            format!("UPDATE ON public.publication_guards FOR EACH ROW WHEN (NEW.relation='run_continuation_inputs' AND NEW.store_id='{store_id}' AND NEW.facts->>'installed' IS DISTINCT FROM OLD.facts->>'installed')"),
+            "public.publication_guards",
+        ),
+        (
+            format!("INSERT ON public.work_items FOR EACH ROW WHEN (NEW.kind='advance_run' AND NEW.store_id='{store_id}')"),
+            "public.work_items",
+        ),
+        (
+            format!("UPDATE ON public.publication_guards FOR EACH ROW WHEN (NEW.relation='run_continuations' AND NEW.store_id='{store_id}' AND NEW.facts->>'phase'='activated' AND NEW.facts->>'phase' IS DISTINCT FROM OLD.facts->>'phase')"),
+            "public.publication_guards",
+        ),
+        (
+            format!("INSERT ON public.publication_guards FOR EACH ROW WHEN (NEW.relation='run_continuation_commands' AND NEW.store_id='{store_id}')"),
+            "public.publication_guards",
+        ),
     ] {
-        let sql = format!("CREATE TRIGGER p039_fault BEFORE {event} BEGIN SELECT RAISE(ABORT,'p039_injected_failure'); END");
-        sqlx::query(sqlx::AssertSqlSafe(sql.clone())).execute(&pool).await.unwrap();
+        let trig = format!("p039_fault_{}", uuid::Uuid::new_v4().simple());
+        let sql = format!(
+            "CREATE FUNCTION {trig}_fn() RETURNS TRIGGER LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'p039_injected_failure'; END; $$; \
+             CREATE TRIGGER {trig} BEFORE {event} EXECUTE FUNCTION {trig}_fn();"
+        );
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql.clone())).execute(&pool).await.unwrap();
         let inputs = std::slice::from_ref(&input);
         let error = activate(&pool, &op, &run, &"d".repeat(64), inputs, &identity).await.unwrap_err();
         assert!(format!("{error:#}").contains("p039_injected_failure"), "{sql}: {error:#}");
         assert_uncommitted(&pool, &op).await;
-        pg_test_support::execute!(&pool, "DROP TRIGGER p039_fault");
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "DROP TRIGGER {trig} ON {table}; DROP FUNCTION {trig}_fn();"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
     }
     activate(&pool, &op, &run, &"d".repeat(64), &[input], &identity).await.unwrap();
     assert_eq!(count(&pool, RUNS).await, 2);
@@ -219,7 +252,20 @@ async fn projection_failure_after_activation_keeps_canonical_links_and_rebuild_i
     let request = uuid::Uuid::new_v4().to_string();
     let intent = "e".repeat(64);
     let identity = identity(&request, &intent, ACTIVATE);
-    pg_test_support::execute!(&pool, "CREATE TRIGGER p039_projection_failure BEFORE INSERT ON run_summaries BEGIN SELECT RAISE(ABORT,'p039_projection_unavailable'); END");
+    let store_id: uuid::Uuid = sqlx::query_scalar::<_, String>("SELECT current_setting('chainworks.store_id')")
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+        .parse()
+        .unwrap();
+    let trig = format!("p039_projection_failure_{}", uuid::Uuid::new_v4().simple());
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE FUNCTION {trig}_fn() RETURNS TRIGGER LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'p039_projection_unavailable'; END; $$; \
+         CREATE TRIGGER {trig} BEFORE INSERT ON public.publication_guards FOR EACH ROW WHEN (NEW.relation='control_run_summaries' AND NEW.store_id='{store_id}') EXECUTE FUNCTION {trig}_fn();",
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
     let accepted = activate(&pool, &op, &run, &"d".repeat(64), &[input], &identity).await.unwrap();
     let error = db::repos::projections::rebuild_run_summary(&pool, run.id)
         .await
@@ -244,7 +290,12 @@ async fn projection_failure_after_activation_keeps_canonical_links_and_rebuild_i
     assert_eq!(incoming.operation_id, op.operation_id);
     assert_eq!(incoming.phase, "activated");
     assert_eq!(outgoing.successor_run_id, Some(run_id.clone()));
-    pg_test_support::execute!(&pool, "DROP TRIGGER p039_projection_failure");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP TRIGGER {trig} ON public.publication_guards; DROP FUNCTION {trig}_fn();"
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
     db::repos::projections::rebuild_run_summary(&pool, run.id)
         .await
         .unwrap();

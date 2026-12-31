@@ -1,16 +1,25 @@
 """A route receipt cannot claim more than the stored journal of its run."""
 import copy
 import gzip
+import json
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+import uuid
+
+import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import p117_readiness as ready
 import p117_route_journal as journals
 import p117_routes as routes
 import p117_study_protocol as protocol
+import review_storage_fixture as fixture
+from p117_evidence import PRIOR
+sys.path.append(str(PRIOR))
+import common as historical
 
 T = '2026-01-01T00:00:{:02d}+00:00'.format
 BODY, NEXT = 'b' * 64, 'c' * 64
@@ -238,6 +247,48 @@ class Receipts(unittest.TestCase):
             for runs in ((nominal(), nominal()), (nominal(), failure())):
                 with self.assertRaises(ValueError):
                     ready.route_receipts(path, self.matrix, publish(*runs))
+
+
+
+class OperatorDecisionTest(unittest.TestCase):
+    MANIFEST = '{"version_id":"v2"}'
+    SAVED = {'subject_id': 'a1', 'presentation_contract': 'immutable_v1', 'presentation_state': 'ready', 'request_version': 2,
+             'bundle_sha256': journals.sha(MANIFEST), 'readback_ref': 'run://r1/human-files/v2/manifest'}
+
+    def client(self, *lists):
+        """Answers approvals.list with the given lists in turn and serves one saved manifest."""
+        answers, opened = iter(lists), []
+
+        def rpc(method, params):
+            opened.append((method, params['uri']))
+            return {'contents': [{'text': json.dumps({'manifest_utf8': self.MANIFEST})}]}
+        return SimpleNamespace(call=lambda name, arguments: next(answers), rpc=rpc, opened=opened)
+
+    def test_an_immutable_approval_is_decided_on_its_opened_version(self):
+        preparing = {'subject_id': 'a1', 'presentation_contract': 'immutable_v1', 'presentation_state': 'preparing'}
+        client = self.client([], [preparing], [{'subject_id': 'other'}, self.SAVED])
+        request = fixture.approval_request(client, 'a1', 'reject')
+        uuid.UUID(request.pop('caller_request_id'))
+        self.assertEqual(request, {'approval_id': 'a1', 'resolution': 'reject', 'request_version': 2,
+                                   'bundle_sha256': journals.sha(self.MANIFEST)})
+        self.assertEqual(client.opened, [('resources/read', 'run://r1/human-files/v2/manifest')])
+
+    def test_changed_material_is_not_decided(self):
+        with self.assertRaisesRegex(RuntimeError, 'saved manifest'):
+            fixture.approval_request(self.client([{**self.SAVED, 'bundle_sha256': '0' * 64}]), 'a1', 'approve')
+
+    def test_an_older_approval_names_no_version(self):
+        client = self.client([{'subject_id': 'a1', 'presentation_contract': 'legacy'}])
+        self.assertEqual(set(fixture.approval_request(client, 'a1', 'approve')), {'approval_id', 'resolution', 'caller_request_id'})
+        self.assertEqual(client.opened, [])
+
+    def test_a_file_control_of_the_stock_workflow_declares_no_immutable_approval(self):
+        stock = yaml.safe_load((routes.ROOT / 'examples/workflows/full-mvp-live.yaml').read_text())
+        for module in (fixture, historical):
+            for mode, contracts in (('api', ['immutable_v1']), ('files', [])):
+                frozen = module.frozen_mode(copy.deepcopy(stock), mode)
+                self.assertEqual([state['presentation_contract'] for state in frozen['states'].values()
+                                  if 'presentation_contract' in state], contracts, (module.__name__, mode))
 
 
 if __name__ == '__main__':

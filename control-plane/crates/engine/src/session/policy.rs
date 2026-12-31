@@ -6,10 +6,7 @@ use sqlx::{Postgres, PgPool, Transaction};
 
 use db::repos::sessions;
 use domain::agent::{AgentExecutionRuntimeFacts, AgentFailureKind, AgentOutputSettlement};
-use domain::session::{
-    SessionEvent, SessionEventType, SessionGeneration, SessionGenerationStatus, SessionLineage,
-    SessionReuseDisposition,
-};
+use domain::session::{ SessionEvent, SessionEventType, SessionGeneration, SessionGenerationStatus, SessionLineage, SessionReuseDisposition, };
 
 use crate::session::budget::{self, BudgetDecision};
 
@@ -37,43 +34,22 @@ pub struct SessionPolicyDecision {
     pub invalidated_generation_ids: Vec<String>,
 }
 
-fn with_generation_to_close(
-    mut decision: SessionPolicyDecision,
-    generation_id: &str,
-) -> SessionPolicyDecision {
-    decision
-        .invalidated_generation_ids
-        .push(generation_id.to_string());
+fn with_generation_to_close(mut decision: SessionPolicyDecision, generation_id: &str,) -> SessionPolicyDecision {
+    decision.invalidated_generation_ids.push(generation_id.to_string());
     decision
 }
 
-pub async fn ensure_policy(
-    pool: &PgPool,
-    input: SessionPolicyInput,
-) -> Result<SessionPolicyDecision> {
-    let lineage_key = input
-        .session_family_id
-        .clone()
-        .unwrap_or_else(|| input.agent_id.clone());
+pub async fn ensure_policy(pool: &PgPool, input: SessionPolicyInput,) -> Result<SessionPolicyDecision> {
+    let lineage_key = input.session_family_id.clone().unwrap_or_else(|| input.agent_id.clone());
 
     let mut lineage =
         match sessions::find_lineage_by_run_and_key(pool, &input.run_id, &lineage_key).await? {
             Some(existing) => existing,
             None => {
-                let lineage = SessionLineage {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    run_id: input.run_id.clone(),
-                    agent_id: input.agent_id.clone(),
-                    lineage_id: lineage_key.clone(),
-                    session_reuse_scope: input
-                        .session_reuse_scope
-                        .clone()
-                        .unwrap_or_else(|| "none".into()),
-                    session_family_id: input.session_family_id.clone(),
-                    active_generation_id: None,
-                    created_at: Utc::now(),
-                    closed_at: None,
-                };
+                let lineage = SessionLineage { id: uuid::Uuid::new_v4().to_string(),
+                    run_id: input.run_id.clone(), agent_id: input.agent_id.clone(), lineage_id: lineage_key.clone(),
+                    session_reuse_scope: input.session_reuse_scope.clone().unwrap_or_else(|| "none".into()), session_family_id: input.session_family_id.clone(),
+                    active_generation_id: None, created_at: Utc::now(), closed_at: None, };
                 sessions::insert_lineage(pool, &lineage).await?;
                 lineage
             }
@@ -83,185 +59,70 @@ pub async fn ensure_policy(
     let active = sessions::find_active_generation(pool, &lineage.id).await?;
     let generations = sessions::list_generations_for_lineage(pool, &lineage.id).await?;
     if lineage.active_generation_id.is_some() && active.is_none() {
-        return create_generation(
-            pool,
-            lineage,
-            input,
-            SessionReuseDisposition::UnverifiableSessionHistory,
-            None,
-            None,
-        )
-        .await;
+        return create_generation(pool, lineage, input, SessionReuseDisposition::UnverifiableSessionHistory, None, None,).await;
     }
 
     if let Some(active_generation) = active {
         if active_generation.status == SessionGenerationStatus::Active {
-            let invalidation = if active_generation_has_claude_long_context_credits_failure(
-                pool,
-                &active_generation.id,
-            )
-            .await?
+            let invalidation = if active_generation_has_claude_long_context_credits_failure(pool, &active_generation.id,).await?
             {
-                Some((
-                    CLAUDE_LONG_CONTEXT_CREDITS_REQUIRED_REASON,
-                    SessionReuseDisposition::FreshAfterInvalidation,
-                    Some(CLAUDE_LONG_CONTEXT_CREDITS_REQUIRED_REASON.to_string()),
+                Some((CLAUDE_LONG_CONTEXT_CREDITS_REQUIRED_REASON,
+                    SessionReuseDisposition::FreshAfterInvalidation, Some(CLAUDE_LONG_CONTEXT_CREDITS_REQUIRED_REASON.to_string()),
                 ))
-            } else if active_generation_has_missing_required_outputs_failure(
-                pool,
-                &active_generation.id,
-            )
-            .await?
+            } else if active_generation_has_missing_required_outputs_failure(pool, &active_generation.id,).await?
             {
-                Some((
-                    PREVIOUS_MISSING_REQUIRED_OUTPUTS_REASON,
-                    SessionReuseDisposition::FreshAfterInvalidation,
-                    None,
-                ))
-            } else if active_generation_has_tool_output_budget_failure(
-                pool,
-                &active_generation.id,
-            )
-            .await?
+                Some((PREVIOUS_MISSING_REQUIRED_OUTPUTS_REASON, SessionReuseDisposition::FreshAfterInvalidation, None,))
+            } else if active_generation_has_tool_output_budget_failure(pool, &active_generation.id,).await?
             {
-                Some((
-                    TOOL_OUTPUT_BUDGET_EXCEEDED_REASON,
-                    SessionReuseDisposition::FreshAfterInvalidation,
-                    Some(TOOL_OUTPUT_BUDGET_EXCEEDED_REASON.to_string()),
+                Some((TOOL_OUTPUT_BUDGET_EXCEEDED_REASON,
+                    SessionReuseDisposition::FreshAfterInvalidation, Some(TOOL_OUTPUT_BUDGET_EXCEEDED_REASON.to_string()),
                 ))
             } else if lineage.session_reuse_scope.as_str() == "none" {
-                Some((
-                    "scope_none_requires_fresh_session",
-                    SessionReuseDisposition::FreshSessionRequired,
-                    Some("policy_forbid".to_string()),
-                ))
+                Some(("scope_none_requires_fresh_session", SessionReuseDisposition::FreshSessionRequired, Some("policy_forbid".to_string()),))
             } else if active_generation.binding_fingerprint != input.binding_fingerprint {
-                Some((
-                    "binding_fingerprint_changed",
-                    SessionReuseDisposition::FreshSessionRequired,
-                    Some("provider_mismatch".to_string()),
-                ))
+                Some(("binding_fingerprint_changed", SessionReuseDisposition::FreshSessionRequired, Some("provider_mismatch".to_string()),))
             } else if lineage.session_reuse_scope.as_str() == "same_invocation_owner"
                 && active_generation.invocation_owner_key != input.invocation_owner_key
-            {
-                Some((
-                    "invocation_owner_changed",
-                    SessionReuseDisposition::FreshSessionRequired,
-                    Some("policy_forbid".to_string()),
-                ))
-            } else {
-                None
-            };
+            { Some(("invocation_owner_changed", SessionReuseDisposition::FreshSessionRequired, Some("policy_forbid".to_string()),)) } else { None };
             if let Some((reason, disposition, reset_reason)) = invalidation {
-                return invalidate_and_recreate(
-                    pool,
-                    lineage,
-                    input,
-                    &active_generation,
-                    reason,
-                    disposition,
-                    reset_reason,
-                )
-                .await;
+                return invalidate_and_recreate(pool, lineage, input, &active_generation, reason, disposition, reset_reason,).await;
             }
 
-            match budget::evaluate(
-                &budget_signals_from_generation(pool, &active_generation).await,
-                &budget::BudgetConfig::default(),
-            ) {
+            match budget::evaluate(&budget_signals_from_generation(pool, &active_generation).await, &budget::BudgetConfig::default(),) {
                 BudgetDecision::ContinueReuse => {
-                    sessions::insert_event(
-                        pool,
-                        &SessionEvent {
-                            id: uuid::Uuid::new_v4().to_string(),
-                            lineage_id: lineage.id.clone(),
-                            generation_id: active_generation.id.clone(),
-                            event_type: SessionEventType::Reused,
-                            recorded_at: Utc::now(),
-                            details_json: None,
-                        },
-                    )
-                    .await?;
-                    return Ok(SessionPolicyDecision {
-                        lineage,
-                        generation: active_generation,
-                        disposition: SessionReuseDisposition::Reused,
-                        should_reuse_live_session: true,
-                        session_reset_reason: None,
-                        invalidated_generation_ids: Vec::new(),
-                    });
+                    sessions::insert_event(pool,
+                        &SessionEvent { id: uuid::Uuid::new_v4().to_string(),
+                            lineage_id: lineage.id.clone(), generation_id: active_generation.id.clone(), event_type: SessionEventType::Reused,
+                            recorded_at: Utc::now(), details_json: None, },).await?;
+                    return Ok(SessionPolicyDecision { lineage,
+                        generation: active_generation, disposition: SessionReuseDisposition::Reused, should_reuse_live_session: true,
+                        session_reset_reason: None, invalidated_generation_ids: Vec::new(), });
                 }
                 BudgetDecision::Compact { reason } => {
                     let checkpoint_artifact_id = domain::ids::ArtifactId::new().to_string();
-                    let end_reason =
-                        format!("budget_compaction_checkpoint:{checkpoint_artifact_id}");
-                    end_generation_with_event(
-                        pool,
-                        &lineage,
-                        &active_generation,
-                        SessionGenerationStatus::Closed,
-                        &end_reason,
-                        SessionEventType::Compacted,
-                        Some(serde_json::json!({
-                            "reason": reason,
-                            "checkpoint_artifact_id": checkpoint_artifact_id,
-                        })),
-                    )
-                    .await?;
-                    return recreate_closing_generation(
-                        pool,
-                        lineage,
-                        input,
-                        SessionReuseDisposition::ReusedAfterResume,
-                        None,
-                        Some(checkpoint_artifact_id),
-                        &active_generation.id,
-                    )
-                    .await;
+                    let end_reason = format!("budget_compaction_checkpoint:{checkpoint_artifact_id}");
+                    end_generation_with_event(pool,
+                        &lineage, &active_generation, SessionGenerationStatus::Closed, &end_reason, SessionEventType::Compacted,
+                        Some(serde_json::json!({ "reason": reason, "checkpoint_artifact_id": checkpoint_artifact_id, })),).await?;
+                    return recreate_closing_generation(pool,
+                        lineage, input, SessionReuseDisposition::ReusedAfterResume, None, Some(checkpoint_artifact_id), &active_generation.id,
+                    ).await;
                 }
                 BudgetDecision::Invalidate { reason } => {
-                    end_generation_with_event(
-                        pool,
-                        &lineage,
-                        &active_generation,
-                        SessionGenerationStatus::Invalidated,
-                        &reason,
-                        SessionEventType::BudgetExceeded,
-                        Some(serde_json::json!({ "reason": reason })),
-                    )
-                    .await?;
-                    return recreate_closing_generation(
-                        pool,
-                        lineage,
-                        input,
-                        SessionReuseDisposition::FreshAfterBudget,
-                        None,
-                        None,
-                        &active_generation.id,
-                    )
+                    end_generation_with_event(pool,
+                        &lineage, &active_generation, SessionGenerationStatus::Invalidated, &reason, SessionEventType::BudgetExceeded,
+                        Some(serde_json::json!({ "reason": reason })),).await?;
+                    return recreate_closing_generation(pool, lineage, input, SessionReuseDisposition::FreshAfterBudget, None, None, &active_generation.id,)
                     .await;
                 }
             }
         }
     }
 
-    let (disposition, checkpoint_artifact_id) = generations
-        .last()
-        .map(map_last_generation_state)
-        .unwrap_or((SessionReuseDisposition::Fresh, None));
-    let reset_reason = matches!(disposition, SessionReuseDisposition::FreshAfterReset)
-        .then(|| generations.last().and_then(extract_reset_reason))
-        .flatten();
+    let (disposition, checkpoint_artifact_id) = generations.last().map(map_last_generation_state).unwrap_or((SessionReuseDisposition::Fresh, None));
+    let reset_reason = matches!(disposition, SessionReuseDisposition::FreshAfterReset).then(|| generations.last().and_then(extract_reset_reason)).flatten();
 
-    create_generation(
-        pool,
-        lineage,
-        input,
-        disposition,
-        reset_reason,
-        checkpoint_artifact_id,
-    )
-    .await
+    create_generation(pool, lineage, input, disposition, reset_reason, checkpoint_artifact_id,).await
 }
 
 const PREVIOUS_MISSING_REQUIRED_OUTPUTS_REASON: &str = "previous_missing_required_outputs";
@@ -269,154 +130,72 @@ const CLAUDE_LONG_CONTEXT_CREDITS_REQUIRED_REASON: &str = "claude_long_context_c
 const TOOL_OUTPUT_BUDGET_EXCEEDED_REASON: &str = "tool_output_budget_exceeded";
 const DUPLICATE_ACTIVE_SESSION_OWNER_REASON: &str = "duplicate_active_session_owner_rejected";
 
-async fn repair_duplicate_active_generations(
-    pool: &PgPool,
-    lineage: &mut SessionLineage,
-) -> Result<()> {
+async fn repair_duplicate_active_generations(pool: &PgPool, lineage: &mut SessionLineage,) -> Result<()> {
     let generations = sessions::list_generations_for_lineage(pool, &lineage.id).await?;
-    let active_generations = generations
-        .into_iter()
-        .filter(|generation| generation.status == SessionGenerationStatus::Active)
-        .collect::<Vec<_>>();
-    if active_generations.len() <= 1 {
-        return Ok(());
-    }
+    let active_generations = generations.into_iter().filter(|generation| generation.status == SessionGenerationStatus::Active).collect::<Vec<_>>();
+    if active_generations.len() <= 1 { return Ok(()); }
 
     let survivor = select_active_generation_survivor(&active_generations, lineage);
     if lineage.active_generation_id.as_deref() != Some(survivor.id.as_str()) {
         sessions::set_active_generation(pool, &lineage.id, Some(&survivor.id)).await?;
         lineage.active_generation_id = Some(survivor.id.clone());
     }
-    for duplicate in active_generations
-        .iter()
-        .filter(|generation| generation.id != survivor.id)
-    {
-        invalidate_duplicate_active_generation(pool, lineage, duplicate, &survivor.id).await?;
-    }
+    for duplicate in active_generations.iter().filter(|generation| generation.id != survivor.id)
+    { invalidate_duplicate_active_generation(pool, lineage, duplicate, &survivor.id).await?; }
     Ok(())
 }
 
-fn select_active_generation_survivor(
-    active_generations: &[SessionGeneration],
-    lineage: &SessionLineage,
-) -> SessionGeneration {
+fn select_active_generation_survivor(active_generations: &[SessionGeneration], lineage: &SessionLineage,) -> SessionGeneration {
     if let Some(active_id) = lineage.active_generation_id.as_deref() {
-        if let Some(generation) = active_generations
-            .iter()
-            .find(|generation| generation.id == active_id)
-        {
-            return generation.clone();
-        }
+        if let Some(generation) = active_generations.iter().find(|generation| generation.id == active_id)
+        { return generation.clone(); }
     }
-    active_generations
-        .iter()
-        .max_by_key(|generation| (generation.generation, generation.created_at))
-        .expect("active_generations is non-empty")
-        .clone()
+    active_generations.iter().max_by_key(|generation| (generation.generation, generation.created_at)).expect("active_generations is non-empty").clone()
 }
 
-async fn invalidate_duplicate_active_generation(
-    pool: &PgPool,
-    lineage: &SessionLineage,
-    generation: &SessionGeneration,
-    surviving_generation_id: &str,
+async fn invalidate_duplicate_active_generation(pool: &PgPool,
+    lineage: &SessionLineage, generation: &SessionGeneration, surviving_generation_id: &str,
 ) -> Result<()> {
-    end_generation_with_event(
-        pool,
-        lineage,
-        generation,
-        SessionGenerationStatus::Invalidated,
-        DUPLICATE_ACTIVE_SESSION_OWNER_REASON,
-        SessionEventType::Invalidated,
-        Some(serde_json::json!({
-            "reason": DUPLICATE_ACTIVE_SESSION_OWNER_REASON,
-            "surviving_generation_id": surviving_generation_id,
-        })),
-    )
-    .await
+    end_generation_with_event(pool,
+        lineage, generation, SessionGenerationStatus::Invalidated, DUPLICATE_ACTIVE_SESSION_OWNER_REASON, SessionEventType::Invalidated,
+        Some(serde_json::json!({ "reason": DUPLICATE_ACTIVE_SESSION_OWNER_REASON, "surviving_generation_id": surviving_generation_id, })),).await
 }
 
-pub async fn invalidate_generation_after_missing_required_outputs(
-    pool: &PgPool,
-    session_generation_id: Option<&str>,
-    facts: &AgentExecutionRuntimeFacts,
+pub async fn invalidate_generation_after_missing_required_outputs(pool: &PgPool,
+    session_generation_id: Option<&str>, facts: &AgentExecutionRuntimeFacts,
 ) -> Result<bool> {
-    let Some(session_generation_id) = session_generation_id else {
-        return Ok(false);
-    };
-    if !runtime_facts_require_session_invalidation(facts) {
-        return Ok(false);
-    }
+    let Some(session_generation_id) = session_generation_id else { return Ok(false); };
+    if !runtime_facts_require_session_invalidation(facts) { return Ok(false); }
     let Some(generation) = sessions::find_generation_by_id(pool, session_generation_id).await?
-    else {
-        return Ok(false);
-    };
-    if generation.status != SessionGenerationStatus::Active {
-        return Ok(false);
-    }
-    let Some(lineage) = sessions::find_lineage_by_id(pool, &generation.lineage_id).await? else {
-        return Ok(false);
-    };
-    invalidate_generation(
-        pool,
-        &lineage,
-        &generation,
-        PREVIOUS_MISSING_REQUIRED_OUTPUTS_REASON,
-    )
-    .await?;
+    else { return Ok(false); };
+    if generation.status != SessionGenerationStatus::Active { return Ok(false); }
+    let Some(lineage) = sessions::find_lineage_by_id(pool, &generation.lineage_id).await? else { return Ok(false); };
+    invalidate_generation(pool, &lineage, &generation, PREVIOUS_MISSING_REQUIRED_OUTPUTS_REASON,).await?;
     Ok(true)
 }
 
-pub async fn invalidate_generation_after_missing_required_outputs_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    session_generation_id: Option<&str>,
-    facts: &AgentExecutionRuntimeFacts,
+pub async fn invalidate_generation_after_missing_required_outputs_tx(tx: &mut Transaction<'_, Postgres>,
+    session_generation_id: Option<&str>, facts: &AgentExecutionRuntimeFacts,
 ) -> Result<bool> {
-    let Some(session_generation_id) = session_generation_id else {
-        return Ok(false);
-    };
-    if !runtime_facts_require_session_invalidation(facts) {
-        return Ok(false);
-    }
+    let Some(session_generation_id) = session_generation_id else { return Ok(false); };
+    if !runtime_facts_require_session_invalidation(facts) { return Ok(false); }
     let Some(generation) = sessions::find_generation_by_id_tx(tx, session_generation_id).await?
-    else {
-        return Ok(false);
-    };
-    if generation.status != SessionGenerationStatus::Active {
-        return Ok(false);
-    }
-    let Some(lineage) = sessions::find_lineage_by_id_tx(tx, &generation.lineage_id).await? else {
-        return Ok(false);
-    };
-    invalidate_generation_tx(
-        tx,
-        &lineage,
-        &generation,
-        PREVIOUS_MISSING_REQUIRED_OUTPUTS_REASON,
-    )
-    .await?;
+    else { return Ok(false); };
+    if generation.status != SessionGenerationStatus::Active { return Ok(false); }
+    let Some(lineage) = sessions::find_lineage_by_id_tx(tx, &generation.lineage_id).await? else { return Ok(false); };
+    invalidate_generation_tx(tx, &lineage, &generation, PREVIOUS_MISSING_REQUIRED_OUTPUTS_REASON,).await?;
     Ok(true)
 }
 
 pub(crate) fn runtime_facts_require_session_invalidation(facts: &AgentExecutionRuntimeFacts) -> bool {
-    matches!(
-        &facts.failure_kind,
+    matches!(&facts.failure_kind,
         Some(AgentFailureKind::MissingRequiredOutputs | AgentFailureKind::ToolOutputBudgetExceeded)
     ) || facts.output_settlement == AgentOutputSettlement::MissingRequiredOutputs
-        || facts
-            .supervision_classification
-            .as_deref()
-            .is_some_and(|classification| {
-                classification.contains("tool_output_budget_exceeded")
-                    || classification.contains("codex_unbounded_tool_output")
-            })
+        || facts.supervision_classification.as_deref()
+            .is_some_and(|classification| { classification.contains("tool_output_budget_exceeded") || classification.contains("codex_unbounded_tool_output") })
 }
 
-async fn active_generation_has_failed_fact(
-    pool: &PgPool,
-    generation_id: &str,
-    predicate: &'static str,
-) -> Result<bool> {
+async fn active_generation_has_failed_fact(pool: &PgPool, generation_id: &str, predicate: &'static str,) -> Result<bool> {
     let sql = format!(
         r#"SELECT 1
            FROM agent_executions ae
@@ -427,32 +206,19 @@ async fn active_generation_has_failed_fact(
              AND {predicate}
            LIMIT 1"#
     );
-    Ok(sqlx::query(sqlx::AssertSqlSafe(sql))
-        .bind(generation_id)
-        .fetch_optional(pool)
-        .await?
-        .is_some())
+    Ok(sqlx::query(sqlx::AssertSqlSafe(sql)).bind(generation_id).fetch_optional(pool).await?.is_some())
 }
 
-async fn active_generation_has_missing_required_outputs_failure(
-    pool: &PgPool,
-    generation_id: &str,
-) -> Result<bool> {
-    active_generation_has_failed_fact(
-        pool,
+async fn active_generation_has_missing_required_outputs_failure(pool: &PgPool, generation_id: &str,) -> Result<bool> {
+    active_generation_has_failed_fact(pool,
         generation_id,
         "(facts.failure_kind = 'missing_required_outputs' \
           OR facts.output_settlement = 'missing_required_outputs')",
-    )
-    .await
+    ).await
 }
 
-async fn active_generation_has_tool_output_budget_failure(
-    pool: &PgPool,
-    generation_id: &str,
-) -> Result<bool> {
-    active_generation_has_failed_fact(
-        pool,
+async fn active_generation_has_tool_output_budget_failure(pool: &PgPool, generation_id: &str,) -> Result<bool> {
+    active_generation_has_failed_fact(pool,
         generation_id,
         "(facts.failure_kind = 'tool_output_budget_exceeded' \
           OR COALESCE(facts.supervision_classification, '') LIKE '%tool_output_budget_exceeded%' \
@@ -461,292 +227,125 @@ async fn active_generation_has_tool_output_budget_failure(
           OR COALESCE(facts.failure_kind_raw_debug, '') LIKE '%codex_unbounded_tool_output%' \
           OR COALESCE(facts.failure_message_redacted, '') LIKE '%tool_output_budget_exceeded%' \
           OR COALESCE(facts.failure_message_redacted, '') LIKE '%codex_unbounded_tool_output%')",
-    )
-    .await
+    ).await
 }
 
-async fn active_generation_has_claude_long_context_credits_failure(
-    pool: &PgPool,
-    generation_id: &str,
-) -> Result<bool> {
-    active_generation_has_failed_fact(
-        pool,
+async fn active_generation_has_claude_long_context_credits_failure(pool: &PgPool, generation_id: &str,) -> Result<bool> {
+    active_generation_has_failed_fact(pool,
         generation_id,
         "ae.provider IN ('claude', 'claude_acp') \
          AND facts.failure_kind = 'provider_quota' \
          AND (COALESCE(facts.failure_kind_raw_debug, '') LIKE '%claude_long_context_credits_required%' \
               OR COALESCE(facts.failure_kind_raw_debug, '') LIKE '%Usage credits are required for long context requests%' \
               OR COALESCE(facts.failure_message_redacted, '') LIKE '%Usage credits are required for long context requests%')",
-    )
-    .await
+    ).await
 }
 
-async fn budget_signals_from_generation(
-    pool: &PgPool,
-    generation: &SessionGeneration,
-) -> budget::BudgetSignals {
-    let fresh_baseline_estimate = std::cmp::max(
-        1_i64,
-        generation.cumulative_prompt_tokens / std::cmp::max(1_i64, generation.turn_count),
-    );
-    let transcript_growth_ratio =
-        Some(generation.estimated_input_tokens as f64 / fresh_baseline_estimate as f64);
-    let cached_token_share = generation
-        .latest_cached_input_tokens
-        .and_then(|cached_tokens| {
-            (generation.estimated_input_tokens > 0)
-                .then_some(cached_tokens as f64 / generation.estimated_input_tokens as f64)
-        });
+async fn budget_signals_from_generation(pool: &PgPool, generation: &SessionGeneration,) -> budget::BudgetSignals {
+    let fresh_baseline_estimate = std::cmp::max(1_i64, generation.cumulative_prompt_tokens / std::cmp::max(1_i64, generation.turn_count),);
+    let transcript_growth_ratio = Some(generation.estimated_input_tokens as f64 / fresh_baseline_estimate as f64);
+    let cached_token_share = generation.latest_cached_input_tokens
+        .and_then(|cached_tokens| { (generation.estimated_input_tokens > 0).then_some(cached_tokens as f64 / generation.estimated_input_tokens as f64) });
     let normalized_savings_versus_fresh = cached_token_share.map(|cache_share| {
         let fresh_cost_cents = fresh_baseline_estimate as f64 / 1000.0;
-        let reuse_cost_cents =
-            generation.estimated_input_tokens as f64 / 1000.0 * (1.0 - cache_share * 0.5);
-        fresh_cost_cents - reuse_cost_cents
-    });
-    let compaction_churn_count =
-        sessions::count_generation_events(pool, &generation.id, SessionEventType::Compacted)
-            .await
-            .unwrap_or(0);
-    budget::BudgetSignals {
-        turn_count: generation.turn_count,
-        estimated_input_tokens: generation.estimated_input_tokens,
-        cumulative_prompt_tokens: generation.cumulative_prompt_tokens,
+        let reuse_cost_cents = generation.estimated_input_tokens as f64 / 1000.0 * (1.0 - cache_share * 0.5);
+        fresh_cost_cents - reuse_cost_cents});
+    let compaction_churn_count = sessions::count_generation_events(pool, &generation.id, SessionEventType::Compacted).await.unwrap_or(0);
+    budget::BudgetSignals { turn_count: generation.turn_count,
+        estimated_input_tokens: generation.estimated_input_tokens, cumulative_prompt_tokens: generation.cumulative_prompt_tokens,
         cumulative_cost_cents: generation.cumulative_cost_cents,
-        idle_age_seconds: (Utc::now()
-            - generation.last_activity_at.unwrap_or(generation.created_at))
-        .num_seconds() as f64,
-        transcript_growth_ratio,
-        cached_token_share,
-        normalized_savings_versus_fresh,
+        idle_age_seconds: (Utc::now() - generation.last_activity_at.unwrap_or(generation.created_at)).num_seconds() as f64, transcript_growth_ratio,
+        cached_token_share, normalized_savings_versus_fresh,
         effective_prompt_size_fraction: generation.latest_model_context_window.and_then(|window| {
-            (window > 0).then_some(generation.estimated_input_tokens as f64 / window as f64)
-        }),
-        compaction_churn_count,
-    }
+            (window > 0).then_some(generation.estimated_input_tokens as f64 / window as f64)}),
+        compaction_churn_count, }
 }
 
-fn map_last_generation_state(
-    generation: &SessionGeneration,
-) -> (SessionReuseDisposition, Option<String>) {
+fn map_last_generation_state(generation: &SessionGeneration,) -> (SessionReuseDisposition, Option<String>) {
     if generation.status == SessionGenerationStatus::Reset
-        || generation
-            .end_reason
-            .as_deref()
-            .is_some_and(|reason| reason.contains("reset"))
-    {
-        return (SessionReuseDisposition::FreshAfterReset, None);
-    }
+        || generation.end_reason.as_deref().is_some_and(|reason| reason.contains("reset"))
+    { return (SessionReuseDisposition::FreshAfterReset, None); }
 
     match generation.end_reason.as_deref() {
-        Some(reason) if checkpoint_artifact_id_from_end_reason(reason).is_some() => (
-            SessionReuseDisposition::ReusedAfterResume,
-            checkpoint_artifact_id_from_end_reason(reason),
-        ),
-        Some(reason) if reason.contains("budget") || reason.contains("cost") => {
-            (SessionReuseDisposition::FreshAfterBudget, None)
-        }
-        Some(reason) if reason.contains("compact") => {
-            (SessionReuseDisposition::FreshAfterCompaction, None)
-        }
-        Some(reason) if reason.contains("transport") || reason.contains("missing_live_handle") => {
-            (SessionReuseDisposition::FreshAfterTransportError, None)
-        }
-        Some(reason) if reason.contains("timeout") => {
-            (SessionReuseDisposition::FreshAfterTimeout, None)
-        }
-        Some(reason) if reason.contains("checkpoint") || reason.contains("resume") => {
-            (SessionReuseDisposition::ReusedAfterResume, None)
-        }
-        Some(_) if generation.status == SessionGenerationStatus::Invalidated => {
-            (SessionReuseDisposition::FreshAfterInvalidation, None)
-        }
-        _ => (SessionReuseDisposition::Fresh, None),
-    }
+        Some(reason) if checkpoint_artifact_id_from_end_reason(reason).is_some() => (SessionReuseDisposition::ReusedAfterResume,
+            checkpoint_artifact_id_from_end_reason(reason),),
+        Some(reason) if reason.contains("budget") || reason.contains("cost") => { (SessionReuseDisposition::FreshAfterBudget, None) }
+        Some(reason) if reason.contains("compact") => { (SessionReuseDisposition::FreshAfterCompaction, None) }
+        Some(reason) if reason.contains("transport") || reason.contains("missing_live_handle") => { (SessionReuseDisposition::FreshAfterTransportError, None) }
+        Some(reason) if reason.contains("timeout") => { (SessionReuseDisposition::FreshAfterTimeout, None) }
+        Some(reason) if reason.contains("checkpoint") || reason.contains("resume") => { (SessionReuseDisposition::ReusedAfterResume, None) }
+        Some(_) if generation.status == SessionGenerationStatus::Invalidated => { (SessionReuseDisposition::FreshAfterInvalidation, None) }
+        _ => (SessionReuseDisposition::Fresh, None), }
 }
 
 fn checkpoint_artifact_id_from_end_reason(reason: &str) -> Option<String> {
-    reason
-        .strip_prefix("budget_compaction_checkpoint:")
-        .or_else(|| reason.strip_prefix("checkpoint_resume:"))
-        .map(str::to_string)
+    reason.strip_prefix("budget_compaction_checkpoint:").or_else(|| reason.strip_prefix("checkpoint_resume:")).map(str::to_string)
 }
 
-fn extract_reset_reason(generation: &SessionGeneration) -> Option<String> {
-    generation.end_reason.clone()
-}
+fn extract_reset_reason(generation: &SessionGeneration) -> Option<String> { generation.end_reason.clone() }
 
-async fn end_generation_with_event(
-    pool: &PgPool,
-    lineage: &SessionLineage,
-    generation: &SessionGeneration,
-    status: SessionGenerationStatus,
-    end_reason: &str,
-    event_type: SessionEventType,
+async fn end_generation_with_event(pool: &PgPool,
+    lineage: &SessionLineage, generation: &SessionGeneration, status: SessionGenerationStatus, end_reason: &str, event_type: SessionEventType,
     details_json: Option<serde_json::Value>,
 ) -> Result<()> {
     sessions::end_generation(pool, &generation.id, status, end_reason, Utc::now()).await?;
-    sessions::insert_event(
-        pool,
-        &SessionEvent {
-            id: uuid::Uuid::new_v4().to_string(),
-            lineage_id: lineage.id.clone(),
-            generation_id: generation.id.clone(),
-            event_type,
-            recorded_at: Utc::now(),
-            details_json: details_json.map(|details| details.to_string()),
-        },
-    )
-    .await?;
+    sessions::insert_event(pool,
+        &SessionEvent { id: uuid::Uuid::new_v4().to_string(),
+            lineage_id: lineage.id.clone(), generation_id: generation.id.clone(), event_type, recorded_at: Utc::now(),
+            details_json: details_json.map(|details| details.to_string()), },).await?;
     Ok(())
 }
 
-async fn recreate_closing_generation(
-    pool: &PgPool,
-    lineage: SessionLineage,
-    input: SessionPolicyInput,
-    disposition: SessionReuseDisposition,
-    session_reset_reason: Option<String>,
-    rehydrated_from_checkpoint_artifact_id: Option<String>,
-    closing_generation_id: &str,
+async fn recreate_closing_generation(pool: &PgPool,
+    lineage: SessionLineage, input: SessionPolicyInput, disposition: SessionReuseDisposition, session_reset_reason: Option<String>,
+    rehydrated_from_checkpoint_artifact_id: Option<String>, closing_generation_id: &str,
 ) -> Result<SessionPolicyDecision> {
-    Ok(with_generation_to_close(
-        create_generation(
-            pool,
-            lineage,
-            input,
-            disposition,
-            session_reset_reason,
-            rehydrated_from_checkpoint_artifact_id,
-        )
-        .await?,
+    Ok(with_generation_to_close(create_generation(pool, lineage, input, disposition, session_reset_reason, rehydrated_from_checkpoint_artifact_id,).await?,
         closing_generation_id,
     ))
 }
 
-async fn invalidate_and_recreate(
-    pool: &PgPool,
-    lineage: SessionLineage,
-    input: SessionPolicyInput,
-    active_generation: &SessionGeneration,
-    invalidation_reason: &str,
-    disposition: SessionReuseDisposition,
+async fn invalidate_and_recreate(pool: &PgPool,
+    lineage: SessionLineage, input: SessionPolicyInput, active_generation: &SessionGeneration, invalidation_reason: &str, disposition: SessionReuseDisposition,
     session_reset_reason: Option<String>,
 ) -> Result<SessionPolicyDecision> {
     invalidate_generation(pool, &lineage, active_generation, invalidation_reason).await?;
-    recreate_closing_generation(
-        pool,
-        lineage,
-        input,
-        disposition,
-        session_reset_reason,
-        None,
-        &active_generation.id,
-    )
-    .await
+    recreate_closing_generation(pool, lineage, input, disposition, session_reset_reason, None, &active_generation.id,).await
 }
 
-async fn invalidate_generation(
-    pool: &PgPool,
-    lineage: &SessionLineage,
-    generation: &SessionGeneration,
-    reason: &str,
-) -> Result<()> {
-    end_generation_with_event(
-        pool,
-        lineage,
-        generation,
-        SessionGenerationStatus::Invalidated,
-        reason,
-        SessionEventType::Invalidated,
-        Some(serde_json::json!({ "reason": reason })),
-    )
-    .await
+async fn invalidate_generation(pool: &PgPool, lineage: &SessionLineage, generation: &SessionGeneration, reason: &str,) -> Result<()> {
+    end_generation_with_event(pool,
+        lineage, generation, SessionGenerationStatus::Invalidated, reason, SessionEventType::Invalidated, Some(serde_json::json!({ "reason": reason })),).await
 }
 
-async fn invalidate_generation_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    lineage: &SessionLineage,
-    generation: &SessionGeneration,
-    reason: &str,
-) -> Result<()> {
-    sessions::end_generation_tx(
-        tx,
-        &generation.id,
-        SessionGenerationStatus::Invalidated,
-        reason,
-        Utc::now(),
-    )
-    .await?;
-    sessions::insert_event_tx(
-        tx,
-        &SessionEvent {
-            id: uuid::Uuid::new_v4().to_string(),
-            lineage_id: lineage.id.clone(),
-            generation_id: generation.id.clone(),
-            event_type: SessionEventType::Invalidated,
-            recorded_at: Utc::now(),
-            details_json: Some(serde_json::json!({ "reason": reason }).to_string()),
-        },
-    )
-    .await?;
+async fn invalidate_generation_tx(tx: &mut Transaction<'_, Postgres>, lineage: &SessionLineage, generation: &SessionGeneration, reason: &str,) -> Result<()> {
+    sessions::end_generation_tx(tx, &generation.id, SessionGenerationStatus::Invalidated, reason, Utc::now(),).await?;
+    sessions::insert_event_tx(tx,
+        &SessionEvent { id: uuid::Uuid::new_v4().to_string(),
+            lineage_id: lineage.id.clone(), generation_id: generation.id.clone(), event_type: SessionEventType::Invalidated, recorded_at: Utc::now(),
+            details_json: Some(serde_json::json!({ "reason": reason }).to_string()), },).await?;
     Ok(())
 }
 
-async fn create_generation(
-    pool: &PgPool,
-    lineage: SessionLineage,
-    input: SessionPolicyInput,
-    disposition: SessionReuseDisposition,
-    session_reset_reason: Option<String>,
+async fn create_generation(pool: &PgPool,
+    lineage: SessionLineage, input: SessionPolicyInput, disposition: SessionReuseDisposition, session_reset_reason: Option<String>,
     rehydrated_from_checkpoint_artifact_id: Option<String>,
 ) -> Result<SessionPolicyDecision> {
     let generation_number = sessions::next_generation_number(pool, &lineage.id).await?;
-    let generation = SessionGeneration {
-        id: uuid::Uuid::new_v4().to_string(),
-        lineage_id: lineage.id.clone(),
-        generation: generation_number,
-        invocation_owner_key: input.invocation_owner_key,
-        provider_session_id: None,
-        binding_fingerprint: input.binding_fingerprint,
-        rehydrated_from_checkpoint_artifact_id,
-        working_directory: input.working_directory,
-        workspace_mode: input.workspace_mode,
-        runtime_provider: input.provider,
-        runtime_model: input.model,
-        status: SessionGenerationStatus::Active,
-        turn_count: 0,
-        estimated_input_tokens: 0,
-        latest_cached_input_tokens: None,
-        latest_output_tokens: None,
-        latest_model_context_window: None,
-        cumulative_prompt_tokens: 0,
-        cumulative_cost_cents: 0,
-        created_at: Utc::now(),
-        last_activity_at: None,
-        ended_at: None,
-        end_reason: None,
-    };
-    sessions::activate_generation(
-        pool,
+    let generation = SessionGeneration { id: uuid::Uuid::new_v4().to_string(),
+        lineage_id: lineage.id.clone(), generation: generation_number, invocation_owner_key: input.invocation_owner_key, provider_session_id: None,
+        binding_fingerprint: input.binding_fingerprint, rehydrated_from_checkpoint_artifact_id, working_directory: input.working_directory,
+        workspace_mode: input.workspace_mode, runtime_provider: input.provider, runtime_model: input.model, status: SessionGenerationStatus::Active,
+        turn_count: 0, estimated_input_tokens: 0, latest_cached_input_tokens: None, latest_output_tokens: None, latest_model_context_window: None,
+        cumulative_prompt_tokens: 0, cumulative_cost_cents: 0, created_at: Utc::now(), last_activity_at: None, ended_at: None, end_reason: None, };
+    sessions::activate_generation(pool,
         &generation,
-        &SessionEvent {
-            id: uuid::Uuid::new_v4().to_string(),
-            lineage_id: lineage.id.clone(),
-            generation_id: generation.id.clone(),
-            event_type: SessionEventType::Created,
-            recorded_at: Utc::now(),
-            details_json: None,
-        },
-    )
-    .await?;
+        &SessionEvent { id: uuid::Uuid::new_v4().to_string(),
+            lineage_id: lineage.id.clone(), generation_id: generation.id.clone(), event_type: SessionEventType::Created, recorded_at: Utc::now(),
+            details_json: None, },).await?;
 
-    Ok(SessionPolicyDecision {
-        lineage,
-        generation,
-        disposition,
-        should_reuse_live_session: false,
-        session_reset_reason,
-        invalidated_generation_ids: Vec::new(),
+    Ok(SessionPolicyDecision { lineage,
+        generation, disposition, should_reuse_live_session: false, session_reset_reason, invalidated_generation_ids: Vec::new(),
     })
 }
 
@@ -754,144 +353,65 @@ async fn create_generation(
 mod tests {
     use chrono::Utc;
     use db::repos::{agent_execution_runtime_facts, agent_executions, ideas, runs, sessions};
-    use domain::agent::{
-        AgentExecution, AgentExecutionRuntimeFacts, AgentFailureKind, AgentOutputSettlement,
-        AgentStatus,
-    };
+    use domain::agent::{ AgentExecution, AgentExecutionRuntimeFacts, AgentFailureKind, AgentOutputSettlement, AgentStatus, };
     use domain::idea::Idea;
     use domain::ids::{AgentExecutionId, IdeaId, RunId};
     use domain::run::Run;
-    use domain::session::{
-        SessionEventType, SessionGeneration, SessionGenerationStatus, SessionLineage,
-        SessionReuseDisposition,
-    };
+    use domain::session::{ SessionEventType, SessionGeneration, SessionGenerationStatus, SessionLineage, SessionReuseDisposition, };
 
-    use super::{
-        ensure_policy, invalidate_generation_after_missing_required_outputs,
-        runtime_facts_require_session_invalidation, SessionPolicyInput,
-    };
+    use super::{ ensure_policy, invalidate_generation_after_missing_required_outputs, runtime_facts_require_session_invalidation, SessionPolicyInput, };
 
     async fn test_pool() -> sqlx::PgPool {
-        let pool = crate::pg_fixture::open("")
-            .await
-            .expect("isolated PostgreSQL owner");
+        let pool = crate::pg_fixture::open("").await.expect("isolated PostgreSQL owner");
         let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-        db::writer::register_shared_writer(&pool, writer)
-            .await
-            .expect("test shared DbWriter registration failed");
+        db::writer::register_shared_writer(&pool, writer).await.expect("test shared DbWriter registration failed");
         pool
     }
 
     async fn seed_run(pool: &sqlx::PgPool) {
         let idea_id = IdeaId::new();
-        ideas::insert(
-            pool,
-            &Idea {
-                id: idea_id,
-                title: "Policy idea".into(),
-                ..crate::test_records::test_idea()
-            },
-        )
-        .await
-        .unwrap();
-        runs::insert(
-            pool,
-            &Run {
-                id: "00000000-0000-0000-0000-000000000001"
-                    .parse::<RunId>()
-                    .unwrap(),
-                ..crate::test_records::test_run(idea_id)
-            },
-        )
-        .await
+        ideas::insert(pool, &Idea { id: idea_id, title: "Policy idea".into(),..crate::test_records::test_idea() },).await.unwrap();
+        runs::insert(pool, &Run { id: "00000000-0000-0000-0000-000000000001".parse::<RunId>().unwrap(),..crate::test_records::test_run(idea_id) },).await
         .unwrap();
     }
 
-    fn proposal_lineage(
-        id: &str,
-        active_generation: Option<&str>,
-        now: chrono::DateTime<Utc>,
-    ) -> SessionLineage {
-        SessionLineage {
-            id: id.into(),
-            agent_id: "proposal_writer".into(),
-            session_family_id: Some("proposal-loop".into()),
-            active_generation_id: active_generation.map(str::to_owned),
-            created_at: now,
-            closed_at: None,
+    fn proposal_lineage(id: &str, active_generation: Option<&str>, now: chrono::DateTime<Utc>,) -> SessionLineage {
+        SessionLineage { id: id.into(),
+            agent_id: "proposal_writer".into(), session_family_id: Some("proposal-loop".into()), active_generation_id: active_generation.map(str::to_owned),
+            created_at: now, closed_at: None,
             ..crate::test_records::test_lineage("00000000-0000-0000-0000-000000000001".into())
         }
     }
 
-    fn active_generation(
-        id: &str,
-        lineage_id: &str,
-        now: chrono::DateTime<Utc>,
-    ) -> SessionGeneration {
-        SessionGeneration {
-            id: id.into(),
-            lineage_id: lineage_id.into(),
-            generation: 1,
-            invocation_owner_key: "owner".into(),
-            provider_session_id: Some("provider-session".into()),
-            binding_fingerprint: "fingerprint".into(),
-            working_directory: "/tmp/ws".into(),
-            workspace_mode: "read_only".into(),
-            runtime_provider: "claude".into(),
-            runtime_model: "sonnet".into(),
-            turn_count: 1,
-            created_at: now,
+    fn active_generation(id: &str, lineage_id: &str, now: chrono::DateTime<Utc>,) -> SessionGeneration {
+        SessionGeneration { id: id.into(),
+            lineage_id: lineage_id.into(), generation: 1, invocation_owner_key: "owner".into(), provider_session_id: Some("provider-session".into()),
+            binding_fingerprint: "fingerprint".into(), working_directory: "/tmp/ws".into(), workspace_mode: "read_only".into(),
+            runtime_provider: "claude".into(), runtime_model: "sonnet".into(), turn_count: 1, created_at: now,
             ..crate::test_records::test_generation()
         }
     }
 
-    async fn insert_failed_execution(
-        pool: &sqlx::PgPool,
-        lineage: &SessionLineage,
-        generation_id: &str,
-        now: chrono::DateTime<Utc>,
-    ) -> AgentExecutionId {
+    async fn insert_failed_execution(pool: &sqlx::PgPool, lineage: &SessionLineage, generation_id: &str, now: chrono::DateTime<Utc>,) -> AgentExecutionId {
         let agent_execution_id = AgentExecutionId::new();
-        agent_executions::insert(
-            pool,
-            &AgentExecution {
-                id: agent_execution_id,
-                agent_id: "proposal_writer".into(),
-                provider: "claude".into(),
-                model: Some("sonnet".into()),
-                started_at: now,
-                completed_at: Some(now),
-                status: AgentStatus::Failed,
-                owner_execution_lineage_id: Some("owner".into()),
-                session_lineage_id: Some(lineage.id.clone()),
-                session_generation_id: Some(generation_id.to_owned()),
-                invocation_owner_key: Some("owner".into()),
-                session_reuse_scope: Some("same_agent_family_within_run".into()),
-                session_family_id: Some("proposal-loop".into()),
-                session_reuse_disposition: Some("reused".into()),
-                owner_kind: Some("lead_conflict_mediation".into()),
-                owner_id: Some("mediation-owner".into()),
+        agent_executions::insert(pool,
+            &AgentExecution { id: agent_execution_id,
+                agent_id: "proposal_writer".into(), provider: "claude".into(), model: Some("sonnet".into()), started_at: now, completed_at: Some(now),
+                status: AgentStatus::Failed, owner_execution_lineage_id: Some("owner".into()), session_lineage_id: Some(lineage.id.clone()),
+                session_generation_id: Some(generation_id.to_owned()), invocation_owner_key: Some("owner".into()),
+                session_reuse_scope: Some("same_agent_family_within_run".into()), session_family_id: Some("proposal-loop".into()),
+                session_reuse_disposition: Some("reused".into()), owner_kind: Some("lead_conflict_mediation".into()), owner_id: Some("mediation-owner".into()),
                 ..crate::test_records::agent_execution()
             },
-        )
-        .await
-        .unwrap();
+        ).await.unwrap();
         agent_execution_id
     }
 
     fn base_input() -> SessionPolicyInput {
-        SessionPolicyInput {
-            run_id: "00000000-0000-0000-0000-000000000001".into(),
-            agent_id: "proposal_writer".into(),
-            provider: "claude".into(),
-            model: "sonnet".into(),
-            working_directory: "/tmp/ws".into(),
-            workspace_mode: "read_only".into(),
-            session_reuse_scope: Some("same_agent_family_within_run".into()),
-            session_family_id: Some("proposal-loop".into()),
-            invocation_owner_key: "owner".into(),
-            binding_fingerprint: "fingerprint".into(),
-        }
+        SessionPolicyInput { run_id: "00000000-0000-0000-0000-000000000001".into(),
+            agent_id: "proposal_writer".into(), provider: "claude".into(), model: "sonnet".into(), working_directory: "/tmp/ws".into(),
+            workspace_mode: "read_only".into(), session_reuse_scope: Some("same_agent_family_within_run".into()),
+            session_family_id: Some("proposal-loop".into()), invocation_owner_key: "owner".into(), binding_fingerprint: "fingerprint".into(), }
     }
 
     #[tokio::test]
@@ -910,9 +430,7 @@ mod tests {
         let now = chrono::Utc::now();
         let lineage = proposal_lineage("lineage-1", Some("generation-1"), now);
         sessions::insert_lineage(&pool, &lineage).await.unwrap();
-        sessions::insert_generation(&pool, &active_generation("generation-1", "lineage-1", now))
-            .await
-            .unwrap();
+        sessions::insert_generation(&pool, &active_generation("generation-1", "lineage-1", now)).await.unwrap();
 
         let decision = ensure_policy(&pool, base_input()).await.unwrap();
         assert_eq!(decision.disposition, SessionReuseDisposition::Reused);
@@ -920,11 +438,7 @@ mod tests {
         assert_eq!(decision.generation.id, "generation-1");
     }
 
-    async fn seed_lineage_and_generation(
-        pool: &sqlx::PgPool,
-        lineage: &SessionLineage,
-        generation: &SessionGeneration,
-    ) {
+    async fn seed_lineage_and_generation(pool: &sqlx::PgPool, lineage: &SessionLineage, generation: &SessionGeneration,) {
         sessions::insert_lineage(pool, lineage).await.unwrap();
         sessions::insert_generation(pool, generation).await.unwrap();
     }
@@ -935,19 +449,13 @@ mod tests {
         seed_run(&pool).await;
         let now = chrono::Utc::now();
         let lineage = proposal_lineage("lineage-reset", None, now);
-        seed_lineage_and_generation(&pool, &lineage, &SessionGeneration {
-                status: SessionGenerationStatus::Reset,
-                turn_count: 2,
-                ended_at: Some(now),
-                end_reason: Some("operator_reset".into()),
+        seed_lineage_and_generation(&pool, &lineage, &SessionGeneration { status: SessionGenerationStatus::Reset,
+                turn_count: 2, ended_at: Some(now), end_reason: Some("operator_reset".into()),
                 ..active_generation("generation-reset", &lineage.id, now)
             }).await;
 
         let decision = ensure_policy(&pool, base_input()).await.unwrap();
-        assert_eq!(
-            decision.disposition,
-            SessionReuseDisposition::FreshAfterReset
-        );
+        assert_eq!(decision.disposition, SessionReuseDisposition::FreshAfterReset);
         assert_eq!(decision.generation.generation, 2);
     }
 
@@ -956,14 +464,11 @@ mod tests {
         let pool = test_pool().await;
         seed_run(&pool).await;
         let now = chrono::Utc::now();
-        let lineage = SessionLineage {
-            lineage_id: "proposal_writer".into(),
-            session_reuse_scope: "same_invocation_owner".into(),
-            session_family_id: None,
+        let lineage = SessionLineage { lineage_id: "proposal_writer".into(),
+            session_reuse_scope: "same_invocation_owner".into(), session_family_id: None,
             ..proposal_lineage("lineage-owner", Some("generation-owner"), now)
         };
-        seed_lineage_and_generation(&pool, &lineage, &SessionGeneration {
-                invocation_owner_key: "different-owner".into(),
+        seed_lineage_and_generation(&pool, &lineage, &SessionGeneration { invocation_owner_key: "different-owner".into(),
                 ..active_generation("generation-owner", &lineage.id, now)
             }).await;
 
@@ -972,16 +477,11 @@ mod tests {
         input.session_family_id = None;
 
         let decision = ensure_policy(&pool, input).await.unwrap();
-        assert_eq!(
-            decision.disposition,
-            SessionReuseDisposition::FreshSessionRequired
-        );
+        assert_eq!(decision.disposition, SessionReuseDisposition::FreshSessionRequired);
         assert_eq!(decision.generation.generation, 2);
-        assert_eq!(
-            decision.invalidated_generation_ids,
+        assert_eq!(decision.invalidated_generation_ids,
             vec!["generation-owner".to_string()],
-            "policy invalidation must tell the executor which live ACP session to close"
-        );
+            "policy invalidation must tell the executor which live ACP session to close");
     }
 
     #[tokio::test]
@@ -990,32 +490,21 @@ mod tests {
         seed_run(&pool).await;
         let now = chrono::Utc::now();
         let lineage = proposal_lineage("lineage-binding", Some("generation-binding"), now);
-        seed_lineage_and_generation(&pool, &lineage, &SessionGeneration {
-                binding_fingerprint: "old-fingerprint".into(),
+        seed_lineage_and_generation(&pool, &lineage, &SessionGeneration { binding_fingerprint: "old-fingerprint".into(),
                 ..active_generation("generation-binding", &lineage.id, now)
             }).await;
 
         let decision = ensure_policy(&pool, base_input()).await.unwrap();
-        assert_eq!(
-            decision.disposition,
-            SessionReuseDisposition::FreshSessionRequired
-        );
+        assert_eq!(decision.disposition, SessionReuseDisposition::FreshSessionRequired);
         assert_eq!(decision.generation.generation, 2);
-        assert_eq!(
-            decision.invalidated_generation_ids,
+        assert_eq!(decision.invalidated_generation_ids,
             vec!["generation-binding".to_string()],
-            "binding fingerprint invalidation must synchronously close the old live ACP session"
-        );
+            "binding fingerprint invalidation must synchronously close the old live ACP session");
 
-        let invalidated = sessions::find_generation_by_id(&pool, "generation-binding")
-            .await
-            .unwrap()
+        let invalidated = sessions::find_generation_by_id(&pool, "generation-binding").await.unwrap()
             .expect("old generation should remain as durable evidence");
         assert_eq!(invalidated.status, SessionGenerationStatus::Invalidated);
-        assert_eq!(
-            invalidated.end_reason.as_deref(),
-            Some("binding_fingerprint_changed")
-        );
+        assert_eq!(invalidated.end_reason.as_deref(), Some("binding_fingerprint_changed"));
     }
 
     #[tokio::test]
@@ -1023,58 +512,31 @@ mod tests {
         let pool = test_pool().await;
         seed_run(&pool).await;
         let now = chrono::Utc::now();
-        let lineage =
-            proposal_lineage("lineage-duplicate-active", Some("generation-survivor"), now);
+        let lineage = proposal_lineage("lineage-duplicate-active", Some("generation-survivor"), now);
         sessions::insert_lineage(&pool, &lineage).await.unwrap();
         for (id, generation) in [("generation-duplicate", 1), ("generation-survivor", 2)] {
-            sessions::insert_generation(
-                &pool,
-                &SessionGeneration {
-                    generation,
-                    provider_session_id: Some(format!("provider-{generation}")),
-                    turn_count: generation,
-                    ..active_generation(
-                        id,
-                        &lineage.id,
-                        now + chrono::Duration::seconds(generation),
-                    )
+            sessions::insert_generation(&pool,
+                &SessionGeneration { generation,
+                    provider_session_id: Some(format!("provider-{generation}")), turn_count: generation,
+                    ..active_generation(id, &lineage.id, now + chrono::Duration::seconds(generation),)
                 },
-            )
-            .await
-            .unwrap();
+            ).await.unwrap();
         }
 
         let decision = ensure_policy(&pool, base_input()).await.unwrap();
 
         assert_eq!(decision.disposition, SessionReuseDisposition::Reused);
         assert_eq!(decision.generation.id, "generation-survivor");
-        let duplicate = sessions::find_generation_by_id(&pool, "generation-duplicate")
-            .await
-            .unwrap()
+        let duplicate = sessions::find_generation_by_id(&pool, "generation-duplicate").await.unwrap()
             .expect("duplicate generation still exists as durable evidence");
         assert_eq!(duplicate.status, SessionGenerationStatus::Invalidated);
-        assert_eq!(
-            duplicate.end_reason.as_deref(),
-            Some("duplicate_active_session_owner_rejected")
-        );
-        let active_count = sessions::list_generations_for_lineage(&pool, &lineage.id)
-            .await
-            .unwrap()
-            .into_iter()
-            .filter(|generation| generation.status == SessionGenerationStatus::Active)
-            .count();
+        assert_eq!(duplicate.end_reason.as_deref(), Some("duplicate_active_session_owner_rejected"));
+        let active_count = sessions::list_generations_for_lineage(&pool, &lineage.id).await.unwrap().into_iter()
+            .filter(|generation| generation.status == SessionGenerationStatus::Active).count();
         assert_eq!(active_count, 1);
-        assert_eq!(
-            sessions::count_generation_events(
-                &pool,
-                "generation-duplicate",
-                SessionEventType::Invalidated,
-            )
-            .await
-            .unwrap(),
+        assert_eq!(sessions::count_generation_events(&pool, "generation-duplicate", SessionEventType::Invalidated,).await.unwrap(),
             1,
-            "duplicate rejection must leave session event evidence"
-        );
+            "duplicate rejection must leave session event evidence");
     }
 
     #[tokio::test]
@@ -1083,8 +545,7 @@ mod tests {
         seed_run(&pool).await;
         let now = chrono::Utc::now();
         let lineage = proposal_lineage("lineage-family", Some("generation-family"), now);
-        seed_lineage_and_generation(&pool, &lineage, &SessionGeneration {
-                invocation_owner_key: "different-owner".into(),
+        seed_lineage_and_generation(&pool, &lineage, &SessionGeneration { invocation_owner_key: "different-owner".into(),
                 ..active_generation("generation-family", &lineage.id, now)
             }).await;
 
@@ -1098,49 +559,26 @@ mod tests {
         let pool = test_pool().await;
         seed_run(&pool).await;
         let now = chrono::Utc::now();
-        let lineage = proposal_lineage(
-            "lineage-missing-outputs",
-            Some("generation-missing-outputs"),
-            now,
-        );
-        seed_lineage_and_generation(&pool, &lineage, &SessionGeneration {
-                turn_count: 2,
+        let lineage = proposal_lineage("lineage-missing-outputs", Some("generation-missing-outputs"), now,);
+        seed_lineage_and_generation(&pool, &lineage, &SessionGeneration { turn_count: 2,
                 ..active_generation("generation-missing-outputs", &lineage.id, now)
             }).await;
 
-        let agent_execution_id =
-            insert_failed_execution(&pool, &lineage, "generation-missing-outputs", now).await;
+        let agent_execution_id = insert_failed_execution(&pool, &lineage, "generation-missing-outputs", now).await;
         let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent_execution_id, now);
         facts.failure_kind = Some(AgentFailureKind::MissingRequiredOutputs);
         facts.output_settlement = AgentOutputSettlement::MissingRequiredOutputs;
-        agent_execution_runtime_facts::upsert(&pool, &facts)
-            .await
-            .unwrap();
+        agent_execution_runtime_facts::upsert(&pool, &facts).await.unwrap();
 
-        let invalidated = invalidate_generation_after_missing_required_outputs(
-            &pool,
-            Some("generation-missing-outputs"),
-            &facts,
-        )
-        .await
-        .unwrap();
+        let invalidated = invalidate_generation_after_missing_required_outputs(&pool, Some("generation-missing-outputs"), &facts,).await.unwrap();
         assert!(invalidated);
-        let prior = sessions::find_generation_by_id(&pool, "generation-missing-outputs")
-            .await
-            .unwrap()
-            .unwrap();
+        let prior = sessions::find_generation_by_id(&pool, "generation-missing-outputs").await.unwrap().unwrap();
         assert_eq!(prior.status, SessionGenerationStatus::Invalidated);
-        assert_eq!(
-            prior.end_reason.as_deref(),
-            Some("previous_missing_required_outputs")
-        );
+        assert_eq!(prior.end_reason.as_deref(), Some("previous_missing_required_outputs"));
 
         let decision = ensure_policy(&pool, base_input()).await.unwrap();
 
-        assert_eq!(
-            decision.disposition,
-            SessionReuseDisposition::FreshAfterInvalidation
-        );
+        assert_eq!(decision.disposition, SessionReuseDisposition::FreshAfterInvalidation);
         assert_eq!(decision.generation.generation, 2);
         assert!(!decision.should_reuse_live_session);
     }
@@ -1169,46 +607,25 @@ mod tests {
         let pool = test_pool().await;
         seed_run(&pool).await;
         let now = chrono::Utc::now();
-        let lineage = proposal_lineage(
-            "lineage-long-context-credits",
-            Some("generation-long-context-credits"),
-            now,
-        );
-        seed_lineage_and_generation(&pool, &lineage, &SessionGeneration {
-                turn_count: 2,
+        let lineage = proposal_lineage("lineage-long-context-credits", Some("generation-long-context-credits"), now,);
+        seed_lineage_and_generation(&pool, &lineage, &SessionGeneration { turn_count: 2,
                 ..active_generation("generation-long-context-credits", &lineage.id, now)
             }).await;
 
-        let agent_execution_id =
-            insert_failed_execution(&pool, &lineage, "generation-long-context-credits", now).await;
+        let agent_execution_id = insert_failed_execution(&pool, &lineage, "generation-long-context-credits", now).await;
         let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent_execution_id, now);
         facts.failure_kind = Some(AgentFailureKind::ProviderQuota);
         facts.failure_kind_raw_debug = Some("claude_long_context_credits_required".to_string());
-        facts.failure_message_redacted =
-            Some("Usage credits are required for long context requests.".to_string());
-        agent_execution_runtime_facts::upsert(&pool, &facts)
-            .await
-            .unwrap();
+        facts.failure_message_redacted = Some("Usage credits are required for long context requests.".to_string());
+        agent_execution_runtime_facts::upsert(&pool, &facts).await.unwrap();
 
         let decision = ensure_policy(&pool, base_input()).await.unwrap();
 
-        let prior = sessions::find_generation_by_id(&pool, "generation-long-context-credits")
-            .await
-            .unwrap()
-            .unwrap();
+        let prior = sessions::find_generation_by_id(&pool, "generation-long-context-credits").await.unwrap().unwrap();
         assert_eq!(prior.status, SessionGenerationStatus::Invalidated);
-        assert_eq!(
-            prior.end_reason.as_deref(),
-            Some("claude_long_context_credits_required")
-        );
-        assert_eq!(
-            decision.disposition,
-            SessionReuseDisposition::FreshAfterInvalidation
-        );
-        assert_eq!(
-            decision.session_reset_reason.as_deref(),
-            Some("claude_long_context_credits_required")
-        );
+        assert_eq!(prior.end_reason.as_deref(), Some("claude_long_context_credits_required"));
+        assert_eq!(decision.disposition, SessionReuseDisposition::FreshAfterInvalidation);
+        assert_eq!(decision.session_reset_reason.as_deref(), Some("claude_long_context_credits_required"));
         assert_eq!(decision.generation.generation, 2);
         assert!(!decision.should_reuse_live_session);
     }
@@ -1222,10 +639,7 @@ mod tests {
         sessions::insert_lineage(&pool, &lineage).await.unwrap();
 
         let decision = ensure_policy(&pool, base_input()).await.unwrap();
-        assert_eq!(
-            decision.disposition,
-            SessionReuseDisposition::UnverifiableSessionHistory
-        );
+        assert_eq!(decision.disposition, SessionReuseDisposition::UnverifiableSessionHistory);
         assert_eq!(decision.generation.generation, 1);
     }
 
@@ -1236,28 +650,14 @@ mod tests {
         let now = chrono::Utc::now();
         let checkpoint_artifact_id = domain::ids::ArtifactId::new().to_string();
         let lineage = proposal_lineage("lineage-checkpoint", None, now);
-        seed_lineage_and_generation(&pool, &lineage, &SessionGeneration {
-                status: SessionGenerationStatus::Closed,
-                turn_count: 20,
-                ended_at: Some(now),
-                end_reason: Some(format!(
-                    "budget_compaction_checkpoint:{checkpoint_artifact_id}"
-                )),
+        seed_lineage_and_generation(&pool, &lineage, &SessionGeneration { status: SessionGenerationStatus::Closed,
+                turn_count: 20, ended_at: Some(now), end_reason: Some(format!("budget_compaction_checkpoint:{checkpoint_artifact_id}")),
                 ..active_generation("generation-checkpoint", &lineage.id, now)
             }).await;
 
         let decision = ensure_policy(&pool, base_input()).await.unwrap();
-        assert_eq!(
-            decision.disposition,
-            SessionReuseDisposition::ReusedAfterResume
-        );
-        assert_eq!(
-            decision
-                .generation
-                .rehydrated_from_checkpoint_artifact_id
-                .as_deref(),
-            Some(checkpoint_artifact_id.as_str())
-        );
+        assert_eq!(decision.disposition, SessionReuseDisposition::ReusedAfterResume);
+        assert_eq!(decision.generation.rehydrated_from_checkpoint_artifact_id.as_deref(), Some(checkpoint_artifact_id.as_str()));
         assert_eq!(decision.generation.generation, 2);
     }
 }

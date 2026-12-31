@@ -17,6 +17,7 @@ sys.path.insert(0, str(PRIOR))
 from archive import CASES, OUTPUTS, approvals, discard_reply, get_body, pack, read_latest, run_files, select_fast_p070_r4
 from common import Lab, REPO, digest_file, outcome, read, sha, wait_for, write
 from p117_evidence import rollout_fixture
+from review_storage_fixture import approval_request
 
 PRESET = REPO / "examples/workflows/full-mvp-live.yaml"
 CATALOG = REPO / "examples/agents/agents.yaml"
@@ -218,7 +219,7 @@ def main(args):
                 if pending:
                     aid = pending[0]["subject_id"]
                     approval_seen.add(aid)
-                    req = {"approval_id": aid, "resolution": "approve", "caller_request_id": str(uuid.uuid4())}
+                    req = approval_request(lab.client, aid, "approve")
                     proof = row["approvals"][state] = {"request": req}
                     if state == GATE:
                         name = "approvals.resolve" if "approvals.resolve" in lab.client.known else "approvals_resolve"

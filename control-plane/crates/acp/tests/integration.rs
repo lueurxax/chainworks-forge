@@ -17,10 +17,7 @@ mod test_records;
 use acp::ExecutionRequest;
 
 #[cfg(unix)]
-use acp::adapters::{
-    claude::ClaudeAgentAdapter, codex::CodexAdapter, AcpAdapter, LaunchResourceGuard,
-    ProviderCapabilityCache,
-};
+use acp::adapters::{ claude::ClaudeAgentAdapter, codex::CodexAdapter, AcpAdapter, LaunchResourceGuard, ProviderCapabilityCache, };
 #[cfg(unix)]
 use acp::transport::{build_session_new_params, AcpSessionConfig, AcpTransportSession};
 #[cfg(unix)]
@@ -34,16 +31,11 @@ use acp::{
 #[cfg(unix)]
 use domain::agent::AgentStatus;
 #[cfg(unix)]
-use domain::discovery::{
-    AuthorizedRoot, ExpectedOutputSpec, ExpectedPathBaselineStatus, LegacyBroadDiscoveryPolicy,
-    OutputRootClass,
-};
+use domain::discovery::{ AuthorizedRoot, ExpectedOutputSpec, ExpectedPathBaselineStatus, LegacyBroadDiscoveryPolicy, OutputRootClass, };
 #[cfg(unix)]
 use domain::ids::{AgentExecutionId, RunId};
 #[cfg(unix)]
-use domain::xcode_runtime::{
-    McpBrokerObservation, XcodeRuntimeFailureClass, XcodeRuntimeObservationUpdate,
-};
+use domain::xcode_runtime::{ McpBrokerObservation, XcodeRuntimeFailureClass, XcodeRuntimeObservationUpdate, };
 #[cfg(unix)]
 use serde_json::{json, Value};
 #[cfg(unix)]
@@ -85,8 +77,7 @@ mod fixture {
 
     fn write_cwd_prompt(tmpdir: &Path, name: &str, init: &str, sid: &str, body: &str) -> String {
         write_acp_script(
-            tmpdir,
-            name,
+            tmpdir, name,
             format!(
                 "import os, time\ninitialize({init})\nmsg = require(); cwd = msg.get(\"params\", {{}}).get(\"cwd\", \"/tmp\"); session_id = {sid:?}\nreply(msg, {{\"sessionId\": session_id}})\n{body}\nsys.exit(0)\n"
             ),
@@ -94,19 +85,12 @@ mod fixture {
     }
 
     fn write_open_prompt(tmpdir: &Path, name: &str, init: &str, sid: &str, body: &str) -> String {
-        write_acp_script(
-            tmpdir,
-            name,
-            format!(
-                "initialize({init}); session_id = {sid:?}; open_session(session_id); msg = require()\n{body}\nsys.exit(0)\n"
-            ),
-        )
+        write_acp_script(tmpdir, name, format!("initialize({init}); session_id = {sid:?}; open_session(session_id); msg = require()\n{body}\nsys.exit(0)\n"),)
     }
 
     pub fn create_success_script(tmpdir: &Path) -> String {
         write_cwd_prompt(
-            tmpdir,
-            "acp_success.py",
+            tmpdir, "acp_success.py",
             r#"serverInfo={"name": "test-fixture", "version": "0.0.1"}"#,
             "fixture-session-success",
             r#"msg = require()
@@ -121,8 +105,7 @@ finish_prompt(msg, session_id); read_trailing_message()"#,
 
     pub fn create_delayed_prompt_progress_script(tmpdir: &Path) -> String {
         write_cwd_prompt(
-            tmpdir,
-            "acp_delayed_prompt_progress.py",
+            tmpdir, "acp_delayed_prompt_progress.py",
             r#"serverInfo={"name": "progress-fixture", "version": "0.0.1"}"#,
             "fixture-session-delayed-progress",
             r#"msg = require()
@@ -136,8 +119,7 @@ finish_prompt(msg, session_id); read_trailing_message()"#,
     pub fn create_set_mode_script(tmpdir: &Path, observed_mode_path: &Path) -> String {
         let p = observed_mode_path.to_string_lossy();
         write_acp_script(
-            tmpdir,
-            "acp_set_mode.py",
+            tmpdir, "acp_set_mode.py",
             format!(
                 r#"import pathlib
 recv = recv_strict; initialize(); session_id = "fixture-session-set-mode"; open_session(session_id, "session/new")
@@ -152,8 +134,7 @@ finish_prompt(require("session/prompt"), session_id); recv(); sys.exit(0)
 
     pub fn create_reject_required_config_option_script(tmpdir: &Path) -> String {
         write_acp_script(
-            tmpdir,
-            "acp_reject_required_config.py",
+            tmpdir, "acp_reject_required_config.py",
             r#"initialize(serverInfo={"name": "required-config-fixture", "version": "0.0.1"})
 open_session("fixture-session-required-config")
 msg = require("session/set_config_option")
@@ -165,8 +146,7 @@ sys.exit(0)
 
     pub fn create_model_config_alias_script(tmpdir: &Path) -> String {
         write_acp_script(
-            tmpdir,
-            "acp_model_config_alias.py",
+            tmpdir, "acp_model_config_alias.py",
             r#"initialize(serverInfo={"name": "model-config-fixture", "version": "0.0.1"})
 msg = require()
 reply(msg, {"sessionId": "fixture-session-model-config", "configOptions": [{"id": "model", "name": "Model", "options": [
@@ -184,21 +164,12 @@ sys.exit(0)
         )
     }
 
-    pub fn create_exact_best_effort_config_script(
-        tmpdir: &Path,
-        observed_path: &Path,
-        rejection_code: Option<i64>,
-    ) -> String {
-        let name = if rejection_code.is_some() {
-            "acp_exact_config_rejected.py"
-        } else {
-            "acp_exact_config_applied.py"
-        };
+    pub fn create_exact_best_effort_config_script(tmpdir: &Path, observed_path: &Path, rejection_code: Option<i64>,) -> String {
+        let name = if rejection_code.is_some() { "acp_exact_config_rejected.py" } else { "acp_exact_config_applied.py" };
         let p = observed_path.to_string_lossy();
         let rc = rejection_code.map_or_else(|| "None".to_string(), |c| c.to_string());
         write_acp_script(
-            tmpdir,
-            name,
+            tmpdir, name,
             format!(
                 r#"import pathlib
 initialize()
@@ -222,8 +193,7 @@ finish_prompt(require("session/prompt"), session_id); recv(); sys.exit(0)
     pub fn create_config_wire_recorder_script(tmpdir: &Path, observed_path: &Path) -> String {
         let p = observed_path.to_string_lossy();
         write_acp_script(
-            tmpdir,
-            "acp_config_wire_recorder.py",
+            tmpdir, "acp_config_wire_recorder.py",
             format!(
                 r#"import pathlib
 initialize()
@@ -247,8 +217,7 @@ while True:
 
     pub fn create_fail_script(tmpdir: &Path) -> String {
         write_open_prompt(
-            tmpdir,
-            "acp_fail.py",
+            tmpdir, "acp_fail.py",
             r#"mcpCapabilities={"http": True}"#,
             "fixture-session-fail",
             r#"send({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32000, "message": "Agent execution failed (fixture)"}})"#,
@@ -258,25 +227,17 @@ while True:
     pub struct FixtureExitSignalGuard(pub std::path::PathBuf);
 
     impl Drop for FixtureExitSignalGuard {
-        fn drop(&mut self) {
-            if let Err(error) = std::fs::write(&self.0, "exit") {
-                eprintln!("owned fixture exit signal cleanup failed: {error}");
-            }
-        }
+        fn drop(&mut self) { if let Err(error) = std::fs::write(&self.0, "exit") {eprintln!("owned fixture exit signal cleanup failed: {error}");} }
     }
 
-    pub fn create_fail_script_with_controlled_exit(
-        tmpdir: &std::path::Path,
-        exit_signal: &std::path::Path,
-    ) -> String {
+    pub fn create_fail_script_with_controlled_exit(tmpdir: &std::path::Path, exit_signal: &std::path::Path,) -> String {
         let script = create_fail_script(tmpdir);
         let code = std::fs::read_to_string(&script).unwrap();
         let final_exit = code.rfind("\nsys.exit(0)\n").expect("failure fixture final exit");
         let signal = serde_json::to_string(&exit_signal.to_string_lossy()).unwrap();
         let controlled = format!(
             "{}\nimport time\nfrom pathlib import Path\nwhile not Path({signal}).is_file():\n    time.sleep(0.01)\nsys.exit(0)\n",
-            &code[..final_exit],
-        );
+            &code[..final_exit],);
         std::fs::write(&script, controlled).unwrap();
         script
     }
@@ -285,15 +246,11 @@ while True:
     /// closes stdout during session/prompt while keeping stdin alive. The
     /// adapter should still send session/close before returning the prompt
     /// transport error.
-    pub fn create_prompt_stdout_close_script(
-        tmpdir: &std::path::Path,
-        marker_path: &std::path::Path,
-    ) -> String {
+    pub fn create_prompt_stdout_close_script(tmpdir: &std::path::Path, marker_path: &std::path::Path,) -> String {
         let script = tmpdir.join("acp_prompt_stdout_close.py");
         let marker = marker_path.to_string_lossy();
         write_acp_script(
-            tmpdir,
-            "acp_prompt_stdout_close.py",
+            tmpdir, "acp_prompt_stdout_close.py",
             format!(
                 r#"import os
 initialize(); open_session("fixture-stdout-close"); require()
@@ -306,15 +263,10 @@ if close_msg and close_msg.get("method") == "session/close":
         )
     }
 
-    pub fn create_close_during_prompt_script(
-        tmpdir: &Path,
-        prompt_marker: &Path,
-        close_marker: &Path,
-    ) -> String {
+    pub fn create_close_during_prompt_script(tmpdir: &Path, prompt_marker: &Path, close_marker: &Path,) -> String {
         let (pm, cm) = (prompt_marker.to_string_lossy(), close_marker.to_string_lossy());
         write_acp_script(
-            tmpdir,
-            "acp_close_during_prompt.py",
+            tmpdir, "acp_close_during_prompt.py",
             format!(
                 r#"initialize(); open_session("fixture-close-during-prompt"); require()
 open({pm:?}, "w").write("prompt-started\n")
@@ -351,21 +303,11 @@ sys.exit(0)
         )
     }
 
-    pub fn create_parent_exit_with_stdout_holder_script(
-        tmpdir: &Path,
-        name: &str,
-        holder_pid_path: &Path,
-        after_handshake: bool,
-    ) -> String {
+    pub fn create_parent_exit_with_stdout_holder_script(tmpdir: &Path, name: &str, holder_pid_path: &Path, after_handshake: bool,) -> String {
         let hp = holder_pid_path.to_string_lossy();
-        let handshake = if after_handshake {
-            "initialize(); open_session(\"fixture-parent-exit\"); require()"
-        } else {
-            "require()"
-        };
+        let handshake = if after_handshake { "initialize(); open_session(\"fixture-parent-exit\"); require()" } else { "require()" };
         write_acp_script(
-            tmpdir,
-            name,
+            tmpdir, name,
             format!(
                 r#"import os, time
 {handshake}
@@ -379,10 +321,7 @@ os._exit(42)
 
     pub fn create_overwrite_script(tmpdir: &Path) -> String {
         write_cwd_prompt(
-            tmpdir,
-            "acp_overwrite.py",
-            "",
-            "fixture-session-overwrite",
+            tmpdir, "acp_overwrite.py", "", "fixture-session-overwrite",
             r#"msg = require(); open(os.path.join(cwd, "canonical.json"), "w").write('{"overwritten": true}\n'); finish_prompt(msg, session_id)"#,
         )
     }
@@ -394,8 +333,7 @@ os._exit(42)
     pub fn create_initialize_artifact_script(tmpdir: &Path, init_artifact: &Path) -> String {
         let p = init_artifact.to_string_lossy();
         write_acp_script(
-            tmpdir,
-            "acp_initialize_artifact.py",
+            tmpdir, "acp_initialize_artifact.py",
             format!(
                 r#"import os
 msg = require(); open({p:?}, "w").write('{{"phase": "initialize"}}\n'); reply(msg, {{"protocolVersion": 1}})
@@ -410,10 +348,7 @@ finish_prompt(msg, session_id); sys.exit(0)
 
     pub fn create_envelope_only_script(tmpdir: &Path) -> String {
         write_open_prompt(
-            tmpdir,
-            "acp_envelope_only.py",
-            "",
-            "fixture-session-envelope",
+            tmpdir, "acp_envelope_only.py", "", "fixture-session-envelope",
             r#"send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "message": {"content": [{"type": "text", "text": "<<<CHAINWORKS_OUTPUT:proposal_review>>>{\"status\":\"green\"}<<<END_CHAINWORKS_OUTPUT>>>"}]}}}})
 finish_prompt(msg, session_id)"#,
         )
@@ -421,20 +356,15 @@ finish_prompt(msg, session_id)"#,
 
     pub fn create_terminal_output_envelope_script(tmpdir: &Path) -> String {
         write_open_prompt(
-            tmpdir,
-            "acp_terminal_output_envelope.py",
-            "",
-            "fixture-session-terminal-output-envelope",
+            tmpdir, "acp_terminal_output_envelope.py", "", "fixture-session-terminal-output-envelope",
             r#"reply(msg, {"stopReason": "end_turn", "sessionId": session_id, "output": [{"type": "text", "text": "<<<CHAINWORKS_OUTPUT:proposal_review>>>{\"status\":\"green\"}<<<END_CHAINWORKS_OUTPUT>>>"}]})"#,
         )
     }
 
     pub fn create_p084_like_stringified_terminal_output_script(tmpdir: &Path) -> String {
         write_open_prompt(
-            tmpdir,
-            "acp_p084_like_stringified_terminal_output.py",
-            "",
-            "fixture-session-p084-like-stringified-output",
+            tmpdir, "acp_p084_like_stringified_terminal_output.py",
+            "", "fixture-session-p084-like-stringified-output",
             r#"payload = {"CHAINWORKS_OUTPUT": {
     "implementation_progress": {"status": "in_progress", "summary": "P084 retry reached output materialization", "completed_tasks": [], "remaining_tasks": ["finish rollout readback"]},
     "implementation_self_assessment": {"status": "needs_code_fixes", "seemingly_complete": False, "remaining_code_tasks": [], "handoff_tasks": [], "known_risks": [], "tests_run": [], "docs_impacted": [], "verification_green": True},
@@ -446,10 +376,7 @@ reply(msg, {"stopReason": "end_turn", "sessionId": session_id, "output": [{"type
 
     pub fn create_json_object_envelope_script(tmpdir: &Path) -> String {
         write_open_prompt(
-            tmpdir,
-            "acp_json_object_envelope.py",
-            "",
-            "fixture-session-json-envelope",
+            tmpdir, "acp_json_object_envelope.py", "", "fixture-session-json-envelope",
             r#"payload = {"CHAINWORKS_OUTPUT": {"proposal_review": {"status": "green"}, "/tmp/run/implementation/progress.md": {"seemingly_complete": True}}}
 send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": json.dumps(payload)}}}})
 finish_prompt(msg, session_id)"#,
@@ -458,9 +385,7 @@ finish_prompt(msg, session_id)"#,
 
     pub fn create_codex_task_complete_without_terminal_script(tmpdir: &Path) -> String {
         write_cwd_prompt(
-            tmpdir,
-            "acp_codex_task_complete_without_terminal.py",
-            "",
+            tmpdir, "acp_codex_task_complete_without_terminal.py", "",
             "codex-fixture-session-store-terminal",
             r#"from pathlib import Path
 require()
@@ -473,9 +398,7 @@ session_path.write_text(json.dumps({"timestamp": "2026-05-31T08:30:25.238Z", "ty
 
     pub fn create_codex_credits_exhausted_prompt_error_script(tmpdir: &Path) -> String {
         write_open_prompt(
-            tmpdir,
-            "acp_codex_credits_exhausted_prompt_error.py",
-            "",
+            tmpdir, "acp_codex_credits_exhausted_prompt_error.py", "",
             "codex-fixture-credits-exhausted",
             r#"import os; from pathlib import Path
 session_path = Path(os.environ["CODEX_HOME"]) / "sessions" / "2026" / "06" / "15" / f"{session_id}.jsonl"
@@ -487,10 +410,7 @@ send({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32603, "message": "I
 
     pub fn create_reuse_script(tmpdir: &Path) -> String {
         write_cwd_prompt(
-            tmpdir,
-            "acp_reuse.py",
-            "",
-            "fixture-session-reuse",
+            tmpdir, "acp_reuse.py", "", "fixture-session-reuse",
             r#"for turn, name in enumerate(("first.json", "second.json"), 1):
     msg = require(); open(os.path.join(cwd, name), "w").write(f'{{"turn": {turn}}}\n'); finish_prompt(msg, session_id)
 require("session/close")"#,
@@ -499,36 +419,27 @@ require("session/close")"#,
 
     pub fn create_exits_after_first_prompt_script(tmpdir: &Path) -> String {
         write_cwd_prompt(
-            tmpdir,
-            "acp_exits_after_first_prompt.py",
-            "",
-            "fixture-session-exits-after-first-prompt",
+            tmpdir, "acp_exits_after_first_prompt.py", "", "fixture-session-exits-after-first-prompt",
             r#"msg = require(); open(os.path.join(cwd, "first.json"), "w").write('{"turn": 1}\n'); finish_prompt(msg, session_id)"#,
         )
     }
 
     pub fn create_usage_script(tmpdir: &Path) -> String {
         write_open_prompt(
-            tmpdir,
-            "acp_usage.py",
-            "",
-            "fixture-session-usage",
+            tmpdir, "acp_usage.py", "", "fixture-session-usage",
             r#"send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"kind": "usage", "usage": {"cost_cents": 42, "input_tokens": 60000, "cached_input_tokens": 6000, "output_tokens": 1200, "model_context_window": 200000}}}})
 finish_prompt(msg, session_id)"#,
         )
     }
 
     pub fn create_capability_probe_script(tmpdir: &Path, http_mcp: bool) -> String {
-        let (script_name, marker_name, flag) = if http_mcp {
-            ("acp_probe_http.py", "probe-http-count.txt", "True")
-        } else {
+        let (script_name, marker_name, flag) = if http_mcp { ("acp_probe_http.py", "probe-http-count.txt", "True") } else {
             ("acp_probe_stdio.py", "probe-stdio-count.txt", "False")
         };
         let marker = tmpdir.join(marker_name);
         let mp = marker.to_string_lossy();
         write_acp_script(
-            tmpdir,
-            script_name,
+            tmpdir, script_name,
             format!(
                 r#"import pathlib
 msg = require()
@@ -541,16 +452,11 @@ sys.exit(0)
         )
     }
 
-    pub fn create_broker_attach_session_script(
-        tmpdir: &Path,
-        capture_path: &Path,
-        warmup_marker_path: Option<&Path>,
-    ) -> String {
+    pub fn create_broker_attach_session_script(tmpdir: &Path, capture_path: &Path, warmup_marker_path: Option<&Path>,) -> String {
         let cp = capture_path.to_string_lossy();
         let (name, sid, warmup_guard) = match warmup_marker_path {
             Some(wm) => (
-                "acp_broker_attach_requires_warmup.py",
-                "fixture-session-broker-attach-warmup",
+                "acp_broker_attach_requires_warmup.py", "fixture-session-broker-attach-warmup",
                 format!(
                     r#"if not pathlib.Path({:?}).exists():
     send({{"jsonrpc": "2.0", "id": msg["id"], "error": {{"code": -32000, "message": "warmup marker missing before session/new"}}}}); sys.exit(2)"#,
@@ -560,8 +466,7 @@ sys.exit(0)
             None => ("acp_broker_attach.py", "fixture-session-broker-attach", String::new()),
         };
         write_acp_script(
-            tmpdir,
-            name,
+            tmpdir, name,
             format!(
                 r#"import pathlib
 recv = recv_strict
@@ -577,15 +482,10 @@ finish_prompt(require(), {sid:?}); read_trailing_message(); sys.exit(0)
         )
     }
 
-    pub fn create_broker_attach_blocking_close_script(
-        tmpdir: &Path,
-        close_seen_path: &Path,
-        allow_close_path: &Path,
-    ) -> String {
+    pub fn create_broker_attach_blocking_close_script(tmpdir: &Path, close_seen_path: &Path, allow_close_path: &Path,) -> String {
         let (cs, ac) = (close_seen_path.to_string_lossy(), allow_close_path.to_string_lossy());
         write_acp_script(
-            tmpdir,
-            "acp_broker_attach_blocking_close.py",
+            tmpdir, "acp_broker_attach_blocking_close.py",
             format!(
                 r#"import pathlib, time
 recv = recv_strict
@@ -609,33 +509,25 @@ fn canonical_tempdir_path(tmp: &tempfile::TempDir) -> String {
 }
 
 #[cfg(unix)]
-fn spawn_piped(script: &str) -> Child {
-    Command::new(script).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
-}
+fn spawn_piped(script: &str) -> Child { Command::new(script).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap() }
 
 #[cfg(unix)]
 fn adapter_test_request(tmp: &tempfile::TempDir, provider: &str) -> ExecutionRequest {
     ExecutionRequest {
-        run_id: RunId::new(),
-        stage_id: "stage_test".into(),
-        attempt_number: 1,
-        agent_id: "test-agent".into(),
-        provider: provider.into(),
+        run_id: RunId::new(), stage_id: "stage_test".into(), attempt_number: 1,
+        agent_id: "test-agent".into(), provider: provider.into(),
         workspace_root: tmp.path().to_string_lossy().into_owned(),
         prompt: "test prompt".into(),
         legacy_broad_discovery_policy: LegacyBroadDiscoveryPolicy::Disabled,
-        owner_kind: "stage_execution".to_string(),
-        ..crate::test_requests::execution_request()
+        owner_kind: "stage_execution".to_string(),..crate::test_requests::execution_request()
     }
 }
 
 #[cfg(unix)]
 fn brokered_xcode_request(tmp: &tempfile::TempDir, provider: &str) -> ExecutionRequest {
     ExecutionRequest {
-        stage_id: "stage_xcode".into(),
-        agent_id: "xcode-agent".into(),
-        workspace_root: canonical_tempdir_path(tmp),
-        prompt: "use xcode".into(),
+        stage_id: "stage_xcode".into(), agent_id: "xcode-agent".into(),
+        workspace_root: canonical_tempdir_path(tmp), prompt: "use xcode".into(),
         mcp_servers: vec![AcpMcpServerPayload {
             id: "xcode-broker".into(),
             extension_id: "xcode".into(),
@@ -643,17 +535,12 @@ fn brokered_xcode_request(tmp: &tempfile::TempDir, provider: &str) -> ExecutionR
                 intent: BrokeredXcodeMcpIntent {
                     extension_id: "xcode".into(),
                     runtime_id: "xcode-broker".into(),
-                    server_id: "xcode".into(),
-                    workspace_root: None,
-                    xcode_pid_selector: None,
-                    runtime_profile_id: Some("profile-xcode".into()),
-                    permission_profile_id: None,
-                    resolved_tool_allowlist_hash: None,
-                    provider_http_required: true,
+                    server_id: "xcode".into(), workspace_root: None, xcode_pid_selector: None,
+                    runtime_profile_id: Some("profile-xcode".into()), permission_profile_id: None,
+                    resolved_tool_allowlist_hash: None, provider_http_required: true,
                 },
             },
-        }],
-        ..adapter_test_request(tmp, provider)
+        }],..adapter_test_request(tmp, provider)
     }
 }
 
@@ -665,81 +552,47 @@ fn brokered_xcode_request_with_exec(tmp: &tempfile::TempDir) -> ExecutionRequest
 #[cfg(unix)]
 fn codex_variant_request(tmp: &tempfile::TempDir) -> ExecutionRequest {
     ExecutionRequest {
-        stage_id: "stage_codex_variant".into(),
-        agent_id: "codex-variant-agent".into(),
-        model: Some("gpt-5.6-sol".into()),
-        effort: Some("max".into()),
-        workspace_root: canonical_tempdir_path(tmp),
-        prompt: "prove exact effort".into(),
-        ..adapter_test_request(tmp, "codex")
+        stage_id: "stage_codex_variant".into(), agent_id: "codex-variant-agent".into(),
+        model: Some("gpt-5.6-sol".into()), effort: Some("max".into()),
+        workspace_root: canonical_tempdir_path(tmp), prompt: "prove exact effort".into(),..adapter_test_request(tmp, "codex")
     }
 }
 
 #[cfg(unix)]
 fn expect_broker_obs(update: &XcodeRuntimeObservationUpdate) -> &McpBrokerObservation {
-    match update {
-        XcodeRuntimeObservationUpdate::McpBrokerObservation(obs) => obs,
-        other => panic!("unexpected update: {other:?}"),
-    }
+    match update { XcodeRuntimeObservationUpdate::McpBrokerObservation(obs) => obs, other => panic!("unexpected update: {other:?}"), }
 }
 
 #[cfg(unix)]
-fn broker_obs_by_disposition<'a>(
-    updates: &'a [XcodeRuntimeObservationUpdate],
-    disposition: &str,
-) -> Vec<&'a McpBrokerObservation> {
-    updates
-        .iter()
-        .filter_map(|u| match u {
+fn broker_obs_by_disposition<'a>(updates: &'a[XcodeRuntimeObservationUpdate], disposition: &str,) -> Vec<&'a McpBrokerObservation> {
+    updates.iter().filter_map(|u| match u {
             XcodeRuntimeObservationUpdate::McpBrokerObservation(obs) if obs.backend_start_disposition == disposition => Some(obs),
             _ => None,
-        })
-        .collect()
+        }).collect()
 }
 
 #[cfg(unix)]
-struct TestMcpBackend {
-    tools_list_delay: Option<Duration>,
-    fail_tools_list: bool,
-    result: Value,
-    pid: Option<i64>,
-}
+struct TestMcpBackend { tools_list_delay: Option<Duration>, fail_tools_list: bool, result: Value, pid: Option<i64>, }
 
 #[cfg(unix)]
 #[async_trait::async_trait]
 impl XcodeMcpBackend for TestMcpBackend {
-    async fn forward_json_rpc(
-        &self,
-        _context: XcodeMcpBackendRequestContext,
-        request: Value,
-    ) -> anyhow::Result<Value> {
+    async fn forward_json_rpc(&self, _context: XcodeMcpBackendRequestContext, request: Value,) -> anyhow::Result<Value> {
         if request.get("method").and_then(Value::as_str) == Some("tools/list") {
-            if let Some(delay) = self.tools_list_delay {
-                tokio::time::sleep(delay).await;
-            }
-            if self.fail_tools_list {
-                anyhow::bail!("xcode_mcp_backend_crashed: fixture backend stopped");
-            }
+            if let Some(delay) = self.tools_list_delay { tokio::time::sleep(delay).await; }
+            if self.fail_tools_list { anyhow::bail!("xcode_mcp_backend_crashed: fixture backend stopped"); }
         }
-        Ok(json!({
-            "jsonrpc": "2.0",
-            "id": request.get("id").cloned().unwrap_or(Value::Null),
-            "result": self.result.clone()
-        }))
+        Ok(json!({"jsonrpc": "2.0", "id": request.get("id").cloned().unwrap_or(Value::Null), "result": self.result.clone()}))
     }
 
-    async fn backend_process_id(&self, _lease_id: &str) -> Option<i64> {
-        self.pid
-    }
+    async fn backend_process_id(&self, _lease_id: &str) -> Option<i64> { self.pid }
 }
 
 #[cfg(unix)]
 #[derive(Default)]
 struct FixtureLeaseAttacher {
-    static_lease_id: Option<&'static str>,
-    token_override: Option<&'static str>,
-    warmup_marker: Option<PathBuf>,
-    released: Option<Arc<Mutex<Vec<String>>>>,
+    static_lease_id: Option<&'static str>, token_override: Option<&'static str>,
+    warmup_marker: Option<PathBuf>, released: Option<Arc<Mutex<Vec<String>>>>,
 }
 
 #[cfg(unix)]
@@ -748,25 +601,15 @@ fn claude_manager(script: String) -> AcpRuntimeManager {
 }
 
 #[cfg(unix)]
-async fn run_claude(
-    tmp: &tempfile::TempDir,
-    script: String,
-    broad: bool,
-    mutate: impl FnOnce(&mut ExecutionRequest),
-) -> acp::ExecutionResult {
+async fn run_claude(tmp: &tempfile::TempDir, script: String, broad: bool, mutate: impl FnOnce(&mut ExecutionRequest),) -> acp::ExecutionResult {
     let mut req = adapter_test_request(tmp, "claude");
-    if broad {
-        req.legacy_broad_discovery_policy = LegacyBroadDiscoveryPolicy::WorkflowOptIn;
-    }
+    if broad { req.legacy_broad_discovery_policy = LegacyBroadDiscoveryPolicy::WorkflowOptIn; }
     mutate(&mut req);
     ClaudeAgentAdapter::new_with_binary(script).execute(req).await.unwrap()
 }
 
 #[cfg(unix)]
-fn test_pool(
-    cfg: XcodeMcpBridgePoolConfig,
-    backend: Option<TestMcpBackend>,
-) -> (Arc<XcodeMcpBridgePool>, Arc<bridge_pool::CollectingSink>) {
+fn test_pool(cfg: XcodeMcpBridgePoolConfig, backend: Option<TestMcpBackend>,) -> (Arc<XcodeMcpBridgePool>, Arc<bridge_pool::CollectingSink>) {
     let sink = Arc::new(bridge_pool::CollectingSink::default());
     let pool = match backend {
         Some(b) => XcodeMcpBridgePool::new_with_sink_and_backend(cfg, sink.clone(), Arc::new(b)),
@@ -776,31 +619,18 @@ fn test_pool(
 }
 
 #[cfg(unix)]
-fn jsonrpc_tools_list(id: u64) -> Value {
-    json!({"jsonrpc": "2.0", "id": id, "method": "tools/list"})
-}
+fn jsonrpc_tools_list(id: u64) -> Value { json!({"jsonrpc": "2.0", "id": id, "method": "tools/list"}) }
 
 #[cfg(unix)]
-fn jsonrpc_tools_call(id: u64, name: &str) -> Value {
-    json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name}})
-}
+fn jsonrpc_tools_call(id: u64, name: &str) -> Value { json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name}}) }
 
 #[cfg(unix)]
 #[async_trait::async_trait]
 impl XcodeBrokerLeaseAttacher for FixtureLeaseAttacher {
-    async fn attach_brokered_xcode_leases(
-        &self,
-        req: &ExecutionRequest,
-    ) -> anyhow::Result<BrokeredXcodeLeaseAttachment> {
+    async fn attach_brokered_xcode_leases(&self, req: &ExecutionRequest,) -> anyhow::Result<BrokeredXcodeLeaseAttachment> {
         let gen = req.session_generation_id.as_deref().unwrap_or("missing-generation");
-        let lease_id = self
-            .static_lease_id
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("lease-{gen}"));
-        let token = self
-            .token_override
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("Bearer token-{gen}"));
+        let lease_id = self.static_lease_id.map(str::to_string).unwrap_or_else(|| format!("lease-{gen}"));
+        let token = self.token_override.map(str::to_string).unwrap_or_else(|| format!("Bearer token-{gen}"));
         let mut attached = req.clone();
         let mut lease_ids = Vec::new();
         for server in &mut attached.mcp_servers {
@@ -808,12 +638,8 @@ impl XcodeBrokerLeaseAttacher for FixtureLeaseAttacher {
                 lease_ids.push(lease_id.clone());
                 let headers = BTreeMap::from([("Authorization".to_string(), token.clone())]);
                 *server = AcpMcpServerPayload {
-                    id: intent.runtime_id.clone(),
-                    extension_id: intent.extension_id.clone(),
-                    transport: ResolvedMcpServerTransport::Http {
-                        url: format!("http://127.0.0.1:8123/xcode-mcp/{lease_id}"),
-                        headers,
-                    },
+                    id: intent.runtime_id.clone(), extension_id: intent.extension_id.clone(),
+                    transport: ResolvedMcpServerTransport::Http { url: format!("http://127.0.0.1:8123/xcode-mcp/{lease_id}"), headers, },
                 };
             }
         }
@@ -821,16 +647,12 @@ impl XcodeBrokerLeaseAttacher for FixtureLeaseAttacher {
     }
 
     async fn warm_up_brokered_xcode_leases(&self, lease_ids: &[String]) -> anyhow::Result<()> {
-        if let Some(marker) = &self.warmup_marker {
-            std::fs::write(marker, lease_ids.join("\n"))?;
-        }
+        if let Some(marker) = &self.warmup_marker { std::fs::write(marker, lease_ids.join("\n"))?; }
         Ok(())
     }
 
     async fn release_brokered_xcode_leases(&self, lease_ids: &[String]) -> anyhow::Result<()> {
-        if let Some(released) = &self.released {
-            released.lock().await.extend_from_slice(lease_ids);
-        }
+        if let Some(released) = &self.released { released.lock().await.extend_from_slice(lease_ids); }
         Ok(())
     }
 }
@@ -847,17 +669,8 @@ async fn assert_probe_error(http_mcp: bool, marker: &str, needle: &str) {
 }
 
 #[cfg(unix)]
-async fn spawn_and_check_claude(
-    tmp: &tempfile::TempDir,
-    script: String,
-    stage: &str,
-    prompt: &str,
-    expected_status: AgentStatus,
-) -> acp::ExecutionResult {
-    let r = run_claude(tmp, script, true, |req| {
-        req.stage_id = stage.into();
-        req.prompt = prompt.into();
-    }).await;
+async fn spawn_and_check_claude(tmp: &tempfile::TempDir, script: String, stage: &str, prompt: &str, expected_status: AgentStatus,) -> acp::ExecutionResult {
+    let r = run_claude(tmp, script, true, |req| {req.stage_id = stage.into(); req.prompt = prompt.into();}).await;
     assert_eq!(r.status, expected_status, "stage={stage}");
     r
 }
@@ -867,10 +680,7 @@ async fn spawn_and_check_claude(
 #[tokio::test]
 async fn test_claude_adapter_executes_subprocess_and_returns_artifacts() {
     let tmp = tempfile::tempdir().unwrap();
-    let result = run_claude(&tmp, fixture::create_success_script(tmp.path()), true, |r| {
-        r.workspace_root = canonical_tempdir_path(&tmp);
-    })
-    .await;
+    let result = run_claude(&tmp, fixture::create_success_script(tmp.path()), true, |r| {r.workspace_root = canonical_tempdir_path(&tmp);}).await;
     assert!(result.runtime_tool_path_preflight_json.is_none());
     assert_eq!((result.status, result.artifact_paths.len()), (AgentStatus::Completed, 1));
     let pre_init = result.acp_pre_initialize_local_latency_ms.expect("P053 pre-init latency");
@@ -885,8 +695,7 @@ async fn test_claude_adapter_keeps_legacy_broad_discovery_disabled_by_default() 
     let result = run_claude(&tmp, fixture::create_success_script(tmp.path()), false, |r| {
         r.stage_id = "stage_default_no_broad".into();
         r.workspace_root = canonical_tempdir_path(&tmp);
-    })
-    .await;
+    }).await;
     assert_eq!(result.status, AgentStatus::Completed);
     assert!(result.artifact_paths.is_empty());
 }
@@ -901,10 +710,8 @@ async fn p053_manual_reference_workspace_pre_initialize_latency() {
     let tmp = tempfile::tempdir().unwrap();
     let adapter = ClaudeAgentAdapter::new_with_binary(fixture::create_noop_prompt_script(tmp.path()));
     let req = ExecutionRequest {
-        stage_id: "p053_manual_reference_workspace".into(),
-        workspace_root: workspace_root.clone(),
-        prompt: "P053 manual reference workspace latency spot-check".into(),
-        ..adapter_test_request(&tmp, "claude")
+        stage_id: "p053_manual_reference_workspace".into(), workspace_root: workspace_root.clone(),
+        prompt: "P053 manual reference workspace latency spot-check".into(),..adapter_test_request(&tmp, "claude")
     };
     let result = adapter.execute(req).await.unwrap();
     assert_eq!(result.status, AgentStatus::Completed);
@@ -920,16 +727,13 @@ async fn mcp_servers_session_new_serialization_tests() {
     let tmp = tempfile::tempdir().unwrap();
     let req = ExecutionRequest {
         mcp_servers: vec![AcpMcpServerPayload {
-            id: "fs-runtime".into(),
-            extension_id: "filesystem".into(),
+            id: "fs-runtime".into(), extension_id: "filesystem".into(),
             transport: ResolvedMcpServerTransport::Stdio {
-                command: "mcp-filesystem".into(),
-                args: vec!["--root".into(), "/tmp".into()],
+                command: "mcp-filesystem".into(), args: vec!["--root".into(), "/tmp".into()],
                 env: [("MCP_TOKEN".to_string(), "secret".to_string())].into_iter().collect(),
             },
         }],
-        legacy_broad_discovery_policy: LegacyBroadDiscoveryPolicy::WorkflowOptIn,
-        ..adapter_test_request(&tmp, "claude")
+        legacy_broad_discovery_policy: LegacyBroadDiscoveryPolicy::WorkflowOptIn,..adapter_test_request(&tmp, "claude")
     };
     let captured = build_session_new_params(&req, &AcpSessionConfig::default()).unwrap();
     let s = &captured["mcpServers"][0];
@@ -950,8 +754,7 @@ async fn http_mcp_servers_session_new_serialization_tests() {
                 url: "http://127.0.0.1:8123/xcode-mcp/lease-1".into(),
                 headers: [("Authorization".to_string(), "Bearer redacted".to_string())].into_iter().collect(),
             },
-        }],
-        ..adapter_test_request(&tmp, "codex")
+        }],..adapter_test_request(&tmp, "codex")
     };
     let captured = build_session_new_params(&req, &AcpSessionConfig::default()).unwrap();
     let s = &captured["mcpServers"][0];
@@ -1014,8 +817,7 @@ async fn codex_closed_effort_table_serializes_exactly_one_wire_lane() {
         ("case_varied_model", Some("GPT-5.6-SOL"), Some("max"), "gpt-5.6-sol", Some("max"), false),
         ("bare_absent", Some("gpt-5.6-sol"), None, "gpt-5.6-sol", None, false),
         ("trailing_slash", Some("gpt-5.6-sol/"), None, "gpt-5.6-sol/", None, false),
-        ("default_absent", None, None, "gpt-5.6", None, false),
-    ];
+        ("default_absent", None, None, "gpt-5.6", None, false),];
     for (name, model, effort, expected_model, expected_effort, exact_lane) in cases {
         let tmp = tempfile::tempdir().unwrap();
         let observed_path = tmp.path().join(format!("observed-{name}.json"));
@@ -1029,8 +831,7 @@ async fn codex_closed_effort_table_serializes_exactly_one_wire_lane() {
         assert_eq!(
             usize::from(!spec.exact_best_effort_config_options.is_empty()) + usize::from(!spec.config_options.is_empty()),
             usize::from(expected_effort.is_some()),
-            "{name} must enter exactly one effort lane"
-        );
+            "{name} must enter exactly one effort lane");
         let mut session = AcpTransportSession::start(child, &request, &spec.as_config()).await.unwrap();
         session.prompt(&request).await.unwrap();
         session.close().await.unwrap();
@@ -1111,8 +912,7 @@ async fn xcode_mcp_bridge_pool_records_slow_tools_list_without_human_action_clai
     let tmp = tempfile::tempdir().unwrap();
     let (pool, sink) = test_pool(
         XcodeMcpBridgePoolConfig { spawn_init_timeout: Duration::from_secs(10), ..bridge_pool::config() },
-        Some(TestMcpBackend { tools_list_delay: Some(Duration::from_secs(6)), fail_tools_list: false, result: json!({"tools": []}), pid: None }),
-    );
+        Some(TestMcpBackend { tools_list_delay: Some(Duration::from_secs(6)), fail_tools_list: false, result: json!({"tools": []}), pid: None }),);
     let lease_id = pool.attach_brokered_xcode_leases(&brokered_xcode_request_with_exec(&tmp)).await.unwrap().lease_ids[0].clone();
     let p = pool.clone();
     let forward = tokio::spawn(async move { p.forward_json_rpc_request(&lease_id, jsonrpc_tools_list(2)).await.unwrap() });
@@ -1135,8 +935,7 @@ async fn xcode_mcp_bridge_pool_times_out_backend_request_after_action_required_b
     let tmp = tempfile::tempdir().unwrap();
     let (pool, sink) = test_pool(
         XcodeMcpBridgePoolConfig { spawn_init_timeout: Duration::from_secs(10), ..bridge_pool::config() },
-        Some(TestMcpBackend { tools_list_delay: Some(Duration::from_secs(60)), fail_tools_list: false, result: json!({"tools": []}), pid: None }),
-    );
+        Some(TestMcpBackend { tools_list_delay: Some(Duration::from_secs(60)), fail_tools_list: false, result: json!({"tools": []}), pid: None }),);
     let lease_id = pool.attach_brokered_xcode_leases(&brokered_xcode_request_with_exec(&tmp)).await.unwrap().lease_ids[0].clone();
     let p = pool.clone();
     let forward = tokio::spawn(async move { p.forward_json_rpc_request(&lease_id, jsonrpc_tools_list(2)).await });
@@ -1164,8 +963,7 @@ async fn xcode_mcp_bridge_pool_records_backend_request_observations() {
     let tmp = tempfile::tempdir().unwrap();
     let (pool, sink) = test_pool(
         XcodeMcpBridgePoolConfig { spawn_init_timeout: Duration::from_secs(1), ..bridge_pool::config() },
-        Some(TestMcpBackend { tools_list_delay: None, fail_tools_list: true, result: json!({"ok": true}), pid: Some(54321) }),
-    );
+        Some(TestMcpBackend { tools_list_delay: None, fail_tools_list: true, result: json!({"ok": true}), pid: Some(54321) }),);
     let lease_id = &pool.attach_brokered_xcode_leases(&brokered_xcode_request_with_exec(&tmp)).await.unwrap().lease_ids[0];
     assert_eq!(pool.forward_json_rpc_request(lease_id, json!({"jsonrpc":"2.0","id":1,"method":"initialize"})).await.unwrap()["result"]["ok"], true);
     assert!(pool.forward_json_rpc_request(lease_id, jsonrpc_tools_list(2)).await.unwrap_err().to_string().contains("xcode_mcp_backend_crashed"));
@@ -1186,8 +984,7 @@ async fn xcode_mcp_bridge_pool_expires_reserved_first_connect_leases() {
     let tmp = tempfile::tempdir().unwrap();
     let (pool, sink) = test_pool(
         XcodeMcpBridgePoolConfig { max_active_leases: 2, first_connect_timeout: Duration::from_millis(0), ..bridge_pool::config() },
-        None,
-    );
+        None,);
     let attachment = pool.attach_brokered_xcode_leases(&brokered_xcode_request_with_exec(&tmp)).await.unwrap();
     assert_eq!(pool.cleanup_first_connect_timeouts().await.unwrap(), attachment.lease_ids);
     assert_eq!(pool.active_lease_count().await, 0);
@@ -1203,8 +1000,7 @@ async fn xcode_mcp_bridge_pool_rejects_when_disabled() {
     let tmp = tempfile::tempdir().unwrap();
     let (pool, sink) = test_pool(
         XcodeMcpBridgePoolConfig { max_queued_leases: 1, queue_timeout: Duration::from_secs(1), broker_disabled: true, ..bridge_pool::config() },
-        None,
-    );
+        None,);
     assert!(pool.attach_brokered_xcode_leases(&brokered_xcode_request_with_exec(&tmp)).await.unwrap_err().to_string().contains("xcode_mcp_broker_disabled"));
     assert_eq!((pool.active_lease_count().await, pool.queued_lease_count()), (0, 0));
     let updates = sink.updates.lock().await;
@@ -1217,18 +1013,13 @@ async fn xcode_mcp_bridge_pool_rejects_when_disabled() {
 #[tokio::test]
 async fn xcode_mcp_bridge_pool_waits_for_queued_capacity() {
     let tmp = tempfile::tempdir().unwrap();
-    let (pool, sink) = test_pool(
-        XcodeMcpBridgePoolConfig { max_queued_leases: 1, queue_timeout: Duration::from_secs(1), ..bridge_pool::config() },
-        None,
-    );
+    let (pool, sink) = test_pool(XcodeMcpBridgePoolConfig {max_queued_leases: 1, queue_timeout: Duration::from_secs(1),..bridge_pool::config()}, None,);
     let first = pool.attach_brokered_xcode_leases(&brokered_xcode_request_with_exec(&tmp)).await.unwrap();
     let second_req = brokered_xcode_request_with_exec(&tmp);
     let p = pool.clone();
     let queued = tokio::spawn(async move { p.attach_brokered_xcode_leases(&second_req).await.unwrap() });
     for _ in 0..50 {
-        if pool.queued_lease_count() == 1 {
-            break;
-        }
+        if pool.queued_lease_count() == 1 { break; }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(pool.queued_lease_count(), 1);
@@ -1262,10 +1053,7 @@ async fn xcode_mcp_bridge_pool_enforces_per_lease_tool_policy() {
         ("build-only".to_string(), BTreeSet::from(["xcode.build".to_string()])),
         ("test-only".to_string(), BTreeSet::from(["xcode.test".to_string()])),
     ]);
-    let (pool, sink) = test_pool(
-        XcodeMcpBridgePoolConfig { max_active_leases: 2, tool_allowlists_by_hash: allowlists, ..bridge_pool::config() },
-        None,
-    );
+    let (pool, sink) = test_pool(XcodeMcpBridgePoolConfig {max_active_leases: 2, tool_allowlists_by_hash: allowlists,..bridge_pool::config()}, None,);
     let attach_with_hash = |hash: &str| {
         let mut req = brokered_xcode_request_with_exec(&tmp);
         if let ResolvedMcpServerTransport::XcodeBrokerIntent { intent } = &mut req.mcp_servers[0].transport {
@@ -1299,9 +1087,7 @@ async fn runtime_manager_attaches_brokered_xcode_http_lease_before_session_new()
     let capture_path = tmp.path().join("captured-session-new.json");
     let manager = claude_manager(fixture::create_broker_attach_session_script(tmp.path(), &capture_path, None));
     manager.set_xcode_broker_lease_attacher(Arc::new(FixtureLeaseAttacher {
-        static_lease_id: Some("lease-fixture"),
-        token_override: Some("Bearer fixture-redacted"),
-        ..Default::default()
+        static_lease_id: Some("lease-fixture"), token_override: Some("Bearer fixture-redacted"),..Default::default()
     }));
     let result = manager.start_session(brokered_xcode_request(&tmp, "claude")).await.unwrap();
     assert_eq!(result.status, AgentStatus::Completed);
@@ -1319,10 +1105,8 @@ async fn runtime_manager_warms_brokered_xcode_lease_before_session_new() {
     let (capture_path, warmup_marker) = (tmp.path().join("captured-session-new.json"), tmp.path().join("warmup-ready.txt"));
     let manager = claude_manager(fixture::create_broker_attach_session_script(tmp.path(), &capture_path, Some(&warmup_marker)));
     manager.set_xcode_broker_lease_attacher(Arc::new(FixtureLeaseAttacher {
-        static_lease_id: Some("lease-warmup"),
-        token_override: Some("Bearer fixture-redacted"),
-        warmup_marker: Some(warmup_marker.clone()),
-        ..Default::default()
+        static_lease_id: Some("lease-warmup"), token_override: Some("Bearer fixture-redacted"),
+        warmup_marker: Some(warmup_marker.clone()),..Default::default()
     }));
     let result = manager.start_session(brokered_xcode_request(&tmp, "claude")).await.unwrap();
     assert_eq!(result.status, AgentStatus::Completed);
@@ -1338,10 +1122,7 @@ async fn runtime_manager_close_all_sessions_releases_brokered_xcode_leases_befor
     let (close_seen, allow_close) = (tmp.path().join("close-seen.txt"), tmp.path().join("allow-close.txt"));
     let manager = Arc::new(claude_manager(fixture::create_broker_attach_blocking_close_script(tmp.path(), &close_seen, &allow_close)));
     let released = Arc::new(Mutex::new(Vec::new()));
-    manager.set_xcode_broker_lease_attacher(Arc::new(FixtureLeaseAttacher {
-        released: Some(Arc::clone(&released)),
-        ..Default::default()
-    }));
+    manager.set_xcode_broker_lease_attacher(Arc::new(FixtureLeaseAttacher {released: Some(Arc::clone(&released)),..Default::default()}));
     for generation_id in ["generation-a", "generation-b"] {
         let mut req = brokered_xcode_request(&tmp, "claude");
         req.keep_session_alive = true;
@@ -1350,10 +1131,7 @@ async fn runtime_manager_close_all_sessions_releases_brokered_xcode_leases_befor
         assert_eq!(result.status, AgentStatus::Completed);
         assert_eq!(result.session_generation_id.as_deref(), Some(generation_id));
         assert!(manager.has_live_session(generation_id, None).await);
-        assert!(
-            released.lock().await.is_empty(),
-            "completed kept sessions must retain brokered leases until explicit close"
-        );
+        assert!(released.lock().await.is_empty(), "completed kept sessions must retain brokered leases until explicit close");
     }
     let m = Arc::clone(&manager);
     let close_task = tokio::spawn(async move { m.close_all_sessions().await });
@@ -1361,14 +1139,10 @@ async fn runtime_manager_close_all_sessions_releases_brokered_xcode_leases_befor
         loop {
             let mut ids = released.lock().await.clone();
             ids.sort();
-            if ids == ["lease-generation-a", "lease-generation-b"] {
-                break;
-            }
+            if ids == ["lease-generation-a", "lease-generation-b"] { break; }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-    })
-    .await
-    .expect("leases must release before blocked close finishes");
+    }).await.expect("leases must release before blocked close finishes");
     assert!(!close_task.is_finished());
     std::fs::write(&allow_close, "ok").unwrap();
     assert_eq!(timeout(Duration::from_secs(5), close_task).await.unwrap().unwrap(), 2);
@@ -1385,10 +1159,8 @@ async fn runtime_manager_releases_brokered_xcode_lease_when_kept_session_fails()
     let manager = AcpRuntimeManager::new_with_adapters(vec![adapter]);
     let released = Arc::new(Mutex::new(Vec::new()));
     manager.set_xcode_broker_lease_attacher(Arc::new(FixtureLeaseAttacher {
-        static_lease_id: Some("lease-failed"),
-        token_override: Some("Bearer token-failed"),
-        released: Some(Arc::clone(&released)),
-        ..Default::default()
+        static_lease_id: Some("lease-failed"), token_override: Some("Bearer token-failed"),
+        released: Some(Arc::clone(&released)),..Default::default()
     }));
 
     let _exit_on_drop = fixture::FixtureExitSignalGuard(exit_signal.clone());
@@ -1400,35 +1172,17 @@ async fn runtime_manager_releases_brokered_xcode_lease_when_kept_session_fails()
 
     assert_eq!(result.status, AgentStatus::Failed);
     assert_eq!(result.session_generation_id.as_deref(), Some("generation-failed"));
-    assert!(
-        manager.has_live_session("generation-failed", None).await,
-        "a deliberately live failed session must remain available for output repair"
-    );
-    assert!(
-        released.lock().await.is_empty(),
-        "a live failed kept session must retain its brokered Xcode lease"
-    );
+    assert!(manager.has_live_session("generation-failed", None).await, "a deliberately live failed session must remain available for output repair");
+    assert!(released.lock().await.is_empty(), "a live failed kept session must retain its brokered Xcode lease");
 
     std::fs::write(&exit_signal, "exit").unwrap();
     const FIXTURE_EXIT_OBSERVATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
     tokio::time::timeout(FIXTURE_EXIT_OBSERVATION_TIMEOUT, async {
-        while manager.has_live_session("generation-failed", None).await {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("the owned provider must exit and be observed after its exit signal");
-    assert_eq!(
-        released.lock().await.as_slice(),
-        ["lease-failed"],
-        "observing the provider exit must release its exact brokered Xcode lease once"
-    );
+        while manager.has_live_session("generation-failed", None).await { tokio::time::sleep(std::time::Duration::from_millis(10)).await; }
+    }).await.expect("the owned provider must exit and be observed after its exit signal");
+    assert_eq!(released.lock().await.as_slice(), ["lease-failed"], "observing the provider exit must release its exact brokered Xcode lease once");
     assert!(!manager.has_live_session("generation-failed", None).await);
-    assert_eq!(
-        released.lock().await.as_slice(),
-        ["lease-failed"],
-        "repeated dead-session observation must not release the lease twice"
-    );
+    assert_eq!(released.lock().await.as_slice(), ["lease-failed"], "repeated dead-session observation must not release the lease twice");
 }
 
 #[cfg(unix)]
@@ -1444,15 +1198,10 @@ async fn versioned_output_ignores_provider_session_store_after_eof_and_empty_end
     const CHILD: &str = "CHAINWORKS_TEST_P117_ISOLATED_SESSION_STORE";
     let Some(projects) = std::env::var_os(CHILD) else {
         let projects = tempfile::tempdir().unwrap();
-        let result = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", CASE, "--nocapture"])
-            .env(CHILD, projects.path())
-            .env("CHAINWORKS_CLAUDE_SESSION_STORE_ROOT", projects.path())
-            .env("CHAINWORKS_SESSION_STORE_ROOT", projects.path().join("archive"))
-            .output()
+        let result = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", CASE, "--nocapture"]).env(CHILD, projects.path())
+            .env("CHAINWORKS_CLAUDE_SESSION_STORE_ROOT", projects.path()).env("CHAINWORKS_SESSION_STORE_ROOT", projects.path().join("archive")).output()
             .unwrap();
-        assert!(result.status.success(), "{}\n{}", String::from_utf8_lossy(&result.stdout),
-            String::from_utf8_lossy(&result.stderr));
+        assert!(result.status.success(), "{}\n{}", String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
         return;
     };
     let tmp = tempfile::tempdir().unwrap();
@@ -1465,13 +1214,9 @@ async fn versioned_output_ignores_provider_session_store_after_eof_and_empty_end
     request.agent_execution_id = Some(domain::ids::AgentExecutionId::new());
     let reply = serde_json::json!({
         "CHAINWORKS_OUTPUT": {"report": "only in provider session store"},
-        "stage": request.stage_execution_id, "execution": request.agent_execution_id,
-    });
-    let line = serde_json::json!({"type": "assistant", "message": {
-        "stop_reason": "end_turn", "content": [{"type":"text","text":reply.to_string()}]
-    }});
-    std::fs::write(std::path::Path::new(&projects).join("fixture-session-noop.jsonl"),
-        format!("{line}\n")).unwrap();
+        "stage": request.stage_execution_id, "execution": request.agent_execution_id,});
+    let line = serde_json::json!({"type": "assistant", "message": {"stop_reason": "end_turn", "content": [{"type": "text", "text": reply.to_string()}]}});
+    std::fs::write(std::path::Path::new(&projects).join("fixture-session-noop.jsonl"), format!("{line}\n")).unwrap();
     let claude = ClaudeAgentAdapter::new_with_binary(fixture::create_noop_prompt_script(tmp.path()));
     // Capture the same row through the legacy fallback to prove the fixture is readable.
     let legacy = claude.execute(request.clone()).await.unwrap();
@@ -1578,18 +1323,12 @@ async fn codex_task_complete_session_store_recovers_missing_acp_terminal_respons
     let req = ExecutionRequest {
         stage_id: "state_9_implementation_reviewed".into(),
         agent_id: "proposal_implementation_auditor".into(),
-        model: Some("gpt-5.6".into()),
-        prompt: "audit".into(),
+        model: Some("gpt-5.6".into()), prompt: "audit".into(),
         expected_outputs: vec![ExpectedOutputSpec {
-            output_name: "audit_report".into(),
-            target_path: audit_path.clone(),
-            display_label: "Audit report".into(),
-            contract_id: Some("audit_report_v1".into()),
-            max_bytes: 128 * 1024,
-            aggregate_acceptance_cap_bytes: 256 * 1024,
-            ..crate::test_records::test_expected_output()
-        }],
-        ..adapter_test_request(&tmp, "codex")
+            output_name: "audit_report".into(), target_path: audit_path.clone(),
+            display_label: "Audit report".into(), contract_id: Some("audit_report_v1".into()),
+            max_bytes: 128 * 1024, aggregate_acceptance_cap_bytes: 256 * 1024,..crate::test_records::test_expected_output()
+        }],..adapter_test_request(&tmp, "codex")
     };
     let result = adapter.execute(req).await.unwrap();
     assert_eq!(result.status, AgentStatus::Completed);
@@ -1606,9 +1345,7 @@ async fn codex_prompt_error_uses_session_store_credits_signal_as_provider_quota(
     let req = ExecutionRequest {
         stage_id: "state_9_implementation_reviewed".into(),
         agent_id: "proposal_implementation_auditor".into(),
-        model: Some("gpt-5.6".into()),
-        prompt: "audit".into(),
-        ..adapter_test_request(&tmp, "codex")
+        model: Some("gpt-5.6".into()), prompt: "audit".into(),..adapter_test_request(&tmp, "codex")
     };
     let result = adapter.execute(req).await.unwrap();
     assert_eq!(result.status, AgentStatus::Failed);
@@ -1636,17 +1373,13 @@ async fn transport_mode_and_config_option_matrix() {
     // required config rejection vs alias resolution
     for (model, reject) in [("haiku", true), ("opus", false)] {
         let tmp = tempfile::tempdir().unwrap();
-        let script = if reject {
-            fixture::create_reject_required_config_option_script(tmp.path())
-        } else {
+        let script = if reject { fixture::create_reject_required_config_option_script(tmp.path()) } else {
             fixture::create_model_config_alias_script(tmp.path())
         };
         let req = ExecutionRequest { model: Some(model.into()), ..adapter_test_request(&tmp, "claude") };
         let cfg = AcpSessionConfig { required_config_options: vec![("model".into(), model.into())], ..AcpSessionConfig::default() };
         let res = AcpTransportSession::start(spawn_piped(&script), &req, &cfg).await;
-        if reject {
-            assert!(res.err().expect("must fail").to_string().contains("required session/set_config_option rejected for model"));
-        } else {
+        if reject { assert!(res.err().expect("must fail").to_string().contains("required session/set_config_option rejected for model")); } else {
             res.expect("alias should resolve");
         }
     }
@@ -1761,8 +1494,7 @@ async fn claude_adapter_discovery_and_envelope_matrix() {
         expected_output_paths: vec![ss.clone()],
         expected_outputs: vec![ExpectedOutputSpec {
             output_name: "result".into(), target_path: ts.clone(), display_label: "result".into(),
-            authorized_roots: vec![AuthorizedRoot { root_class: OutputRootClass::Workspace, root_path: ws }],
-            ..crate::test_records::test_expected_output()
+            authorized_roots: vec![AuthorizedRoot { root_class: OutputRootClass::Workspace, root_path: ws }],..crate::test_records::test_expected_output()
         }],
         legacy_broad_discovery_policy: LegacyBroadDiscoveryPolicy::WorkflowOptIn, ..adapter_test_request(&tmp, "claude")
     }).await.unwrap();
@@ -1911,9 +1643,7 @@ async fn runtime_manager_lifecycle_and_parent_exit_matrix() {
         let res = timeout(Duration::from_secs(5), adapter.execute(req)).await;
         if let Ok(pid) = std::fs::read_to_string(&hp) { let _ = std::process::Command::new("kill").arg("-TERM").arg(pid.trim()).status(); }
         let chain = format!("{:#}", res.expect("detect parent exit").expect_err("must fail"));
-        if after_handshake {
-            assert!(chain.contains("provider subprocess exited during active prompt"), "{chain}");
-        } else {
+        if after_handshake { assert!(chain.contains("provider subprocess exited during active prompt"), "{chain}"); } else {
             assert!(chain.contains("subprocess exited") && chain.contains("initialize handshake"), "{chain}");
         }
     }
@@ -1927,9 +1657,7 @@ mod p079_posture_tests {
 
     const CANON: &str = "/tmp/workspace/.chainworks/proposals/current/proposal.md";
 
-    fn canon_paths() -> Vec<String> {
-        vec![CANON.into(), "/tmp/workspace/.chainworks/runs/abc/output.json".into()]
-    }
+    fn canon_paths() -> Vec<String> { vec![CANON.into(), "/tmp/workspace/.chainworks/runs/abc/output.json".into()] }
 
     fn write_params(tool_name: &str, file_path: &str) -> Value {
         json!({"toolCall": {"name": tool_name, "title": format!("Write {file_path}"), "input": {"file_path": file_path, "content": "hello"}, "options": [{"optionId": "allow_once", "kind": "allow_once"}]}})
@@ -1949,11 +1677,8 @@ mod p079_posture_tests {
             (json!({"toolCall": {"name": "write_file", "title": format!("Write {CANON}"), "input": {"content": "injected"}}}), &paths[..], true, "title only"),
             (json!({"toolCall": {"name": "str_replace_editor", "input": {"command": "str_replace", "file_path": CANON, "old_str": "x", "new_str": "y"}}}), &paths[..], true, "str_replace non-write"),
             (json!({"toolCall": {"name": "str_replace_editor", "input": {"command": "write", "file_path": CANON, "new_file_contents": "content"}}}), &paths[..], false, "str_replace write"),
-            (write_params("write_file", "/tmp/workspace/anything.md"), &[][..], true, "empty canonical"),
-        ];
-        for (params, allowed, want_denied, label) in cases {
-            assert_eq!(p079_posture_denied(&params, allowed), want_denied, "{label}");
-        }
+            (write_params("write_file", "/tmp/workspace/anything.md"), &[][..], true, "empty canonical"),];
+        for (params, allowed, want_denied, label) in cases { assert_eq!(p079_posture_denied(&params, allowed), want_denied, "{label}"); }
         assert_eq!(p079_extract_decision_fields(&write_params("write_file", CANON)), ("write_file".into(), CANON.into()));
         assert!(p079_extract_decision_fields(&json!({"toolCall": {"name": "write_file", "title": "Write /tmp/workspace/secret.md"}})).1.is_empty());
     }

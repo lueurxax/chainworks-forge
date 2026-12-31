@@ -26,6 +26,7 @@ pub(crate) async fn invoke(
     now: DateTime<Utc>,
     error: &str,
     execution: AgentExecutionId,
+    claimed_attempt: Option<i64>,
     project: bool,
 ) -> Result<bool> {
     let owned: Option<(String, i64, String)> = sqlx::query_as(
@@ -54,6 +55,9 @@ pub(crate) async fn invoke(
     let Some((run, attempt, payload)) = owned else {
         return Ok(false);
     };
+    if claimed_attempt.is_some_and(|claimed| claimed != attempt) {
+        return Ok(false);
+    }
     let delay = chrono::Duration::seconds((1_i64 << attempt.clamp(0, 6)).min(60));
     let scheduled = (now + delay).to_rfc3339();
     let reason = format!("transient_persistence_contention: {error}");

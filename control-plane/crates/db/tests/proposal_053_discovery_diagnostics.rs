@@ -1,548 +1,145 @@
-#[path = "../../domain/test-support/records.rs"]
-mod test_records;
-#[path = "fixtures/workflow_records.rs"]
-mod workflow;
-
+#[path = "../../domain/test-support/records.rs"] mod test_records; #[path = "fixtures/workflow_records.rs"] mod workflow;
 use std::collections::BTreeMap;
-
-use chrono::Utc;
-use db::repos::{
-    agent_execution_discovery_diagnostics, agent_execution_runtime_facts, agent_executions,
-    command_journal, ideas, legacy_discovery_overrides, runs, stages,
-};
-use domain::agent::{AgentExecution, AgentExecutionRuntimeFacts, AgentOutputSettlement};
-use domain::discovery::{
-    AgentExecutionDiscoveryDiagnostics, BoundedMetaRootDiscovery, DiscoveryDiagnosticsV1,
+use chrono::Utc; use db::repos::{ agent_execution_discovery_diagnostics, agent_execution_runtime_facts, agent_executions,
+    command_journal, ideas, legacy_discovery_overrides, runs, stages, }; use domain::agent::{AgentExecution, AgentExecutionRuntimeFacts, AgentOutputSettlement};
+use domain::discovery::{ AgentExecutionDiscoveryDiagnostics, BoundedMetaRootDiscovery, DiscoveryDiagnosticsV1,
     LegacyBroadDiscoveryPolicy, LegacyDiscoveryOverrideInput, LegacyDiscoveryOverrideStatus,
-    OutputDiscoveryDecision, OutputDiscoveryProvenance, OutputDiscoveryReason,
-    OutputDiscoveryStatus, DISCOVERY_DIAGNOSTICS_V1_SCHEMA_VERSION,
-};
-use domain::idea::Idea;
-use domain::ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId};
-use domain::run::Run;
+    OutputDiscoveryDecision, OutputDiscoveryProvenance, OutputDiscoveryReason, OutputDiscoveryStatus, DISCOVERY_DIAGNOSTICS_V1_SCHEMA_VERSION, };
+use domain::idea::Idea; use domain::ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId}; use domain::run::Run;
 use domain::stage::{StageExecution, StageStatus};
-
 use db::test_postgres::registered_pool as test_pool;
-
-fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
-    Run {
-        artifact_root: "/tmp/artifacts".into(),
-        current_state: Some("state_1".into()),
-        ..workflow::running_run(run_id, idea_id, "wf", "Workflow", Utc::now())
-    }
+fn make_run(run_id: RunId, idea_id: IdeaId) -> Run { Run { artifact_root: "/tmp/artifacts".into(), current_state: Some("state_1".into()),
+        ..workflow::running_run(run_id, idea_id, "wf", "Workflow", Utc::now()) } }
+async fn seed_run(pool: &sqlx::PgPool) -> RunId { let idea_id = IdeaId::new(); let run_id = RunId::new(); ideas::insert( pool, &Idea { body: "Body".into(),
+            ..workflow::active_idea(idea_id, "Idea", Utc::now()) }, ) .await .unwrap(); runs::insert(pool, &make_run(run_id, idea_id)) .await .unwrap(); run_id
 }
-
-async fn seed_run(pool: &sqlx::PgPool) -> RunId {
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    ideas::insert(
-        pool,
-        &Idea {
-            body: "Body".into(),
-            ..workflow::active_idea(idea_id, "Idea", Utc::now())
-        },
-    )
-    .await
-    .unwrap();
-    runs::insert(pool, &make_run(run_id, idea_id))
-        .await
-        .unwrap();
-    run_id
-}
-
-async fn seed_retry_stage(
-    pool: &sqlx::PgPool,
-    run_id: RunId,
-    status: StageStatus,
-    attempt_number: i64,
-) -> StageExecutionId {
-    let id = StageExecutionId::new();
-    stages::insert(
-        pool,
-        &StageExecution {
-            status,
-            attempt_number,
-            retry_reason: Some("operator_retry".into()),
-            ..workflow::running_stage(id, run_id, "state_1", "State 1", Utc::now())
-        },
-    )
-    .await
-    .unwrap();
-    id
-}
-
-async fn record_override_journal(
-    pool: &sqlx::PgPool,
-    run_id: RunId,
-    command: &str,
-    source: &str,
-) -> String {
-    let journal_id = uuid::Uuid::new_v4().to_string();
-    let run_id_str = run_id.to_string();
-    command_journal::record(
-        pool,
-        &journal_id,
-        command,
-        "{}",
-        Some(&run_id_str),
-        Utc::now(),
-        Some("mcp"),
-        Some("operator-1"),
-        Some("operator"),
-        Some(source),
-        None,
-        None,
-        None,
-        None,
-    )
-    .await
-    .unwrap();
-    journal_id
-}
-
-async fn seed_execution(pool: &sqlx::PgPool) -> (RunId, AgentExecutionId) {
-    let run_id = seed_run(pool).await;
-    let stage_execution_id = StageExecutionId::new();
-    let agent_execution_id = AgentExecutionId::new();
-    stages::insert(
-        pool,
-        &workflow::running_stage(stage_execution_id, run_id, "state_1", "State 1", Utc::now()),
-    )
-    .await
-    .unwrap();
-    agent_executions::insert(
-        pool,
-        &AgentExecution {
-            id: agent_execution_id,
-            owner_execution_lineage_id: Some(stage_execution_id.to_string()),
-            ..crate::test_records::test_execution(Some(stage_execution_id))
-        },
-    )
-    .await
-    .unwrap();
-    (run_id, agent_execution_id)
-}
-
-fn base_decision(agent_execution_id: AgentExecutionId) -> OutputDiscoveryDecision {
-    OutputDiscoveryDecision {
-        status: OutputDiscoveryStatus::Missing,
-        max_bytes_applied: Some(10 * 1024 * 1024),
-        diagnostics: BTreeMap::from([(
-            "agent_execution_id".to_string(),
-            agent_execution_id.to_string(),
-        )]),
-        ..crate::test_records::test_discovery_decision()
-    }
-}
-
-fn missing_decision(agent_execution_id: AgentExecutionId) -> OutputDiscoveryDecision {
-    OutputDiscoveryDecision {
-        output_name: "implementation_self_assessment".into(),
-        reason: OutputDiscoveryReason::MissingAfterPrompt,
-        ..base_decision(agent_execution_id)
-    }
-}
-
-fn stale_decision(agent_execution_id: AgentExecutionId) -> OutputDiscoveryDecision {
-    OutputDiscoveryDecision {
-        target_path: "proposal_review.json".into(),
-        provenance: Some(OutputDiscoveryProvenance::ExactPath),
-        canonical_path: Some("/tmp/artifacts/proposal_review.json".into()),
-        size_bytes: Some(128),
-        content_digest: Some("sha256:stale".into()),
-        ..base_decision(agent_execution_id)
-    }
-}
-
-fn legacy_override_input(
-    run_id: RunId,
-    target_stage_execution_id: StageExecutionId,
-    approval_source: &str,
-    journal_id: String,
-) -> LegacyDiscoveryOverrideInput {
-    LegacyDiscoveryOverrideInput {
-        run_id,
-        stage_id: "state_1".into(),
-        workflow_id: "wf".into(),
-        target_stage_execution_id,
-        target_attempt_number: 2,
-        actor_id: "operator-1".into(),
-        reason: "legacy workflow lacks declared outputs".into(),
-        requested_policy: LegacyBroadDiscoveryPolicy::WorkflowOptIn,
-        from_policy: LegacyBroadDiscoveryPolicy::Disabled,
-        approval_source: approval_source.into(),
-        journal_id,
-    }
-}
-
-fn accepted_decision(agent_execution_id: AgentExecutionId) -> OutputDiscoveryDecision {
-    OutputDiscoveryDecision {
-        output_name: "implementation_self_assessment".into(),
-        reason: OutputDiscoveryReason::ExactPathNew,
-        canonical_path: Some("/tmp/artifacts/implementation/self-assessment.json".into()),
-        size_bytes: Some(128),
-        content_digest: Some("sha256:accepted".into()),
-        max_bytes_applied: Some(10 * 1024 * 1024),
-        aggregate_bytes_after_acceptance: Some(128),
-        accepted_payload_ref: Some("provider_envelope:implementation_self_assessment".into()),
-        accepted_bytes_sha256: Some("accepted".into()),
-        generated_by: Some(agent_execution_id.to_string()),
-        diagnostics: BTreeMap::new(),
-        ..crate::test_records::test_discovery_decision()
-    }
-}
-
-fn discovery_payload(
-    agent_execution_id: AgentExecutionId,
-    decisions: Vec<OutputDiscoveryDecision>,
-    now: chrono::DateTime<Utc>,
-) -> DiscoveryDiagnosticsV1 {
-    DiscoveryDiagnosticsV1 {
-        schema_version: DISCOVERY_DIAGNOSTICS_V1_SCHEMA_VERSION.to_string(),
-        agent_execution_id: agent_execution_id.to_string(),
-        decisions,
-        pre_prompt_expected_outputs: Vec::new(),
-        legacy_broad_discovery_used: false,
-        bounded_meta_root_discovery: None,
-        git_manifest_status: None,
-        resume_warnings: Vec::new(),
-        warnings: Vec::new(),
-        generated_at: now,
-        acp_pre_initialize_local_latency_ms: None,
-        acp_initialize_latency_ms: None,
-        acp_session_new_latency_ms: None,
-        acp_prompt_duration_ms: None,
-        acp_pre_prompt_metadata_latency_ms: None,
-        acp_pre_prompt_metadata_timeout: None,
-        acp_pre_prompt_metadata_digest_bytes: None,
-        acp_expected_output_spec_count: None,
-        acp_control_plane_manifest_latency_ms: None,
-        acp_exact_output_acceptance_latency_ms: None,
-        acp_meta_root_discovery_latency_ms: None,
-        acp_git_changed_files_latency_ms: None,
-        acp_expected_outputs_found_count: None,
-        acp_expected_outputs_missing_count: None,
-        acp_expected_outputs_stale_count: None,
-        acp_expected_outputs_rejected_count: None,
-        acp_meta_discovery_truncated: None,
-        acp_meta_discovery_truncation_reason: None,
-        acp_legacy_broad_discovery_policy: None,
-        acp_legacy_broad_discovery_used: None,
-        acp_git_manifest_status: None,
-        acp_resume_discovery_warning: None,
-        acp_discovery_schema_version: None,
-        acp_discovery_override_status: None,
-        acp_missing_required_output_count: None,
-        acp_rejected_output_count: None,
-        acp_stale_output_count: None,
-        acp_exact_output_acceptance_timeout: None,
-        acp_exact_output_aggregate_bytes: None,
-        acp_exact_output_aggregate_cap_hit: None,
-        acp_cap_validation_sample_size: None,
-        acp_cap_validation_p90_output_bytes: None,
-        acp_cap_validation_p90_aggregate_bytes: None,
-        acp_legacy_broad_discovery_timeout_ms: None,
-        acp_legacy_broad_discovery_truncation_reason: None,
-        acp_reconciliation_pending: None,
-    }
-}
-
-#[tokio::test]
-async fn proposal_053_discovery_diagnostics_roundtrip_and_list_by_run() {
-    let pool = test_pool().await;
-    let (run_id, agent_execution_id) = seed_execution(&pool).await;
-    let now = Utc::now();
-    let mut payload = discovery_payload(
-        agent_execution_id,
-        vec![
-            missing_decision(agent_execution_id),
-            stale_decision(agent_execution_id),
-        ],
-        now,
-    );
-    payload.legacy_broad_discovery_used = true;
-    payload.bounded_meta_root_discovery = Some(BoundedMetaRootDiscovery {
-        root_path: "/tmp/ws/.chainworks/runs/current".into(),
-        artifact_paths: vec!["run/report.json".into()],
-        files_visited: 3,
-        total_bytes: 2048,
-        latency_ms: Some(33),
-        truncated_by_file_cap: false,
-        truncated_by_file_size: false,
-        truncated_by_total_bytes: true,
-        warnings: vec!["meta_root_total_bytes_cap_hit".into()],
-    });
-    payload.git_manifest_status = Some("not_git_repository".into());
-    payload.resume_warnings = vec!["reconciliation_pending".into()];
-    payload.acp_pre_initialize_local_latency_ms = Some(11);
-    payload.acp_initialize_latency_ms = Some(12);
-    payload.acp_session_new_latency_ms = Some(13);
-    payload.acp_prompt_duration_ms = Some(14);
-    payload.acp_pre_prompt_metadata_latency_ms = Some(15);
-    payload.acp_pre_prompt_metadata_timeout = Some(false);
-    payload.acp_pre_prompt_metadata_digest_bytes = Some(16);
-    payload.acp_expected_output_spec_count = Some(2);
-    payload.acp_control_plane_manifest_latency_ms = Some(17);
-    payload.acp_exact_output_acceptance_latency_ms = Some(18);
-    payload.acp_meta_root_discovery_latency_ms = Some(33);
-    payload.acp_git_changed_files_latency_ms = Some(19);
-    payload.acp_legacy_broad_discovery_policy = Some("workflow_opt_in".into());
-    payload.acp_legacy_broad_discovery_used = Some(true);
-    payload.acp_git_manifest_status = Some("not_git_repository".into());
-    payload.acp_resume_discovery_warning = Some("reconciliation_pending".into());
-    payload.acp_discovery_schema_version =
-        Some(DISCOVERY_DIAGNOSTICS_V1_SCHEMA_VERSION.to_string());
-    payload.acp_discovery_override_status = Some("not_requested".into());
-    payload.acp_exact_output_acceptance_timeout = Some(false);
-    payload.acp_exact_output_aggregate_bytes = Some(20);
-    payload.acp_exact_output_aggregate_cap_hit = Some(false);
-    payload.acp_cap_validation_sample_size = Some(6);
-    payload.acp_cap_validation_p90_output_bytes = Some(1024);
-    payload.acp_cap_validation_p90_aggregate_bytes = Some(4096);
-    payload.acp_legacy_broad_discovery_timeout_ms = Some(5000);
+async fn seed_retry_stage( pool: &sqlx::PgPool, run_id: RunId, status: StageStatus, attempt_number: i64, ) -> StageExecutionId {
+    let id = StageExecutionId::new(); stages::insert( pool, &StageExecution { status, attempt_number, retry_reason: Some("operator_retry".into()),
+            ..workflow::running_stage(id, run_id, "state_1", "State 1", Utc::now()) }, ) .await .unwrap(); id }
+async fn record_override_journal( pool: &sqlx::PgPool, run_id: RunId, command: &str, source: &str, ) -> String {
+    let journal_id = uuid::Uuid::new_v4().to_string(); let run_id_str = run_id.to_string(); command_journal::record( pool, &journal_id, command, "{}",
+        Some(&run_id_str), Utc::now(), Some("mcp"), Some("operator-1"), Some("operator"), Some(source), None, None, None, None, ) .await .unwrap(); journal_id }
+async fn seed_execution(pool: &sqlx::PgPool) -> (RunId, AgentExecutionId) { let run_id = seed_run(pool).await; let stage_execution_id = StageExecutionId::new();
+    let agent_execution_id = AgentExecutionId::new(); stages::insert( pool,
+        &workflow::running_stage(stage_execution_id, run_id, "state_1", "State 1", Utc::now()), ) .await .unwrap(); agent_executions::insert( pool,
+        &AgentExecution { id: agent_execution_id, owner_execution_lineage_id: Some(stage_execution_id.to_string()),
+            ..crate::test_records::test_execution(Some(stage_execution_id)) }, ) .await .unwrap(); (run_id, agent_execution_id) }
+fn base_decision(agent_execution_id: AgentExecutionId) -> OutputDiscoveryDecision { OutputDiscoveryDecision { status: OutputDiscoveryStatus::Missing,
+        max_bytes_applied: Some(10 * 1024 * 1024), diagnostics: BTreeMap::from([( "agent_execution_id".to_string(), agent_execution_id.to_string(), )]),
+        ..crate::test_records::test_discovery_decision() } }
+fn missing_decision(agent_execution_id: AgentExecutionId) -> OutputDiscoveryDecision { OutputDiscoveryDecision {
+        output_name: "implementation_self_assessment".into(), reason: OutputDiscoveryReason::MissingAfterPrompt, ..base_decision(agent_execution_id) } }
+fn stale_decision(agent_execution_id: AgentExecutionId) -> OutputDiscoveryDecision { OutputDiscoveryDecision { target_path: "proposal_review.json".into(),
+        provenance: Some(OutputDiscoveryProvenance::ExactPath), canonical_path: Some("/tmp/artifacts/proposal_review.json".into()), size_bytes: Some(128),
+        content_digest: Some("sha256:stale".into()), ..base_decision(agent_execution_id) } }
+fn legacy_override_input( run_id: RunId, target_stage_execution_id: StageExecutionId, approval_source: &str, journal_id: String,
+) -> LegacyDiscoveryOverrideInput { LegacyDiscoveryOverrideInput { run_id, stage_id: "state_1".into(), workflow_id: "wf".into(), target_stage_execution_id,
+        target_attempt_number: 2, actor_id: "operator-1".into(), reason: "legacy workflow lacks declared outputs".into(),
+        requested_policy: LegacyBroadDiscoveryPolicy::WorkflowOptIn, from_policy: LegacyBroadDiscoveryPolicy::Disabled, approval_source: approval_source.into(),
+        journal_id, } }
+fn accepted_decision(agent_execution_id: AgentExecutionId) -> OutputDiscoveryDecision { OutputDiscoveryDecision {
+        output_name: "implementation_self_assessment".into(), reason: OutputDiscoveryReason::ExactPathNew,
+        canonical_path: Some("/tmp/artifacts/implementation/self-assessment.json".into()), size_bytes: Some(128),
+        content_digest: Some("sha256:accepted".into()), max_bytes_applied: Some(10 * 1024 * 1024), aggregate_bytes_after_acceptance: Some(128),
+        accepted_payload_ref: Some("provider_envelope:implementation_self_assessment".into()), accepted_bytes_sha256: Some("accepted".into()),
+        generated_by: Some(agent_execution_id.to_string()), diagnostics: BTreeMap::new(), ..crate::test_records::test_discovery_decision() } }
+fn discovery_payload( agent_execution_id: AgentExecutionId, decisions: Vec<OutputDiscoveryDecision>, now: chrono::DateTime<Utc>, ) -> DiscoveryDiagnosticsV1 {
+    DiscoveryDiagnosticsV1 { schema_version: DISCOVERY_DIAGNOSTICS_V1_SCHEMA_VERSION.to_string(), agent_execution_id: agent_execution_id.to_string(), decisions,
+        pre_prompt_expected_outputs: Vec::new(), legacy_broad_discovery_used: false, bounded_meta_root_discovery: None, git_manifest_status: None,
+        resume_warnings: Vec::new(), warnings: Vec::new(), generated_at: now, acp_pre_initialize_local_latency_ms: None, acp_initialize_latency_ms: None,
+        acp_session_new_latency_ms: None, acp_prompt_duration_ms: None, acp_pre_prompt_metadata_latency_ms: None, acp_pre_prompt_metadata_timeout: None,
+        acp_pre_prompt_metadata_digest_bytes: None, acp_expected_output_spec_count: None, acp_control_plane_manifest_latency_ms: None,
+        acp_exact_output_acceptance_latency_ms: None, acp_meta_root_discovery_latency_ms: None, acp_git_changed_files_latency_ms: None,
+        acp_expected_outputs_found_count: None, acp_expected_outputs_missing_count: None, acp_expected_outputs_stale_count: None,
+        acp_expected_outputs_rejected_count: None, acp_meta_discovery_truncated: None, acp_meta_discovery_truncation_reason: None,
+        acp_legacy_broad_discovery_policy: None, acp_legacy_broad_discovery_used: None, acp_git_manifest_status: None, acp_resume_discovery_warning: None,
+        acp_discovery_schema_version: None, acp_discovery_override_status: None, acp_missing_required_output_count: None, acp_rejected_output_count: None,
+        acp_stale_output_count: None, acp_exact_output_acceptance_timeout: None, acp_exact_output_aggregate_bytes: None,
+        acp_exact_output_aggregate_cap_hit: None, acp_cap_validation_sample_size: None, acp_cap_validation_p90_output_bytes: None,
+        acp_cap_validation_p90_aggregate_bytes: None, acp_legacy_broad_discovery_timeout_ms: None, acp_legacy_broad_discovery_truncation_reason: None,
+        acp_reconciliation_pending: None, } }
+#[tokio::test] async fn proposal_053_discovery_diagnostics_roundtrip_and_list_by_run() { let pool = test_pool().await;
+    let (run_id, agent_execution_id) = seed_execution(&pool).await; let now = Utc::now(); let mut payload = discovery_payload( agent_execution_id, vec![
+            missing_decision(agent_execution_id), stale_decision(agent_execution_id), ], now, ); payload.legacy_broad_discovery_used = true;
+    payload.bounded_meta_root_discovery = Some(BoundedMetaRootDiscovery { root_path: "/tmp/ws/.chainworks/runs/current".into(),
+        artifact_paths: vec!["run/report.json".into()], files_visited: 3, total_bytes: 2048, latency_ms: Some(33), truncated_by_file_cap: false,
+        truncated_by_file_size: false, truncated_by_total_bytes: true, warnings: vec!["meta_root_total_bytes_cap_hit".into()], });
+    payload.git_manifest_status = Some("not_git_repository".into()); payload.resume_warnings = vec!["reconciliation_pending".into()];
+    payload.acp_pre_initialize_local_latency_ms = Some(11); payload.acp_initialize_latency_ms = Some(12); payload.acp_session_new_latency_ms = Some(13);
+    payload.acp_prompt_duration_ms = Some(14); payload.acp_pre_prompt_metadata_latency_ms = Some(15); payload.acp_pre_prompt_metadata_timeout = Some(false);
+    payload.acp_pre_prompt_metadata_digest_bytes = Some(16); payload.acp_expected_output_spec_count = Some(2);
+    payload.acp_control_plane_manifest_latency_ms = Some(17); payload.acp_exact_output_acceptance_latency_ms = Some(18);
+    payload.acp_meta_root_discovery_latency_ms = Some(33); payload.acp_git_changed_files_latency_ms = Some(19);
+    payload.acp_legacy_broad_discovery_policy = Some("workflow_opt_in".into()); payload.acp_legacy_broad_discovery_used = Some(true);
+    payload.acp_git_manifest_status = Some("not_git_repository".into()); payload.acp_resume_discovery_warning = Some("reconciliation_pending".into());
+    payload.acp_discovery_schema_version = Some(DISCOVERY_DIAGNOSTICS_V1_SCHEMA_VERSION.to_string());
+    payload.acp_discovery_override_status = Some("not_requested".into()); payload.acp_exact_output_acceptance_timeout = Some(false);
+    payload.acp_exact_output_aggregate_bytes = Some(20); payload.acp_exact_output_aggregate_cap_hit = Some(false);
+    payload.acp_cap_validation_sample_size = Some(6); payload.acp_cap_validation_p90_output_bytes = Some(1024);
+    payload.acp_cap_validation_p90_aggregate_bytes = Some(4096); payload.acp_legacy_broad_discovery_timeout_ms = Some(5000);
     payload.acp_legacy_broad_discovery_truncation_reason = Some("total_bytes_cap".into());
     let diagnostics = AgentExecutionDiscoveryDiagnostics::from_payload(payload, now);
-
-    agent_execution_discovery_diagnostics::upsert(&pool, &diagnostics)
-        .await
-        .unwrap();
-
-    let read =
-        agent_execution_discovery_diagnostics::find_by_execution_id(&pool, agent_execution_id)
-            .await
-            .unwrap()
-            .unwrap();
-    assert_eq!(
-        read.discovery_schema_version,
-        DISCOVERY_DIAGNOSTICS_V1_SCHEMA_VERSION
-    );
-    assert!(read.legacy_broad_discovery_used);
-    assert_eq!(read.missing_required_output_count, 2);
-    assert_eq!(read.rejected_output_count, 0);
-    assert_eq!(read.stale_output_count, 1);
-    assert_eq!(read.resume_warning_count, 1);
-    assert_eq!(read.payload.decisions.len(), 2);
-    let projected = &read.payload;
-    assert_eq!(projected.acp_pre_initialize_local_latency_ms, Some(11));
-    assert_eq!(projected.acp_initialize_latency_ms, Some(12));
-    assert_eq!(projected.acp_session_new_latency_ms, Some(13));
-    assert_eq!(projected.acp_prompt_duration_ms, Some(14));
-    assert_eq!(projected.acp_pre_prompt_metadata_latency_ms, Some(15));
-    assert_eq!(projected.acp_pre_prompt_metadata_timeout, Some(false));
-    assert_eq!(projected.acp_pre_prompt_metadata_digest_bytes, Some(16));
-    assert_eq!(projected.acp_expected_output_spec_count, Some(2));
-    assert_eq!(projected.acp_control_plane_manifest_latency_ms, Some(17));
-    assert_eq!(projected.acp_exact_output_acceptance_latency_ms, Some(18));
-    assert_eq!(projected.acp_meta_root_discovery_latency_ms, Some(33));
-    assert_eq!(projected.acp_git_changed_files_latency_ms, Some(19));
-    assert_eq!(projected.acp_expected_outputs_found_count, Some(0));
-    assert_eq!(projected.acp_expected_outputs_missing_count, Some(2));
-    assert_eq!(projected.acp_expected_outputs_stale_count, Some(1));
-    assert_eq!(projected.acp_expected_outputs_rejected_count, Some(0));
-    assert_eq!(projected.acp_meta_discovery_truncated, Some(true));
-    assert_eq!(
-        projected.acp_meta_discovery_truncation_reason.as_deref(),
-        Some("total_bytes")
-    );
-    assert_eq!(
-        projected.acp_legacy_broad_discovery_policy.as_deref(),
-        Some("workflow_opt_in")
-    );
-    assert_eq!(projected.acp_legacy_broad_discovery_used, Some(true));
-    assert_eq!(
-        projected.acp_git_manifest_status.as_deref(),
-        Some("not_git_repository")
-    );
-    assert_eq!(
-        projected.acp_resume_discovery_warning.as_deref(),
-        Some("reconciliation_pending")
-    );
-    assert_eq!(
-        projected.acp_discovery_schema_version.as_deref(),
-        Some(DISCOVERY_DIAGNOSTICS_V1_SCHEMA_VERSION)
-    );
-    assert_eq!(
-        projected.acp_discovery_override_status.as_deref(),
-        Some("not_requested")
-    );
-    assert_eq!(projected.acp_missing_required_output_count, Some(2));
-    assert_eq!(projected.acp_rejected_output_count, Some(0));
-    assert_eq!(projected.acp_stale_output_count, Some(1));
-    assert_eq!(projected.acp_exact_output_acceptance_timeout, Some(false));
-    assert_eq!(projected.acp_exact_output_aggregate_bytes, Some(20));
-    assert_eq!(projected.acp_exact_output_aggregate_cap_hit, Some(false));
-    assert_eq!(projected.acp_cap_validation_sample_size, Some(6));
-    assert_eq!(projected.acp_cap_validation_p90_output_bytes, Some(1024));
-    assert_eq!(projected.acp_cap_validation_p90_aggregate_bytes, Some(4096));
-    assert_eq!(projected.acp_legacy_broad_discovery_timeout_ms, Some(5000));
-    assert_eq!(
-        projected
-            .acp_legacy_broad_discovery_truncation_reason
-            .as_deref(),
-        Some("total_bytes_cap")
-    );
-
-    let by_run = agent_execution_discovery_diagnostics::list_by_run(&pool, run_id)
-        .await
-        .unwrap();
-    assert_eq!(by_run.len(), 1);
-    assert_eq!(by_run[0].agent_execution_id, agent_execution_id.to_string());
-}
-
-#[tokio::test]
-async fn proposal_053_discovery_diagnostics_readback_marks_reconciliation_pending() {
-    let pool = test_pool().await;
-    let (_run_id, agent_execution_id) = seed_execution(&pool).await;
-    let now = Utc::now();
-    let payload = discovery_payload(
-        agent_execution_id,
-        vec![accepted_decision(agent_execution_id)],
-        now,
-    );
-    let diagnostics = AgentExecutionDiscoveryDiagnostics::from_payload(payload, now);
-    agent_execution_discovery_diagnostics::upsert(&pool, &diagnostics)
-        .await
-        .unwrap();
-
-    let missing_facts_readback =
-        agent_execution_discovery_diagnostics::find_readback_by_execution_id(
-            &pool,
-            agent_execution_id,
-        )
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(missing_facts_readback.reconciliation_pending);
-    assert!(!missing_facts_readback.runtime_facts_present);
-    assert!(missing_facts_readback
-        .projected_payload()
-        .resume_warnings
-        .contains(&"reconciliation_pending".to_string()));
-
+    agent_execution_discovery_diagnostics::upsert(&pool, &diagnostics) .await .unwrap();
+    let read = agent_execution_discovery_diagnostics::find_by_execution_id(&pool, agent_execution_id) .await .unwrap() .unwrap(); assert_eq!(
+        read.discovery_schema_version, DISCOVERY_DIAGNOSTICS_V1_SCHEMA_VERSION ); assert!(read.legacy_broad_discovery_used);
+    assert_eq!(read.missing_required_output_count, 2); assert_eq!(read.rejected_output_count, 0); assert_eq!(read.stale_output_count, 1);
+    assert_eq!(read.resume_warning_count, 1); assert_eq!(read.payload.decisions.len(), 2); let projected = &read.payload;
+    assert_eq!(projected.acp_pre_initialize_local_latency_ms, Some(11)); assert_eq!(projected.acp_initialize_latency_ms, Some(12));
+    assert_eq!(projected.acp_session_new_latency_ms, Some(13)); assert_eq!(projected.acp_prompt_duration_ms, Some(14));
+    assert_eq!(projected.acp_pre_prompt_metadata_latency_ms, Some(15)); assert_eq!(projected.acp_pre_prompt_metadata_timeout, Some(false));
+    assert_eq!(projected.acp_pre_prompt_metadata_digest_bytes, Some(16)); assert_eq!(projected.acp_expected_output_spec_count, Some(2));
+    assert_eq!(projected.acp_control_plane_manifest_latency_ms, Some(17)); assert_eq!(projected.acp_exact_output_acceptance_latency_ms, Some(18));
+    assert_eq!(projected.acp_meta_root_discovery_latency_ms, Some(33)); assert_eq!(projected.acp_git_changed_files_latency_ms, Some(19));
+    assert_eq!(projected.acp_expected_outputs_found_count, Some(0)); assert_eq!(projected.acp_expected_outputs_missing_count, Some(2));
+    assert_eq!(projected.acp_expected_outputs_stale_count, Some(1)); assert_eq!(projected.acp_expected_outputs_rejected_count, Some(0));
+    assert_eq!(projected.acp_meta_discovery_truncated, Some(true)); assert_eq!( projected.acp_meta_discovery_truncation_reason.as_deref(), Some("total_bytes")
+    ); assert_eq!( projected.acp_legacy_broad_discovery_policy.as_deref(), Some("workflow_opt_in") );
+    assert_eq!(projected.acp_legacy_broad_discovery_used, Some(true)); assert_eq!( projected.acp_git_manifest_status.as_deref(), Some("not_git_repository") );
+    assert_eq!( projected.acp_resume_discovery_warning.as_deref(), Some("reconciliation_pending") ); assert_eq!(
+        projected.acp_discovery_schema_version.as_deref(), Some(DISCOVERY_DIAGNOSTICS_V1_SCHEMA_VERSION) ); assert_eq!(
+        projected.acp_discovery_override_status.as_deref(), Some("not_requested") ); assert_eq!(projected.acp_missing_required_output_count, Some(2));
+    assert_eq!(projected.acp_rejected_output_count, Some(0)); assert_eq!(projected.acp_stale_output_count, Some(1));
+    assert_eq!(projected.acp_exact_output_acceptance_timeout, Some(false)); assert_eq!(projected.acp_exact_output_aggregate_bytes, Some(20));
+    assert_eq!(projected.acp_exact_output_aggregate_cap_hit, Some(false)); assert_eq!(projected.acp_cap_validation_sample_size, Some(6));
+    assert_eq!(projected.acp_cap_validation_p90_output_bytes, Some(1024)); assert_eq!(projected.acp_cap_validation_p90_aggregate_bytes, Some(4096));
+    assert_eq!(projected.acp_legacy_broad_discovery_timeout_ms, Some(5000)); assert_eq!( projected .acp_legacy_broad_discovery_truncation_reason .as_deref(),
+        Some("total_bytes_cap") );
+    let by_run = agent_execution_discovery_diagnostics::list_by_run(&pool, run_id) .await .unwrap(); assert_eq!(by_run.len(), 1);
+    assert_eq!(by_run[0].agent_execution_id, agent_execution_id.to_string()); }
+#[tokio::test] async fn proposal_053_discovery_diagnostics_readback_marks_reconciliation_pending() { let pool = test_pool().await;
+    let (_run_id, agent_execution_id) = seed_execution(&pool).await; let now = Utc::now(); let payload = discovery_payload( agent_execution_id,
+        vec![accepted_decision(agent_execution_id)], now, ); let diagnostics = AgentExecutionDiscoveryDiagnostics::from_payload(payload, now);
+    agent_execution_discovery_diagnostics::upsert(&pool, &diagnostics) .await .unwrap();
+    let missing_facts_readback = agent_execution_discovery_diagnostics::find_readback_by_execution_id( &pool, agent_execution_id, ) .await .unwrap() .unwrap();
+    assert!(missing_facts_readback.reconciliation_pending); assert!(!missing_facts_readback.runtime_facts_present); assert!(missing_facts_readback
+        .projected_payload() .resume_warnings .contains(&"reconciliation_pending".to_string()));
     let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent_execution_id, Utc::now());
-    facts.output_settlement = AgentOutputSettlement::ValidOutputsFromCompletedExecution;
-    facts.valid_required_outputs = true;
-    agent_execution_runtime_facts::upsert(&pool, &facts)
-        .await
-        .unwrap();
-
-    let missing_generation_readback =
-        agent_execution_discovery_diagnostics::find_readback_by_execution_id(
-            &pool,
-            agent_execution_id,
-        )
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(missing_generation_readback.reconciliation_pending);
-    assert!(missing_generation_readback.runtime_facts_present);
-    assert_eq!(
-        missing_generation_readback.matching_active_artifact_generation_count,
-        0
-    );
-    assert!(missing_generation_readback
-        .reconciliation_warnings
-        .iter()
-        .any(|warning| warning.contains("active artifact generation truth")));
-}
-
-#[tokio::test]
-async fn proposal_053_discovery_diagnostics_legacy_override_binds_and_consumes_pending_retry() {
-    let pool = test_pool().await;
-    let run_id = seed_run(&pool).await;
-    let stage_execution_id = seed_retry_stage(&pool, run_id, StageStatus::Pending, 2).await;
+    facts.output_settlement = AgentOutputSettlement::ValidOutputsFromCompletedExecution; facts.valid_required_outputs = true;
+    agent_execution_runtime_facts::upsert(&pool, &facts) .await .unwrap();
+    let missing_generation_readback = agent_execution_discovery_diagnostics::find_readback_by_execution_id( &pool, agent_execution_id, ) .await .unwrap()
+        .unwrap(); assert!(missing_generation_readback.reconciliation_pending); assert!(missing_generation_readback.runtime_facts_present); assert_eq!(
+        missing_generation_readback.matching_active_artifact_generation_count, 0 ); assert!(missing_generation_readback .reconciliation_warnings .iter()
+        .any(|warning| warning.contains("active artifact generation truth"))); }
+#[tokio::test] async fn proposal_053_discovery_diagnostics_legacy_override_binds_and_consumes_pending_retry() { let pool = test_pool().await;
+    let run_id = seed_run(&pool).await; let stage_execution_id = seed_retry_stage(&pool, run_id, StageStatus::Pending, 2).await;
     let journal_id = record_override_journal(&pool, run_id, "RetryStage", "stages.retry").await;
-
-    let mut tx = pool.begin().await.unwrap();
-    let created = legacy_discovery_overrides::create_for_pending_retry_tx(
-        &mut tx,
-        &legacy_override_input(run_id, stage_execution_id, "stages.retry", journal_id.clone()),
-    )
-    .await
-    .unwrap();
+    let mut tx = pool.begin().await.unwrap(); let created = legacy_discovery_overrides::create_for_pending_retry_tx( &mut tx,
+        &legacy_override_input(run_id, stage_execution_id, "stages.retry", journal_id.clone()), ) .await .unwrap();
     assert_eq!(created.status, LegacyDiscoveryOverrideStatus::Pending);
-
-    let consumed = legacy_discovery_overrides::consume_pending_for_stage_tx(
-        &mut tx,
-        run_id,
-        "state_1",
-        stage_execution_id,
-        2,
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert_eq!(consumed.override_id, created.override_id);
-    assert_eq!(consumed.status, LegacyDiscoveryOverrideStatus::Consumed);
-    assert_eq!(
-        consumed.requested_policy,
-        LegacyBroadDiscoveryPolicy::WorkflowOptIn
-    );
-    tx.commit().await.unwrap();
-
-    let readback = legacy_discovery_overrides::list_by_run(&pool, run_id)
-        .await
-        .unwrap();
-    assert_eq!(readback.len(), 1);
-    assert_eq!(readback[0].status, LegacyDiscoveryOverrideStatus::Consumed);
-    assert!(readback[0].consumed_at.is_some());
-}
-
-#[tokio::test]
-async fn proposal_053_discovery_diagnostics_legacy_override_rejects_duplicate_and_started_retry_targets(
-) {
-    let pool = test_pool().await;
-    let run_id = seed_run(&pool).await;
-    let pending_stage_execution_id = seed_retry_stage(&pool, run_id, StageStatus::Pending, 2).await;
-    let started_stage_execution_id = seed_retry_stage(&pool, run_id, StageStatus::Running, 3).await;
-    let journal_id = record_override_journal(
-        &pool,
-        run_id,
-        "OverrideLegacyDiscoveryPolicy",
-        "legacy_discovery_override_create",
-    )
-    .await;
-    let started_journal_id = record_override_journal(
-        &pool,
-        run_id,
-        "OverrideLegacyDiscoveryPolicy",
-        "legacy_discovery_override_create",
-    )
-    .await;
-
-    let mut tx = pool.begin().await.unwrap();
-    let input = legacy_override_input(
-        run_id,
-        pending_stage_execution_id,
-        "legacy_discovery_override_create",
-        journal_id,
-    );
-    legacy_discovery_overrides::create_for_pending_retry_tx(&mut tx, &input)
-        .await
-        .unwrap();
-    let duplicate_error = legacy_discovery_overrides::create_for_pending_retry_tx(&mut tx, &input)
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(
-        duplicate_error.contains("already exists"),
-        "unexpected duplicate error: {duplicate_error}"
-    );
-
-    let started_error = legacy_discovery_overrides::create_for_pending_retry_tx(
-        &mut tx,
-        &LegacyDiscoveryOverrideInput {
-            target_stage_execution_id: started_stage_execution_id,
-            target_attempt_number: 3,
-            journal_id: started_journal_id,
-            ..input
-        },
-    )
-    .await
-    .unwrap_err()
-    .to_string();
-    assert!(
-        started_error.contains("pending retry attempt"),
-        "unexpected started-target error: {started_error}"
-    );
-}
+    let consumed = legacy_discovery_overrides::consume_pending_for_stage_tx( &mut tx, run_id, "state_1", stage_execution_id, 2, ) .await .unwrap() .unwrap();
+    assert_eq!(consumed.override_id, created.override_id); assert_eq!(consumed.status, LegacyDiscoveryOverrideStatus::Consumed); assert_eq!(
+        consumed.requested_policy, LegacyBroadDiscoveryPolicy::WorkflowOptIn ); tx.commit().await.unwrap();
+    let readback = legacy_discovery_overrides::list_by_run(&pool, run_id) .await .unwrap(); assert_eq!(readback.len(), 1);
+    assert_eq!(readback[0].status, LegacyDiscoveryOverrideStatus::Consumed); assert!(readback[0].consumed_at.is_some()); }
+#[tokio::test] async fn proposal_053_discovery_diagnostics_legacy_override_rejects_duplicate_and_started_retry_targets( ) { let pool = test_pool().await;
+    let run_id = seed_run(&pool).await; let pending_stage_execution_id = seed_retry_stage(&pool, run_id, StageStatus::Pending, 2).await;
+    let started_stage_execution_id = seed_retry_stage(&pool, run_id, StageStatus::Running, 3).await; let journal_id = record_override_journal( &pool, run_id,
+        "OverrideLegacyDiscoveryPolicy", "legacy_discovery_override_create", ) .await; let started_journal_id = record_override_journal( &pool, run_id,
+        "OverrideLegacyDiscoveryPolicy", "legacy_discovery_override_create", ) .await;
+    let mut tx = pool.begin().await.unwrap(); let input = legacy_override_input( run_id, pending_stage_execution_id, "legacy_discovery_override_create",
+        journal_id, ); legacy_discovery_overrides::create_for_pending_retry_tx(&mut tx, &input) .await .unwrap();
+    let duplicate_error = legacy_discovery_overrides::create_for_pending_retry_tx(&mut tx, &input) .await .unwrap_err() .to_string(); assert!(
+        duplicate_error.contains("already exists"), "unexpected duplicate error: {duplicate_error}" );
+    let started_error = legacy_discovery_overrides::create_for_pending_retry_tx( &mut tx, &LegacyDiscoveryOverrideInput {
+            target_stage_execution_id: started_stage_execution_id, target_attempt_number: 3, journal_id: started_journal_id, ..input }, ) .await .unwrap_err()
+    .to_string(); assert!( started_error.contains("pending retry attempt"), "unexpected started-target error: {started_error}" ); }

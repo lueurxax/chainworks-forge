@@ -1,3 +1,4 @@
+// boundary-no-op: formatting-only token-invariant compaction (Wave AQ3)
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -19,54 +20,28 @@ const REFINE: &str = "state_5_proposal_refined";
 const INITIAL: &str = "state_2_proposal_drafted";
 const OUTPUTS: [&str; 3] = ["proposal_current", "proposal_revision_summary", "proposal_feedback_coverage"];
 
-struct WriterAdapter {
-    provider: &'static str,
-    pool: Mutex<PgPool>,
-    calls: Arc<AtomicUsize>,
-    requests: Arc<Mutex<Vec<ExecutionRequest>>>,
-    result: Arc<Mutex<BTreeMap<String, String>>>,
-    stage_first_result: bool,
-    stage_additional_on_call: AtomicUsize,
-    pause_before_staging_on_call: AtomicUsize,
-    paused_before_staging: Arc<Notify>,
-    amend_format_defect: AtomicBool,
-    malformed_first_patch_uuid: AtomicBool,
-    repair_crash_mode: AtomicUsize,
-    file_result_mode: AtomicUsize,
-    semantic_target: Mutex<Option<BTreeMap<String, Value>>>,
-    staged: Arc<Notify>,
-    call_log: Mutex<Option<PathBuf>>,
+struct WriterAdapter { provider: &'static str,
+    pool: Mutex<PgPool>, calls: Arc<AtomicUsize>, requests: Arc<Mutex<Vec<ExecutionRequest>>>, result: Arc<Mutex<BTreeMap<String, String>>>, stage_first_result: bool,
+    stage_additional_on_call: AtomicUsize, pause_before_staging_on_call: AtomicUsize, paused_before_staging: Arc<Notify>, amend_format_defect: AtomicBool,
+    malformed_first_patch_uuid: AtomicBool, repair_crash_mode: AtomicUsize, file_result_mode: AtomicUsize,
+    semantic_target: Mutex<Option<BTreeMap<String, Value>>>, staged: Arc<Notify>, call_log: Mutex<Option<PathBuf>>,
     crash_marker: Mutex<Option<(PathBuf, Value)>>,
 }
 
 impl WriterAdapter {
     fn new(pool: PgPool, provider: &'static str, result: BTreeMap<String, String>, stage_first_result: bool) -> Self {
-        Self {
-            provider,
-            pool: Mutex::new(pool),
-            calls: Arc::new(AtomicUsize::new(0)),
-            requests: Arc::new(Mutex::new(Vec::new())),
-            result: Arc::new(Mutex::new(result)),
-            stage_first_result,
-            stage_additional_on_call: AtomicUsize::new(usize::MAX),
-            pause_before_staging_on_call: AtomicUsize::new(usize::MAX),
-            paused_before_staging: Arc::new(Notify::new()),
-            amend_format_defect: AtomicBool::new(false),
-            malformed_first_patch_uuid: AtomicBool::new(false),
-            repair_crash_mode: AtomicUsize::new(0),
-            file_result_mode: AtomicUsize::new(0),
-            semantic_target: Mutex::new(None),
-            staged: Arc::new(Notify::new()),
-            call_log: Mutex::new(None),
-            crash_marker: Mutex::new(None),
-        }
+        Self { provider,
+            pool: Mutex::new(pool), calls: Arc::new(AtomicUsize::new(0)), requests: Arc::new(Mutex::new(Vec::new())), result: Arc::new(Mutex::new(result)), stage_first_result,
+            stage_additional_on_call: AtomicUsize::new(usize::MAX), pause_before_staging_on_call: AtomicUsize::new(usize::MAX),
+            paused_before_staging: Arc::new(Notify::new()), amend_format_defect: AtomicBool::new(false), malformed_first_patch_uuid: AtomicBool::new(false),
+            repair_crash_mode: AtomicUsize::new(0), file_result_mode: AtomicUsize::new(0), semantic_target: Mutex::new(None), staged: Arc::new(Notify::new()),
+            call_log: Mutex::new(None), crash_marker: Mutex::new(None), }
     }
 }
 
 fn push_envelope(result: &mut ExecutionResult, name: &str, content: Vec<u8>) {
     result.discovered_artifacts.push(acp::DiscoveredArtifact {
-        name: name.to_owned(), content, source_path: None, source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
-    });
+        name: name.to_owned(), content, source_path: None, source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope, });
 }
 
 fn parse_first_json<T: serde::de::DeserializeOwned>(after: &str, prompt: &str, marker: &str) -> Result<T> {
@@ -76,13 +51,9 @@ fn parse_first_json<T: serde::de::DeserializeOwned>(after: &str, prompt: &str, m
 
 #[async_trait::async_trait]
 impl acp::adapters::AcpAdapter for WriterAdapter {
-    fn provider_name(&self) -> &str {
-        self.provider
-    }
+    fn provider_name(&self) -> &str { self.provider }
 
-    fn is_in_process_fixture(&self) -> bool {
-        self.provider == "fixture"
-    }
+    fn is_in_process_fixture(&self) -> bool { self.provider == "fixture" }
 
     async fn execute(&self, req: ExecutionRequest) -> Result<ExecutionResult> {
         let pool = self.pool.lock().unwrap().clone();
@@ -95,23 +66,17 @@ impl acp::adapters::AcpAdapter for WriterAdapter {
             writeln!(log, "{}", json!({"agent_execution_id": execution, "agent_id": req.agent_id, "provider": req.provider}))?;
             log.sync_all()?;
         }
-        if self.pause_before_staging_on_call.load(Ordering::SeqCst) == call {
-            self.paused_before_staging.notify_one();
-            std::future::pending::<()>().await;
-        }
+        if self.pause_before_staging_on_call.load(Ordering::SeqCst) == call { self.paused_before_staging.notify_one(); std::future::pending::<()>().await; }
         if let Some(target) = self.semantic_target.lock().unwrap().clone().filter(|_| call > 0) {
             let mut response: Value = parse_first_json("semantic template", &req.prompt, "AMENDMENT_RESPONSE_TEMPLATE\n")?;
-            let paths: BTreeMap<String, Vec<String>> =
-                parse_first_json("semantic path authority", &req.prompt, "Allowed exact per-output paths: ")?;
+            let paths: BTreeMap<String, Vec<String>> = parse_first_json("semantic path authority", &req.prompt, "Allowed exact per-output paths: ")?;
             let mut operations = Vec::new();
             for (output, allowed) in paths {
                 let old: Value = serde_json::from_str(&values[&output])?;
                 for path in allowed {
                     if let Some(value) = target[&output].pointer(&path) {
                         operations.push(json!({"kind": "json", "output_name": output, "op": "replace", "path": path, "value": value}));
-                    } else if old.pointer(&path).is_some() {
-                        operations.push(json!({"kind": "json", "output_name": output, "op": "remove", "path": path}));
-                    }
+                    } else if old.pointer(&path).is_some() { operations.push(json!({"kind": "json", "output_name": output, "op": "remove", "path": path})); }
                 }
             }
             response["CHAINWORKS_OUTPUT"]["proposal_draft_amendment"]["operations"] = operations.into();
@@ -124,16 +89,9 @@ impl acp::adapters::AcpAdapter for WriterAdapter {
             let amendment = &mut response["CHAINWORKS_OUTPUT"]["proposal_draft_amendment"];
             let operation = &mut amendment["operations"][0];
             operation["value"] = match operation["path"].as_str() {
-                Some("/notes") => {
-                    assert_eq!(operation["op"], "add");
-                    "One bounded field correction.".into()
-                }
-                Some("/backlog_items_addressed") => {
-                    assert_eq!(operation["op"], "replace");
-                    (1..=9).map(|id| json!(format!("I{id}"))).collect()
-                }
-                path => panic!("unexpected format repair path {path:?}"),
-            };
+                Some("/notes") => { assert_eq!(operation["op"], "add"); "One bounded field correction.".into() }
+                Some("/backlog_items_addressed") => { assert_eq!(operation["op"], "replace"); (1..=9).map(|id| json!(format!("I{id}"))).collect() }
+                path => panic!("unexpected format repair path {path:?}"), };
             if self.malformed_first_patch_uuid.load(Ordering::SeqCst) {
                 if call == 1 {
                     let mut malformed = amendment["basis"]["run_id"].as_str().context("omitted run UUID")?.to_owned();
@@ -153,8 +111,7 @@ impl acp::adapters::AcpAdapter for WriterAdapter {
             if crash > 0 {
                 let request: drafts::AmendDraft = serde_json::from_value(amendment.clone())?;
                 if crash >= 2 {
-                    drafts::finish_provider_send(
-                        &pool, &request.grant_id,
+                    drafts::finish_provider_send(&pool, &request.grant_id,
                         &json!({"status": "completed", "elapsed_ms": 1, "usage": null, "cost_cents": null, "returned_outputs": result.discovered_artifacts}),
                     ).await?;
                 }
@@ -170,25 +127,16 @@ impl acp::adapters::AcpAdapter for WriterAdapter {
         }
         if !req.worktree_write_enabled && !req.expected_output_paths.is_empty() {
             let mut result = ExecutionResult::from_durable_submission(execution);
-            let context = domain::discovery::PrePromptExpectedOutputContext {
-                agent_execution_id: execution.to_string(),
-                stage_execution_id: req.stage_execution_id.clone().context("missing stage")?,
-                attempt_number: req.attempt_number,
-                session_generation_id: req.session_generation_id.clone().unwrap_or_default(),
-                prompt_turn_id: "fixture-primary".into(),
-                discovery_generation_id: uuid::Uuid::new_v4().to_string(),
-            };
-            result.pre_prompt_expected_outputs = req
-                .expected_outputs
-                .iter()
-                .map(|spec| domain::discovery::StdDiscoveryFilesystem::capture_pre_prompt_expected_output_metadata(spec, &context))
-                .collect();
+            let context = domain::discovery::PrePromptExpectedOutputContext { agent_execution_id: execution.to_string(),
+                stage_execution_id: req.stage_execution_id.clone().context("missing stage")?, attempt_number: req.attempt_number,
+                session_generation_id: req.session_generation_id.clone().unwrap_or_default(), prompt_turn_id: "fixture-primary".into(),
+                discovery_generation_id: uuid::Uuid::new_v4().to_string(), };
+            result.pre_prompt_expected_outputs = req.expected_outputs.iter()
+                .map(|spec| domain::discovery::StdDiscoveryFilesystem::capture_pre_prompt_expected_output_metadata(spec, &context)).collect();
             let mode = self.file_result_mode.load(Ordering::SeqCst);
             for spec in &req.expected_outputs {
                 let bytes = values.get(&spec.output_name).context("file fixture output missing")?;
-                if mode == 1 && spec.output_name == "proposal_revision_summary" {
-                    continue;
-                }
+                if mode == 1 && spec.output_name == "proposal_revision_summary" { continue; }
                 if mode == 3 && spec.output_name == "proposal_revision_summary" {
                     std::fs::write(&spec.target_path, &bytes.as_bytes()[..bytes.len() / 2])?;
                     std::fs::File::open(&spec.target_path)?.sync_all()?;
@@ -202,13 +150,9 @@ impl acp::adapters::AcpAdapter for WriterAdapter {
                 }
                 std::fs::write(&spec.target_path, bytes)?;
                 std::fs::OpenOptions::new().read(true).open(&spec.target_path)?.sync_all()?;
-                let mut receipt = json!({
-                    "mode": "direct_file_ref",
-                    "output_name": spec.output_name,
-                    "path": spec.target_path,
-                    "sha256": db::evidence_spool::sha256_hex(bytes.as_bytes()),
-                    "size_bytes": bytes.len(),
-                });
+                let mut receipt = json!({ "mode": "direct_file_ref",
+                    "output_name": spec.output_name, "path": spec.target_path, "sha256": db::evidence_spool::sha256_hex(bytes.as_bytes()),
+                    "size_bytes": bytes.len(), });
                 match mode {
                     2 => receipt["sha256"] = "0".repeat(64).into(),
                     4 => { receipt.as_object_mut().unwrap().remove("sha256"); }
@@ -228,13 +172,10 @@ impl acp::adapters::AcpAdapter for WriterAdapter {
             let generation: i64 = sqlx::query_scalar(
                 "SELECT forge.field(payload_json,'$.workflow_output_generation')::bigint \
                  FROM work_items WHERE run_id=$1 AND forge.field(payload_json,'$.workflow_output_execution')=$2",
-            )
-            .bind(req.run_id.to_string()).bind(execution.to_string()).fetch_one(&pool).await?;
+            ).bind(req.run_id.to_string()).bind(execution.to_string()).fetch_one(&pool).await?;
             let inputs: Vec<_> = records.iter().filter(|i| !i.name.starts_with("retained_draft/")).map(|i| i.name.clone()).collect();
-            outputs::submit(&pool, &CommitOutputs {
-                run_id: req.run_id, stage_execution_id: stage, agent_execution_id: Some(&execution.to_string()),
-                expected_generation: generation, idempotency_key: &format!("fixture-staged:{execution}"),
-                inputs: &inputs, outputs: &values,
+            outputs::submit(&pool, &CommitOutputs { run_id: req.run_id, stage_execution_id: stage, agent_execution_id: Some(&execution.to_string()),
+                expected_generation: generation, idempotency_key: &format!("fixture-staged:{execution}"), inputs: &inputs, outputs: &values,
             }).await?;
             let backlog: Value = serde_json::from_str(&records.iter().find(|i| i.name == "score_lift_backlog").context("missing backlog")?.content)?;
             if !req.worktree_write_enabled {
@@ -253,9 +194,7 @@ impl acp::adapters::AcpAdapter for WriterAdapter {
             std::future::pending::<()>().await;
         }
         let mut result = ExecutionResult::from_durable_submission(execution);
-        for (name, content) in values {
-            push_envelope(&mut result, &name, content.into_bytes());
-        }
+        for (name, content) in values { push_envelope(&mut result, &name, content.into_bytes()); }
         Ok(result)
     }
 }
@@ -265,34 +204,21 @@ thread_local! {
     static PREVIOUS: std::cell::RefCell<Option<PgPool>> = const { std::cell::RefCell::new(None) };
 }
 
-struct Harness {
-    _directory: Option<tempfile::TempDir>,
-    database_url: String,
-    pool: PgPool,
-    run: RunId,
-    stage: StageExecutionId,
-    invoke_id: String,
-    state: &'static str,
-    task: CompiledTask,
-    queue: WorkQueue,
-    executor: Arc<BackgroundExecutor>,
-    adapter: Arc<WriterAdapter>,
+struct Harness { _directory: Option<tempfile::TempDir>,
+    database_url: String, pool: PgPool, run: RunId, stage: StageExecutionId, invoke_id: String, state: &'static str, task: CompiledTask, queue: WorkQueue,
+    executor: Arc<BackgroundExecutor>, adapter: Arc<WriterAdapter>,
 }
 
 async fn pool(url: &str) -> Result<PgPool> {
     crate::pg_fixture::registered(url).await
 }
 
-fn stock_catalog() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../examples/agents/agents.yaml")
-}
+fn stock_catalog() -> PathBuf { PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../examples/agents/agents.yaml") }
 
 fn compile_stock_opt_in(root: &Path, targeted: bool) -> Result<RunPlan> {
     let source = stock_catalog().parent().unwrap().join("../workflows/full-mvp-live.yaml");
     let mut def: serde_yaml::Value = serde_yaml::from_str(&std::fs::read_to_string(source)?)?;
-    if targeted {
-        def["workflow"]["execution"]["proposal_repair"] = "targeted_v1".into();
-    } else {
+    if targeted { def["workflow"]["execution"]["proposal_repair"] = "targeted_v1".into(); } else {
         def["workflow"]["execution"].as_mapping_mut().unwrap().remove(serde_yaml::Value::String("proposal_repair".into()));
     }
     def["workflow"].as_mapping_mut().unwrap().remove(serde_yaml::Value::String("review_context_contract_version".into()));
@@ -300,89 +226,54 @@ fn compile_stock_opt_in(root: &Path, targeted: bool) -> Result<RunPlan> {
     std::fs::write(&path, serde_yaml::to_string(&def)?)?;
     let authored = workflow::compiler::compile(path.to_str().unwrap(), stock_catalog().to_str().unwrap())?;
     let mut catalog: Value = serde_json::from_str(&authored.catalog_snapshot_json)?;
-    for policy in catalog["escalation_policies"].as_array_mut().context("stock escalation policies missing")? {
-        policy["enabled_default"] = false.into();
-    }
-    workflow::compiler::compile_from_snapshot_json(
-        &authored.workflow_snapshot_json,
-        &catalog.to_string(),
-        stock_catalog().to_str().unwrap(),
-    )
+    for policy in catalog["escalation_policies"].as_array_mut().context("stock escalation policies missing")? { policy["enabled_default"] = false.into(); }
+    workflow::compiler::compile_from_snapshot_json(&authored.workflow_snapshot_json, &catalog.to_string(), stock_catalog().to_str().unwrap(),)
 }
 
 fn proposal(pass: &str, label: &str) -> String {
-    json!({
-        "schema_version": "proposal_document_v1",
-        "proposal_id": "p114-executor-documentation-example",
-        "proposal_revision_id": format!("documentation-{pass}"),
-        "summary": label,
+    json!({ "schema_version": "proposal_document_v1",
+        "proposal_id": "p114-executor-documentation-example", "proposal_revision_id": format!("documentation-{pass}"), "summary": label,
         "scope": "Wording changes in a synthetic documentation example.",
-        "rollout_contract_v1": {
-            "schema_version": "rollout_contract_v1",
+        "rollout_contract_v1": { "schema_version": "rollout_contract_v1",
             "applicability": "not_applicable",
             "not_applicable_justification": "This synthetic proposal changes documentation wording only; it changes no executable behavior, stored data, permissions, or deployment."
         }
-    })
-    .to_string()
+    }).to_string()
 }
 
 fn reply(pass: &str, count: usize, label: &str) -> BTreeMap<String, String> {
-    BTreeMap::from([
-        (OUTPUTS[0].to_owned(), proposal(pass, label)),
+    BTreeMap::from([(OUTPUTS[0].to_owned(), proposal(pass, label)),
         (OUTPUTS[1].to_owned(), format!("# Revision summary\n{label}\n")),
-        (
-            OUTPUTS[2].to_owned(),
-            json!({
-                "proposal_revision_id": format!("revision-{pass}"),
-                "source_review_pass_id": pass,
-                "backlog_items_addressed": (1..=count).map(|id| format!("I{id}")).collect::<Vec<_>>(),
-                "backlog_items_unresolved": [],
-                "backlog_items_deferred": [],
-                "backlog_items_disputed": [],
-                "sections_changed": [],
-                "factual_claims_added_or_corrected": [],
-                "notes": "Current-pass changes.",
-            })
-            .to_string(),
-        ),
+        (OUTPUTS[2].to_owned(),
+            json!({ "proposal_revision_id": format!("revision-{pass}"),
+                "source_review_pass_id": pass, "backlog_items_addressed": (1..=count).map(|id| format!("I{id}")).collect::<Vec<_>>(),
+                "backlog_items_unresolved": [], "backlog_items_deferred": [], "backlog_items_disputed": [], "sections_changed": [],
+                "factual_claims_added_or_corrected": [], "notes": "Current-pass changes.",
+            }).to_string(),),
     ])
 }
 
 fn semantic_bundle(fixture: &Value, lane: &str) -> BTreeMap<String, Value> {
     let pass = fixture["backlog"]["review_pass_id"].as_str().unwrap();
     let mut doc: Value = serde_json::from_str(&proposal(pass, "Synthetic proposal-statement check fixture.")).unwrap();
-    for (name, value) in fixture[lane][OUTPUTS[0]].as_object().unwrap() {
-        doc[name] = value.clone();
-    }
+    for (name, value) in fixture[lane][OUTPUTS[0]].as_object().unwrap() { doc[name] = value.clone(); }
     let vocabulary = doc["rollout_contract_v1"]["decision_vocabulary"].clone();
     let obsolete = doc["rollout_contract_v1"].get("status_vocabulary").cloned();
-    doc["rollout_contract_v1"] = json!({
-        "schema_version": "rollout_contract_v1",
+    doc["rollout_contract_v1"] = json!({ "schema_version": "rollout_contract_v1",
         "applicability": "not_applicable",
         "not_applicable_justification": "This synthetic fixture evaluates proposed documentation statements and separately consumed receipts. It deploys no feature and claims no runtime verification.",
-        "decision_vocabulary": vocabulary,
-    });
-    if let Some(value) = obsolete {
-        doc["rollout_contract_v1"]["status_vocabulary"] = value;
-    }
+        "decision_vocabulary": vocabulary, });
+    if let Some(value) = obsolete { doc["rollout_contract_v1"]["status_vocabulary"] = value; }
     let mut coverage = fixture[lane][OUTPUTS[2]].clone();
     let items = fixture["backlog"]["items"].as_array().unwrap();
     coverage["backlog_items_addressed"] = items.iter().filter(|i| i["owner_class"] == "proposal_writer").map(|i| i["id"].clone()).collect::<Vec<_>>().into();
     coverage["backlog_items_deferred"] = items.iter().filter(|i| i["owner_class"] != "proposal_writer").map(|i| i["id"].clone()).collect::<Vec<_>>().into();
-    for k in ["backlog_items_unresolved", "backlog_items_disputed", "sections_changed"] {
-        coverage[k] = json!([]);
-    }
+    for k in ["backlog_items_unresolved", "backlog_items_disputed", "sections_changed"] { coverage[k] = json!([]); }
     coverage["notes"] = "Synthetic check of proposal statements; runtime verification remains deferred.".into();
-    BTreeMap::from([
-        (OUTPUTS[0].to_owned(), doc),
-        (OUTPUTS[1].to_owned(), fixture[lane][OUTPUTS[1]].clone()),
-        (OUTPUTS[2].to_owned(), coverage),
-    ])
+    BTreeMap::from([(OUTPUTS[0].to_owned(), doc), (OUTPUTS[1].to_owned(), fixture[lane][OUTPUTS[1]].clone()), (OUTPUTS[2].to_owned(), coverage),])
 }
 
-fn encode_bundle(bundle: &BTreeMap<String, Value>) -> BTreeMap<String, String> {
-    bundle.iter().map(|(k, v)| (k.clone(), v.to_string())).collect()
-}
+fn encode_bundle(bundle: &BTreeMap<String, Value>) -> BTreeMap<String, String> { bundle.iter().map(|(k, v)| (k.clone(), v.to_string())).collect() }
 
 impl Harness {
     async fn new(state: &'static str, provider: &'static str, count: usize, stage_first_result: bool, attempt: i64) -> Result<Self> {
@@ -393,14 +284,8 @@ impl Harness {
         Self::new_with_directory(tempfile::tempdir()?, state, provider, count, stage_first_result, attempt, targeted).await
     }
 
-    async fn new_with_directory(
-        directory: tempfile::TempDir,
-        state: &'static str,
-        provider: &'static str,
-        count: usize,
-        stage_first_result: bool,
-        attempt: i64,
-        targeted: bool,
+    async fn new_with_directory(directory: tempfile::TempDir,
+        state: &'static str, provider: &'static str, count: usize, stage_first_result: bool, attempt: i64, targeted: bool,
     ) -> Result<Self> {
         // One test runs many scenarios and keeps every harness until it returns.
         // Close the previous scenario first, or together they exhaust the
@@ -432,9 +317,7 @@ impl Harness {
         sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at,attempt_number,iteration) VALUES ($1,$2,$3,'Actual proposal writer','running',$4,$5,1)")
             .bind(stage.to_string()).bind(run.to_string()).bind(state).bind(now).bind(attempt).execute(&pool).await?;
         let mut result = reply("pass-A", count, "Current review changes.");
-        if state == INITIAL {
-            result.remove(OUTPUTS[2]);
-        }
+        if state == INITIAL { result.remove(OUTPUTS[2]); }
         let adapter = Arc::new(WriterAdapter::new(pool.clone(), provider, result, stage_first_result));
         let (queue, executor) = Self::runtime(pool.clone(), adapter.clone());
         let h = Self { _directory: Some(directory), database_url, pool, run, stage, invoke_id: format!("p114-invoke:{stage}"), state, task, queue, executor, adapter };
@@ -465,13 +348,10 @@ impl Harness {
             let body = match name.as_str() {
                 "score_lift_backlog" => backlog.cloned().unwrap_or_else(|| json!({"review_pass_id": pass, "source_proposal_artifact": "proposal_current", "items": (1..=9).map(|id| json!({"id": format!("I{id}"), "summary": format!("Review case {id}")})).collect::<Vec<_>>()})).to_string(),
                 "proposal_current" => proposal(pass, &format!("Previously accepted documentation for {pass}.")),
-                "idea_brief" => "# Frozen idea\nRefine current-pass changes.".to_owned(),
-                _ => json!({"review_pass_id": pass}).to_string(),
-            };
+                "idea_brief" => "# Frozen idea\nRefine current-pass changes.".to_owned(), _ => json!({"review_pass_id": pass}).to_string(), };
             (name.clone(), body)
         }).collect();
-        outputs::commit(&self.pool, &CommitOutputs {
-            run_id: self.run, stage_execution_id: &self.stage.to_string(), agent_execution_id: None,
+        outputs::commit(&self.pool, &CommitOutputs { run_id: self.run, stage_execution_id: &self.stage.to_string(), agent_execution_id: None,
             expected_generation: outputs::current_generation(&self.pool, self.run).await?,
             idempotency_key: &format!("inputs-{pass}"), inputs: &[], outputs: &values,
         }).await
@@ -510,9 +390,7 @@ impl Harness {
         sqlx::query("UPDATE stage_executions SET status='failed' WHERE id=$1").bind(self.stage.to_string()).execute(&self.pool).await?;
         self.stage = StageExecutionId::new();
         self.invoke_id = format!("p114-invoke:{}", self.stage);
-        if let Some(input) = extra_input {
-            self.task.inputs.push(input.to_owned());
-        }
+        if let Some(input) = extra_input { self.task.inputs.push(input.to_owned()); }
         sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at,attempt_number,iteration) VALUES ($1,$2,$3,'Actual proposal writer retry','running',$4,2,1)")
             .bind(self.stage.to_string()).bind(self.run.to_string()).bind(REFINE).bind(chrono::Utc::now().to_rfc3339()).execute(&self.pool).await?;
         sqlx::query("UPDATE runs SET status='running' WHERE id=$1").bind(self.run.to_string()).execute(&self.pool).await?;
@@ -522,10 +400,8 @@ impl Harness {
     async fn interrupt_after_staging(&self) -> Result<()> {
         let executor = self.executor.clone();
         let mut invocation = tokio::spawn(async move { Box::pin(executor.process_next_item()).await });
-        let staged = tokio::select! {
-            result = &mut invocation => anyhow::bail!("fixture execution stopped before staging: {result:?}"),
-            staged = tokio::time::timeout(Duration::from_secs(30), self.adapter.staged.notified()) => staged,
-        };
+        let staged = tokio::select! { result = &mut invocation => anyhow::bail!("fixture execution stopped before staging: {result:?}"),
+            staged = tokio::time::timeout(Duration::from_secs(30), self.adapter.staged.notified()) => staged, };
         invocation.abort();
         let stopped = invocation.await;
         staged.context("fixture did not durably stage its first actual writer result")?;
@@ -563,8 +439,7 @@ impl Harness {
                 // A held invocation is cancelled. Its recorded reason is the evidence.
                 let reason: Option<String> = sqlx::query_scalar("SELECT last_error FROM work_items WHERE id=$1")
                     .bind(&self.invoke_id).fetch_one(&self.pool).await?;
-                anyhow::bail!("restart queue emptied before recovering {}: {status}, {reason:?}", self.invoke_id);
-            }
+                anyhow::bail!("restart queue emptied before recovering {}: {status}, {reason:?}", self.invoke_id); }
         }
         anyhow::bail!("restart did not reach recovered invocation within 16 queue items")
     }
@@ -579,14 +454,9 @@ impl Harness {
                     .bind((chrono::Utc::now() - chrono::Duration::seconds(2)).to_rfc3339()).bind(run.to_string()).execute(&pool).await?;
                 anyhow::ensure!(Box::pin(executor.process_next_item()).await?, "recovery queue emptied");
             }
-            anyhow::bail!("recovery did not reach checkpoint within 16 queue items")
-        });
+            anyhow::bail!("recovery did not reach checkpoint within 16 queue items")});
         tokio::select! {
-            _ = signal.notified() => {
-                invocation.abort();
-                assert!(invocation.await.is_err_and(|e| e.is_cancelled()));
-                Ok(())
-            }
+            _ = signal.notified() => { invocation.abort(); assert!(invocation.await.is_err_and(|e| e.is_cancelled())); Ok(()) }
             finished = &mut invocation => anyhow::bail!("recovery ended before checkpoint: {finished:?}"),
             _ = tokio::time::sleep(Duration::from_secs(30)) => {
                 invocation.abort();
@@ -607,9 +477,7 @@ impl Harness {
         Ok(())
     }
 
-    fn expected(&self) -> BTreeMap<String, String> {
-        self.adapter.result.lock().unwrap().clone()
-    }
+    fn expected(&self) -> BTreeMap<String, String> { self.adapter.result.lock().unwrap().clone() }
 
     fn configure_notes_repair(&self, crash_mode: usize) -> Result<BTreeMap<String, String>> {
         self.adapter.amend_format_defect.store(true, Ordering::SeqCst);
@@ -645,11 +513,7 @@ impl Harness {
     }
 
     // boundary-no-op: waveaj-aj1 test-only helper consolidation; no boundary contract change
-    async fn new_file_control() -> Result<Self> {
-        let h = Self::new(REFINE, "fixture", 9, false, 1).await?;
-        h.enable_file_control().await?;
-        Ok(h)
-    }
+    async fn new_file_control() -> Result<Self> { let h = Self::new(REFINE, "fixture", 9, false, 1).await?; h.enable_file_control().await?; Ok(h) }
 
     async fn new_notes_repair(crash_mode: usize) -> Result<(Self, BTreeMap<String, String>)> {
         let h = Self::new(REFINE, "fixture", 9, false, 1).await?;
@@ -747,8 +611,7 @@ impl Harness {
                     "SELECT json_build_object('execution_status',a.status,'owner_id',a.owner_id,'output_settlement',f.output_settlement,'valid_required_outputs',f.valid_required_outputs,'claim_state',c.claim_state,'claim_owner',c.owner_id)::text \
                      FROM agent_executions a LEFT JOIN agent_execution_runtime_facts f ON f.agent_execution_id=a.id \
                      LEFT JOIN artifact_source_generation_claims c ON c.agent_execution_id=a.id WHERE a.stage_execution_id=$1",
-                )
-                .bind(self.stage.to_string()).fetch_all(&self.pool).await?;
+                ).bind(self.stage.to_string()).fetch_all(&self.pool).await?;
                 let grants: Vec<String> = sqlx::query_scalar("SELECT grant_json FROM workflow_proposal_draft_grants WHERE run_id=$1")
                     .bind(self.run.to_string()).fetch_all(&self.pool).await?;
                 Err(error.context(format!("fixture execution facts={facts:?}; grants={grants:?}")))
@@ -772,9 +635,7 @@ async fn spawn_and_kill_at_marker(root: &Path, test: &str, envs: &[(&str, &str)]
     let mut child = cmd.spawn()?;
     tokio::time::timeout(Duration::from_secs(45), async {
         while !marker.exists() {
-            if let Some(status) = child.try_wait()? {
-                anyhow::bail!("{test} child exited {status}: {}", std::fs::read_to_string(root.join("child.log"))?);
-            }
+            if let Some(status) = child.try_wait()? { anyhow::bail!("{test} child exited {status}: {}", std::fs::read_to_string(root.join("child.log"))?); }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         Ok::<(), anyhow::Error>(())
@@ -801,14 +662,11 @@ async fn p114_acceptance_redaction_permissions_and_initial_draft() -> Result<()>
     let counts: String = sqlx::query_scalar(
         "SELECT forge.field(checks_json,'$.coverage_counts') FROM workflow_proposal_draft_checks \
          WHERE run_id=$1 AND CASE forge.field(checks_json,'$.passed') WHEN 'true' THEN 1::bigint WHEN 'false' THEN 0::bigint ELSE forge.field(checks_json,'$.passed')::bigint END=1 LIMIT 1",
-    )
-    .bind(h.run.to_string()).fetch_one(&h.pool).await?;
+    ).bind(h.run.to_string()).fetch_one(&h.pool).await?;
     let counts: Value = serde_json::from_str(&counts)?;
     for id in 1..=9 {
         assert_eq!(counts[format!("I{id}")]["backlog_items_addressed"], 1);
-        for cat in ["backlog_items_unresolved", "backlog_items_deferred", "backlog_items_disputed"] {
-            assert_eq!(counts[format!("I{id}")][cat], 0);
-        }
+        for cat in ["backlog_items_unresolved", "backlog_items_deferred", "backlog_items_disputed"] { assert_eq!(counts[format!("I{id}")][cat], 0); }
     }
     let reqs = h.adapter.requests.lock().unwrap();
     assert_eq!((reqs[0].agent_id.as_str(), &reqs[0].p079_repair_canonical_paths), ("proposal_writer", &Some(Vec::new())));
@@ -830,15 +688,11 @@ async fn p114_acceptance_redaction_permissions_and_initial_draft() -> Result<()>
     let record: Value = serde_json::from_str(&stage)?;
     assert!(record["failure_summary"].as_str().is_some_and(|s| !s.is_empty()));
     assert!(record["output_results"].as_array().is_some_and(|rows| rows.iter().any(|r| r["output_name"] == OUTPUTS[2] && r["status"] == "failed")));
-    for secret in secrets {
-        assert!(!stage.contains(secret), "stage report exposed {secret}");
-    }
+    for secret in secrets { assert!(!stage.contains(secret), "stage report exposed {secret}"); }
     let hashes: String = sqlx::query_scalar("SELECT output_hashes_json FROM workflow_proposal_draft_revisions WHERE run_id=$1")
         .bind(h.run.to_string()).fetch_one(&h.pool).await?;
     assert_eq!(serde_json::from_str::<Value>(&hashes)?[OUTPUTS[2]], db::evidence_spool::sha256_hex(body.as_bytes()));
-    if let Some(path) = std::env::var_os("CHAINWORKS_P114_TEST_MCP_FAILURE_TRACE") {
-        std::fs::write(path, stage)?;
-    }
+    if let Some(path) = std::env::var_os("CHAINWORKS_P114_TEST_MCP_FAILURE_TRACE") { std::fs::write(path, stage)?; }
 
     // Schema-valid 8/9 fails while 9/9 succeeds.
     let partial = Harness::new(REFINE, "fixture", 8, false, 1).await?;
@@ -977,8 +831,7 @@ async fn p114_restart_readset_and_retry_preservation() -> Result<()> {
     assert!(format!("{:#}", h.recover_and_invoke().await.unwrap_err()).contains("p058_startup_force_detach_replay"));
     let statuses: (String, String, String) = sqlx::query_as(
         "SELECT r.status,s.status,w.status FROM work_items w JOIN runs r ON r.id=w.run_id JOIN stage_executions s ON s.id=forge.field(w.payload_json,'$.stage_execution_id') WHERE w.id=$1",
-    )
-    .bind(&h.invoke_id).fetch_one(&h.pool).await?;
+    ).bind(&h.invoke_id).fetch_one(&h.pool).await?;
     assert_eq!(statuses, ("blocked".into(), "failed".into(), "cancelled".into()));
     assert_eq!((h.calls(), h.current_generation().await?), (1, 1));
     Ok(())
@@ -1004,11 +857,8 @@ async fn p114_repair_amendment_and_semantic_checks() -> Result<()> {
 
     // Missing field repair shares COMMIT with queue completion (WriteProbe).
     let (h, expected) = Harness::new_notes_repair(0).await?;
-    let completed = crate::pg_fixture::WriteProbe::at_commit(
-        &h.pool,
-        "workflow_output_generations",
-        "INSERT",
-        "NEW.agent_execution_id IS NOT NULL",
+    let completed = crate::pg_fixture::WriteProbe::at_commit(&h.pool,
+        "workflow_output_generations", "INSERT", "NEW.agent_execution_id IS NOT NULL",
         "IF NOT EXISTS(SELECT 1 FROM public.work_items w JOIN public.work_item_completions c
             ON c.store_id=w.store_id AND c.work_item_id=w.id AND c.attempt_count=w.attempt_count
             WHERE w.store_id=NEW.store_id AND w.run_id=NEW.run_id AND w.kind='invoke_agent'
@@ -1016,9 +866,7 @@ async fn p114_repair_amendment_and_semantic_checks() -> Result<()> {
               AND w.xmin=c.xmin AND c.xmin=pg_current_xact_id()::xid)
          THEN RAISE EXCEPTION 'attempt not completed at commit'; END IF;
          INSERT INTO @log@(entry) VALUES(NEW.agent_execution_id)",
-        true,
-    )
-    .await?;
+        true,).await?;
     assert!(h.invoke().await? && h.calls() == 2);
     assert_eq!(completed.entries().await?.len(), 1);
     completed.remove().await?;
@@ -1030,8 +878,7 @@ async fn p114_repair_amendment_and_semantic_checks() -> Result<()> {
     assert_eq!(revs.len(), 2);
     let checked: Vec<(String, i64)> = sqlx::query_as(
         "SELECT draft_revision_id,CASE forge.field(checks_json,'$.passed') WHEN 'true' THEN 1::bigint WHEN 'false' THEN 0::bigint ELSE forge.field(checks_json,'$.passed')::bigint END FROM workflow_proposal_draft_checks WHERE run_id=$1",
-    )
-    .bind(h.run.to_string()).fetch_all(&h.pool).await?;
+    ).bind(h.run.to_string()).fetch_all(&h.pool).await?;
     assert!(checked.contains(&(revs[0].0.clone(), 0)) && checked.contains(&(revs[1].0.clone(), 1)));
     let (root, child): (Value, Value) = (serde_json::from_str(&revs[0].2)?, serde_json::from_str(&revs[1].2)?);
     assert_eq!((&root[OUTPUTS[0]], &root[OUTPUTS[1]]), (&child[OUTPUTS[0]], &child[OUTPUTS[1]]));
@@ -1059,9 +906,7 @@ async fn p114_repair_amendment_and_semantic_checks() -> Result<()> {
     assert_eq!((&first.current_stage_execution_id, &first.current_agent_execution_id), (&second.current_stage_execution_id, &second.current_agent_execution_id));
     assert_ne!(first.grant_id, second.grant_id);
     assert!(reqs[2].prompt.split("<<<UNTRUSTED_VALIDATOR_ERROR>>>").skip(1).filter_map(|t| t.split_once("<<<END_UNTRUSTED_VALIDATOR_ERROR>>>")).any(|(b, _)| b.contains("/basis/run_id")));
-    for r in &reqs[1..] {
-        assert!(r.p079_repair_canonical_paths == Some(Vec::new()) && r.agent_id == "proposal_writer" && !r.worktree_write_enabled);
-    }
+    for r in &reqs[1..] { assert!(r.p079_repair_canonical_paths == Some(Vec::new()) && r.agent_id == "proposal_writer" && !r.worktree_write_enabled); }
     drop(reqs);
     let sends: Vec<(String, String)> = sqlx::query_as("SELECT reconciliation_outcome,result_json FROM workflow_proposal_draft_dispatches WHERE run_id=$1 ORDER BY sent_at,grant_id")
         .bind(h.run.to_string()).fetch_all(&h.pool).await?;
@@ -1143,9 +988,7 @@ async fn p114_repair_amendment_and_semantic_checks() -> Result<()> {
     }
     let revs = h.draft_revisions().await?;
     let (r0, r1): (Value, Value) = (serde_json::from_str(&revs[0].2)?, serde_json::from_str(&revs[1].2)?);
-    for name in OUTPUTS {
-        assert_ne!(r0[name], r1[name]);
-    }
+    for name in OUTPUTS { assert_ne!(r0[name], r1[name]); }
 
     // False semantic status claim remains held after bounded amendments.
     let h = Harness::new(REFINE, "fixture", 9, false, 1).await?;
@@ -1172,9 +1015,7 @@ async fn p114_native_file_writer_and_recovery() -> Result<()> {
     let request = h.adapter.requests.lock().unwrap()[0].clone();
     assert_eq!(request.expected_output_paths.len(), 3);
     let root = db::repos::runs::find_by_id(&h.pool, h.run).await?.unwrap().workspace_root;
-    for path in &request.expected_output_paths {
-        assert!(!PathBuf::from(path).starts_with(&root));
-    }
+    for path in &request.expected_output_paths { assert!(!PathBuf::from(path).starts_with(&root)); }
     assert_eq!(h.work_status(&h.invoke_id).await?, "completed");
     assert_eq!(db::repos::p114_rollout::metrics(&h.pool, Some(h.run)).await?.p114_bundle_publications_total, 1);
 
@@ -1193,9 +1034,7 @@ async fn p114_native_file_writer_and_recovery() -> Result<()> {
     let mut h = Harness::new_file_control().await?;
     let expected = h.configure_notes_repair(3)?;
     h.interrupt_after_staging().await?;
-    for path in h.adapter.requests.lock().unwrap()[0].expected_output_paths.clone() {
-        std::fs::write(path, b"subsequently unavailable provider file")?;
-    }
+    for path in h.adapter.requests.lock().unwrap()[0].expected_output_paths.clone() { std::fs::write(path, b"subsequently unavailable provider file")?; }
     h.adapter.repair_crash_mode.store(0, Ordering::SeqCst);
     h.recover_and_invoke().await?;
     h.accepted_reply(&expected, 2).await?;
@@ -1208,8 +1047,7 @@ async fn p114_native_file_writer_and_recovery() -> Result<()> {
     // Publication failure holds advance; startup repairs accepted manifest.
     let h = Harness::new_file_control().await?;
     let run = db::repos::runs::find_by_id(&h.pool, h.run).await?.unwrap();
-    let obstruction = engine::workflow_bundle::runtime_export_root(&run)?
-        .join(format!("evidence/runs/{}/native-workflow-bundles/current.json", h.run));
+    let obstruction = engine::workflow_bundle::runtime_export_root(&run)?.join(format!("evidence/runs/{}/native-workflow-bundles/current.json", h.run));
     std::fs::create_dir_all(&obstruction)?;
     std::fs::write(obstruction.join("obstruction"), b"blocks atomic pointer replacement")?;
     assert!(h.invoke().await?);
@@ -1225,13 +1063,10 @@ async fn p114_native_file_writer_and_recovery() -> Result<()> {
             h.executor.process_next_item().await?;
             let held: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM work_items WHERE id=$1 AND status='pending' AND last_error='p114_file_export_pending')")
                 .bind(&advance_id).fetch_one(&h.pool).await?;
-            if held {
-                return anyhow::Ok(());
-            }
+            if held { return anyhow::Ok(()); }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
-    })
-    .await??;
+    }).await??;
     std::fs::remove_dir_all(&obstruction)?;
     Box::pin(RecoveryService::new(h.pool.clone(), h.queue.clone(), event_bus::new_bus(64)).run_startup_repair_and_drain()).await?;
     h.assert_pinned_bundle(2, &h.expected()).await?;
@@ -1246,27 +1081,21 @@ async fn p114_ollama_text_real_stock_task_api_and_native_file() -> Result<()> {
     let mut receipts = Vec::new();
     for file in [false, true] {
         let mut h = Harness::new(REFINE, "ollama_text", 9, false, 1).await?;
-        if file {
-            h.enable_file_control().await?;
-        }
+        if file { h.enable_file_control().await?; }
         h.freeze_ollama_binding().await?;
         assert!(h.invoke().await?);
         h.accepted_reply(&h.expected(), 2).await?;
         assert_eq!(h.calls(), 0);
         let (kind, ended, pid): (String, Option<String>, Option<i64>) = sqlx::query_as(
             "SELECT process_kind,terminated_at,process_id FROM workflow_proposal_provider_processes WHERE run_id=$1",
-        )
-        .bind(h.run.to_string()).fetch_one(&h.pool).await?;
+        ).bind(h.run.to_string()).fetch_one(&h.pool).await?;
         assert!(kind == "bounded_model_api" && ended.is_some() && pid.is_none());
         let metrics = db::repos::p114_rollout::metrics(&h.pool, Some(h.run)).await?;
         assert_eq!(metrics.p114_author_calls_total, 1);
         let mut hashes = BTreeMap::new();
         for (name, body) in h.expected() {
             let record = outputs::read_at(&h.pool, h.run, &name, 2).await?.unwrap();
-            if file {
-                let pinned = engine::workflow_bundle::pin_runtime_at(&h.pool, h.run, 2).await?.unwrap();
-                assert_eq!(pinned.read(&name)?, body);
-            }
+            if file { let pinned = engine::workflow_bundle::pin_runtime_at(&h.pool, h.run, 2).await?.unwrap(); assert_eq!(pinned.read(&name)?, body); }
             hashes.insert(name, record.sha256);
         }
         receipts.push(json!({"file_control": file, "model": acp::adapters::ollama_text::PINNED_MODEL, "generation": 2, "output_hashes": hashes, "process_kind": kind, "terminated_at": ended, "author_calls": metrics.p114_author_calls_total, "bundle_publications": metrics.p114_bundle_publications_total}));
@@ -1305,13 +1134,9 @@ async fn p114_native_owned_crash_cutpoints() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let root = directory.path().canonicalize()?;
         let marker = root.join("checkpoint.json");
-        let checkpoint = spawn_and_kill_at_marker(
-            &root,
-            "p114_native_file_crash_child",
-            &[("CHAINWORKS_P114_CRASH_PROOF_DIRECTORY", root.to_str().unwrap()), ("CHAINWORKS_P114_CRASH_PROOF_POINT", point)],
-            &marker,
-        )
-        .await?;
+        let checkpoint = spawn_and_kill_at_marker(&root,
+            "p114_native_file_crash_child", &[("CHAINWORKS_P114_CRASH_PROOF_DIRECTORY", root.to_str().unwrap()), ("CHAINWORKS_P114_CRASH_PROOF_POINT", point)],
+            &marker,).await?;
         let setup: Value = serde_json::from_slice(&std::fs::read(root.join("setup.json"))?)?;
         let database_url = setup["database_url"].as_str().unwrap().to_owned();
         let reopened = pool(&database_url).await?;
@@ -1344,9 +1169,7 @@ async fn p114_native_owned_crash_cutpoints() -> Result<()> {
             }
         } else {
             assert!(rows.len() == 1 && (rows[0].1.is_some()) == (point == "after_pointer"));
-            if point == "after_commit" {
-                assert!(engine::workflow_bundle::pin_runtime_at(&reopened, run, 2).await.is_err());
-            }
+            if point == "after_commit" { assert!(engine::workflow_bundle::pin_runtime_at(&reopened, run, 2).await.is_err()); }
         }
     let mut h = Harness::reopen(database_url, reopened, run, stage, setup["invoke_id"].as_str().unwrap().to_owned(), expected.clone(), Some(root.join("provider-calls.jsonl"))).await?;
         h.recover_and_invoke().await?;
@@ -1377,8 +1200,7 @@ async fn p114_executor_crash_child() -> Result<()> {
         std::fs::File::open(&parent)?.sync_all()?;
         std::future::pending::<()>().await;
     }
-    *h.adapter.crash_marker.lock().unwrap() = Some((
-        parent.join("root-staged.json"),
+    *h.adapter.crash_marker.lock().unwrap() = Some((parent.join("root-staged.json"),
         json!({"database_url": h.database_url, "run_id": h.run, "stage_execution_id": h.stage, "invoke_id": h.invoke_id, "expected_outputs": h.expected()}),
     ));
     Box::pin(h.executor.process_next_item()).await?;
@@ -1391,11 +1213,8 @@ async fn p114_sigkill_recovery_scenarios() -> Result<()> {
     // Post-acceptance SIGKILL preserves completed work and single advance.
     let directory = tempfile::tempdir()?;
     let root = directory.path().canonicalize()?;
-    let marker = spawn_and_kill_at_marker(
-        &root, "p114_executor_crash_child",
-        &[("CHAINWORKS_P114_CRASH_DIRECTORY", root.to_str().unwrap()), ("CHAINWORKS_P114_POST_ACCEPT", "1")],
-        &root.join("accepted.json"),
-    ).await?;
+    let marker = spawn_and_kill_at_marker(&root, "p114_executor_crash_child",
+        &[("CHAINWORKS_P114_CRASH_DIRECTORY", root.to_str().unwrap()), ("CHAINWORKS_P114_POST_ACCEPT", "1")], &root.join("accepted.json"),).await?;
     let reopened = pool(marker["database_url"].as_str().unwrap()).await?;
     let run: RunId = marker["run_id"].as_str().unwrap().parse()?;
     let expected: BTreeMap<String, String> = serde_json::from_value(marker["expected_outputs"].clone())?;
@@ -1417,10 +1236,8 @@ async fn p114_sigkill_recovery_scenarios() -> Result<()> {
     // Pre-acceptance SIGKILL preserves root and avoids second author call.
     let directory = tempfile::tempdir()?;
     let root = directory.path().canonicalize()?;
-    let marker = spawn_and_kill_at_marker(
-        &root, "p114_executor_crash_child",
-        &[("CHAINWORKS_P114_CRASH_DIRECTORY", root.to_str().unwrap())], &root.join("root-staged.json"),
-    ).await?;
+    let marker = spawn_and_kill_at_marker(&root, "p114_executor_crash_child",
+        &[("CHAINWORKS_P114_CRASH_DIRECTORY", root.to_str().unwrap())], &root.join("root-staged.json"),).await?;
     let database_url = marker["database_url"].as_str().unwrap().to_owned();
     let reopened = pool(&database_url).await?;
     let (run, stage): (RunId, StageExecutionId) = (marker["run_id"].as_str().unwrap().parse()?, marker["stage_execution_id"].as_str().unwrap().parse()?);

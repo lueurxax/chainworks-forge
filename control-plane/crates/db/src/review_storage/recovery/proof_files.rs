@@ -2,7 +2,7 @@
 //! Membership comes from the execution ledger, never from a directory listing or an archive's
 //! optional references alone. All file access is anchored to directory FDs.
 use super::*;
-use crate::repos::workflow_outputs::proofs;
+use crate::{lock_file::LockFile, repos::workflow_outputs::proofs};
 use sha2::{Digest, Sha256};
 use std::{
     ffi::CString,
@@ -15,12 +15,12 @@ use std::{
 
 const PREFIX: &str = "workflow-objects/proofs/";
 const CHUNK: usize = 128 * 1024;
-pub(super) type Owner = Option<Arc<File>>;
+pub(super) type Owner = Option<Arc<LockFile>>;
 
 /// A private operation/destination owner. Only proof I/O callers observe this
 /// lock; it is not a claim that the generic cleanup worker takes the same lock.
 /// Each blocking child retains its own Arc until all physical I/O has finished.
-pub(super) async fn owner(pool: &PgPool, operation: &str, path: &Path) -> Result<Arc<File>> {
+pub(super) async fn owner(pool: &PgPool, operation: &str, path: &Path) -> Result<Arc<LockFile>> {
     let key = sha256_hex(format!("{operation}:{}", path.display()).as_bytes());
     Ok(Arc::new(
         super::super::cleanup::lifecycle_lock(pool, &format!("proof-{key}")).await?,

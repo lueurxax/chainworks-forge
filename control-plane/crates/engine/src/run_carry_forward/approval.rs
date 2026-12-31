@@ -112,14 +112,17 @@ async fn latest_stage(
         .last())
 }
 
+/// Returns true when `logical_stage` is the declared P039 approval gate for `run`.
+pub async fn is_declared_gate(pool: &PgPool, run: RunId, logical_stage: &str) -> Result<bool> {
+    Ok(context(pool, run)
+        .await?
+        .is_some_and(|(_, _, manifest)| manifest.target.profile.approval_state == logical_stage))
+}
+
 /// Only the declared gate of an activated successor needs this evidence.
 /// The durable waiting stage lets repair_missing recover an interrupted
 /// publication. The request, evidence and inbox must commit together.
-pub(crate) async fn enter_if_bound(
-    pool: &PgPool,
-    approval: &Approval,
-    stage: StageExecutionId,
-) -> Result<bool> {
+pub(crate) async fn enter_if_bound(pool: &PgPool, approval: &Approval, stage: StageExecutionId) -> Result<bool> {
     let Some((run, operation, manifest)) = context(pool, approval.run_id).await? else {
         return Ok(false);
     };

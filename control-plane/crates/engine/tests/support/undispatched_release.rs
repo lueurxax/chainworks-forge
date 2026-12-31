@@ -1,9 +1,7 @@
 //! A push or upload that was recorded in the ledger but never sent. Its daemon
 //! died, or its dispatch transaction failed, after the lease was committed.
 //!
-//! These tests drive the real executor. Until P117 lands, a versioned release
-//! stops at its approval query (`COALESCE(<boolean>, 0)`), and the receiver and
-//! Xcode fixtures are absent. Remove `ignore` when P117 is merged.
+//! These tests drive the real executor with a receiver and an Xcode fixture.
 use super::*;
 use domain::side_effect::{EffectKind, PrepareEffectIntent, SideEffectId};
 use engine::side_effects::{run_unresolved_effects_preflight, DurableEffectCoordinator};

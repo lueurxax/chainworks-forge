@@ -19,14 +19,12 @@ use std::time::{Duration, Instant};
 use thiserror::Error as ThisError;
 use tracing::{info, warn};
 
-use db::repos::{
-    agent_execution_runtime_facts, agent_execution_runtime_receipts, agent_executions,
+use db::repos::{ agent_execution_runtime_facts, agent_execution_runtime_receipts, agent_executions,
     agent_retry_budget_ledger, approval_mutation_idempotency, approvals, artifact_contracts,
     audit_log, closeout, code_writer_completion_receipts, command_idempotency, command_journal,
     escalation as escalation_repo, ideas, legacy_discovery_overrides, mcp_command_idempotency,
     projections, provider_sessions, retry_operator_instructions, retry_stage_execution_authorities,
-    runs, scheduler, sessions, side_effects as side_effects_repo, stages, work_items,
-    workflow_conflicts,
+    runs, scheduler, sessions, side_effects as side_effects_repo, stages, work_items, workflow_conflicts,
 };
 use db::work_item::{WorkItem, WorkItemKind, WorkItemStatus};
 use db::write_class::WriteLane;
@@ -34,14 +32,11 @@ use db::writer::{class_a_operation, DbWriter};
 use domain::agent::{AgentExecutionRuntimeFacts, AgentFailureKind, AgentOutputSettlement};
 use domain::approval::ApprovalDecision;
 use domain::closeout_readiness_mode::resolve_closeout_readiness_mode;
-use domain::commands::{
-    ApprovalResolutionDecision, CallerContext, Command, ConsumeProviderQuotaHoldCmd,
-    ExtendWorkflowLoopBudgetCmd, ProposalGateSettlementAction, RetrofitCatalogSnapshotCmd,
-    SettleProposalGateCmd, WorkflowLoopBudgetExtensionCmd,
+use domain::commands::{ ApprovalResolutionDecision, CallerContext, Command, ConsumeProviderQuotaHoldCmd,
+    ExtendWorkflowLoopBudgetCmd, ProposalGateSettlementAction, RetrofitCatalogSnapshotCmd, SettleProposalGateCmd, WorkflowLoopBudgetExtensionCmd,
 };
 // P083 command structs — imported individually to avoid polluting the wildcard namespace
-use domain::commands::{
-    ForceReconcileSideEffectCmd, MarkProviderSessionProcessAbsentCmd, P083RollbackExecutionCmd,
+use domain::commands::{ ForceReconcileSideEffectCmd, MarkProviderSessionProcessAbsentCmd, P083RollbackExecutionCmd,
     P083SetEnforcementModeCmd, RetryRunCmd, ShutdownProviderSessionCmd,
 };
 use domain::discovery::{LegacyBroadDiscoveryPolicy, LegacyDiscoveryOverrideInput};
@@ -49,8 +44,7 @@ use domain::events::DomainEvent;
 use domain::ids::{ApprovalId, RunId, StageExecutionId};
 use domain::proposal_gate_result::{ ProposalGateFailureClassification, ProposalGateLineage, ProposalGateResult, ProposalGateStatus };
 use domain::provider::{InvokeAgentCapacityConfig, ProviderFamily};
-use domain::retry_authority::{
-    sanitize_targeted_retry_invoke_payload, RetryAuthorityEntryKind, RetryAuthorityState,
+use domain::retry_authority::{ sanitize_targeted_retry_invoke_payload, RetryAuthorityEntryKind, RetryAuthorityState,
     RetryStageExecutionAuthority, TargetedRetryPayloadIdentity,
 };
 use domain::run::{Run, RunStatus};
@@ -67,13 +61,13 @@ use crate::failure_classifier::provider_quota_retry_after_from_message_at;
 use crate::preflight::{ missing_delivery_configuration_preflight, run_plan_delivery_preflight, DeliveryPreflightResult };
 use crate::provider_health_fallback::canonical_provider;
 use crate::side_effects::{retry_preflight_within_tx, run_cancel_preflight_within_tx};
-use crate::synthesizers::closeout_readiness::{
-    synthesize_implementation_closeout_readiness_for_state9_with_runtime_guards, NoDiffConvergence,
+use crate::synthesizers::closeout_readiness::{ synthesize_implementation_closeout_readiness_for_state9_with_runtime_guards, NoDiffConvergence,
     SynthesizerInputs, NO_DIFF_CONVERGENCE_THRESHOLD,
 };
 use crate::work_queue::WorkQueue;
 
 mod post_approval_preparation;
+mod presentation;
 
 #[derive(Default)]
 struct PostApprovalInspection { prepared: Option<post_approval_preparation::Prepared>, fallback: bool }
@@ -89,48 +83,31 @@ fn run_forbids_retry(run: &Run) -> bool {
     matches!(run.status, RunStatus::Completed | RunStatus::Cancelled | RunStatus::Cancelling) || run.cancellation_settled_at.is_some()
 }
 
-fn p082_retry_identifier_rejection_envelope(
-    command: &str, provided_identifier: &str, provided_identifier_kind: &str,
-    expected_identifier_kind: &str, valid_identifier_examples: &[String],
-    operator_safe_summary: &str, source_identifier: &str,
+fn p082_retry_identifier_rejection_envelope(command: &str, provided_identifier: &str, provided_identifier_kind: &str,
+    expected_identifier_kind: &str, valid_identifier_examples: &[String], operator_safe_summary: &str, source_identifier: &str,
 ) -> String {
     let examples = valid_identifier_examples.iter().map(String::as_str).collect::<Vec<_>>();
-    let guidance = domain::recovery_matrix::build_retry_identifier_guidance(
-        command, provided_identifier, provided_identifier_kind,
+    let guidance = domain::recovery_matrix::build_retry_identifier_guidance(command, provided_identifier, provided_identifier_kind,
         expected_identifier_kind, &examples);
     let now = Utc::now().to_rfc3339();
     let readback = domain::recovery_matrix::set_readback_identifier_guidance(
-        domain::recovery_matrix::build_readback_v1(
-            "P082-R08", "rejected", "no_mutation",
-            domain::recovery_matrix::REASON_VALID_IDENTIFIER_GUIDANCE,
-            operator_safe_summary, "command_journal", "command_journal",
-            source_identifier,
-            Some("command_journal.error.p082_recovery_matrix_readback"),
-            "valid", &now,
-        ),
+        domain::recovery_matrix::build_readback_v1("P082-R08", "rejected", "no_mutation",
+            domain::recovery_matrix::REASON_VALID_IDENTIFIER_GUIDANCE, operator_safe_summary, "command_journal", "command_journal", source_identifier,
+            Some("command_journal.error.p082_recovery_matrix_readback"), "valid", &now,),
         guidance);
-    domain::recovery_matrix::build_rejected_command_error_envelope(
-        domain::recovery_matrix::REASON_VALID_IDENTIFIER_GUIDANCE,
-        command, operator_safe_summary, readback,
-    )
+    domain::recovery_matrix::build_rejected_command_error_envelope(domain::recovery_matrix::REASON_VALID_IDENTIFIER_GUIDANCE,
+        command, operator_safe_summary, readback,)
 }
 
 fn p082_side_effect_rejection_envelope(command: &str, operator_safe_summary: &str, source_identifier: &str) -> String {
     let now = Utc::now().to_rfc3339();
     let readback = domain::recovery_matrix::set_readback_side_effect_hold(
-        domain::recovery_matrix::build_readback_v1(
-            "P082-R07", "held", "reconcile_side_effects",
-            domain::recovery_matrix::REASON_REQUIRES_EFFECT_RECONCILIATION,
-            operator_safe_summary, "side_effects, command_journal",
-            "side_effects, command_journal", source_identifier,
-            Some("command_journal.error.p082_recovery_matrix_readback"),
-            "valid", &now,
-        ),
+        domain::recovery_matrix::build_readback_v1("P082-R07", "held", "reconcile_side_effects",
+            domain::recovery_matrix::REASON_REQUIRES_EFFECT_RECONCILIATION, operator_safe_summary, "side_effects, command_journal",
+            "side_effects, command_journal", source_identifier, Some("command_journal.error.p082_recovery_matrix_readback"), "valid", &now,),
         "unresolved_side_effect_entries", operator_safe_summary);
-    domain::recovery_matrix::build_rejected_command_error_envelope(
-        domain::recovery_matrix::REASON_REQUIRES_EFFECT_RECONCILIATION,
-        command, operator_safe_summary, readback,
-    )
+    domain::recovery_matrix::build_rejected_command_error_envelope(domain::recovery_matrix::REASON_REQUIRES_EFFECT_RECONCILIATION,
+        command, operator_safe_summary, readback,)
 }
 
 // ── P083: monotonic clock ────────────────────────────────────────────────────
@@ -153,16 +130,12 @@ fn monotonic_clock_ms() -> i64 {
 /// Rejected forms: uppercase, whitespace, urn: prefix, braces, undashed, wrong version/variant.
 /// Byte-level check avoids relying on uuid crate permissive parsing for variant bits.
 pub fn validate_caller_request_id(request_id: &str) -> Result<()> {
-    if request_id.len() != 36 {
-        anyhow::bail!("MALFORMED_REQUEST_ID: request_id must be 36 characters (caller_request_id_v1); got {}", request_id.len());
-    }
+    if request_id.len() != 36 { anyhow::bail!("MALFORMED_REQUEST_ID: request_id must be 36 characters (caller_request_id_v1); got {}", request_id.len()); }
     let bytes = request_id.as_bytes();
     // Exact dash positions: 8, 13, 18, 23 — all other positions must be lowercase hex.
     for (i, &b) in bytes.iter().enumerate() {
         match i {
-            8 | 13 | 18 | 23 => {
-                if b != b'-' { anyhow::bail!("MALFORMED_REQUEST_ID: request_id must have dash at position {i} (caller_request_id_v1)"); }
-            }
+            8 | 13 | 18 | 23 => { if b != b'-' { anyhow::bail!("MALFORMED_REQUEST_ID: request_id must have dash at position {i} (caller_request_id_v1)"); } }
             _ => {
                 if !matches!(b, b'0'..=b'9' | b'a'..=b'f') {
                     anyhow::bail!("MALFORMED_REQUEST_ID: request_id must be lowercase hex at position {i} (caller_request_id_v1)");
@@ -254,10 +227,8 @@ pub fn canonical_intent_hash(fields: &[(&str, serde_json::Value)]) -> String {
 struct NarrowIdempotencyGuard { principal_id: String, request_id: String, intent_hash: String, expires_at: String }
 
 pub struct CommandHandler {
-    pool: PgPool, versioned_admission_paused: bool, events: EventSender,
-    work_queue: WorkQueue, db_writer: Arc<DbWriter>, acp: Option<Arc<AcpRuntimeManager>>,
-    capacity_config: Arc<InvokeAgentCapacityConfig>,
-    retry_stage_failure_injection: Option<Arc<dyn Fn(&str) -> Result<()> + Send + Sync>>,
+    pool: PgPool, versioned_admission_paused: bool, events: EventSender, work_queue: WorkQueue, db_writer: Arc<DbWriter>, acp: Option<Arc<AcpRuntimeManager>>,
+    capacity_config: Arc<InvokeAgentCapacityConfig>, retry_stage_failure_injection: Option<Arc<dyn Fn(&str) -> Result<()> + Send + Sync>>,
     /// P081 Phase 3: shared immutable boundary policy injected at daemon startup.
     /// Used to record policy mode and fixture version in audit_log entries written
     /// inside command transactions.
@@ -265,46 +236,31 @@ pub struct CommandHandler {
 }
 
 pub enum CommandResult {
-    IdeaCreated { idea: domain::idea::Idea }, RunStarted { run_id: RunId },
-    StartRunBlockedByDeliveryPreflight(StartRunBlockedByDeliveryPreflight),
+    IdeaCreated { idea: domain::idea::Idea }, RunStarted { run_id: RunId }, StartRunBlockedByDeliveryPreflight(StartRunBlockedByDeliveryPreflight),
     StageApproved { approval_id: ApprovalId }, StageRejected { approval_id: ApprovalId },
-    StageRetryScheduled {
-        run_id: RunId, stage_id: String, legacy_discovery_override_id: Option<String>,
+    StageRetryScheduled { run_id: RunId, stage_id: String, legacy_discovery_override_id: Option<String>,
         /// P065: binding id when operator instruction was attached.
-        retry_instruction_binding_id: Option<String>,
-    },
+        retry_instruction_binding_id: Option<String>, },
     ProviderQuotaHoldConsumed { run_id: RunId, stage_id: String, consumed_ledger_count: u64, released_work_item_count: u64 },
-    WorkflowConflictTransitionSelected {
-        run_id: RunId, conflict_id: String, selected_transition_id: String,
-        selected_next_state_id: String, retry_instruction_binding_id: Option<String>,
-    },
+    WorkflowConflictTransitionSelected { run_id: RunId, conflict_id: String, selected_transition_id: String,
+        selected_next_state_id: String, retry_instruction_binding_id: Option<String>, },
     WorkflowLoopBudgetExtended { run_id: RunId, counter: String, previous_max: u64, new_max: u64 },
-    CatalogSnapshotRetrofitted {
-        run_id: RunId, previous_catalog_snapshot_hash: String, new_catalog_snapshot_hash: String,
-        applied_policy_ids: Vec<String>,
-    },
+    CatalogSnapshotRetrofitted { run_id: RunId, previous_catalog_snapshot_hash: String, new_catalog_snapshot_hash: String, applied_policy_ids: Vec<String>, },
     LegacyDiscoveryOverrideCreated { override_id: String },
     /// P058: an operator opened a new bounded window for an elapsed escalation.
-    EscalationDeadlineResumed {
-        run_id: RunId, escalation_ledger_id: String, deadline_window_id: String,
-        retry_stage_execution_id: StageExecutionId, work_item_id: String,
-        tier_id: String, backend_profile_id: String, provider: String,
-        starts_at: DateTime<Utc>, expires_at: DateTime<Utc>, replayed: bool,
-    },
+    EscalationDeadlineResumed { run_id: RunId, escalation_ledger_id: String, deadline_window_id: String,
+        retry_stage_execution_id: StageExecutionId, work_item_id: String, tier_id: String, backend_profile_id: String, provider: String,
+        starts_at: DateTime<Utc>, expires_at: DateTime<Utc>, replayed: bool, },
     /// P058: an operator opened one bounded recovery window after chain exhaustion.
-    EscalationChainResumed {
-        run_id: RunId, escalation_ledger_id: String, deadline_window_id: String,
-        retry_stage_execution_id: StageExecutionId, work_item_id: String,
-        tier_id: String, backend_profile_id: String, provider: String,
-        starts_at: DateTime<Utc>, expires_at: DateTime<Utc>, replayed: bool,
-    },
+    EscalationChainResumed { run_id: RunId, escalation_ledger_id: String, deadline_window_id: String,
+        retry_stage_execution_id: StageExecutionId, work_item_id: String, tier_id: String, backend_profile_id: String, provider: String,
+        starts_at: DateTime<Utc>, expires_at: DateTime<Utc>, replayed: bool, },
     RunCancelled { run_id: RunId },
     /// P083: Run retry recorded and AdvanceRun work item re-queued.
     RunRetried { run_id: RunId, journal_id: String, idempotency_request_id: String },
     /// P083: Side effect force-reconciled to reconciled status.
     SideEffectForceReconciled { effect_id: String, journal_id: String, idempotency_request_id: String },
-    SessionReset { run_id: RunId, stage_id: String }, StewardAnalysisQueued,
-    ArtifactContractOverrideCreated { override_id: String },
+    SessionReset { run_id: RunId, stage_id: String }, StewardAnalysisQueued, ArtifactContractOverrideCreated { override_id: String },
     /// P017 Phase B: Mediation confirmation resolved.
     LeadMediationConfirmationResolved { run_id: RunId, mediation_record_id: String, confirmation_subject_id: String, journal_id: String },
     /// P017 Phase B: Mediation confirmation is no longer actionable.
@@ -314,23 +270,19 @@ pub enum CommandResult {
     /// P077: gate settled and closeout transaction committed.
     ProposalGateSettled { run_id: RunId, gate_id: String, journal_id: String, gate_generation_id: String, readiness_generation_id: String },
     /// P083: provider session shutdown intent recorded and OS signal dispatched on the command path.
-    ProviderSessionShutdownRecorded {
-        provider_session_id: String, journal_id: String, idempotency_request_id: String,
+    ProviderSessionShutdownRecorded { provider_session_id: String, journal_id: String, idempotency_request_id: String,
         cancellation_epoch: i64,
         /// Number of OS signals dispatched on the command path (always ≥1; null-process case is now ProviderSessionShutdownHeld).
-        dispatched_count: usize,
-    },
+        dispatched_count: usize, },
     /// P083: provider session shutdown intent held because process identity is unknown at command time.
     ///
     /// SEC-P083-HIGH-001: When process_id is null, the command must not commit a success result
     /// with no enforcement path. The intent is stored as intent_state='held' and
     /// process_fate='identity_ambiguous'. The operator must resolve via ManualProcessIdentityCheckBanner.
-    ProviderSessionShutdownHeld {
-        provider_session_id: String, journal_id: String, idempotency_request_id: String,
+    ProviderSessionShutdownHeld { provider_session_id: String, journal_id: String, idempotency_request_id: String,
         cancellation_epoch: i64,
         /// Always "manual_process_identity_check" for this variant.
-        operator_next_step_code: String,
-    },
+        operator_next_step_code: String, },
     /// P083: rollback execution recorded in rollback audit and enforcement mode updated.
     P083RollbackExecutionScheduled { rollback_mode: String, journal_id: String, idempotency_request_id: String },
     /// P083: enforcement mode transition recorded and state updated.
@@ -350,59 +302,45 @@ pub struct Commanded { pub result: CommandResult, pub journal_id: String }
 struct CommittedApprovalReplay { command_journal_id: String, was_approved: bool, approval_id: ApprovalId }
 
 impl std::fmt::Display for CommittedApprovalReplay {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "committed approval replay for journal {}", self.command_journal_id)
-    }
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "committed approval replay for journal {}", self.command_journal_id) }
 }
 
 impl std::error::Error for CommittedApprovalReplay {}
 
 #[derive(Debug, ThisError, serde::Deserialize)]
 #[error("committed retry replay for journal {journal_id}")]
-struct CommittedRetryReplay {
-    journal_id: String, request_id: String, run_id: RunId, stage_id: String,
+struct CommittedRetryReplay { journal_id: String, request_id: String, run_id: RunId, stage_id: String,
     legacy_discovery_override_id: Option<String>, retry_instruction_binding_id: Option<String>,
 }
 
-async fn retry_replay(
-    pool: &PgPool, lease: &command_idempotency::CommandIdempotencyLease,
-    run_id: RunId, stage_id: &str,
-) -> Result<CommittedRetryReplay> {
+async fn retry_replay(pool: &PgPool, lease: &command_idempotency::CommandIdempotencyLease, run_id: RunId, stage_id: &str,) -> Result<CommittedRetryReplay> {
     let outcome = lease.outcome_json.as_deref().context("IDEMPOTENCY_REPLAY_CORRUPT: committed retry has no outcome")?;
     let replay: CommittedRetryReplay = serde_json::from_str(outcome).context("IDEMPOTENCY_REPLAY_CORRUPT: invalid retry outcome")?;
-    anyhow::ensure!(
-        replay.request_id == lease.request_id && replay.run_id == run_id && replay.stage_id == stage_id && !replay.journal_id.is_empty(),
+    anyhow::ensure!(replay.request_id == lease.request_id && replay.run_id == run_id && replay.stage_id == stage_id && !replay.journal_id.is_empty(),
         "IDEMPOTENCY_REPLAY_CORRUPT: retry outcome mismatch");
     command_journal::verify_operator_replay(pool, &replay.journal_id, &lease.principal_id, run_id, "RetryStage", Some(&lease.request_id)).await?;
     Ok(replay)
 }
 
-async fn approval_replay(
-    pool: &PgPool, lease: &command_idempotency::CommandIdempotencyLease,
+async fn approval_replay(pool: &PgPool, lease: &command_idempotency::CommandIdempotencyLease,
     command: &domain::commands::ResolveApprovalCmd,
 ) -> Result<CommittedApprovalReplay> {
     let outcome: serde_json::Value = serde_json::from_str(
         lease.outcome_json.as_deref().context("IDEMPOTENCY_REPLAY_CORRUPT: committed approval has no outcome")?,
     ).context("IDEMPOTENCY_REPLAY_CORRUPT: invalid approval outcome")?;
-    let journal_id = outcome["journal_id"].as_str().filter(|id| !id.is_empty())
-        .context("IDEMPOTENCY_REPLAY_CORRUPT: approval outcome missing journal_id")?;
-    let (action, decision) = match command.decision {
-        ApprovalResolutionDecision::Approved => ("approve", ApprovalDecision::Granted),
-        ApprovalResolutionDecision::Rejected => ("reject", ApprovalDecision::Rejected),
-    };
+    let journal_id = outcome["journal_id"].as_str().filter(|id| !id.is_empty()).context("IDEMPOTENCY_REPLAY_CORRUPT: approval outcome missing journal_id")?;
+    let (action, decision) = match command.decision { ApprovalResolutionDecision::Approved => ("approve", ApprovalDecision::Granted),
+        ApprovalResolutionDecision::Rejected => ("reject", ApprovalDecision::Rejected), };
     anyhow::ensure!(
         outcome["approval_id"] == command.approval_id.to_string() && outcome["decision"] == action && outcome["request_id"] == lease.request_id
             && outcome["run_id"] == command.run_id.to_string() && outcome["stage_id"] == command.stage_id,
         "IDEMPOTENCY_REPLAY_CORRUPT: approval outcome mismatch");
     command_journal::verify_operator_replay(pool, journal_id, &lease.principal_id, command.run_id, "ResolveApproval", Some(&lease.request_id)).await?;
     let current = command_journal::approval(pool, command.approval_id).await?.context("IDEMPOTENCY_REPLAY_CORRUPT: missing approval")?;
-    anyhow::ensure!(
-        current.run_id == command.run_id && current.stage_id == command.stage_id && current.decision == decision,
+    anyhow::ensure!(current.run_id == command.run_id && current.stage_id == command.stage_id && current.decision == decision,
         "IDEMPOTENCY_REPLAY_CORRUPT: approval decision mismatch");
-    Ok(CommittedApprovalReplay {
-        command_journal_id: journal_id.to_owned(),
-        was_approved: command.decision == ApprovalResolutionDecision::Approved,
-        approval_id: command.approval_id,
+    Ok(CommittedApprovalReplay { command_journal_id: journal_id.to_owned(),
+        was_approved: command.decision == ApprovalResolutionDecision::Approved, approval_id: command.approval_id,
     })
 }
 
@@ -424,17 +362,14 @@ impl ApprovalResolutionConflict {
     }
 }
 
-struct CommandJournalEntry {
-    id: String, command_type: &'static str, payload_json: String,
+struct CommandJournalEntry { id: String, command_type: &'static str, payload_json: String,
     run_id: Option<String>, created_at: DateTime<Utc>, caller_surface: Option<String>,
-    caller_principal_id: Option<String>, caller_principal_class: Option<String>,
-    caller_tool: Option<String>, request_id: Option<String>,
+    caller_principal_id: Option<String>, caller_principal_class: Option<String>, caller_tool: Option<String>, request_id: Option<String>,
     caller_class: Option<String>, // P081 Phase 2 - derived from CallerContext
     // SEC-P081-M002: derived token_id for audit correlation, in-memory only (not persisted to DB).
     token_id: Option<String>,
     // P081 Phase 3: MCP idempotency key and boundary matrix row_id for command_journal linkage.
-    mcp_idempotency_key: Option<String>, mcp_idempotency_request_hash: Option<String>,
-    boundary_row_id: Option<String>,
+    mcp_idempotency_key: Option<String>, mcp_idempotency_request_hash: Option<String>, boundary_row_id: Option<String>,
 }
 
 fn ensure_run_meta_root_exists(run: &Run) -> Result<()> {
@@ -462,19 +397,15 @@ const PROPOSAL_GATE_EXECUTOR_CAPTURE_BUFFER_SIZE: usize = 16 * 1024;
 
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ProposalGateReceiptV1 {
-    schema_version: String, status: String, gate_id: Option<String>,
-    proposal_id: String, run_id: String, stage_id: String, executor_version: String,
-    evidence_digest: String, stdout_digest: String, stderr_digest: String,
-    exit_code: i32, elapsed_ms: u64, current_fingerprint: String,
-    diagnostic_reason: Option<String>, failure_classification: Option<String>,
+struct ProposalGateReceiptV1 { schema_version: String, status: String, gate_id: Option<String>,
+    proposal_id: String, run_id: String, stage_id: String, executor_version: String, evidence_digest: String, stdout_digest: String, stderr_digest: String,
+    exit_code: i32, elapsed_ms: u64, current_fingerprint: String, diagnostic_reason: Option<String>, failure_classification: Option<String>,
     source_artifacts: Option<Vec<String>>,
 }
 
 struct ManagedProposalGateProcessResult { exit_code: i32, timed_out: bool, elapsed_ms: u64, stdout_digest: String, stderr_digest: String }
 
-fn build_proposal_gate_result_from_settlement(
-    c: &SettleProposalGateCmd, journal_id: &str, gate_id: &str,
+fn build_proposal_gate_result_from_settlement(c: &SettleProposalGateCmd, journal_id: &str, gate_id: &str,
     gate_generation_id: &str, elapsed_ms: u64,
 ) -> Result<ProposalGateResult> {
     let has_receipt = c.receipt_json.as_deref().is_some_and(|s| !s.trim().is_empty());
@@ -489,13 +420,9 @@ fn build_proposal_gate_result_from_settlement(
     match effective_action {
         ProposalGateSettlementAction::Execute => { anyhow::bail!("ProposalGateSettlementAction::Execute requires the managed executor receipt path") }
         ProposalGateSettlementAction::RecordSettlement => build_managed_proposal_gate_result(
-            c, journal_id, gate_id, gate_generation_id, ProposalGateStatus::Passed,
-            None, None, elapsed_ms,
-        ),
-        ProposalGateSettlementAction::Waive => build_managed_proposal_gate_result(
-            c, journal_id, gate_id, gate_generation_id, ProposalGateStatus::Waived,
-            Some(c.reason.clone()), None, elapsed_ms,
-        ),
+            c, journal_id, gate_id, gate_generation_id, ProposalGateStatus::Passed, None, None, elapsed_ms,),
+        ProposalGateSettlementAction::Waive => build_managed_proposal_gate_result(c, journal_id, gate_id, gate_generation_id, ProposalGateStatus::Waived,
+            Some(c.reason.clone()), None, elapsed_ms,),
         ProposalGateSettlementAction::ImportReceipt => { build_imported_proposal_gate_result(c, journal_id, gate_id, gate_generation_id) }
     }
 }
@@ -523,12 +450,9 @@ fn execute_managed_proposal_gate_receipt(c: &SettleProposalGateCmd, gate_id: &st
         Some(ProposalGateFailureClassification::UnclearOrNonCodeOwned.as_str().to_string())
     } else { Some(ProposalGateFailureClassification::CodeOwnedBudgetRemaining.as_str().to_string(),) };
 
-    let receipt = serde_json::json!({
-        "schema_version": PROPOSAL_GATE_RECEIPT_SCHEMA_VERSION,
-        "status": status, "gate_id": gate_id, "proposal_id": c.proposal_id.clone(),
-        "run_id": c.run_id.to_string(), "stage_id": c.stage_id.clone(),
-        "executor_version": PROPOSAL_GATE_EXECUTOR_VERSION, "evidence_digest": evidence_digest,
-        "stdout_digest": stdout_digest, "stderr_digest": stderr_digest,
+    let receipt = serde_json::json!({ "schema_version": PROPOSAL_GATE_RECEIPT_SCHEMA_VERSION,
+        "status": status, "gate_id": gate_id, "proposal_id": c.proposal_id.clone(), "run_id": c.run_id.to_string(), "stage_id": c.stage_id.clone(),
+        "executor_version": PROPOSAL_GATE_EXECUTOR_VERSION, "evidence_digest": evidence_digest, "stdout_digest": stdout_digest, "stderr_digest": stderr_digest,
         "exit_code": exit_code, "elapsed_ms": elapsed_ms, "current_fingerprint": c.current_fingerprint.clone(),
         "diagnostic_reason": diagnostic_reason, "failure_classification": failure_classification,
         "source_artifacts": c.source_artifacts.clone()});
@@ -558,10 +482,8 @@ fn wait_for_managed_proposal_gate(mut child: Child, timeout: Duration, started: 
     let stdout_digest = stdout_handle.join().map_err(|_| anyhow!("managed proposal gate stdout digest thread panicked"))??;
     let stderr_digest = stderr_handle.join().map_err(|_| anyhow!("managed proposal gate stderr digest thread panicked"))??;
 
-    Ok(ManagedProposalGateProcessResult {
-        exit_code, timed_out,
-        elapsed_ms: started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64,
-        stdout_digest, stderr_digest,
+    Ok(ManagedProposalGateProcessResult { exit_code, timed_out,
+        elapsed_ms: started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64, stdout_digest, stderr_digest,
     })
 }
 
@@ -591,73 +513,50 @@ fn approval_caller_fingerprint(journal: &CommandJournalEntry) -> String {
 }
 
 fn approval_request_hash(action_name: &str, approval_id: ApprovalId, journal: &CommandJournalEntry) -> String {
-    let canonical = format!(
-        "{}\x1e{}\x1e{}\x1e{}", action_name, approval_id, journal.caller_class.as_deref().unwrap_or(""),
+    let canonical = format!("{}\x1e{}\x1e{}\x1e{}", action_name, approval_id, journal.caller_class.as_deref().unwrap_or(""),
         journal.caller_principal_id.as_deref().unwrap_or(""));
     sha256_hex(canonical.as_bytes())
 }
 
-fn build_retry_stage_execution(
-    run_id: RunId, old_stage: &StageExecution, matching_stages: &[&StageExecution],
+fn build_retry_stage_execution(run_id: RunId, old_stage: &StageExecution, matching_stages: &[&StageExecution],
     status: StageStatus, retry_reason: String, now: DateTime<Utc>,
 ) -> StageExecution {
     let next_attempt_number = matching_stages.iter().map(|s| s.attempt_number).max().unwrap_or(old_stage.attempt_number)
         + 1;
-    StageExecution {
-        id: domain::ids::StageExecutionId::new(), run_id, stage_id: old_stage.stage_id.clone(),
-        label: old_stage.label.clone(), status, iteration: old_stage.iteration,
-        attempt_number: next_attempt_number, settlement_kind: None,
-        started_at: now, completed_at: None, owner_agent: old_stage.owner_agent.clone(),
-        provider: old_stage.provider.clone(), model: old_stage.model.clone(),
-        stage_type: old_stage.stage_type.clone(), validation_failure_json: None,
-        evidence_packet_json: None, recovery_snapshot_json: None,
-        retry_reason: Some(retry_reason),
-    }
+    StageExecution { id: domain::ids::StageExecutionId::new(), run_id, stage_id: old_stage.stage_id.clone(),
+        label: old_stage.label.clone(), status, iteration: old_stage.iteration, attempt_number: next_attempt_number, settlement_kind: None,
+        started_at: now, completed_at: None, owner_agent: old_stage.owner_agent.clone(), provider: old_stage.provider.clone(), model: old_stage.model.clone(),
+        stage_type: old_stage.stage_type.clone(), validation_failure_json: None, evidence_packet_json: None, recovery_snapshot_json: None,
+        retry_reason: Some(retry_reason), }
 }
 
-fn proposal_gate_executor_evidence_digest(
-    c: &SettleProposalGateCmd, gate_id: &str, status: &str,
+fn proposal_gate_executor_evidence_digest(c: &SettleProposalGateCmd, gate_id: &str, status: &str,
     exit_code: i32, elapsed_ms: u64, stdout_digest: &str, stderr_digest: &str,
 ) -> Result<String> {
-    let payload = serde_json::json!({
-        "schema_version": PROPOSAL_GATE_RECEIPT_SCHEMA_VERSION,
-        "executor_version": PROPOSAL_GATE_EXECUTOR_VERSION, "gate_id": gate_id,
-        "proposal_id": c.proposal_id.clone(), "run_id": c.run_id.to_string(),
-        "stage_id": c.stage_id.clone(), "status": status, "exit_code": exit_code,
-        "elapsed_ms": elapsed_ms, "stdout_digest": stdout_digest,
-        "stderr_digest": stderr_digest, "workflow_digest": c.workflow_digest.clone(),
-        "worktree_head": c.worktree_head.clone(),
-        "dirty_or_changed_file_digest": c.dirty_or_changed_file_digest.clone(),
-        "source_generation_ids": c.source_generation_ids.clone(),
+    let payload = serde_json::json!({ "schema_version": PROPOSAL_GATE_RECEIPT_SCHEMA_VERSION,
+        "executor_version": PROPOSAL_GATE_EXECUTOR_VERSION, "gate_id": gate_id, "proposal_id": c.proposal_id.clone(), "run_id": c.run_id.to_string(),
+        "stage_id": c.stage_id.clone(), "status": status, "exit_code": exit_code, "elapsed_ms": elapsed_ms, "stdout_digest": stdout_digest,
+        "stderr_digest": stderr_digest, "workflow_digest": c.workflow_digest.clone(), "worktree_head": c.worktree_head.clone(),
+        "dirty_or_changed_file_digest": c.dirty_or_changed_file_digest.clone(), "source_generation_ids": c.source_generation_ids.clone(),
         "source_artifacts": c.source_artifacts.clone(), "current_fingerprint": c.current_fingerprint.clone()});
     Ok(sha256_digest(&serde_json::to_vec(&payload)?))
 }
 
-fn build_managed_proposal_gate_result(
-    c: &SettleProposalGateCmd, journal_id: &str, gate_id: &str,
-    gate_generation_id: &str, status: ProposalGateStatus, diagnostic_reason: Option<String>,
-    failure_classification: Option<ProposalGateFailureClassification>,
+fn build_managed_proposal_gate_result(c: &SettleProposalGateCmd, journal_id: &str, gate_id: &str,
+    gate_generation_id: &str, status: ProposalGateStatus, diagnostic_reason: Option<String>, failure_classification: Option<ProposalGateFailureClassification>,
     elapsed_ms: u64,
 ) -> Result<ProposalGateResult> {
     let exit_code = 0;
-    Ok(ProposalGateResult {
-        gate_id: gate_id.to_string(), proposal_id: c.proposal_id.clone(),
-        run_id: c.run_id.to_string(), stage_id: c.stage_id.clone(),
-        status: status.clone(), generation_id: gate_generation_id.to_string(),
-        diagnostic_reason,
+    Ok(ProposalGateResult { gate_id: gate_id.to_string(), proposal_id: c.proposal_id.clone(),
+        run_id: c.run_id.to_string(), stage_id: c.stage_id.clone(), status: status.clone(), generation_id: gate_generation_id.to_string(), diagnostic_reason,
         executor_version: Some(PROPOSAL_GATE_EXECUTOR_VERSION.to_string()),
         evidence_digest: Some(proposal_gate_evidence_digest(c, journal_id, gate_generation_id, status.as_str(), exit_code,)?),
-        exit_code: Some(exit_code), elapsed_ms: Some(elapsed_ms),
-        settled_at: Utc::now(),
-        authorization_lineage: Some(proposal_gate_lineage(c, journal_id)),
+        exit_code: Some(exit_code), elapsed_ms: Some(elapsed_ms), settled_at: Utc::now(), authorization_lineage: Some(proposal_gate_lineage(c, journal_id)),
         failure_classification,
     })
 }
 
-fn build_imported_proposal_gate_result(
-    c: &SettleProposalGateCmd, journal_id: &str, gate_id: &str,
-    gate_generation_id: &str,
-) -> Result<ProposalGateResult> {
+fn build_imported_proposal_gate_result(c: &SettleProposalGateCmd, journal_id: &str, gate_id: &str, gate_generation_id: &str,) -> Result<ProposalGateResult> {
     let raw = c.receipt_json.as_deref().ok_or_else(|| anyhow!("import_receipt requires receipt_json"))?;
     let receipt: ProposalGateReceiptV1 = serde_json::from_str(raw).map_err(|e| anyhow!("invalid proposal_gate_receipt.v1 schema: {e}"))?;
 
@@ -670,9 +569,7 @@ fn build_imported_proposal_gate_result(
     if let Some(receipt_gate_id) = receipt.gate_id.as_deref() {
         if receipt_gate_id != gate_id { anyhow::bail!("proposal gate receipt gate_id does not match command"); }
     }
-    if receipt.current_fingerprint != c.current_fingerprint {
-        anyhow::bail!("proposal gate receipt current_fingerprint does not match command fingerprint");
-    }
+    if receipt.current_fingerprint != c.current_fingerprint { anyhow::bail!("proposal gate receipt current_fingerprint does not match command fingerprint"); }
     if receipt.executor_version != PROPOSAL_GATE_EXECUTOR_VERSION {
         anyhow::bail!("proposal gate receipt executor_version '{}' is not managed by '{}'", receipt.executor_version, PROPOSAL_GATE_EXECUTOR_VERSION);
     }
@@ -686,15 +583,11 @@ fn build_imported_proposal_gate_result(
     let failure_classification = receipt.failure_classification.as_deref().map(str::parse::<ProposalGateFailureClassification>).transpose()
         .map_err(|e| anyhow!("invalid proposal gate receipt failure_classification: {e}"))?;
 
-    Ok(ProposalGateResult {
-        gate_id: receipt.gate_id.unwrap_or_else(|| gate_id.to_string()),
-        proposal_id: receipt.proposal_id, run_id: receipt.run_id,
-        stage_id: receipt.stage_id, status, generation_id: gate_generation_id.to_string(),
+    Ok(ProposalGateResult { gate_id: receipt.gate_id.unwrap_or_else(|| gate_id.to_string()),
+        proposal_id: receipt.proposal_id, run_id: receipt.run_id, stage_id: receipt.stage_id, status, generation_id: gate_generation_id.to_string(),
         diagnostic_reason: receipt.diagnostic_reason, executor_version: Some(receipt.executor_version),
-        evidence_digest: Some(receipt.evidence_digest), exit_code: Some(receipt.exit_code),
-        elapsed_ms: Some(receipt.elapsed_ms), settled_at: Utc::now(),
-        authorization_lineage: Some(proposal_gate_lineage_with_source_artifacts(
-            c, journal_id,
+        evidence_digest: Some(receipt.evidence_digest), exit_code: Some(receipt.exit_code), elapsed_ms: Some(receipt.elapsed_ms), settled_at: Utc::now(),
+        authorization_lineage: Some(proposal_gate_lineage_with_source_artifacts(c, journal_id,
             receipt.source_artifacts.unwrap_or_else(|| c.source_artifacts.clone()),
         )),
         failure_classification,
@@ -706,30 +599,18 @@ fn proposal_gate_lineage(c: &SettleProposalGateCmd, journal_id: &str) -> Proposa
 }
 
 fn proposal_gate_lineage_with_source_artifacts(c: &SettleProposalGateCmd, journal_id: &str, source_artifacts: Vec<String>) -> ProposalGateLineage {
-    ProposalGateLineage {
-        principal: c.principal.clone(), capability: c.capability.clone(),
-        journal_id: journal_id.to_string(), authority: c.authority.clone(),
-        reason: c.reason.clone(), source_artifacts, run_id: c.run_id.to_string(),
-        proposal_id: c.proposal_id.clone(), stage_id: c.stage_id.clone(),
-        workflow_digest: c.workflow_digest.clone(), worktree_head: c.worktree_head.clone(),
-        dirty_or_changed_file_digest: c.dirty_or_changed_file_digest.clone(),
-        source_generation_ids: c.source_generation_ids.clone(),
-        current_fingerprint: c.current_fingerprint.clone(),
-    }
+    ProposalGateLineage { principal: c.principal.clone(), capability: c.capability.clone(),
+        journal_id: journal_id.to_string(), authority: c.authority.clone(), reason: c.reason.clone(), source_artifacts, run_id: c.run_id.to_string(),
+        proposal_id: c.proposal_id.clone(), stage_id: c.stage_id.clone(), workflow_digest: c.workflow_digest.clone(), worktree_head: c.worktree_head.clone(),
+        dirty_or_changed_file_digest: c.dirty_or_changed_file_digest.clone(), source_generation_ids: c.source_generation_ids.clone(),
+        current_fingerprint: c.current_fingerprint.clone(), }
 }
 
-fn proposal_gate_evidence_digest(
-    c: &SettleProposalGateCmd, journal_id: &str, gate_generation_id: &str,
-    status: &str, exit_code: i32,
-) -> Result<String> {
-    let payload = serde_json::json!({
-        "schema_version": PROPOSAL_GATE_RECEIPT_SCHEMA_VERSION,
-        "executor_version": PROPOSAL_GATE_EXECUTOR_VERSION, "journal_id": journal_id,
-        "gate_generation_id": gate_generation_id, "proposal_id": c.proposal_id,
-        "run_id": c.run_id.to_string(), "stage_id": c.stage_id,
-        "status": status, "exit_code": exit_code, "workflow_digest": c.workflow_digest,
-        "worktree_head": c.worktree_head,
-        "dirty_or_changed_file_digest": c.dirty_or_changed_file_digest,
+fn proposal_gate_evidence_digest(c: &SettleProposalGateCmd, journal_id: &str, gate_generation_id: &str, status: &str, exit_code: i32,) -> Result<String> {
+    let payload = serde_json::json!({ "schema_version": PROPOSAL_GATE_RECEIPT_SCHEMA_VERSION,
+        "executor_version": PROPOSAL_GATE_EXECUTOR_VERSION, "journal_id": journal_id, "gate_generation_id": gate_generation_id, "proposal_id": c.proposal_id,
+        "run_id": c.run_id.to_string(), "stage_id": c.stage_id, "status": status, "exit_code": exit_code, "workflow_digest": c.workflow_digest,
+        "worktree_head": c.worktree_head, "dirty_or_changed_file_digest": c.dirty_or_changed_file_digest,
         "source_generation_ids": c.source_generation_ids, "source_artifacts": c.source_artifacts,
         "current_fingerprint": c.current_fingerprint});
     let raw = serde_json::to_vec(&payload)?;
@@ -753,10 +634,8 @@ fn validate_sha256_digest(field: &str, value: &str) -> Result<()> {
 }
 
 #[derive(Debug, Clone)]
-struct LoopBudgetExtensionResult {
-    counter: String, variable_name: String, previous_max: u64,
-    new_max: u64, additional_cycles: u32, reason: String, target_conflict_id: Option<String>,
-    workflow_snapshot_hash: String,
+struct LoopBudgetExtensionResult { counter: String, variable_name: String, previous_max: u64,
+    new_max: u64, additional_cycles: u32, reason: String, target_conflict_id: Option<String>, workflow_snapshot_hash: String,
 }
 
 fn validate_loop_budget_extension(extension: &WorkflowLoopBudgetExtensionCmd) -> Result<()> {
@@ -772,9 +651,7 @@ fn workflow_snapshot_hash(raw: &str) -> String { sha256_hex(raw.as_bytes()) }
 fn find_loop_budget_variable(snapshot: &serde_json::Value, counter: &str) -> Result<(String, u64)> {
     fn visit<'a>(value: &'a serde_json::Value, counter: &str) -> Option<&'a str> {
         let object = value.as_object()?;
-        if object
-            .get("counter")
-            .and_then(|value| value.as_str()).is_some_and(|value| value == counter)
+        if object.get("counter").and_then(|value| value.as_str()).is_some_and(|value| value == counter)
         { if let Some(max_expr) = object.get("max").and_then(| value | value.as_str()) {return Some(max_expr);} }
         for child in object.values() {
             if let Some(found) = visit(child, counter) { return Some(found); }
@@ -789,15 +666,13 @@ fn find_loop_budget_variable(snapshot: &serde_json::Value, counter: &str) -> Res
     Ok((variable_name, previous_max))
 }
 
-async fn extend_workflow_loop_budget_tx(
-    tx: &mut Transaction<'_, Postgres>, run_id: RunId, extension: &WorkflowLoopBudgetExtensionCmd,
+async fn extend_workflow_loop_budget_tx(tx: &mut Transaction<'_, Postgres>, run_id: RunId, extension: &WorkflowLoopBudgetExtensionCmd,
 ) -> Result<LoopBudgetExtensionResult> {
     validate_loop_budget_extension(extension)?;
     let row = sqlx::query("SELECT workflow_snapshot_json FROM runs WHERE id = $1").bind(run_id.to_string()).fetch_one(&mut **tx).await
         .context("load run workflow snapshot for loop budget extension")?;
     let raw_snapshot: Option<String> = row.get("workflow_snapshot_json");
-    let raw_snapshot = raw_snapshot.as_deref().filter(|raw| !raw.trim().is_empty())
-        .ok_or_else(|| anyhow!("Run {run_id} has no frozen workflow snapshot"))?;
+    let raw_snapshot = raw_snapshot.as_deref().filter(|raw| !raw.trim().is_empty()).ok_or_else(|| anyhow!("Run {run_id} has no frozen workflow snapshot"))?;
     let mut snapshot: serde_json::Value = serde_json::from_str(raw_snapshot)
         .map_err(|e| anyhow!("parse workflow_snapshot_json for loop budget extension: {e}"))?;
     let (variable_name, previous_max) = find_loop_budget_variable(&snapshot, extension.counter.trim())?;
@@ -809,12 +684,9 @@ async fn extend_workflow_loop_budget_tx(
     let updated_hash = workflow_snapshot_hash(&updated_snapshot);
     sqlx::query("UPDATE runs SET workflow_snapshot_json = $1, workflow_snapshot_hash = $2 WHERE id = $3").bind(updated_snapshot).bind(&updated_hash)
     .bind(run_id.to_string()).execute(&mut **tx).await.context("persist extended workflow loop budget")?;
-    Ok(LoopBudgetExtensionResult {
-        counter: extension.counter.trim().to_string(), variable_name,
-        previous_max, new_max, additional_cycles: extension.additional_cycles,
-        reason: extension.reason.trim().to_string(),
-        target_conflict_id: extension.target_conflict_id.clone(),
-        workflow_snapshot_hash: updated_hash,
+    Ok(LoopBudgetExtensionResult { counter: extension.counter.trim().to_string(), variable_name,
+        previous_max, new_max, additional_cycles: extension.additional_cycles, reason: extension.reason.trim().to_string(),
+        target_conflict_id: extension.target_conflict_id.clone(), workflow_snapshot_hash: updated_hash,
     })
 }
 
@@ -832,8 +704,7 @@ fn remove_catalog_retrofit_allowed_fields(value: &mut serde_json::Value) -> Resu
     Ok(())
 }
 
-fn validate_escalation_policy_only_catalog_retrofit(
-    previous_catalog_snapshot_json: &str, new_catalog_snapshot_json: &str,
+fn validate_escalation_policy_only_catalog_retrofit(previous_catalog_snapshot_json: &str, new_catalog_snapshot_json: &str,
     current_state: Option<&str>, new_plan: &workflow::plan::RunPlan,
 ) -> Result<Vec<String>> {
     let mut previous: serde_json::Value = serde_json::from_str(previous_catalog_snapshot_json).context("parse previous catalog snapshot JSON")?;
@@ -857,84 +728,54 @@ struct PhaseBDogfoodMetricSnapshot { completion_rate: f64, sample_size: i64, gui
 
 impl CommandJournalEntry {
     fn new(cmd: &Command, caller: &CallerContext) -> Self {
-        let command_type = match cmd {
-            Command::CreateIdea(_) => "CreateIdea", Command::StartRun(_) => "StartRun",
-            Command::ApproveStage(_) => "ApproveStage", Command::RejectStage(_) => "RejectStage",
-            Command::RetryStage(_) => "RetryStage",
+        let command_type = match cmd { Command::CreateIdea(_) => "CreateIdea", Command::StartRun(_) => "StartRun",
+            Command::ApproveStage(_) => "ApproveStage", Command::RejectStage(_) => "RejectStage", Command::RetryStage(_) => "RetryStage",
             Command::ConsumeProviderQuotaHold(_) => "ConsumeProviderQuotaHold",
             Command::ResolveWorkflowConflictTransition(_) => "ResolveWorkflowConflictTransition",
-            Command::ExtendWorkflowLoopBudget(_) => "ExtendWorkflowLoopBudget",
-            Command::OverrideLegacyDiscoveryPolicy(_) => "OverrideLegacyDiscoveryPolicy",
+            Command::ExtendWorkflowLoopBudget(_) => "ExtendWorkflowLoopBudget", Command::OverrideLegacyDiscoveryPolicy(_) => "OverrideLegacyDiscoveryPolicy",
             Command::MainSyncRequest(_) => "MainSyncRequest", Command::MainSyncRetry(_) => "MainSyncRetry",
-            Command::MainSyncSetRunOverride(_) => "MainSyncSetRunOverride",
-            Command::MainSyncRepairState(_) => "MainSyncRepairState",
-            Command::MainSyncRecordRecoveryDecision(_) => "MainSyncRecordRecoveryDecision",
-            Command::KnowledgeCapsuleIgnore(_) => "KnowledgeCapsuleIgnore",
-            Command::RetrofitCatalogSnapshot(_) => "RetrofitCatalogSnapshot",
-            Command::ResumeEscalationDeadline(_) => "ResumeEscalationDeadline",
-            Command::ResumeEscalationChain(_) => "ResumeEscalationChain",
-            Command::CancelRun(_) => "CancelRun", Command::RetryRun(_) => "RetryRun",
-            Command::ResetSession(_) => "ResetSession",
-            Command::RunStewardAnalysis(_) => "RunStewardAnalysis",
+            Command::MainSyncSetRunOverride(_) => "MainSyncSetRunOverride", Command::MainSyncRepairState(_) => "MainSyncRepairState",
+            Command::MainSyncRecordRecoveryDecision(_) => "MainSyncRecordRecoveryDecision", Command::KnowledgeCapsuleIgnore(_) => "KnowledgeCapsuleIgnore",
+            Command::RetrofitCatalogSnapshot(_) => "RetrofitCatalogSnapshot", Command::ResumeEscalationDeadline(_) => "ResumeEscalationDeadline",
+            Command::ResumeEscalationChain(_) => "ResumeEscalationChain", Command::CancelRun(_) => "CancelRun", Command::RetryRun(_) => "RetryRun",
+            Command::ResetSession(_) => "ResetSession", Command::RunStewardAnalysis(_) => "RunStewardAnalysis",
             Command::OverrideArtifactContract(_) => "OverrideArtifactContract",
-            Command::ResolveLeadMediationConfirmation(_) => "ResolveLeadMediationConfirmation",
-            Command::ResolveApproval(_) => "ResolveApproval",
-            Command::SettleProposalGate(_) => "SettleProposalGate",
-            Command::ShutdownProviderSession(_) => "ShutdownProviderSession",
-            Command::P083RollbackExecution(_) => "P083RollbackExecution",
-            Command::P083SetEnforcementMode(_) => "P083SetEnforcementMode",
+            Command::ResolveLeadMediationConfirmation(_) => "ResolveLeadMediationConfirmation", Command::ResolveApproval(_) => "ResolveApproval",
+            Command::SettleProposalGate(_) => "SettleProposalGate", Command::ShutdownProviderSession(_) => "ShutdownProviderSession",
+            Command::P083RollbackExecution(_) => "P083RollbackExecution", Command::P083SetEnforcementMode(_) => "P083SetEnforcementMode",
             Command::ForceReconcileSideEffect(_) => "ForceReconcileSideEffect",
-            Command::MarkProviderSessionProcessAbsent(_) => "MarkProviderSessionProcessAbsent",
-        };
+            Command::MarkProviderSessionProcessAbsent(_) => "MarkProviderSessionProcessAbsent", };
         let raw = serde_json::to_string(cmd).unwrap_or_default();
         let payload_json = crate::command_journal_redact::redact_for_journal(cmd, &raw);
-        let run_id = match cmd {
-            Command::CreateIdea(_) => None, Command::StartRun(_) => None,
+        let run_id = match cmd { Command::CreateIdea(_) => None, Command::StartRun(_) => None,
             Command::ApproveStage(c) => Some(c.run_id.to_string()),
             Command::RejectStage(c) => Some(c.run_id.to_string()), Command::RetryStage(c) => Some(c.run_id.to_string()),
-            Command::ConsumeProviderQuotaHold(c) => Some(c.run_id.to_string()),
-            Command::ResolveWorkflowConflictTransition(c) => Some(c.run_id.to_string()),
-            Command::ExtendWorkflowLoopBudget(c) => Some(c.run_id.to_string()),
-            Command::OverrideLegacyDiscoveryPolicy(c) => Some(c.run_id.to_string()),
-            Command::MainSyncRequest(c) => Some(c.run_id.to_string()),
-            Command::MainSyncRetry(c) => Some(c.run_id.to_string()),
-            Command::MainSyncSetRunOverride(c) => Some(c.run_id.to_string()),
-            Command::MainSyncRepairState(c) => Some(c.run_id.to_string()),
-            Command::MainSyncRecordRecoveryDecision(c) => Some(c.run_id.to_string()),
-            Command::KnowledgeCapsuleIgnore(c) => Some(c.run_id.to_string()),
-            Command::RetrofitCatalogSnapshot(c) => Some(c.run_id.to_string()),
-            Command::ResumeEscalationDeadline(c) => Some(c.run_id.to_string()),
+            Command::ConsumeProviderQuotaHold(c) => Some(c.run_id.to_string()), Command::ResolveWorkflowConflictTransition(c) => Some(c.run_id.to_string()),
+            Command::ExtendWorkflowLoopBudget(c) => Some(c.run_id.to_string()), Command::OverrideLegacyDiscoveryPolicy(c) => Some(c.run_id.to_string()),
+            Command::MainSyncRequest(c) => Some(c.run_id.to_string()), Command::MainSyncRetry(c) => Some(c.run_id.to_string()),
+            Command::MainSyncSetRunOverride(c) => Some(c.run_id.to_string()), Command::MainSyncRepairState(c) => Some(c.run_id.to_string()),
+            Command::MainSyncRecordRecoveryDecision(c) => Some(c.run_id.to_string()), Command::KnowledgeCapsuleIgnore(c) => Some(c.run_id.to_string()),
+            Command::RetrofitCatalogSnapshot(c) => Some(c.run_id.to_string()), Command::ResumeEscalationDeadline(c) => Some(c.run_id.to_string()),
             Command::ResumeEscalationChain(c) => Some(c.run_id.to_string()),
             Command::CancelRun(c) => Some(c.run_id.to_string()), Command::RetryRun(c) => Some(c.run_id.to_string()),
-            Command::ResetSession(c) => Some(c.run_id.to_string()),
-            Command::RunStewardAnalysis(_) => None,
-            Command::OverrideArtifactContract(c) => Some(c.run_id.to_string()),
-            Command::ResolveLeadMediationConfirmation(c) => Some(c.run_id.to_string()),
-            Command::ResolveApproval(c) => Some(c.run_id.to_string()),
-            Command::SettleProposalGate(c) => Some(c.run_id.to_string()),
+            Command::ResetSession(c) => Some(c.run_id.to_string()), Command::RunStewardAnalysis(_) => None,
+            Command::OverrideArtifactContract(c) => Some(c.run_id.to_string()), Command::ResolveLeadMediationConfirmation(c) => Some(c.run_id.to_string()),
+            Command::ResolveApproval(c) => Some(c.run_id.to_string()), Command::SettleProposalGate(c) => Some(c.run_id.to_string()),
             // P083: no run_id scoping; these are global enforcement/session commands
             Command::ShutdownProviderSession(_) => None, Command::P083RollbackExecution(_) => None,
-            Command::P083SetEnforcementMode(_) => None, Command::ForceReconcileSideEffect(_) => None,
-            Command::MarkProviderSessionProcessAbsent(_) => None,
-        };
+            Command::P083SetEnforcementMode(_) => None, Command::ForceReconcileSideEffect(_) => None, Command::MarkProviderSessionProcessAbsent(_) => None, };
         let principal_class = caller.principal_class.to_string();
 
-        Self {
-            id: uuid::Uuid::new_v4().to_string(), command_type, payload_json,
-            run_id, created_at: Utc::now(), caller_surface: Some(caller.surface.to_string()),
-            caller_principal_id: Some(caller.principal_id.clone()),
+        Self { id: uuid::Uuid::new_v4().to_string(), command_type, payload_json,
+            run_id, created_at: Utc::now(), caller_surface: Some(caller.surface.to_string()), caller_principal_id: Some(caller.principal_id.clone()),
             caller_principal_class: Some(principal_class), caller_tool: Some(caller.caller_tool.clone()),
-            request_id: caller.request_id.clone(), caller_class: caller.caller_class.clone(),
-            token_id: caller.token_id.clone(),
-            mcp_idempotency_key: caller.mcp_idempotency_key.clone(),
-            mcp_idempotency_request_hash: caller.mcp_idempotency_request_hash.clone(),
-            boundary_row_id: caller.boundary_row_id.clone(),
-        }
+            request_id: caller.request_id.clone(), caller_class: caller.caller_class.clone(), token_id: caller.token_id.clone(),
+            mcp_idempotency_key: caller.mcp_idempotency_key.clone(), mcp_idempotency_request_hash: caller.mcp_idempotency_request_hash.clone(),
+            boundary_row_id: caller.boundary_row_id.clone(), }
     }
 
     fn is_recorded_in_command_transaction(&self) -> bool {
-        matches!(
-            self.command_type,
+        matches!(self.command_type,
             "CreateIdea"
                 | "StartRun"
                 | "ApproveStage"
@@ -964,8 +805,7 @@ impl CommandJournalEntry {
                 | "P083RollbackExecution"
                 | "P083SetEnforcementMode"
                 | "RetryRun"
-                | "ForceReconcileSideEffect"
-        )
+                | "ForceReconcileSideEffect")
     }
 }
 
@@ -975,27 +815,21 @@ async fn record_command_journal_tx(tx: &mut Transaction<'_, Postgres>, journal: 
             .ok_or_else(|| {anyhow!("MCP idempotency request hash missing for command write unit")})?;
         let tool_name = journal.caller_tool.as_deref().unwrap_or(journal.command_type);
         let caller_fingerprint = journal.caller_principal_id.as_deref().ok_or_else(|| anyhow!("MCP idempotency caller fingerprint missing"))?;
-        let claimed = mcp_command_idempotency::insert_pending_tx(
-            tx, idempotency_key, tool_name, caller_fingerprint, request_hash,
-            journal.boundary_row_id.as_deref(),
-        ).await?;
+        let claimed = mcp_command_idempotency::insert_pending_tx(tx, idempotency_key, tool_name, caller_fingerprint, request_hash,
+            journal.boundary_row_id.as_deref(),).await?;
         if !claimed { anyhow::bail!("IDEMPOTENCY_IN_FLIGHT: idempotency key already claimed or committed"); }
     }
 
-    command_journal::record_tx(
-        tx, &journal.id, journal.command_type, &journal.payload_json,
+    command_journal::record_tx(tx, &journal.id, journal.command_type, &journal.payload_json,
         journal.run_id.as_deref(), journal.created_at, journal.caller_surface.as_deref(),
-        journal.caller_principal_id.as_deref(), journal.caller_principal_class.as_deref(),
-        journal.caller_tool.as_deref(), journal.request_id.as_deref(),
-        journal.caller_class.as_deref(), journal.mcp_idempotency_key.as_deref(),
-        journal.boundary_row_id.as_deref(),
+        journal.caller_principal_id.as_deref(), journal.caller_principal_class.as_deref(), journal.caller_tool.as_deref(), journal.request_id.as_deref(),
+        journal.caller_class.as_deref(), journal.mcp_idempotency_key.as_deref(), journal.boundary_row_id.as_deref(),
     ).await.map_err(|e| anyhow::anyhow!("command journal insert failed: {e}"))
 }
 
 const MAX_ROLLOUT_CONTRACT_PREFLIGHT_POLICY_JSON_BYTES: usize = 64 * 1024;
 
-fn merge_rollout_contract_preflight_policy(
-    base_json: Option<String>, raw_policy: Option<&str>, journal: &CommandJournalEntry,
+fn merge_rollout_contract_preflight_policy(base_json: Option<String>, raw_policy: Option<&str>, journal: &CommandJournalEntry,
     caller: &CallerContext, now: DateTime<Utc>,
 ) -> Result<Option<String>> {
     let Some(raw_policy) = raw_policy else { return Ok(base_json); };
@@ -1011,29 +845,23 @@ fn merge_rollout_contract_preflight_policy(
 
     let mut stamped = serde_json::Map::new();
     if let Some(waiver) = policy_object.get("waiver") {
-        stamped.insert(
-            "waiver".to_string(),
-            stamp_rollout_contract_policy_record(waiver, "waiver", &["state", "decision", "reason_code", "expires_at"], journal, caller, now)?,
-        );
+        stamped.insert("waiver".to_string(),
+            stamp_rollout_contract_policy_record(waiver, "waiver", &["state", "decision", "reason_code", "expires_at"], journal, caller, now)?,);
     }
     if let Some(enforcement_mode) = policy_object.get("enforcement_mode") {
-        stamped.insert(
-            "enforcement_mode".to_string(),
+        stamped.insert("enforcement_mode".to_string(),
             stamp_rollout_contract_policy_record(enforcement_mode, "enforcement_mode", &["mode", "reason_code", "expires_at"], journal, caller, now)?);
     }
     if stamped.is_empty() { anyhow::bail!("rollout_contract_preflight_policy_json requires waiver or enforcement_mode"); }
 
-    let mut root = match base_json {
-        Some(json) => serde_json::from_str::<serde_json::Value>(&json).map_err(|e| anyhow!("delivery_preflight_json: {e}"))?,
-        None => serde_json::json!({"passed": true, "checks": [], "timestamp": now.to_rfc3339()}),
-    };
+    let mut root = match base_json { Some(json) => serde_json::from_str::<serde_json::Value>(&json).map_err(|e| anyhow!("delivery_preflight_json: {e}"))?,
+        None => serde_json::json!({"passed": true, "checks": [], "timestamp": now.to_rfc3339()}), };
     let root_object = root.as_object_mut().ok_or_else(|| anyhow!("delivery_preflight_json must be an object"))?;
     root_object.insert("rollout_contract_preflight".to_string(), serde_json::Value::Object(stamped));
     Ok(Some(serde_json::to_string(&root)?))
 }
 
-fn stamp_rollout_contract_policy_record(
-    value: &serde_json::Value, context: &str, allowed_fields: &[&str],
+fn stamp_rollout_contract_policy_record(value: &serde_json::Value, context: &str, allowed_fields: &[&str],
     journal: &CommandJournalEntry, caller: &CallerContext, now: DateTime<Utc>,
 ) -> Result<serde_json::Value> {
     let object = value.as_object().ok_or_else(|| {anyhow!("rollout_contract_preflight_policy_json.{context} must be an object")})?;
@@ -1049,8 +877,7 @@ fn stamp_rollout_contract_policy_record(
     match DateTime::parse_from_rfc3339(expires_at) {
         Ok(expires_at) if expires_at.with_timezone(&Utc) > now => {}
         Ok(_) => anyhow::bail!("rollout_contract_preflight_policy_json.{context}.expires_at must be later than scheduling time"),
-        Err(_) => anyhow::bail!("rollout_contract_preflight_policy_json.{context}.expires_at must be an ISO-8601 timestamp"),
-    }
+        Err(_) => anyhow::bail!("rollout_contract_preflight_policy_json.{context}.expires_at must be an ISO-8601 timestamp"), }
 
     if context == "waiver" {
         if required_policy_string(object, context, "state")? != "active" {
@@ -1062,8 +889,7 @@ fn stamp_rollout_contract_policy_record(
     } else {
         match required_policy_string(object, context, "mode")? {
             "enforce" | "permissive" | "disabled" => {}
-            other => anyhow::bail!("rollout_contract_preflight_policy_json.enforcement_mode.mode is invalid: {other}"),
-        }
+            other => anyhow::bail!("rollout_contract_preflight_policy_json.enforcement_mode.mode is invalid: {other}"), }
     }
 
     let mut stamped = object.clone();
@@ -1081,17 +907,13 @@ fn required_policy_string<'a>(object: &'a serde_json::Map<String, serde_json::Va
 }
 
 fn plan_requires_delivery_configuration(plan: &workflow::plan::RunPlan) -> bool {
-    plan.states.values().any(|state| {
-        state.tasks.iter().chain(state.post_approval_tasks.iter()).any(|task| is_release_agent(&task.agent.agent_id))
-    })
+    plan.states.values().any(|state| { state.tasks.iter().chain(state.post_approval_tasks.iter()).any(|task| is_release_agent(&task.agent.agent_id)) })
 }
 
 fn is_release_agent(agent_id: &str) -> bool { matches!(agent_id, "commit_and_push_to_github" | "build_archive_and_push_connect") }
 
 /// A stage of this type may write outside Forge without a ledger entry.
-fn has_unrecorded_side_effects(stage: &StageExecution) -> bool {
-    matches!(stage.stage_type.as_deref(), Some("release" | "side_effect" | "side-effect"))
-}
+fn has_unrecorded_side_effects(stage: &StageExecution) -> bool { matches!(stage.stage_type.as_deref(), Some("release" | "side_effect" | "side-effect")) }
 
 fn retry_requires_effect_reconciliation(stage: &StageExecution, target_agent_id: Option<&str>, has_release_post_approval_tasks: bool) -> bool {
     has_unrecorded_side_effects(stage) || has_release_post_approval_tasks || is_release_agent(&stage.stage_id)
@@ -1112,9 +934,7 @@ pub fn compile_run_plan_for_run(run: &Run) -> Result<Option<workflow::plan::RunP
             Ok(Some(workflow::compiler::compile_from_snapshot_json(workflow_snapshot_json, catalog_snapshot_json, catalog_path,)?))
         }
         None => match (run.workflow_yaml_path.as_deref(), run.agent_catalog_yaml_path.as_deref()) {
-            (Some(workflow_path), Some(catalog_path)) => Ok(Some(workflow::compiler::compile_legacy_file_run(workflow_path, catalog_path)?,)),
-            _ => Ok(None),
-        },
+            (Some(workflow_path), Some(catalog_path)) => Ok(Some(workflow::compiler::compile_legacy_file_run(workflow_path, catalog_path)?,)), _ => Ok(None), },
     }
 }
 
@@ -1129,16 +949,13 @@ pub fn compile_run_plan_from_snapshot(run: &Run) -> Result<Option<workflow::plan
             let catalog_path = run.agent_catalog_yaml_path.as_deref().unwrap_or(".");
             Ok(Some(workflow::compiler::compile_from_snapshot_json(workflow_snapshot_json, catalog_snapshot_json, catalog_path,)?))
         }
-        None => Ok(None),
-    }
+        None => Ok(None), }
 }
 
 fn verified_run_snapshot_pair(run: &Run) -> Result<Option<(&str, &str)>> {
-    match workflow::snapshot_integrity::verify_complete_pair_v1(
-        run.workflow_snapshot_json.as_deref(), run.catalog_snapshot_json.as_deref(),
+    match workflow::snapshot_integrity::verify_complete_pair_v1(run.workflow_snapshot_json.as_deref(), run.catalog_snapshot_json.as_deref(),
         run.workflow_snapshot_hash.as_deref(), run.catalog_snapshot_hash.as_deref(),
-    ) {
-        workflow::snapshot_integrity::SnapshotIntegrityV1::Absent => Ok(None),
+    ) { workflow::snapshot_integrity::SnapshotIntegrityV1::Absent => Ok(None),
         workflow::snapshot_integrity::SnapshotIntegrityV1::Verified(pair) => { Ok(Some((pair.workflow_json, pair.catalog_json))) }
         workflow::snapshot_integrity::SnapshotIntegrityV1::Invalid(reason) => match reason {
             workflow::snapshot_integrity::SnapshotIntegrityInvalidReasonV1::IncompleteQuartet => {
@@ -1150,8 +967,7 @@ fn verified_run_snapshot_pair(run: &Run) -> Result<Option<(&str, &str)>> {
             workflow::snapshot_integrity::SnapshotIntegrityInvalidReasonV1::DigestMismatch => {
                 anyhow::bail!("frozen_snapshot_contract_incompatible: stored snapshot digest mismatch")
             }
-        },
-    }
+        }, }
 }
 
 async fn closeout_loop_budget_remaining_for_run(pool: &PgPool, run: &Run, refine_state_id: &str) -> Result<bool> {
@@ -1180,15 +996,10 @@ async fn versioned_release_retry_refusal(tx: &mut sqlx::Transaction<'_, sqlx::Po
 }
 
 fn requires_effect_reconciliation_error(stage: &StageExecution) -> anyhow::Error {
-    anyhow!(
-        "requires_effect_reconciliation: retry for stage {} ({}) requires durable side-effect reconciliation before retry",
-        stage.stage_id,
-        stage.id
-    )
+    anyhow!("requires_effect_reconciliation: retry for stage {} ({}) requires durable side-effect reconciliation before retry", stage.stage_id, stage.id)
 }
 
-pub(crate) fn find_source_invoke_work_item<'a>(
-    work_items: &'a [WorkItem], stage_execution_id: &str, agent_id: &str,
+pub(crate) fn find_source_invoke_work_item<'a>(work_items: &'a [WorkItem], stage_execution_id: &str, agent_id: &str,
     agent_execution_id: &str,
 ) -> Option<&'a WorkItem> {
     work_items.iter().filter(|item| item.kind == WorkItemKind::InvokeAgent).filter_map(|item| {
@@ -1203,16 +1014,13 @@ pub(crate) fn find_source_invoke_work_item<'a>(
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct TargetedRetryProviderFallback {
-    reason: &'static str, from_backend_profile_id: Option<String>,
+pub(crate) struct TargetedRetryProviderFallback { reason: &'static str, from_backend_profile_id: Option<String>,
     from_provider: String,
-    pub(crate) backend_profile_id: String, provider: String,
-    model: Option<String>, effort: Option<String>, max_turns: Option<i64>,
+    pub(crate) backend_profile_id: String, provider: String, model: Option<String>, effort: Option<String>, max_turns: Option<i64>,
     temperature: Option<f64>,
 }
 
-async fn active_p058_escalation_context_for_targeted_retry(
-    pool: &PgPool, run_id: RunId, stage_id: &str, source_stage_execution_id: StageExecutionId,
+async fn active_p058_escalation_context_for_targeted_retry(pool: &PgPool, run_id: RunId, stage_id: &str, source_stage_execution_id: StageExecutionId,
     agent_id: &str, source_payload: &serde_json::Value,
 ) -> Result<Option<serde_json::Value>> {
     let mut matching = escalation_repo::find_ledgers_by_run(pool, run_id).await?.into_iter().filter(|ledger| {
@@ -1221,8 +1029,7 @@ async fn active_p058_escalation_context_for_targeted_retry(
     let ledger = match matching.next() {
         Some(ledger) => {
             if let Some(duplicate) = matching.next() {
-                anyhow::bail!(
-                    "ambiguous active P058 ledgers for targeted retry: {} and {} both match run {} stage execution {} agent {}",
+                anyhow::bail!("ambiguous active P058 ledgers for targeted retry: {} and {} both match run {} stage execution {} agent {}",
                     ledger.id, duplicate.id, run_id, source_stage_execution_id,
                     agent_id);
             }
@@ -1235,8 +1042,7 @@ async fn active_p058_escalation_context_for_targeted_retry(
             if ledger.status_raw != "active" { return Ok(None); }
             if ledger.run_id != run_id || ledger.stage_id != stage_id || ledger.agent_id != agent_id
             {
-                anyhow::bail!(
-                    "targeted retry escalation ledger {} belongs to run {} stage {} agent {}, not run {} stage {} agent {}",
+                anyhow::bail!("targeted retry escalation ledger {} belongs to run {} stage {} agent {}, not run {} stage {} agent {}",
                     ledger.id, ledger.run_id, ledger.stage_id, ledger.agent_id,
                     run_id, stage_id, agent_id);
             }
@@ -1246,10 +1052,8 @@ async fn active_p058_escalation_context_for_targeted_retry(
     let tier_id = ledger.current_tier_id.as_deref().context("active P058 targeted retry ledger is missing current_tier_id")?;
     let tier_kind_raw = ledger.current_tier_kind_raw.as_deref().context("active P058 targeted retry ledger is missing current_tier_kind_raw")?;
 
-    Ok(Some(serde_json::json!({
-        "ledger_id": ledger.id, "policy_id": ledger.policy_id, "tier_id": tier_id,
-        "tier_kind_raw": tier_kind_raw, "trigger_raw": ledger.trigger_raw,
-        "chain_attempt_index": ledger.chain_attempt_index,
+    Ok(Some(serde_json::json!({ "ledger_id": ledger.id, "policy_id": ledger.policy_id, "tier_id": tier_id,
+        "tier_kind_raw": tier_kind_raw, "trigger_raw": ledger.trigger_raw, "chain_attempt_index": ledger.chain_attempt_index,
     })))
 }
 
@@ -1301,17 +1105,12 @@ fn targeted_retry_catalog_profile_override(run: &Run, agent_id: &str, retry_payl
 
     let profile = catalog.get("backend_profiles")?.get(current_backend_profile_id)?.as_object()?;
     let provider = canonical_provider(profile.get("provider")?.as_str()?);
-    Some(TargetedRetryProviderFallback {
-        reason: "current_catalog_binding_changed", from_backend_profile_id,
-        from_provider: retry_payload
-            .get("provider")
-            .and_then(serde_json::Value::as_str).unwrap_or("unknown").to_string(),
-        backend_profile_id: current_backend_profile_id.to_string(),
-        provider,
+    Some(TargetedRetryProviderFallback { reason: "current_catalog_binding_changed", from_backend_profile_id,
+        from_provider: retry_payload.get("provider").and_then(serde_json::Value::as_str).unwrap_or("unknown").to_string(),
+        backend_profile_id: current_backend_profile_id.to_string(), provider,
         model: profile.get("model").and_then(serde_json::Value::as_str).map(ToOwned::to_owned),
         effort: profile.get("effort").and_then(serde_json::Value::as_str).map(ToOwned::to_owned),
-        max_turns: profile.get("max_turns").and_then(serde_json::Value::as_i64),
-        temperature: profile.get("temperature").and_then(serde_json::Value::as_f64),
+        max_turns: profile.get("max_turns").and_then(serde_json::Value::as_i64), temperature: profile.get("temperature").and_then(serde_json::Value::as_f64),
     })
 }
 
@@ -1329,46 +1128,36 @@ pub(crate) fn targeted_retry_provider_fallback(
     let task_outputs: Vec<&str> = retry_payload.get("task_outputs").and_then(serde_json::Value::as_array)
         .map(| outputs | {outputs.iter().filter_map(serde_json::Value::as_str).collect()}).unwrap_or_default();
     let is_proposal_review = output_contract == Some("proposal_review_v1");
-    let is_proposal_review_aggregation =
-        agent_id == "lead_orchestrator" && task_outputs.contains(&"proposal_review_summary");
-    let is_proposal_authoring =
-        agent_id == "proposal_writer" && task_outputs.contains(&"proposal_current");
+    let is_proposal_review_aggregation = agent_id == "lead_orchestrator" && task_outputs.contains(&"proposal_review_summary");
+    let is_proposal_authoring = agent_id == "proposal_writer" && task_outputs.contains(&"proposal_current");
     let is_docs_guardian = agent_id == "docs_guardian" && output_contract == Some("docs_report_v1");
-    let is_security_checker =
-        agent_id == "security_checker" && output_contract == Some("security_report_v1");
-    let is_prepush_reviewer =
-        agent_id == "prepush_code_reviewer" && output_contract == Some("prepush_review_v1");
+    let is_security_checker = agent_id == "security_checker" && output_contract == Some("security_report_v1");
+    let is_prepush_reviewer = agent_id == "prepush_code_reviewer" && output_contract == Some("prepush_review_v1");
     let is_code_writer_implementation = agent_id == "code_writer"
         && (output_contract == Some("implementation_self_assessment_v2") || task_outputs.iter().any(|output| {
-                matches!(
-                    *output,
+                matches!(*output,
                     "implementation_progress"
                         | "implementation_self_assessment"
                         | "implementation_self_assessment_v2"
                         | "changed_files_manifest"
-                        | "tests_result"
-                )
+                        | "tests_result")
             }));
     if !is_proposal_review && !is_proposal_review_aggregation && !is_proposal_authoring && !is_docs_guardian && !is_security_checker
         && !is_prepush_reviewer && !is_code_writer_implementation
     { return None; }
     let source_failed_without_required_outputs = runtime_facts.map(|facts| {
-            matches!(
-                facts.failure_kind,
+            matches!(facts.failure_kind,
                 Some(AgentFailureKind::ProviderQuota)
                     | Some(AgentFailureKind::MissingRequiredOutputs)
             ) || facts.output_settlement == AgentOutputSettlement::MissingRequiredOutputs
         }).unwrap_or(true);
     let source_had_transient_runtime_failure = runtime_facts.map(|facts| {
-            matches!(
-                facts.failure_kind,
+            matches!(facts.failure_kind,
                 Some(
                     AgentFailureKind::ProviderTimeout
                         | AgentFailureKind::TransportClosed
                         | AgentFailureKind::TransportEpipe
-                        | AgentFailureKind::TransportProtocolError
-                )
-            )
+                        | AgentFailureKind::TransportProtocolError))
         }).unwrap_or(false);
     if matches!(from_provider.as_str(), "claude" | "claude_acp" | "codex" | "codex_acp") && !source_failed_without_required_outputs
         && !source_had_transient_runtime_failure
@@ -1376,37 +1165,28 @@ pub(crate) fn targeted_retry_provider_fallback(
 
     let catalog: serde_json::Value = serde_json::from_str(catalog_snapshot_json?).ok()?;
     let profiles = catalog.get("backend_profiles")?.as_object()?;
-    let fallback_id = targeted_retry_fallback_profile_id(
-        agent_id, &from_provider, is_proposal_review_aggregation,
-        is_proposal_authoring, is_docs_guardian, is_security_checker,
-        is_prepush_reviewer, is_code_writer_implementation, profiles,
+    let fallback_id = targeted_retry_fallback_profile_id(agent_id, &from_provider, is_proposal_review_aggregation,
+        is_proposal_authoring, is_docs_guardian, is_security_checker, is_prepush_reviewer, is_code_writer_implementation, profiles,
     )?;
     let profile = profiles.get(fallback_id)?.as_object()?;
     let provider = canonical_provider(profile.get("provider")?.as_str()?);
     if provider == canonical_provider(&from_provider) { return None; }
 
-    Some(TargetedRetryProviderFallback {
-        reason: "source_provider_failed_without_required_output",
+    Some(TargetedRetryProviderFallback { reason: "source_provider_failed_without_required_output",
         from_backend_profile_id: retry_payload.get("backend_profile_id").and_then(serde_json::Value::as_str).map(ToOwned::to_owned),
-        from_provider, backend_profile_id: fallback_id.to_string(),
-        provider,
+        from_provider, backend_profile_id: fallback_id.to_string(), provider,
         model: profile.get("model").and_then(serde_json::Value::as_str).map(ToOwned::to_owned),
         effort: profile.get("effort").and_then(serde_json::Value::as_str).map(ToOwned::to_owned),
-        max_turns: profile.get("max_turns").and_then(serde_json::Value::as_i64),
-        temperature: profile.get("temperature").and_then(serde_json::Value::as_f64),
+        max_turns: profile.get("max_turns").and_then(serde_json::Value::as_i64), temperature: profile.get("temperature").and_then(serde_json::Value::as_f64),
     })
 }
 
-fn attach_p088_operator_retry_completion_recovery_payload(
-    object: &mut serde_json::Map<String, serde_json::Value>,
+fn attach_p088_operator_retry_completion_recovery_payload(object: &mut serde_json::Map<String, serde_json::Value>,
     source_agent_execution_id: &str, evidence_path: &str,
 ) {
-    object.insert(
-        "p088".into(),
-        serde_json::json!({
-            "activation_source": "operator_retry_completion_recovery",
-            "operator_retry_completion_recovery": true,
-            "preserved_historical_evidence_packet_path": evidence_path,
+    object.insert("p088".into(),
+        serde_json::json!({ "activation_source": "operator_retry_completion_recovery",
+            "operator_retry_completion_recovery": true, "preserved_historical_evidence_packet_path": evidence_path,
             "source_agent_execution_id": source_agent_execution_id,
         }));
     object.insert("retry_reason".into(), serde_json::json!("operator_retry_completion_recovery"));
@@ -1437,16 +1217,12 @@ fn rebase_safe_legacy_artifact_path_for_targeted_retry(path: &str, run: &Run) ->
     if relative.as_os_str().is_empty() || !relative.components().all(|component| matches!(component, Component::Normal(_)))
     { return path.to_string(); }
 
-    let meta_root = if Path::new(meta_root).is_absolute() { Path::new(meta_root).to_path_buf() } else {
-        Path::new(&run.workspace_root).join(meta_root)
-    };
+    let meta_root = if Path::new(meta_root).is_absolute() { Path::new(meta_root).to_path_buf() } else { Path::new(&run.workspace_root).join(meta_root) };
     meta_root.join(relative).to_string_lossy().into_owned()
 }
 
-fn targeted_retry_fallback_profile_id<'a>(
-    agent_id: &str, from_provider: &str, is_proposal_review_aggregation: bool,
-    is_proposal_authoring: bool, is_docs_guardian: bool, is_security_checker: bool,
-    is_prepush_reviewer: bool, is_code_writer_implementation: bool,
+fn targeted_retry_fallback_profile_id<'a>(agent_id: &str, from_provider: &str, is_proposal_review_aggregation: bool,
+    is_proposal_authoring: bool, is_docs_guardian: bool, is_security_checker: bool, is_prepush_reviewer: bool, is_code_writer_implementation: bool,
     profiles: &'a serde_json::Map<String, serde_json::Value>,
 ) -> Option<&'a str> {
     if is_code_writer_implementation && matches!(from_provider, "junie" | "junie_acp") {
@@ -1501,8 +1277,7 @@ fn targeted_retry_fallback_profile_id<'a>(
 /// `lead_permission_profile_missing`, `lead_resolution_contract_missing`)
 /// and falls back to `other_compile_failure` so cardinality stays bounded.
 fn classify_phase_c_failure_kind(error_message: &str) -> String {
-    for kind in [
-        "lead_missing", "lead_ambiguous", "lead_backend_profile_missing",
+    for kind in ["lead_missing", "lead_ambiguous", "lead_backend_profile_missing",
         "lead_permission_profile_missing", "lead_resolution_contract_missing",
     ] { if error_message.contains(kind) {return kind.to_string();} }
     "other_compile_failure".to_string()
@@ -1518,8 +1293,7 @@ fn frozen_legacy_broad_discovery_policy(run: &Run) -> Result<LegacyBroadDiscover
         {
             workflow::definition::LegacyBroadDiscoveryPolicyDef::Disabled => { LegacyBroadDiscoveryPolicy::Disabled }
             workflow::definition::LegacyBroadDiscoveryPolicyDef::WorkflowOptIn => { LegacyBroadDiscoveryPolicy::WorkflowOptIn }
-        },
-    )
+        },)
 }
 
 fn validate_operator_selected_candidate(candidate: &CandidateTransitionEvaluation) -> Result<()> {
@@ -1528,11 +1302,8 @@ fn validate_operator_selected_candidate(candidate: &CandidateTransitionEvaluatio
         CandidateTransitionResult::NotMatched
             if candidate.sanitized_diagnostic.as_deref()
                 .is_some_and(| diagnostic | {diagnostic.to_ascii_lowercase().contains("loop budget exhausted")}) => { Ok(()) }
-        CandidateTransitionResult::NotMatched => {
-            anyhow::bail!("operator conflict resolution may select only loop-budget-exhausted not_matched candidates")
-        }
-        _ => anyhow::bail!("operator conflict resolution may select only matched candidates or loop-budget-exhausted not_matched candidates"),
-    }
+        CandidateTransitionResult::NotMatched => { anyhow::bail!("operator conflict resolution may select only loop-budget-exhausted not_matched candidates") }
+        _ => anyhow::bail!("operator conflict resolution may select only matched candidates or loop-budget-exhausted not_matched candidates"), }
 }
 
 impl CommandHandler {
@@ -1546,16 +1317,12 @@ impl CommandHandler {
         let _ = self.events.send(DomainEvent::StageStatusChanged {run_id, stage_execution_id, status,});
     }
 
-    fn build(
-        pool: PgPool, events: EventSender, work_queue: WorkQueue,
+    fn build(pool: PgPool, events: EventSender, work_queue: WorkQueue,
         acp: Option<Arc<AcpRuntimeManager>>, capacity_config: InvokeAgentCapacityConfig,
     ) -> Self {
         let db_writer = db::writer::resolve_writer(&pool);
-        Self {
-            pool, events, work_queue, db_writer, acp, versioned_admission_paused: false,
-            capacity_config: Arc::new(capacity_config), retry_stage_failure_injection: None,
-            boundary_policy: None,
-        }
+        Self { pool, events, work_queue, db_writer, acp, versioned_admission_paused: false,
+            capacity_config: Arc::new(capacity_config), retry_stage_failure_injection: None, boundary_policy: None, }
     }
 
     pub fn new(pool: PgPool, events: EventSender, work_queue: WorkQueue) -> Self {
@@ -1577,14 +1344,11 @@ impl CommandHandler {
         Self::new_with_acp_and_capacity(pool, events, work_queue, acp, InvokeAgentCapacityConfig::default())
     }
 
-    pub fn new_with_acp_and_capacity(
-        pool: PgPool, events: EventSender, work_queue: WorkQueue,
+    pub fn new_with_acp_and_capacity(pool: PgPool, events: EventSender, work_queue: WorkQueue,
         acp: Arc<AcpRuntimeManager>, capacity_config: InvokeAgentCapacityConfig,
     ) -> Self { Self::build(pool, events, work_queue, Some(acp), capacity_config) }
 
-    async fn begin_command_transaction(
-        &self, operation_name: &'static str, idempotency_key: impl Into<String>,
-    ) -> Result<db::writer::QueuedTransaction> {
+    async fn begin_command_transaction(&self, operation_name: &'static str, idempotency_key: impl Into<String>,) -> Result<db::writer::QueuedTransaction> {
         self.db_writer.begin_immediate_transaction(class_a_operation(operation_name, WriteLane::OperatorCommand, idempotency_key), operation_name).await
     }
 
@@ -1592,16 +1356,14 @@ impl CommandHandler {
         self.db_writer.begin_run_command(class_a_operation(operation, WriteLane::OperatorCommand, journal.id.clone()), operation, run).await
     }
 
-    async fn begin_command_transaction_with_journal(
-        &self, operation_name: &'static str, journal: &CommandJournalEntry,
+    async fn begin_command_transaction_with_journal(&self, operation_name: &'static str, journal: &CommandJournalEntry,
     ) -> Result<db::writer::QueuedTransaction> {
         let mut tx = self.begin_command_transaction(operation_name, journal.id.clone()).await?;
         record_command_journal_tx(&mut tx, journal).await?;
         Ok(tx)
     }
 
-    async fn begin_run_command_with_journal(
-        &self, operation: &'static str, journal: &CommandJournalEntry,
+    async fn begin_run_command_with_journal(&self, operation: &'static str, journal: &CommandJournalEntry,
         run: RunId,
     ) -> Result<db::writer::QueuedTransaction> {
         let mut tx = self.begin_run_command(operation, journal, run).await?;
@@ -1628,16 +1390,12 @@ impl CommandHandler {
                 .filter(|retry_after| *retry_after <= now && *retry_after < candidate.retry_after)
             else { continue; };
 
-            let mut tx = self.begin_command_transaction(
-                    "command.QuotaLedgerHistoricalResetReconcile",
-                    format!("quota-historical-reset-reconcile:{}", candidate.ledger_id),
-                ).await?;
+            let mut tx = self.begin_command_transaction("command.QuotaLedgerHistoricalResetReconcile",
+                    format!("quota-historical-reset-reconcile:{}", candidate.ledger_id),).await?;
             agent_retry_budget_ledger::reconcile_historical_quota_reset_tx(&mut tx, &candidate.ledger_id, receipt_retry_after, now).await?;
-            agent_execution_runtime_facts::reconcile_provider_quota_retry_after_tx(&mut tx, candidate.agent_execution_id, receipt_retry_after, now)
-            .await?;
+            agent_execution_runtime_facts::reconcile_provider_quota_retry_after_tx(&mut tx, candidate.agent_execution_id, receipt_retry_after, now).await?;
             tx.commit().await?;
-            info!(
-                ledger_id = %candidate.ledger_id, agent_execution_id = %candidate.agent_execution_id,
+            info!(ledger_id = %candidate.ledger_id, agent_execution_id = %candidate.agent_execution_id,
                 retry_after = %receipt_retry_after,
                 "reconciled historical quota ledger to elapsed provider reset");
         }
@@ -1649,15 +1407,12 @@ impl CommandHandler {
             if let Some(provider_retry_after) = self.explicit_provider_quota_retry_after(candidate.agent_execution_id).await?
                 .filter(|retry_after| *retry_after > now && *retry_after > candidate.retry_after)
             {
-                let mut tx = self
-                    .begin_command_transaction("command.QuotaLedgerAutoResumeDefer", format!("quota-auto-retry-defer:{}", candidate.ledger_id))
+                let mut tx = self.begin_command_transaction("command.QuotaLedgerAutoResumeDefer", format!("quota-auto-retry-defer:{}", candidate.ledger_id))
                     .await?;
                 agent_retry_budget_ledger::defer_reset_elapsed_retry_tx(&mut tx, &candidate.ledger_id, provider_retry_after, now).await?;
-                agent_execution_runtime_facts::update_provider_quota_retry_after_tx(&mut tx, candidate.agent_execution_id, provider_retry_after, now)
-                .await?;
+                agent_execution_runtime_facts::update_provider_quota_retry_after_tx(&mut tx, candidate.agent_execution_id, provider_retry_after, now).await?;
                 tx.commit().await?;
-                info!(
-                    ledger_id = %candidate.ledger_id, agent_execution_id = %candidate.agent_execution_id,
+                info!(ledger_id = %candidate.ledger_id, agent_execution_id = %candidate.agent_execution_id,
                     retry_after = %provider_retry_after,
                     "deferred elapsed quota ledger to explicit provider reset");
                 continue;
@@ -1669,34 +1424,21 @@ impl CommandHandler {
 
             let journal_id = format!("quota-auto-retry:{}", candidate.ledger_id);
             let request_id = uuid::Uuid::new_v4().to_string();
-            let caller = CallerContext::mcp(
-                "system:auto_resume_elapsed_quota", &domain::commands::PrincipalClass::Operator,
+            let caller = CallerContext::mcp("system:auto_resume_elapsed_quota", &domain::commands::PrincipalClass::Operator,
                 "quota_ledger.auto_resume_elapsed",
             ).with_request_id(request_id.clone()).with_caller_class("system");
-            let journal = CommandJournalEntry {
-                id: journal_id.clone(), command_type: "RetryStage",
-                payload_json: serde_json::json!({
-                    "run_id": candidate.run_id.to_string(), "stage_id": candidate.stage_id.clone(),
-                    "agent_execution_id": candidate.agent_execution_id.to_string(),
-                    "source_quota_ledger_id": candidate.ledger_id.clone(),
-                    "retry_reason": "quota_ledger_reset_elapsed_auto_retry",
-                    "request_id": request_id.clone(),
+            let journal = CommandJournalEntry { id: journal_id.clone(), command_type: "RetryStage",
+                payload_json: serde_json::json!({ "run_id": candidate.run_id.to_string(), "stage_id": candidate.stage_id.clone(),
+                    "agent_execution_id": candidate.agent_execution_id.to_string(), "source_quota_ledger_id": candidate.ledger_id.clone(),
+                    "retry_reason": "quota_ledger_reset_elapsed_auto_retry", "request_id": request_id.clone(),
                 }).to_string(),
-                run_id: Some(candidate.run_id.to_string()), created_at: now,
-                caller_surface: Some("system".to_string()),
-                caller_principal_id: Some("system:auto_resume_elapsed_quota".to_string()),
-                caller_principal_class: Some("System".to_string()),
-                caller_tool: Some("quota_ledger.auto_resume_elapsed".to_string()),
-                request_id: Some(request_id), caller_class: Some("system".to_string()),
-                token_id: None, mcp_idempotency_key: None, mcp_idempotency_request_hash: None,
-                boundary_row_id: None,
-            };
+                run_id: Some(candidate.run_id.to_string()), created_at: now, caller_surface: Some("system".to_string()),
+                caller_principal_id: Some("system:auto_resume_elapsed_quota".to_string()), caller_principal_class: Some("System".to_string()),
+                caller_tool: Some("quota_ledger.auto_resume_elapsed".to_string()), request_id: Some(request_id), caller_class: Some("system".to_string()),
+                token_id: None, mcp_idempotency_key: None, mcp_idempotency_request_hash: None, boundary_row_id: None, };
 
-            self.retry_stage_latest_attempt(
-                candidate.run_id, &candidate.stage_id, false, &journal_id,
-                &journal, "quota_ledger_reset_elapsed_auto_retry", None,
-                &caller,
-            ).await?;
+            self.retry_stage_latest_attempt(candidate.run_id, &candidate.stage_id, false, &journal_id,
+                &journal, "quota_ledger_reset_elapsed_auto_retry", None, &caller,).await?;
 
             let mut tx = self.begin_command_transaction("command.QuotaLedgerAutoResume", journal_id.clone()).await?;
             agent_retry_budget_ledger::mark_reset_elapsed_retry_scheduled_tx(&mut tx, &candidate.ledger_id, &journal_id).await?;
@@ -1725,17 +1467,14 @@ impl CommandHandler {
     }
 
     pub fn handle(&self, cmd: Command, caller: CallerContext) -> Pin<Box<dyn Future<Output = Result<Commanded>> + Send + '_>> {
-        Box::pin(async move { self.handle_inner(cmd, caller).await })
+        Box::pin(async move { self.handle_inner(cmd, caller, None).await })
     }
 
-    async fn handle_inner(&self, cmd: Command, caller: CallerContext) -> Result<Commanded> {
+    async fn handle_inner(&self, cmd: Command, caller: CallerContext, approval_principal: Option<&auth::Principal>,) -> Result<Commanded> {
         let engine_start_us = db::writer::owner::trace_mono_us();
         if matches!(&cmd, Command::OverrideArtifactContract(_)) && caller.principal_class != PrincipalClass::Operator
         { anyhow::bail!("forbidden: OverrideArtifactContract requires operator principal"); }
-        if matches!(
-            &cmd,
-            Command::StartRun(c) if c.rollout_contract_preflight_policy_json.is_some()
-        ) && caller.principal_class != PrincipalClass::Operator
+        if matches!(&cmd, Command::StartRun(c) if c.rollout_contract_preflight_policy_json.is_some()) && caller.principal_class != PrincipalClass::Operator
         { anyhow::bail!("forbidden: StartRun rollout_contract_preflight_policy_json requires operator principal"); }
         if matches!(&cmd, Command::RetryStage(c) if c.legacy_discovery_override_policy.is_some()) && caller.principal_class != PrincipalClass::Operator
         { anyhow::bail!("forbidden: RetryStage legacy_discovery_override_policy requires operator principal"); }
@@ -1750,8 +1489,7 @@ impl CommandHandler {
         { anyhow::bail!("forbidden: ExtendWorkflowLoopBudget requires operator principal"); }
         if matches!(&cmd, Command::OverrideLegacyDiscoveryPolicy(_)) && caller.principal_class != PrincipalClass::Operator
         { anyhow::bail!("forbidden: OverrideLegacyDiscoveryPolicy requires operator principal"); }
-        if matches!(
-            &cmd,
+        if matches!(&cmd,
             Command::MainSyncRequest(_)
                 | Command::MainSyncRetry(_)
                 | Command::MainSyncSetRunOverride(_)
@@ -1773,8 +1511,7 @@ impl CommandHandler {
         // SEC-P083-HIGH-001: P083 lifecycle commands must be guarded at the engine
         // boundary, not just at GraphQL/MCP front doors, since CommandHandler::handle
         // is public inside the engine and can be called by tests or future surfaces.
-        if matches!(
-            &cmd,
+        if matches!(&cmd,
             Command::ShutdownProviderSession(_)
                 | Command::P083RollbackExecution(_)
                 | Command::P083SetEnforcementMode(_)
@@ -1794,14 +1531,16 @@ impl CommandHandler {
                 "operator command preparation");
         }
         if let Some(run_id) = journal.run_id.as_deref() { db::repos::run_continuations::check_source_guard(&self.pool, run_id).await?; }
+        self.require_stage_command_contract(&cmd).await?;
+        if let Command::ResolveApproval(ref c) = cmd {
+            if let Some(settled) = self.route_presentation(c, &caller, &journal, approval_principal).await? { return Ok(settled); }
+        }
         if !journal.is_recorded_in_command_transaction() {
             // INSERT is mandatory — fail closed (P029 §P2-005)
-            command_journal::record(
-                &self.pool, &journal.id, journal.command_type, &journal.payload_json,
+            command_journal::record(&self.pool, &journal.id, journal.command_type, &journal.payload_json,
                 journal.run_id.as_deref(), journal.created_at, journal.caller_surface.as_deref(),
                 journal.caller_principal_id.as_deref(), journal.caller_principal_class.as_deref(),
-                journal.caller_tool.as_deref(), journal.request_id.as_deref(),
-                journal.caller_class.as_deref(), journal.mcp_idempotency_key.as_deref(),
+                journal.caller_tool.as_deref(), journal.request_id.as_deref(), journal.caller_class.as_deref(), journal.mcp_idempotency_key.as_deref(),
                 journal.boundary_row_id.as_deref(),
             ).await.map_err(|e| anyhow::anyhow!("command journal insert failed: {e}"))?;
         }
@@ -1810,9 +1549,7 @@ impl CommandHandler {
         // settlement transaction. An absent key still needs the in-tx claim.
         if let Command::ResolveApproval(ref c) = cmd {
             if let Some(ref key) = c.idempotency_key {
-                let action_name = match c.decision {
-                    ApprovalResolutionDecision::Approved => "approve", ApprovalResolutionDecision::Rejected => "reject",
-                };
+                let action_name = match c.decision { ApprovalResolutionDecision::Approved => "approve", ApprovalResolutionDecision::Rejected => "reject", };
                 let current_fp = approval_caller_fingerprint(&journal);
                 // SEC-P081-M002: canonical request hash covers action, approval_id,
                 // caller_class, and principal_id. Excludes request_id, timestamps, and
@@ -1826,10 +1563,8 @@ impl CommandHandler {
                         { if stored_hash != &current_request_hash {return Err(anyhow::anyhow!("IDEMPOTENCY_CONFLICT"));} }
                         if record.approval_id == c.approval_id.to_string() && record.action == action_name && record.caller_fingerprint == current_fp
                         {
-                            command_journal::verify_operator_replay(
-                                &self.pool, &record.command_journal_id, &caller.principal_id,
-                                c.run_id, "ResolveApproval", None,
-                            ).await?;
+                            command_journal::verify_operator_replay(&self.pool, &record.command_journal_id, &caller.principal_id,
+                                c.run_id, "ResolveApproval", None,).await?;
                             let replay_result = match c.decision {
                                 ApprovalResolutionDecision::Approved => { CommandResult::StageApproved {approval_id: c.approval_id,} }
                                 ApprovalResolutionDecision::Rejected => { CommandResult::StageRejected {approval_id: c.approval_id,} }
@@ -1837,13 +1572,11 @@ impl CommandHandler {
                             // P081 Defect8: write approval_idempotency_duplicate audit row.
                             // Best-effort: inability to write must not block returning the cached result.
                             {
-                                db::metrics::record_p081_approval_idempotency_duplicate(
-                                    action_name, journal.caller_class.as_deref().unwrap_or("unknown"));
+                                db::metrics::record_p081_approval_idempotency_duplicate(action_name, journal.caller_class.as_deref().unwrap_or("unknown"));
                                 let audit_id = uuid::Uuid::now_v7().to_string();
                                 let now_ms = chrono::Utc::now().timestamp_millis();
                                 let key_digest = sha256_hex(key.as_bytes())[..16].to_string();
-                                let raw_payload = serde_json::json!({
-                                    "idempotency_key_digest": key_digest, "approval_id": record.approval_id,
+                                let raw_payload = serde_json::json!({ "idempotency_key_digest": key_digest, "approval_id": record.approval_id,
                                     "action": action_name,
                                 }).to_string();
                                 let (stored_payload, _, truncated) = audit_log::build_envelope(&raw_payload);
@@ -1854,26 +1587,18 @@ impl CommandHandler {
                                 let (dup_policy_mode, dup_fixture_ver) = match &self.boundary_policy
                                 {
                                     Some(p) => { (p.mode().to_string(), p.fixture_digest().to_string()) }
-                                    None => ("legacy_compat".to_string(), "embedded".to_string()),
-                                };
-                                let entry = audit_log::AuditEntry {
-                                    id: &audit_id, request_id: effective_request_id, timestamp_ms: now_ms,
+                                    None => ("legacy_compat".to_string(), "embedded".to_string()), };
+                                let entry = audit_log::AuditEntry { id: &audit_id, request_id: effective_request_id, timestamp_ms: now_ms,
                                     event_type: "approval_idempotency_duplicate", principal_id: journal.caller_principal_id.as_deref(),
                                     principal_class: journal.caller_principal_class.as_deref(),
                                     caller_class: journal.caller_class.as_deref(), token_id: journal.token_id.as_deref(),
-                                    transport, action_attempted: action_name, decision: "allow",
-                                    denial_reason_code: None, row_id: None, env_gate_state: None,
+                                    transport, action_attempted: action_name, decision: "allow", denial_reason_code: None, row_id: None, env_gate_state: None,
                                     source_ip_hash_or_local_process_id: None, boundary_policy_mode: &dup_policy_mode,
                                     fixture_version: &dup_fixture_ver, payload: &stored_payload,
                                     original_payload_bytes: if truncated { Some(&raw_payload) } else { None },
-                                    diagnostic_truncated: truncated, checkpoint_id: None, created_at_ms: now_ms,
-                                };
+                                    diagnostic_truncated: truncated, checkpoint_id: None, created_at_ms: now_ms, };
                                 if let Err(e) = audit_log::append(&self.pool, &entry).await
-                                {
-                                    tracing::warn!(
-                                        error = %e,
-                                        "approval_idempotency_duplicate audit write failed (best-effort); returning cached result");
-                                }
+                                { tracing::warn!(error = %e, "approval_idempotency_duplicate audit write failed (best-effort); returning cached result"); }
                             }
                             return Ok(Commanded {result: replay_result, journal_id: record.command_journal_id,});
                         }
@@ -1893,10 +1618,8 @@ impl CommandHandler {
         // P081/P083 replays reference the journal that actually committed the decision.
         if let Err(ref e) = result {
             if let Some(replay) = e.downcast_ref::<CommittedRetryReplay>() {
-                return Ok(Commanded {
-                    journal_id: replay.journal_id.clone(),
-                    result: CommandResult::StageRetryScheduled {
-                        run_id: replay.run_id, stage_id: replay.stage_id.clone(),
+                return Ok(Commanded { journal_id: replay.journal_id.clone(),
+                    result: CommandResult::StageRetryScheduled { run_id: replay.run_id, stage_id: replay.stage_id.clone(),
                         legacy_discovery_override_id: replay.legacy_discovery_override_id.clone(),
                         retry_instruction_binding_id: replay.retry_instruction_binding_id.clone(),
                     }});
@@ -1931,16 +1654,11 @@ impl CommandHandler {
         let journal_id = journal.id.as_str();
         match cmd {
             Command::CreateIdea(c) => {
-                let idea = domain::idea::Idea {
-                    id: domain::ids::IdeaId::new(), title: c.title, body: c.body,
-                    workspace_root_path: c.workspace_root_path, project_key: c.project_key,
-                    status: domain::idea::IdeaStatus::Draft, created_at: Utc::now(),
-                    archived_at: None,
-                };
-                let creation=db::repos::ideas::Creation {
-                    idea:&idea, journal_id:&journal.id, payload_json:&journal.payload_json,
-                    created_at:journal.created_at, caller,
-                };
+                let idea = domain::idea::Idea { id: domain::ids::IdeaId::new(), title: c.title, body: c.body,
+                    workspace_root_path: c.workspace_root_path, project_key: c.project_key, status: domain::idea::IdeaStatus::Draft, created_at: Utc::now(),
+                    archived_at: None, };
+                let creation=db::repos::ideas::Creation { idea:&idea, journal_id:&journal.id, payload_json:&journal.payload_json,
+                    created_at:journal.created_at, caller, };
                 if Box::pin(self.db_writer.create_idea(&creation)).await?{ return Ok(CommandResult::IdeaCreated {idea}); }
                 let mut tx = self.begin_command_transaction_with_journal("command.CreateIdea", journal).await?;
                 ideas::insert_tx(&mut tx, &idea).await?;
@@ -1962,8 +1680,7 @@ impl CommandHandler {
                         // because the run row never gets inserted.
                         let failure_kind = classify_phase_c_failure_kind(&message);
                         let _ = db::repos::workflow_conflicts::record_phase_c_validation_failure(
-                            &self.pool, &failure_kind, Some(c.workflow_yaml_path.as_str()),
-                            Some(c.agent_catalog_yaml_path.as_str()), now,
+                            &self.pool, &failure_kind, Some(c.workflow_yaml_path.as_str()), Some(c.agent_catalog_yaml_path.as_str()), now,
                         ).await;
                         self.record_failed_command_transaction(journal, "command.StartRun", &message).await?;
                         return Err(error);
@@ -1976,8 +1693,7 @@ impl CommandHandler {
                     return Err(anyhow!(message));
                 }
 
-                let mission_idea = match ideas::find_by_id(&self.pool, c.idea_id).await {
-                    Ok(Some(idea)) => idea,
+                let mission_idea = match ideas::find_by_id(&self.pool, c.idea_id).await { Ok(Some(idea)) => idea,
                     Ok(None) => { return self.fail_command_and_return(journal, "command.StartRun", anyhow!("Idea {} not found", c.idea_id),).await; }
                     Err(error) => { return self.fail_command_and_return(journal, "command.StartRun", error).await; }
                 };
@@ -1993,9 +1709,7 @@ impl CommandHandler {
                         let preflight = run_plan_delivery_preflight(&delivery_config, &plan);
                         if !preflight.passed {
                             self.record_completed_command_transaction(journal, "command.StartRun").await?;
-                            return Ok(CommandResult::StartRunBlockedByDeliveryPreflight(
-                                StartRunBlockedByDeliveryPreflight { delivery_preflight: preflight },
-                            ));
+                            return Ok(CommandResult::StartRunBlockedByDeliveryPreflight(StartRunBlockedByDeliveryPreflight { delivery_preflight: preflight },));
                         }
                         match serde_json::to_string(&preflight) {
                             Ok(json) => Some(json),
@@ -2007,8 +1721,7 @@ impl CommandHandler {
                             StartRunBlockedByDeliveryPreflight { delivery_preflight: missing_delivery_configuration_preflight() },
                         ));
                     } else { None };
-                delivery_preflight_json = merge_rollout_contract_preflight_policy(
-                    delivery_preflight_json, c.rollout_contract_preflight_policy_json.as_deref(),
+                delivery_preflight_json = merge_rollout_contract_preflight_policy(delivery_preflight_json, c.rollout_contract_preflight_policy_json.as_deref(),
                     &journal, caller, now,
                 )?;
                 let phase_b_dogfood_snapshot = phase_b_dogfood_exit_metric_snapshot(&c.workspace_root);
@@ -2042,10 +1755,8 @@ impl CommandHandler {
                 };
                 let project_key = idea.project_key.as_deref().map(str::trim).filter(|v| !v.is_empty()).unwrap_or("untagged").to_string();
                 let validated_review_routing_json = match resolve_start_run_review_routing_json(
-                    c.review_routing_json.as_deref(), &idea.body, Some(caller.principal_id.as_str()),
-                    now,
-                ) {
-                    Ok(json) => Some(json),
+                    c.review_routing_json.as_deref(), &idea.body, Some(caller.principal_id.as_str()), now,
+                ) { Ok(json) => Some(json),
                     Err(error) => {
                         let message = format!("review_routing_json: {error}");
                         if let Some(tx) = reservation.take() {
@@ -2057,27 +1768,18 @@ impl CommandHandler {
 
                 let chainworks_meta_root = format!("{}/.chainworks/runs/{}", c.workspace_root.trim_end_matches('/'), run_id);
 
-                let run = Run {
-                    id: run_id, idea_id: c.idea_id, status: RunStatus::Pending,
-                    workflow_id: c.workflow_id, workflow_title: c.workflow_title,
-                    workspace_root: c.workspace_root, artifact_root: c.artifact_root,
-                    started_at: now, completed_at: None, cancellation_requested_at: None,
-                    cancellation_settled_at: None, cancellation_settlement_log: None,
-                    current_state: Some(plan.initial_state),
-                    workflow_yaml_path: Some(c.workflow_yaml_path.clone()),
+                let run = Run { id: run_id, idea_id: c.idea_id, status: RunStatus::Pending,
+                    workflow_id: c.workflow_id, workflow_title: c.workflow_title, workspace_root: c.workspace_root, artifact_root: c.artifact_root,
+                    started_at: now, completed_at: None, cancellation_requested_at: None, cancellation_settled_at: None, cancellation_settlement_log: None,
+                    current_state: Some(plan.initial_state), workflow_yaml_path: Some(c.workflow_yaml_path.clone()),
                     agent_catalog_yaml_path: Some(c.agent_catalog_yaml_path.clone()),
                     // Worktree fields — provisioned later by the orchestrator
                     // when the first write-enabled implementation state is entered.
-                    worktree_root: None, base_branch: None, base_revision: None,
-                    target_branch: None,
-                    delivery_configuration_json: c.delivery_configuration_json.clone(),
-                    delivery_preflight_json, workflow_family: plan.workflow_family.clone(),
-                    project_key: Some(project_key), risk_class: plan.risk_class.clone(),
-                    stack: plan.stack.clone(),
-                    workflow_snapshot_hash: Some(plan.workflow_snapshot_hash.clone()),
-                    catalog_snapshot_hash: Some(plan.catalog_snapshot_hash.clone()),
-                    workflow_snapshot_json: Some(plan.workflow_snapshot_json.clone()),
-                    catalog_snapshot_json: Some(plan.catalog_snapshot_json.clone()),
+                    worktree_root: None, base_branch: None, base_revision: None, target_branch: None,
+                    delivery_configuration_json: c.delivery_configuration_json.clone(), delivery_preflight_json, workflow_family: plan.workflow_family.clone(),
+                    project_key: Some(project_key), risk_class: plan.risk_class.clone(), stack: plan.stack.clone(),
+                    workflow_snapshot_hash: Some(plan.workflow_snapshot_hash.clone()), catalog_snapshot_hash: Some(plan.catalog_snapshot_hash.clone()),
+                    workflow_snapshot_json: Some(plan.workflow_snapshot_json.clone()), catalog_snapshot_json: Some(plan.catalog_snapshot_json.clone()),
                     drift_detected_at: None, drift_details_json: None,
                     // P050: Per-run workspace isolation. All YAML artifact paths
                     // resolve through this meta root instead of shared .chainworks/.
@@ -2089,26 +1791,20 @@ impl CommandHandler {
                     // P077: Frozen closeout readiness mode from workflow snapshot metadata.
                     // Prefer the compiled plan's mode (from workflow YAML) over the command
                     // field, which defaults to None when not populated by the MCP caller.
-                    closeout_readiness_mode: plan.closeout_readiness_mode.clone().or_else(|| c.closeout_readiness_mode.clone()),
-                };
+                    closeout_readiness_mode: plan.closeout_readiness_mode.clone().or_else(|| c.closeout_readiness_mode.clone()), };
                 ensure_run_meta_root_exists(&run)?;
                 use db::repos::workflow_conflicts as metrics;
                 let key = run_id.to_string();
-                let mut events = vec![
-                    metrics::phase_c_validation_outcome_event(run_id, "pass", "compile", now),
-                    metrics::phase_c_lead_inventory_external_catalog_event(
-                        Some(&key), "zero_active_externals", "waive_warning_window",
+                let mut events = vec![metrics::phase_c_validation_outcome_event(run_id, "pass", "compile", now),
+                    metrics::phase_c_lead_inventory_external_catalog_event(Some(&key), "zero_active_externals", "waive_warning_window",
                         Some(c.agent_catalog_yaml_path.as_str()), now,
                     )];
                 if let Some(snapshot) = phase_b_dogfood_snapshot.as_ref() {
-                    events.push(metrics::phase_b_dogfood_mediation_completion_rate_event(
-                        Some(&key), &run.workflow_id, "all_phase_b_dogfood_conflicts",
-                        snapshot.completion_rate, snapshot.sample_size, &snapshot.evidence_source,
-                        now,
+                    events.push(metrics::phase_b_dogfood_mediation_completion_rate_event(Some(&key), &run.workflow_id, "all_phase_b_dogfood_conflicts",
+                        snapshot.completion_rate, snapshot.sample_size, &snapshot.evidence_source, now,
                     ));
                     events.push(metrics::phase_b_dogfood_operator_guidance_sufficient_event(
-                        Some(&key), "lead_mediation_guidance", "sufficient", snapshot.guidance_sufficient_count,
-                        &snapshot.evidence_source, now,
+                        Some(&key), "lead_mediation_guidance", "sufficient", snapshot.guidance_sufficient_count, &snapshot.evidence_source, now,
                     ));
                 }
                 let scheduler_refresh = if let Some(mut tx) = reservation {
@@ -2121,22 +1817,14 @@ impl CommandHandler {
                     // Activate the idea when its first run starts.
                     db::repos::ideas::update_status_tx(&mut tx, c.idea_id, domain::idea::IdeaStatus::Active).await?;
                     if !p114_held {
-                        work_items::enqueue_coupled(
-                            &mut tx,
-                            &new_pending_work_item(
-                                uuid::Uuid::new_v4().to_string(), WorkItemKind::AdvanceRun,
-                                serde_json::json!({ "run_id": run_id.to_string() }).to_string(),
-                                Some(run_id), None, now,
-                            ),
-                        ).await?;
+                        work_items::enqueue_coupled(&mut tx,
+                            &new_pending_work_item(uuid::Uuid::new_v4().to_string(), WorkItemKind::AdvanceRun,
+                                serde_json::json!({ "run_id": run_id.to_string() }).to_string(), Some(run_id), None, now,),).await?;
                     }
                     refresh_complete_and_commit_tx(tx, &self.capacity_config, now, &journal.id, "command.StartRun", tx_started).await?
                 } else {
-                    let request = runs::Start {
-                        permit: &permit, run: &run, idea: &idea, caller, journal_id: &journal.id,
-                        payload_json: &journal.payload_json, created_at: journal.created_at,
-                        capacity: &self.capacity_config, metrics: &events,
-                    };
+                    let request = runs::Start { permit: &permit, run: &run, idea: &idea, caller, journal_id: &journal.id,
+                        payload_json: &journal.payload_json, created_at: journal.created_at, capacity: &self.capacity_config, metrics: &events, };
                     Box::pin(self.db_writer.start_run(&request)).await?
                 };
                 info!(run_id = %run_id, "Run started");
@@ -2146,16 +1834,10 @@ impl CommandHandler {
             }
 
             Command::OverrideArtifactContract(c) => {
-                let override_id = db::repos::artifact_contracts::create_override_and_rebuild(
-                    &self.pool,
-                    domain::artifact_contracts::ArtifactContractOverrideInput {
-                        run_id: c.run_id, contract_id: c.contract_id, override_type: c.override_type,
-                        from_status: c.from_status, to_status: c.to_status, reason: c.reason,
-                        owner: "operator".to_string(),
-                        source_artifacts: c.source_artifacts, expires_at_stage: c.expires_at_stage,
-                        journal_id: journal_id.to_string(),
-                    },
-                ).await?;
+                let override_id = db::repos::artifact_contracts::create_override_and_rebuild(&self.pool,
+                    domain::artifact_contracts::ArtifactContractOverrideInput { run_id: c.run_id, contract_id: c.contract_id, override_type: c.override_type,
+                        from_status: c.from_status, to_status: c.to_status, reason: c.reason, owner: "operator".to_string(),
+                        source_artifacts: c.source_artifacts, expires_at_stage: c.expires_at_stage, journal_id: journal_id.to_string(), },).await?;
                 Ok(CommandResult::ArtifactContractOverrideCreated { override_id })
             }
 
@@ -2165,14 +1847,10 @@ impl CommandHandler {
                 let mut tx = self.begin_run_command_with_journal("command.ResumeEscalationDeadline", journal, c.run_id).await?;
                 let outcome = crate::p058_deadline_resume::resume_escalation_deadline_tx(&mut tx, &c, &caller.principal_id, journal_id, now).await?;
                 let outcome = self.finish_escalation_resume(outcome, tx, &journal.id, "command.ResumeEscalationDeadline", tx_started, now).await?;
-                Ok(CommandResult::EscalationDeadlineResumed {
-                    run_id: outcome.run_id, escalation_ledger_id: outcome.escalation_ledger_id,
-                    deadline_window_id: outcome.deadline_window_id,
-                    retry_stage_execution_id: outcome.retry_stage_execution_id,
-                    work_item_id: outcome.work_item_id, tier_id: outcome.tier_id,
-                    backend_profile_id: outcome.backend_profile_id, provider: outcome.provider,
-                    starts_at: outcome.starts_at, expires_at: outcome.expires_at,
-                    replayed: outcome.replayed,
+                Ok(CommandResult::EscalationDeadlineResumed { run_id: outcome.run_id, escalation_ledger_id: outcome.escalation_ledger_id,
+                    deadline_window_id: outcome.deadline_window_id, retry_stage_execution_id: outcome.retry_stage_execution_id,
+                    work_item_id: outcome.work_item_id, tier_id: outcome.tier_id, backend_profile_id: outcome.backend_profile_id, provider: outcome.provider,
+                    starts_at: outcome.starts_at, expires_at: outcome.expires_at, replayed: outcome.replayed,
                 })
             }
 
@@ -2182,14 +1860,10 @@ impl CommandHandler {
                 let mut tx = self.begin_run_command_with_journal("command.ResumeEscalationChain", journal, c.run_id).await?;
                 let outcome = crate::p058_deadline_resume::resume_escalation_chain_tx(&mut tx, &c, &caller.principal_id, journal_id, now).await?;
                 let outcome = self.finish_escalation_resume(outcome, tx, &journal.id, "command.ResumeEscalationChain", tx_started, now).await?;
-                Ok(CommandResult::EscalationChainResumed {
-                    run_id: outcome.run_id, escalation_ledger_id: outcome.escalation_ledger_id,
-                    deadline_window_id: outcome.deadline_window_id,
-                    retry_stage_execution_id: outcome.retry_stage_execution_id,
-                    work_item_id: outcome.work_item_id, tier_id: outcome.tier_id,
-                    backend_profile_id: outcome.backend_profile_id, provider: outcome.provider,
-                    starts_at: outcome.starts_at, expires_at: outcome.expires_at,
-                    replayed: outcome.replayed,
+                Ok(CommandResult::EscalationChainResumed { run_id: outcome.run_id, escalation_ledger_id: outcome.escalation_ledger_id,
+                    deadline_window_id: outcome.deadline_window_id, retry_stage_execution_id: outcome.retry_stage_execution_id,
+                    work_item_id: outcome.work_item_id, tier_id: outcome.tier_id, backend_profile_id: outcome.backend_profile_id, provider: outcome.provider,
+                    starts_at: outcome.starts_at, expires_at: outcome.expires_at, replayed: outcome.replayed,
                 })
             }
 
@@ -2212,8 +1886,7 @@ impl CommandHandler {
                 let tx_started = Instant::now();
                 let mut tx = self.begin_run_command_with_journal("command.ApproveStage", journal, c.run_id).await?;
                 let approval = match find_pending_stage_approval_tx(&mut tx, c.run_id, &c.stage_id, p039.as_ref()).await?
-                {
-                    Some(approval) => approval,
+                { Some(approval) => approval,
                     None => {
                         let error = anyhow!("No pending approval for stage {}", c.stage_id);
                         fail_journal_and_commit_tx(tx, &journal.id, &error.to_string(), "command.ApproveStage", tx_started).await?;
@@ -2223,31 +1896,21 @@ impl CommandHandler {
                 validate_p039_resolution_tx(&mut tx, approval.id, p039.as_ref()).await?;
                 approvals::resolve_tx(&mut tx, approval.id, ApprovalDecision::Granted, now, c.comment).await?;
 
-                let (stage_status_event, resumed_run) = settle_granted_stage_after_approval_tx(
-                    &mut tx, c.run_id, &c.stage_id, approval.id, p039.as_ref(),
-                    &post_approval, now,
-                ).await?;
+                let (stage_status_event, resumed_run) = settle_granted_stage_after_approval_tx(&mut tx, c.run_id, &c.stage_id, approval.id, p039.as_ref(),
+                    &post_approval, now,).await?;
 
                 let advance_work_item_id = uuid::Uuid::new_v4().to_string();
                 let advance_requested_mono_us = db::writer::owner::trace_mono_us();
-                work_items::enqueue_coupled(
-                    &mut tx,
-                    &new_pending_work_item(
-                        advance_work_item_id.clone(), WorkItemKind::AdvanceRun,
-                        serde_json::json!({ "run_id": c.run_id.to_string() }).to_string(),
-                        Some(c.run_id), None, now,
-                    ),
-                ).await?;
-                let scheduler_refresh = scheduler::refresh_queue_summaries_for_notification_tx(
-                    &mut tx, &self.capacity_config, now, "command.ApproveStage",
-                    0,
-                ).await?;
+                work_items::enqueue_coupled(&mut tx,
+                    &new_pending_work_item(advance_work_item_id.clone(), WorkItemKind::AdvanceRun,
+                        serde_json::json!({ "run_id": c.run_id.to_string() }).to_string(), Some(c.run_id), None, now,),).await?;
+                let scheduler_refresh = scheduler::refresh_queue_summaries_for_notification_tx(&mut tx, &self.capacity_config, now, "command.ApproveStage",
+                    0,).await?;
                 command_journal::complete_entry_tx(&mut tx, &journal.id, Utc::now()).await?;
                 tx.commit().await?;
                 let advance_acknowledged_mono_us = db::writer::owner::trace_mono_us();
                 db::pool::log_write_transaction("command.ApproveStage", tx_started);
-                crate::work_queue::trace_advance_enqueued(
-                    Some(c.run_id), &advance_work_item_id, "command.ApproveStage", Some(&journal.id),
+                crate::work_queue::trace_advance_enqueued(Some(c.run_id), &advance_work_item_id, "command.ApproveStage", Some(&journal.id),
                     advance_requested_mono_us, advance_acknowledged_mono_us);
                 self.work_queue.publish_scheduler_notification(scheduler_refresh);
                 if let Some((stage_execution_id, status)) = stage_status_event { self.emit_stage_status(c.run_id, stage_execution_id, status); }
@@ -2264,8 +1927,7 @@ impl CommandHandler {
                 let tx_started = Instant::now();
                 let mut tx = self.begin_run_command_with_journal("command.RejectStage", journal, c.run_id).await?;
                 let approval = match find_pending_stage_approval_tx(&mut tx, c.run_id, &c.stage_id, p039.as_ref()).await?
-                {
-                    Some(approval) => approval,
+                { Some(approval) => approval,
                     None => {
                         let error = anyhow!("No pending approval for stage {}", c.stage_id);
                         fail_journal_and_commit_tx(tx, &journal.id, &error.to_string(), "command.RejectStage", tx_started).await?;
@@ -2299,18 +1961,12 @@ impl CommandHandler {
                 }
 
                 if should_enqueue_advance {
-                    work_items::enqueue_coupled(
-                        &mut tx,
-                        &new_pending_work_item(
-                            uuid::Uuid::new_v4().to_string(), WorkItemKind::AdvanceRun,
-                            serde_json::json!({ "run_id": c.run_id.to_string() }).to_string(),
-                            Some(c.run_id), None, now,
-                        ),
-                    ).await?;
+                    work_items::enqueue_coupled(&mut tx,
+                        &new_pending_work_item(uuid::Uuid::new_v4().to_string(), WorkItemKind::AdvanceRun,
+                            serde_json::json!({ "run_id": c.run_id.to_string() }).to_string(), Some(c.run_id), None, now,),).await?;
                 }
 
-                let scheduler_refresh = refresh_complete_and_commit_tx(tx, &self.capacity_config, now, &journal.id, "command.RejectStage", tx_started)
-                .await?;
+                let scheduler_refresh = refresh_complete_and_commit_tx(tx, &self.capacity_config, now, &journal.id, "command.RejectStage", tx_started).await?;
                 self.work_queue.publish_scheduler_notification(scheduler_refresh);
                 if let Some((stage_execution_id, status)) = stage_status_event { self.emit_stage_status(c.run_id, stage_execution_id, status); }
                 if resumed_run {
@@ -2349,16 +2005,12 @@ impl CommandHandler {
                     // P083: Idempotency for narrow (agent_execution_id) retry.
                     // Intent hash includes agent_execution_id to distinguish from full stage retry.
                     let narrow_principal = caller.principal_id.clone();
-                    let narrow_intent_hash = canonical_intent_hash(&[
-                        ("command", serde_json::Value::String("stages.retry".into())),
-                        ("run_id", serde_json::Value::String(c.run_id.to_string())),
-                        ("stage_id", serde_json::Value::String(c.stage_id.clone())),
+                    let narrow_intent_hash = canonical_intent_hash(&[("command", serde_json::Value::String("stages.retry".into())),
+                        ("run_id", serde_json::Value::String(c.run_id.to_string())), ("stage_id", serde_json::Value::String(c.stage_id.clone())),
                         ("agent_execution_id", serde_json::Value::String(agent_execution_id.to_string())),
                         ("consume_quota_budget_now", serde_json::Value::Bool(c.consume_quota_budget_now)),
-                        ("operator_instruction", serde_json::Value::from(c.operator_instruction.clone())),
-                    ]);
-                    let leases = Box::pin(command_idempotency::operator_leases(
-                        &self.pool, &narrow_principal, retry_req_id_str, "stages.retry",
+                        ("operator_instruction", serde_json::Value::from(c.operator_instruction.clone())),]);
+                    let leases = Box::pin(command_idempotency::operator_leases(&self.pool, &narrow_principal, retry_req_id_str, "stages.retry",
                         &narrow_intent_hash,
                     )).await?;
                     if let Some(existing) = leases.active {
@@ -2368,29 +2020,21 @@ impl CommandHandler {
                             return Err(retry_replay(&self.pool, &existing, c.run_id, &c.stage_id).await?.into());
                         } else if existing.lease_state == "failed" {
                             bail_idempotency_terminal_failure(retry_req_id_str, &existing, "unknown")?;
-                        } else if existing.lease_state == "pending" {
-                            ensure_pending_lease_expired(&existing.expires_at, now, "retry", &retry_req_id_str)?;
-                        }
+                        } else if existing.lease_state == "pending" { ensure_pending_lease_expired(&existing.expires_at, now, "retry", &retry_req_id_str)?; }
                     }
                     if let Some(canonical) = leases.committed {
                         if canonical.request_id != *retry_req_id_str {
-                            command_idempotency::insert_alias(
-                                &self.pool, &narrow_principal, "stages.retry", &narrow_intent_hash,
-                                retry_req_id_str, &canonical.request_id,
-                            ).await?;
+                            command_idempotency::insert_alias(&self.pool, &narrow_principal, "stages.retry", &narrow_intent_hash,
+                                retry_req_id_str, &canonical.request_id,).await?;
                             tracing::info!(request_id = %retry_req_id_str, "RetryStage(narrow): alias replay for same-intent committed lease");
                             return Err(retry_replay(&self.pool, &canonical, c.run_id, &c.stage_id,).await?.into());
                         }
                     }
                     let narrow_expires_at = (now + chrono::Duration::seconds(120)).to_rfc3339();
-                    let narrow_guard = NarrowIdempotencyGuard {
-                        principal_id: narrow_principal.to_string(), request_id: retry_req_id_str.to_string(),
-                        intent_hash: narrow_intent_hash.clone(), expires_at: narrow_expires_at,
-                    };
-                    return self.retry_agent_execution(
-                            c.run_id, &c.stage_id, agent_execution_id, c.consume_quota_budget_now,
-                            journal_id, journal, validated_instruction.as_deref(), &caller,
-                            Some(narrow_guard),
+                    let narrow_guard = NarrowIdempotencyGuard { principal_id: narrow_principal.to_string(), request_id: retry_req_id_str.to_string(),
+                        intent_hash: narrow_intent_hash.clone(), expires_at: narrow_expires_at, };
+                    return self.retry_agent_execution(c.run_id, &c.stage_id, agent_execution_id, c.consume_quota_budget_now,
+                            journal_id, journal, validated_instruction.as_deref(), &caller, Some(narrow_guard),
                         ).await;
                 }
 
@@ -2401,18 +2045,12 @@ impl CommandHandler {
                 let (p083_retry_intent_hash, p083_retry_expires_at, p083_retry_generation): (Option<String>, Option<String>, Option<i64>) = {
                     let req_id = retry_req_id_str;
                     let principal_id = &caller.principal_id;
-                    let intent_hash = canonical_intent_hash(&[
-                        ("command", serde_json::Value::String("stages.retry".into())),
-                        ("run_id", serde_json::Value::String(c.run_id.to_string())),
-                        ("stage_id", serde_json::Value::String(c.stage_id.clone())),
+                    let intent_hash = canonical_intent_hash(&[("command", serde_json::Value::String("stages.retry".into())),
+                        ("run_id", serde_json::Value::String(c.run_id.to_string())), ("stage_id", serde_json::Value::String(c.stage_id.clone())),
                         ("consume_quota_budget_now", serde_json::Value::Bool(c.consume_quota_budget_now)),
-                        (
-                            "legacy_discovery_override_policy",
-                            serde_json::Value::from(c.legacy_discovery_override_policy.as_ref().map(| p | format!("{p:?}"))),
-                        ),
+                        ("legacy_discovery_override_policy", serde_json::Value::from(c.legacy_discovery_override_policy.as_ref().map(| p | format!("{p:?}"))),),
                         ("legacy_discovery_override_reason", serde_json::Value::from(c.legacy_discovery_override_reason.clone())),
-                        ("operator_instruction", serde_json::Value::from(c.operator_instruction.clone())),
-                    ]);
+                        ("operator_instruction", serde_json::Value::from(c.operator_instruction.clone())),]);
                     // Fast-path replay: check for existing active lease.
                     let leases = Box::pin(command_idempotency::operator_leases(&self.pool, principal_id, req_id, "stages.retry", &intent_hash,)).await?;
                     fresh_retry = leases.active.is_none();
@@ -2428,8 +2066,7 @@ impl CommandHandler {
                     // Same-intent alias: check if a different request_id already committed this retry.
                     if let Some(canonical) = leases.committed {
                         if canonical.request_id != *req_id {
-                            command_idempotency::insert_alias(&self.pool, principal_id, "stages.retry", &intent_hash, req_id, &canonical.request_id)
-                            .await?;
+                            command_idempotency::insert_alias(&self.pool, principal_id, "stages.retry", &intent_hash, req_id, &canonical.request_id).await?;
                             tracing::info!(request_id = %req_id, "RetryStage: alias replay for same-intent committed lease");
                             return Err(retry_replay(&self.pool, &canonical, c.run_id, &c.stage_id,).await?.into());
                         }
@@ -2447,8 +2084,7 @@ impl CommandHandler {
                 // Replays and narrow retries have already returned above.
                 let prepared_post_approval = match runs::find_by_id(&self.pool, c.run_id).await {
                     Ok(Some(run)) => { post_approval_preparation::prepare(Arc::new(run), &c.stage_id).await }
-                    _ => None,
-                };
+                    _ => None, };
                 let retry_tx_started = Instant::now();
                 if fresh_retry && !c.consume_quota_budget_now && c.operator_instruction.is_none()
                     && c.legacy_discovery_override_policy.is_none() && c.legacy_discovery_override_reason.is_none()
@@ -2465,22 +2101,18 @@ impl CommandHandler {
                             && s.attempt_number==1 && !retry_requires_effect_reconciliation(s,None,false) && matching.next().is_none())
                         {
                             crate::side_effects::require_retry_ledger_available()?;
-                            let retry=command_journal::ManualRetry {
-                                command:&c,source:stage.id,caller,journal_id:&journal.id,
+                            let retry=command_journal::ManualRetry { command:&c,source:stage.id,caller,journal_id:&journal.id,
                                 payload_json:&journal.payload_json,created_at:journal.created_at,at:now,
                                 intent_hash:p083_retry_intent_hash.as_deref().context("missing retry intent")?,
-                                workflow,catalog,catalog_path:Some(path),capacity:&self.capacity_config,
-                            };
+                                workflow,catalog,catalog_path:Some(path),capacity:&self.capacity_config, };
                             if let Some(saved)=Box::pin(self.db_writer.retry_manual(&retry)).await? {
                                 let acknowledged=db::writer::owner::trace_mono_us();
                                 self.work_queue.notify_ready();
-                                crate::work_queue::trace_advance_enqueued(
-                                    Some(c.run_id),&saved.work_id,"command.RetryStage",Some(&journal.id),
+                                crate::work_queue::trace_advance_enqueued(Some(c.run_id),&saved.work_id,"command.RetryStage",Some(&journal.id),
                                     saved.requested_mono_us,acknowledged);
                                 db::pool::log_write_transaction("command.RetryStage",retry_tx_started);
                                 self.work_queue.publish_scheduler_notification(saved.scheduler);
-                                return Ok(CommandResult::StageRetryScheduled {
-                                    run_id:c.run_id,stage_id:c.stage_id,legacy_discovery_override_id:None,
+                                return Ok(CommandResult::StageRetryScheduled { run_id:c.run_id,stage_id:c.stage_id,legacy_discovery_override_id:None,
                                     retry_instruction_binding_id:None,
                                 })
                             }
@@ -2494,16 +2126,13 @@ impl CommandHandler {
                     if let Some(provided_stage) = stages::find_by_id_tx(&mut retry_tx, StageExecutionId::from(provided_uuid)).await?
                     {
                         if provided_stage.run_id == c.run_id {
-                            let summary = format!(
-                            "wrong_identifier_kind: RetryStage stage_id received stage_execution_uuid {}; use workflow stage_id '{}'",
+                            let summary = format!("wrong_identifier_kind: RetryStage stage_id received stage_execution_uuid {}; use workflow stage_id '{}'",
                             c.stage_id, provided_stage.stage_id);
-                            let envelope = p082_retry_identifier_rejection_envelope(
-                                "RetryStage", &c.stage_id, "stage_execution_uuid", "workflow_stage_id",
+                            let envelope = p082_retry_identifier_rejection_envelope("RetryStage", &c.stage_id, "stage_execution_uuid", "workflow_stage_id",
                                 std::slice::from_ref(&provided_stage.stage_id), &summary,
                                 &journal.id);
                             fail_journal_and_commit_tx(retry_tx, &journal.id, &envelope, "command.RetryStage", retry_tx_started).await?;
-                            anyhow::bail!(
-                            "wrong_identifier_kind: RetryStage stage_id field received stage_execution_uuid {}; use workflow stage_id '{}'",
+                            anyhow::bail!("wrong_identifier_kind: RetryStage stage_id field received stage_execution_uuid {}; use workflow stage_id '{}'",
                             c.stage_id,
                             provided_stage.stage_id);
                         }
@@ -2512,24 +2141,16 @@ impl CommandHandler {
 
                 // Acquire or reacquire P083 idempotency lease inside transaction.
                 if let (Some(ref req_id), Some(ref intent_hash), Some(ref expires_at), Some(gen)) = (
-                    &c.request_id, &p083_retry_intent_hash, &p083_retry_expires_at,
-                    p083_retry_generation,
+                    &c.request_id, &p083_retry_intent_hash, &p083_retry_expires_at, p083_retry_generation,
                 ) {
                     // Try reacquire first (handles the expired-pending case from fast path).
-                    let reacquired = command_idempotency::reacquire_expired_tx(
-                        &mut retry_tx, &caller.principal_id, req_id, "stages.retry",
-                        intent_hash, expires_at,
-                    ).await?;
+                    let reacquired = command_idempotency::reacquire_expired_tx(&mut retry_tx, &caller.principal_id, req_id, "stages.retry",
+                        intent_hash, expires_at,).await?;
                     if let Some(new_gen) = reacquired { p083_retry_active_gen = Some(new_gen); } else {
                         // No expired pending row — try fresh acquire.
-                        let acquired = command_idempotency::acquire_tx(
-                            &mut retry_tx, &caller.principal_id, req_id, "stages.retry",
-                            intent_hash, gen, expires_at,
-                        ).await?;
-                        if !acquired {
-                            retry_tx.rollback().await.ok();
-                            anyhow::bail!("IDEMPOTENCY_IN_FLIGHT: concurrent retry for request_id {}", req_id);
-                        }
+                        let acquired = command_idempotency::acquire_tx(&mut retry_tx, &caller.principal_id, req_id, "stages.retry",
+                            intent_hash, gen, expires_at,).await?;
+                        if !acquired { retry_tx.rollback().await.ok(); anyhow::bail!("IDEMPOTENCY_IN_FLIGHT: concurrent retry for request_id {}", req_id); }
                     }
                 }
 
@@ -2560,17 +2181,13 @@ impl CommandHandler {
                     return Err(error);
                 }
 
-                let has_release_post_approval_tasks = match prepared_post_approval.as_ref()
-                    .and_then(|prepared| prepared.facts_for(&run, &old_stage.stage_id))
-                {
-                    Some(facts) => facts.release,
+                let has_release_post_approval_tasks = match prepared_post_approval.as_ref().and_then(|prepared| prepared.facts_for(&run, &old_stage.stage_id))
+                { Some(facts) => facts.release,
                     None => {
                         match retry_state_has_release_post_approval_tasks(&run, &old_stage.stage_id)
-                        {
-                            Ok(has_release_post_approval_tasks) => has_release_post_approval_tasks,
+                        { Ok(has_release_post_approval_tasks) => has_release_post_approval_tasks,
                             Err(e) => {
-                                warn!(
-                                    run_id = %c.run_id, stage_id = %old_stage.stage_id, error = %e,
+                                warn!(run_id = %c.run_id, stage_id = %old_stage.stage_id, error = %e,
                                     "RetryStage side-effect preflight could not inspect post_approval_tasks");
                                 false
                             }
@@ -2606,11 +2223,9 @@ impl CommandHandler {
                     let reason = c.legacy_discovery_override_reason.clone().ok_or_else(|| {
                             anyhow!("legacy_discovery_override_reason is required with legacy_discovery_override_policy")
                         })?;
-                    Some(LegacyDiscoveryOverrideInput {
-                        run_id: c.run_id, stage_id: c.stage_id.clone(), workflow_id: run.workflow_id.clone(),
+                    Some(LegacyDiscoveryOverrideInput { run_id: c.run_id, stage_id: c.stage_id.clone(), workflow_id: run.workflow_id.clone(),
                         target_stage_execution_id: new_stage.id, target_attempt_number: next_attempt_number,
-                        actor_id: caller.principal_id.clone(), reason, requested_policy,
-                        from_policy: frozen_legacy_broad_discovery_policy(&run)?,
+                        actor_id: caller.principal_id.clone(), reason, requested_policy, from_policy: frozen_legacy_broad_discovery_policy(&run)?,
                         approval_source: caller.caller_tool.clone(), journal_id: journal_id.to_string(),
                     })
                 } else { None };
@@ -2627,20 +2242,13 @@ impl CommandHandler {
                 self.maybe_inject_retry_stage_failure("settle_old_stage")?;
                 stages::insert_tx(&mut retry_tx, &new_stage).await?;
                 self.maybe_inject_retry_stage_failure("insert_new_stage")?;
-                retry_stage_execution_authorities::supersede_active_for_stage_tx(&mut retry_tx, c.run_id, &c.stage_id, now, "superseded_by_new_retry")
-                .await?;
-                retry_stage_execution_authorities::create_tx(
-                    &mut retry_tx,
-                    &RetryStageExecutionAuthority {
-                        id: retry_authority_id.clone(), run_id: c.run_id, stage_id: c.stage_id.clone(),
+                retry_stage_execution_authorities::supersede_active_for_stage_tx(&mut retry_tx, c.run_id, &c.stage_id, now, "superseded_by_new_retry").await?;
+                retry_stage_execution_authorities::create_tx(&mut retry_tx,
+                    &RetryStageExecutionAuthority { id: retry_authority_id.clone(), run_id: c.run_id, stage_id: c.stage_id.clone(),
                         target_stage_execution_id: new_stage.id, entry_kind: RetryAuthorityEntryKind::FullStageRetry,
-                        source_command_journal_id: Some(journal_id.to_string()),
-                        source_retry_work_item_id: Some(retry_advance_work_item_id.clone()),
-                        source_invoke_work_item_id: None, source_agent_execution_id: None,
-                        authority_state: RetryAuthorityState::Active, created_at: now,
-                        updated_at: now, terminal_reason: None,
-                    },
-                ).await?;
+                        source_command_journal_id: Some(journal_id.to_string()), source_retry_work_item_id: Some(retry_advance_work_item_id.clone()),
+                        source_invoke_work_item_id: None, source_agent_execution_id: None, authority_state: RetryAuthorityState::Active, created_at: now,
+                        updated_at: now, terminal_reason: None, },).await?;
                 self.maybe_inject_retry_stage_failure("create_retry_authority")?;
                 sqlx::query("UPDATE runs SET status = $1, current_state = $2 WHERE id = $3").bind(RunStatus::Running.to_string())
                     .bind(c.stage_id.clone()).bind(c.run_id.to_string()).execute(&mut **retry_tx).await?;
@@ -2656,8 +2264,7 @@ impl CommandHandler {
                     // metric event per override so rollout dashboards can
                     // track override volume + decision class.
                     let _ = db::repos::workflow_conflicts::record_external_catalog_warning_tx(
-                        &mut retry_tx, &c.run_id.to_string(), "P017_PHASE_C_EXTERNAL_CATALOG_UNDISCOVERED",
-                        "enabled", "legacy_discovery_override", now,
+                        &mut retry_tx, &c.run_id.to_string(), "P017_PHASE_C_EXTERNAL_CATALOG_UNDISCOVERED", "enabled", "legacy_discovery_override", now,
                     ).await;
                     Some(override_record.override_id)
                 } else { None };
@@ -2665,53 +2272,40 @@ impl CommandHandler {
                 // Child delivery rows are deferred to the orchestrator's fanout.
                 let retry_instruction_binding_id = if let Some(ref instruction_text) = validated_instruction
                 {
-                    let binding = retry_operator_instructions::create_for_retry_attempt_tx(
-                                &mut retry_tx,
+                    let binding = retry_operator_instructions::create_for_retry_attempt_tx(&mut retry_tx,
                                 &domain::retry_instruction::RetryInstructionBindingInput {
                                     journal_id: journal_id.to_string(), run_id: c.run_id, stage_id: c.stage_id.clone(),
                                     source_stage_execution_id: old_stage.id, retry_stage_execution_id: new_stage.id,
                                     retry_attempt_number: new_stage.attempt_number, target_agent_execution_id: None,
                                     scope_kind: domain::retry_instruction::RetryInstructionScopeKind::FullStageRetry,
                                     instruction_text: instruction_text.clone(), created_by_principal_id: caller.principal_id.clone(),
-                                    created_by_principal_class: caller.principal_class.to_string(),
-                                },
-                            ).await?;
+                                    created_by_principal_class: caller.principal_class.to_string(), },).await?;
                     Some(binding.binding_id)
                 } else { None };
                 self.maybe_inject_retry_stage_failure("create_retry_instruction_binding")?;
 
                 artifact_contracts::mark_active_claims_superseded_pending_retry_for_stage_tx(
-                    &mut retry_tx, c.run_id, &old_stage.id.to_string(), &retry_invoke_work_item_id,
-                    journal_id,
-                ).await?;
+                    &mut retry_tx, c.run_id, &old_stage.id.to_string(), &retry_invoke_work_item_id, journal_id,).await?;
                 self.maybe_inject_retry_stage_failure("supersede_artifact_claims")?;
                 let advance_requested_mono_us = db::writer::owner::trace_mono_us();
-                work_items::enqueue_coupled(
-                    &mut retry_tx,
-                    &new_pending_work_item(
-                        retry_advance_work_item_id.clone(), WorkItemKind::AdvanceRun,
-                        serde_json::json!({
-                            "schema_version": "advance_run_payload.v1", "run_id": c.run_id.to_string(),
+                work_items::enqueue_coupled(&mut retry_tx,
+                    &new_pending_work_item(retry_advance_work_item_id.clone(), WorkItemKind::AdvanceRun,
+                        serde_json::json!({ "schema_version": "advance_run_payload.v1", "run_id": c.run_id.to_string(),
                             "stage_id": c.stage_id.clone(), "target_stage_execution_id": new_stage.id.to_string(),
                             "retry_authority_id": retry_authority_id, "source_stage_execution_id": old_stage.id.to_string(),
                             "source_work_item_id": retry_advance_work_item_id, "enqueue_reason": "retry_stage",
                             "reason": "operator_full_stage_retry"
                         }).to_string(),
-                        Some(c.run_id), Some(c.stage_id.clone()), now,
-                    ),
-                ).await?;
+                        Some(c.run_id), Some(c.stage_id.clone()), now,),).await?;
                 self.maybe_inject_retry_stage_failure("enqueue_retry_wake")?;
-                let scheduler_refresh = scheduler::refresh_queue_summaries_for_notification_tx(
-                    &mut retry_tx, &self.capacity_config, now, "command.RetryStage",
-                    0,
-                ).await?;
+                let scheduler_refresh = scheduler::refresh_queue_summaries_for_notification_tx(&mut retry_tx, &self.capacity_config, now, "command.RetryStage",
+                    0,).await?;
                 self.maybe_inject_retry_stage_failure("refresh_scheduler")?;
                 command_journal::complete_entry_tx(&mut retry_tx, &journal.id, Utc::now()).await?;
                 self.maybe_inject_retry_stage_failure("complete_journal")?;
                 // Commit P083 idempotency lease atomically with the retry outcome.
                 if let (Some(ref req_id), Some(gen)) = (&c.request_id, p083_retry_active_gen) {
-                    let outcome = serde_json::json!({
-                        "command": "stages.retry", "run_id": c.run_id, "stage_id": c.stage_id,
+                    let outcome = serde_json::json!({ "command": "stages.retry", "run_id": c.run_id, "stage_id": c.stage_id,
                         "request_id": req_id, "journal_id": journal.id, "advance_work_item_id": retry_advance_work_item_id,
                         "legacy_discovery_override_id": legacy_discovery_override_id,
                         "retry_instruction_binding_id": retry_instruction_binding_id});
@@ -2721,16 +2315,12 @@ impl CommandHandler {
                 retry_tx.commit().await?;
                 let advance_acknowledged_mono_us = db::writer::owner::trace_mono_us();
                 self.work_queue.notify_ready();
-                crate::work_queue::trace_advance_enqueued(
-                    Some(c.run_id), &retry_advance_work_item_id, "command.RetryStage", Some(&journal.id),
+                crate::work_queue::trace_advance_enqueued(Some(c.run_id), &retry_advance_work_item_id, "command.RetryStage", Some(&journal.id),
                     advance_requested_mono_us, advance_acknowledged_mono_us);
                 db::pool::log_write_transaction("command.RetryStage", retry_tx_started);
                 self.work_queue.publish_scheduler_notification(scheduler_refresh);
 
-                Ok(CommandResult::StageRetryScheduled {
-                    run_id: c.run_id, stage_id: c.stage_id, legacy_discovery_override_id,
-                    retry_instruction_binding_id,
-                })
+                Ok(CommandResult::StageRetryScheduled { run_id: c.run_id, stage_id: c.stage_id, legacy_discovery_override_id, retry_instruction_binding_id, })
             }
 
             Command::ResolveWorkflowConflictTransition(c) => {
@@ -2756,10 +2346,7 @@ impl CommandHandler {
                 if let Some(extension) = c.loop_budget_extension.as_ref() {
                     if let Some(target_conflict_id) = extension.target_conflict_id.as_deref() {
                         if target_conflict_id != c.conflict_id {
-                            anyhow::bail!(
-                                "loop budget extension target_conflict_id {} does not match resolved conflict {}",
-                                target_conflict_id,
-                                c.conflict_id);
+                            anyhow::bail!("loop budget extension target_conflict_id {} does not match resolved conflict {}", target_conflict_id, c.conflict_id);
                         }
                     }
                 }
@@ -2772,29 +2359,22 @@ impl CommandHandler {
                         Some(extend_workflow_loop_budget_tx(&mut tx, c.run_id, extension).await?)
                     } else { None };
 
-                let resolved_conflict = workflow_conflicts::transition_conflict_status_tx(
-                    &mut tx, &conflict.conflict_id, WorkflowConflictStatus::Resolved,
+                let resolved_conflict = workflow_conflicts::transition_conflict_status_tx(&mut tx, &conflict.conflict_id, WorkflowConflictStatus::Resolved,
                     now,
-                    Some(serde_json::json!({
-                        "resolution_kind": "operator_selected_candidate_transition",
+                    Some(serde_json::json!({ "resolution_kind": "operator_selected_candidate_transition",
                         "selected_transition_id": c.selected_transition_id, "selected_next_state_id": selected_next_state_id,
                         "selected_candidate_result": selected_candidate.result.to_string(),
-                        "resolution_reason": c.resolution_reason, "caller_principal_id": caller.principal_id,
-                        "caller_tool": caller.caller_tool,
-                        "loop_budget_extension": loop_budget_extension_result.as_ref().map(|extension| serde_json::json!({
-                            "counter": extension.counter,
+                        "resolution_reason": c.resolution_reason, "caller_principal_id": caller.principal_id, "caller_tool": caller.caller_tool,
+                        "loop_budget_extension": loop_budget_extension_result.as_ref().map(|extension| serde_json::json!({ "counter": extension.counter,
                             "variable_name": extension.variable_name, "previous_max": extension.previous_max,
                             "additional_cycles": extension.additional_cycles, "new_max": extension.new_max,
                             "reason": extension.reason, "target_conflict_id": extension.target_conflict_id,
                             "workflow_snapshot_hash": extension.workflow_snapshot_hash,
                         })),
                     })),
-                    None, None,
-                ).await?;
-                workflow_conflicts::record_recovery_action_chosen_tx(
-                    &mut tx, &resolved_conflict, "operator_selected_candidate_transition",
-                    &caller.surface.to_string(), "accepted", now,
-                ).await?;
+                    None, None,).await?;
+                workflow_conflicts::record_recovery_action_chosen_tx(&mut tx, &resolved_conflict, "operator_selected_candidate_transition",
+                    &caller.surface.to_string(), "accepted", now,).await?;
 
                 let run_stages = stages::list_by_run_tx(&mut tx, c.run_id).await?;
                 let latest_target_stage = run_stages.iter().filter(|stage| stage.stage_id == selected_next_state_id)
@@ -2805,17 +2385,12 @@ impl CommandHandler {
                 let mut retry_attempt_number = None;
                 if let Some(previous) = latest_target_stage {
                     if matches!(previous.status, StageStatus::Completed | StageStatus::Failed | StageStatus::Blocked | StageStatus::Skipped) {
-                        let next_stage = StageExecution {
-                            id: domain::ids::StageExecutionId::new(), run_id: c.run_id,
-                            stage_id: previous.stage_id.clone(), label: previous.label.clone(),
-                            status: StageStatus::Pending, iteration: previous.iteration + 1,
-                            attempt_number: 1, settlement_kind: None, started_at: now,
-                            completed_at: None, owner_agent: previous.owner_agent.clone(),
+                        let next_stage = StageExecution { id: domain::ids::StageExecutionId::new(), run_id: c.run_id,
+                            stage_id: previous.stage_id.clone(), label: previous.label.clone(), status: StageStatus::Pending, iteration: previous.iteration + 1,
+                            attempt_number: 1, settlement_kind: None, started_at: now, completed_at: None, owner_agent: previous.owner_agent.clone(),
                             provider: previous.provider.clone(), model: previous.model.clone(),
-                            stage_type: previous.stage_type.clone(), validation_failure_json: None,
-                            evidence_packet_json: None, recovery_snapshot_json: None,
-                            retry_reason: Some("operator_conflict_resolution".into()),
-                        };
+                            stage_type: previous.stage_type.clone(), validation_failure_json: None, evidence_packet_json: None, recovery_snapshot_json: None,
+                            retry_reason: Some("operator_conflict_resolution".into()), };
                         enqueued_stage_id = Some(next_stage.stage_id.clone());
                         retry_stage_execution_id = Some(next_stage.id);
                         source_stage_execution_id = Some(previous.id);
@@ -2834,58 +2409,37 @@ impl CommandHandler {
                     let retry_attempt_number = retry_attempt_number.ok_or_else(|| {
                             anyhow!("operator_instruction requires retry attempt metadata for selected workflow transition")
                         })?;
-                    let binding = retry_operator_instructions::create_for_retry_attempt_tx(
-                            &mut tx,
+                    let binding = retry_operator_instructions::create_for_retry_attempt_tx(&mut tx,
                             &domain::retry_instruction::RetryInstructionBindingInput {
                                 journal_id: journal_id.to_string(), run_id: c.run_id, stage_id: selected_next_state_id.clone(),
-                                source_stage_execution_id, retry_stage_execution_id, retry_attempt_number,
-                                target_agent_execution_id: None,
+                                source_stage_execution_id, retry_stage_execution_id, retry_attempt_number, target_agent_execution_id: None,
                                 scope_kind:
                                     domain::retry_instruction::RetryInstructionScopeKind::FullStageRetry,
                                 instruction_text: instruction_text.clone(), created_by_principal_id: caller.principal_id.clone(),
-                                created_by_principal_class: caller.principal_class.to_string(),
-                            },
-                        ).await?;
+                                created_by_principal_class: caller.principal_class.to_string(), },).await?;
                     Some(binding.binding_id)
                 } else { None };
 
                 sqlx::query("UPDATE runs SET status = $1, current_state = $2 WHERE id = $3").bind(RunStatus::Running.to_string())
                     .bind(&selected_next_state_id).bind(c.run_id.to_string()).execute(&mut **tx).await?;
-                workflow_conflicts::upsert_transition_cursor_tx(
-                    &mut tx,
-                    &WorkflowTransitionCursorRecord {
-                        schema_version: WorkflowTransitionCursorRecord::SCHEMA_VERSION.to_string(),
+                workflow_conflicts::upsert_transition_cursor_tx(&mut tx,
+                    &WorkflowTransitionCursorRecord { schema_version: WorkflowTransitionCursorRecord::SCHEMA_VERSION.to_string(),
                         run_id: c.run_id.to_string(), current_state_id: conflict.current_state_id.clone(),
-                        cursor_status: "operator_transition_selected".to_string(),
-                        resume_policy: "continue_from_selected_transition".to_string(),
-                        selected_transition_id: Some(c.selected_transition_id.clone()),
-                        selected_next_state_id: Some(selected_next_state_id.clone()),
-                        conflict_id: Some(conflict.conflict_id.clone()),
-                        conflict_fingerprint: Some(conflict.conflict_fingerprint.clone()),
-                        candidate_transition_hash: Some(conflict.candidate_transition_hash.clone()),
-                        terminal_failure_reason: None, updated_at: now,
-                    },
+                        cursor_status: "operator_transition_selected".to_string(), resume_policy: "continue_from_selected_transition".to_string(),
+                        selected_transition_id: Some(c.selected_transition_id.clone()), selected_next_state_id: Some(selected_next_state_id.clone()),
+                        conflict_id: Some(conflict.conflict_id.clone()), conflict_fingerprint: Some(conflict.conflict_fingerprint.clone()),
+                        candidate_transition_hash: Some(conflict.candidate_transition_hash.clone()), terminal_failure_reason: None, updated_at: now, },
                 ).await?;
-                work_items::enqueue_coupled(
-                    &mut tx,
-                    &new_pending_work_item(
-                        format!("operator-transition:{}:{}", c.conflict_id, uuid::Uuid::new_v4()),
+                work_items::enqueue_coupled(&mut tx,
+                    &new_pending_work_item(format!("operator-transition:{}:{}", c.conflict_id, uuid::Uuid::new_v4()),
                         WorkItemKind::AdvanceRun,
-                        serde_json::json!({
-                            "run_id": c.run_id.to_string(), "reason": "operator_conflict_resolution",
-                            "conflict_id": c.conflict_id.clone(),
-                            "selected_transition_id": c.selected_transition_id.clone(),
+                        serde_json::json!({ "run_id": c.run_id.to_string(), "reason": "operator_conflict_resolution",
+                            "conflict_id": c.conflict_id.clone(), "selected_transition_id": c.selected_transition_id.clone(),
                             "to": selected_next_state_id.clone(),
                         }).to_string(),
-                        Some(c.run_id),
-                        enqueued_stage_id.or_else(|| Some(selected_next_state_id.clone())),
-                        now,
-                    ),
-                ).await?;
+                        Some(c.run_id), enqueued_stage_id.or_else(|| Some(selected_next_state_id.clone())), now,),).await?;
                 let scheduler_refresh = refresh_complete_and_commit_tx(
-                    tx, &self.capacity_config, now, &journal.id, "command.ResolveWorkflowConflictTransition",
-                    tx_started,
-                ).await?;
+                    tx, &self.capacity_config, now, &journal.id, "command.ResolveWorkflowConflictTransition", tx_started,).await?;
                 self.work_queue.publish_scheduler_notification(scheduler_refresh);
                 projections::rebuild_all_for_run(&self.pool, c.run_id).await?;
 
@@ -2904,32 +2458,20 @@ impl CommandHandler {
                 let result = extend_workflow_loop_budget_tx(&mut tx, run_id, &extension).await?;
                 sqlx::query("UPDATE runs SET status = $1 WHERE id = $2").bind(RunStatus::Running.to_string()).bind(run_id.to_string())
                     .execute(&mut **tx).await?;
-                work_items::enqueue_coupled(
-                    &mut tx,
-                    &new_pending_work_item(
-                        format!("workflow-loop-budget-extend:{}:{}", run_id, uuid::Uuid::new_v4()),
+                work_items::enqueue_coupled(&mut tx,
+                    &new_pending_work_item(format!("workflow-loop-budget-extend:{}:{}", run_id, uuid::Uuid::new_v4()),
                         WorkItemKind::AdvanceRun,
-                        serde_json::json!({
-                            "schema_version": "advance_run_payload.v1", "run_id": run_id.to_string(),
-                            "reason": "workflow_loop_budget_extended",
-                            "counter": result.counter,
-                            "previous_max": result.previous_max, "new_max": result.new_max,
-                            "target_conflict_id": result.target_conflict_id,
+                        serde_json::json!({ "schema_version": "advance_run_payload.v1", "run_id": run_id.to_string(),
+                            "reason": "workflow_loop_budget_extended", "counter": result.counter,
+                            "previous_max": result.previous_max, "new_max": result.new_max, "target_conflict_id": result.target_conflict_id,
                         }).to_string(),
-                        Some(run_id), run.current_state.clone(), now,
-                    ),
-                ).await?;
-                let scheduler_refresh = refresh_complete_and_commit_tx(
-                    tx, &self.capacity_config, now, &journal.id, "command.ExtendWorkflowLoopBudget",
-                    tx_started,
-                ).await?;
+                        Some(run_id), run.current_state.clone(), now,),).await?;
+                let scheduler_refresh = refresh_complete_and_commit_tx(tx, &self.capacity_config, now, &journal.id, "command.ExtendWorkflowLoopBudget",
+                    tx_started,).await?;
                 self.work_queue.publish_scheduler_notification(scheduler_refresh);
                 projections::rebuild_all_for_run(&self.pool, run_id).await?;
 
-                Ok(CommandResult::WorkflowLoopBudgetExtended {
-                    run_id, counter: result.counter, previous_max: result.previous_max,
-                    new_max: result.new_max,
-                })
+                Ok(CommandResult::WorkflowLoopBudgetExtended { run_id, counter: result.counter, previous_max: result.previous_max, new_max: result.new_max, })
             }
 
             Command::RetrofitCatalogSnapshot(RetrofitCatalogSnapshotCmd {run_id, expected_catalog_snapshot_hash, reason, scope: _,}) => {
@@ -2940,19 +2482,14 @@ impl CommandHandler {
                 record_command_journal_tx(&mut tx, journal).await?;
 
                 let run = runs::find_by_id_tx(&mut tx, run_id).await?.ok_or_else(|| anyhow!("Run {run_id} not found"))?;
-                if run.status != RunStatus::Blocked {
-                    anyhow::bail!("catalog snapshot retrofit requires blocked run; current status is {}", run.status);
-                }
+                if run.status != RunStatus::Blocked { anyhow::bail!("catalog snapshot retrofit requires blocked run; current status is {}", run.status); }
                 if work_items::has_pending_or_running_by_run_tx(&mut tx, run_id).await? {
                     anyhow::bail!("catalog snapshot retrofit rejected: run has pending/running work items");
                 }
                 let previous_catalog_snapshot_hash = run.catalog_snapshot_hash.as_deref()
                     .ok_or_else(|| anyhow!("Run {run_id} has no frozen catalog snapshot hash"))?.to_string();
                 if previous_catalog_snapshot_hash != expected_catalog_snapshot_hash {
-                    anyhow::bail!(
-                        "catalog snapshot hash mismatch: expected {}, found {}",
-                        expected_catalog_snapshot_hash,
-                        previous_catalog_snapshot_hash);
+                    anyhow::bail!("catalog snapshot hash mismatch: expected {}, found {}", expected_catalog_snapshot_hash, previous_catalog_snapshot_hash);
                 }
                 let previous_catalog_snapshot_json = run.catalog_snapshot_json.as_deref().filter(|raw| !raw.trim().is_empty())
                     .ok_or_else(|| anyhow!("Run {run_id} has no frozen catalog snapshot JSON"))?;
@@ -2964,8 +2501,7 @@ impl CommandHandler {
                         .context("compile current workflow/catalog for catalog snapshot retrofit")?;
                 if let Some(frozen_workflow_hash) = run.workflow_snapshot_hash.as_deref() {
                     if frozen_workflow_hash != new_plan.workflow_snapshot_hash {
-                        anyhow::bail!(
-                            "catalog snapshot retrofit rejected: workflow snapshot hash changed from {} to {}",
+                        anyhow::bail!("catalog snapshot retrofit rejected: workflow snapshot hash changed from {} to {}",
                             frozen_workflow_hash,
                             new_plan.workflow_snapshot_hash);
                     }
@@ -2973,8 +2509,7 @@ impl CommandHandler {
                 if previous_catalog_snapshot_hash == new_plan.catalog_snapshot_hash {
                     anyhow::bail!("catalog snapshot retrofit rejected: current catalog hash is unchanged");
                 }
-                let applied_policy_ids = validate_escalation_policy_only_catalog_retrofit(
-                    previous_catalog_snapshot_json, &new_plan.catalog_snapshot_json,
+                let applied_policy_ids = validate_escalation_policy_only_catalog_retrofit(previous_catalog_snapshot_json, &new_plan.catalog_snapshot_json,
                     run.current_state.as_deref(), &new_plan,
                 )?;
                 let new_catalog_snapshot_hash = new_plan.catalog_snapshot_hash.clone();
@@ -2983,34 +2518,24 @@ impl CommandHandler {
                 .bind(&new_plan.catalog_snapshot_json).bind(&new_catalog_snapshot_hash).bind(run_id.to_string()).execute(&mut **tx).await
                 .context("persist retrofitted catalog snapshot")?;
                 db::repos::workflow_conflicts::record_phase_c_validation_outcome_tx(&mut tx, run_id, "pass", "catalog_snapshot_retrofit", now).await?;
-                let audit_note = serde_json::json!({
-                    "reason": reason, "scope": "escalation_policy_only",
-                    "previous_catalog_snapshot_hash": previous_catalog_snapshot_hash.clone(),
-                    "new_catalog_snapshot_hash": new_catalog_snapshot_hash.clone(),
+                let audit_note = serde_json::json!({ "reason": reason, "scope": "escalation_policy_only",
+                    "previous_catalog_snapshot_hash": previous_catalog_snapshot_hash.clone(), "new_catalog_snapshot_hash": new_catalog_snapshot_hash.clone(),
                     "applied_policy_ids": applied_policy_ids.clone()});
                 let raw_audit_payload = audit_note.to_string();
                 let (stored_audit_payload, _payload_sha, audit_truncated) = audit_log::build_envelope(&raw_audit_payload);
-                let (policy_mode, fixture_ver) = match &self.boundary_policy {
-                    Some(p) => (p.mode().to_string(), p.fixture_digest().to_string()),
-                    None => ("legacy_compat".to_string(), "embedded".to_string()),
-                };
+                let (policy_mode, fixture_ver) = match &self.boundary_policy { Some(p) => (p.mode().to_string(), p.fixture_digest().to_string()),
+                    None => ("legacy_compat".to_string(), "embedded".to_string()), };
                 let audit_request_id = journal.request_id.as_deref().filter(|s| !s.is_empty()).unwrap_or(journal.id.as_str());
                 let audit_id = uuid::Uuid::now_v7().to_string();
-                let audit_entry = audit_log::AuditEntry {
-                    id: &audit_id, request_id: audit_request_id, timestamp_ms: now.timestamp_millis(),
+                let audit_entry = audit_log::AuditEntry { id: &audit_id, request_id: audit_request_id, timestamp_ms: now.timestamp_millis(),
                     event_type: "run_catalog_snapshot_retrofit", principal_id: journal.caller_principal_id.as_deref(),
                     principal_class: journal.caller_principal_class.as_deref(),
                     caller_class: journal.caller_class.as_deref(), token_id: journal.token_id.as_deref(),
-                    transport: "mcp_tools_call", action_attempted: "runs.retrofit_catalog_snapshot",
-                    decision: "allow", denial_reason_code: None,
-                    row_id: Some("p081.agent_operator.mcp_tools_call.command"),
-                    env_gate_state: None, source_ip_hash_or_local_process_id: None,
-                    boundary_policy_mode: &policy_mode, fixture_version: &fixture_ver,
-                    payload: &stored_audit_payload,
+                    transport: "mcp_tools_call", action_attempted: "runs.retrofit_catalog_snapshot", decision: "allow", denial_reason_code: None,
+                    row_id: Some("p081.agent_operator.mcp_tools_call.command"), env_gate_state: None, source_ip_hash_or_local_process_id: None,
+                    boundary_policy_mode: &policy_mode, fixture_version: &fixture_ver, payload: &stored_audit_payload,
                     original_payload_bytes: if audit_truncated { Some(&raw_audit_payload) } else { None },
-                    diagnostic_truncated: audit_truncated, checkpoint_id: None,
-                    created_at_ms: now.timestamp_millis(),
-                };
+                    diagnostic_truncated: audit_truncated, checkpoint_id: None, created_at_ms: now.timestamp_millis(), };
                 audit_log::append_tx(&mut tx, &audit_entry).await?;
                 complete_journal_and_commit_tx(tx, &journal.id, "command.RetrofitCatalogSnapshot", tx_started).await?;
                 projections::rebuild_all_for_run(&self.pool, run_id).await?;
@@ -3023,34 +2548,29 @@ impl CommandHandler {
                 let target_stage = stages::find_by_id(&self.pool, c.target_stage_execution_id).await?
                     .ok_or_else(|| {anyhow!("legacy discovery override target stage execution {} not found", c.target_stage_execution_id)})?;
                 if target_stage.run_id != c.run_id || target_stage.stage_id != c.stage_id {
-                    return Err(anyhow!(
-                        "legacy discovery override target stage execution {} does not match run {} stage {}",
+                    return Err(anyhow!("legacy discovery override target stage execution {} does not match run {} stage {}",
                         c.target_stage_execution_id, c.run_id,
                         c.stage_id
                     ));
                 }
                 if target_stage.attempt_number != c.target_attempt_number {
-                    return Err(anyhow!(
-                        "legacy discovery override target attempt mismatch: requested {}, found {}",
+                    return Err(anyhow!("legacy discovery override target attempt mismatch: requested {}, found {}",
                         c.target_attempt_number,
                         target_stage.attempt_number
                     ));
                 }
                 if target_stage.status != StageStatus::Pending {
-                    return Err(anyhow!(
-                        "legacy discovery override target stage execution {} already started or settled with status {}",
+                    return Err(anyhow!("legacy discovery override target stage execution {} already started or settled with status {}",
                         c.target_stage_execution_id,
                         target_stage.status
                     ));
                 }
 
-                let input = LegacyDiscoveryOverrideInput {
-                    run_id: c.run_id, stage_id: c.stage_id.clone(), workflow_id: run.workflow_id.clone(),
+                let input = LegacyDiscoveryOverrideInput { run_id: c.run_id, stage_id: c.stage_id.clone(), workflow_id: run.workflow_id.clone(),
                     target_stage_execution_id: c.target_stage_execution_id,
                     target_attempt_number: c.target_attempt_number, actor_id: caller.principal_id.clone(),
                     reason: c.legacy_discovery_override_reason, requested_policy: c.legacy_discovery_override_policy,
-                    from_policy: frozen_legacy_broad_discovery_policy(&run)?,
-                    approval_source: caller.caller_tool.clone(), journal_id: journal_id.to_string(),
+                    from_policy: frozen_legacy_broad_discovery_policy(&run)?, approval_source: caller.caller_tool.clone(), journal_id: journal_id.to_string(),
                 };
                 let tx_started = Instant::now();
                 let mut tx = self.begin_command_transaction("command.OverrideLegacyDiscoveryPolicy", journal.id.clone()).await?;
@@ -3082,10 +2602,8 @@ impl CommandHandler {
                 let (p083_intent_hash, p083_expires_at, p083_generation): (Option<String>, Option<String>, Option<i64>) = {
                     let req_id = req_id_str;
                     let principal_id = &caller.principal_id;
-                    let intent_hash = canonical_intent_hash(&[
-                        ("command", serde_json::Value::String("runs.cancel".into())),
-                        ("run_id", serde_json::Value::String(c.run_id.to_string())),
-                    ]);
+                    let intent_hash = canonical_intent_hash(&[("command", serde_json::Value::String("runs.cancel".into())),
+                        ("run_id", serde_json::Value::String(c.run_id.to_string())),]);
                     // Fast-path replay: check for existing active lease.
                     if let Some(existing) = command_idempotency::find_active_by_request(&self.pool, principal_id, req_id).await?
                     {
@@ -3103,8 +2621,7 @@ impl CommandHandler {
                     if let Some(canonical) = command_idempotency::find_committed_by_intent(&self.pool, principal_id, "runs.cancel", &intent_hash).await?
                     {
                         if canonical.request_id != *req_id {
-                            command_idempotency::insert_alias(&self.pool, principal_id, "runs.cancel", &intent_hash, req_id, &canonical.request_id)
-                            .await?;
+                            command_idempotency::insert_alias(&self.pool, principal_id, "runs.cancel", &intent_hash, req_id, &canonical.request_id).await?;
                             tracing::info!(request_id = %req_id, "CancelRun: alias replay for same-intent committed lease");
                             return Ok(CommandResult::RunCancelled { run_id: c.run_id });
                         }
@@ -3127,19 +2644,12 @@ impl CommandHandler {
                 if let (Some(ref req_id), Some(ref intent_hash), Some(ref expires_at), Some(gen)) = (
                     &c.request_id, &p083_intent_hash, &p083_expires_at, p083_generation,
                 ) {
-                    let reacquired = command_idempotency::reacquire_expired_tx(
-                        &mut tx, &caller.principal_id, req_id, "runs.cancel", intent_hash,
-                        expires_at,
-                    ).await?;
+                    let reacquired = command_idempotency::reacquire_expired_tx(&mut tx, &caller.principal_id, req_id, "runs.cancel", intent_hash,
+                        expires_at,).await?;
                     if let Some(new_gen) = reacquired { p083_active_gen = Some(new_gen); } else {
-                        let acquired = command_idempotency::acquire_tx(
-                            &mut tx, &caller.principal_id, req_id, "runs.cancel", intent_hash,
-                            gen, expires_at,
-                        ).await?;
-                        if !acquired {
-                            tx.rollback().await.ok();
-                            anyhow::bail!("IDEMPOTENCY_IN_FLIGHT: concurrent cancel for request_id {}", req_id);
-                        }
+                        let acquired = command_idempotency::acquire_tx(&mut tx, &caller.principal_id, req_id, "runs.cancel", intent_hash,
+                            gen, expires_at,).await?;
+                        if !acquired { tx.rollback().await.ok(); anyhow::bail!("IDEMPOTENCY_IN_FLIGHT: concurrent cancel for request_id {}", req_id); }
                     }
                 }
 
@@ -3154,11 +2664,8 @@ impl CommandHandler {
 
                 if run.status.is_terminal() {
                     let error = anyhow!("Run {} is already in terminal state", c.run_id);
-                    fail_optional_lease_and_journal_tx(
-                        tx, &caller.principal_id, &c.request_id, p083_active_gen,
-                        "run_already_terminal", &journal.id, &error.to_string(),
-                        "command.CancelRun", tx_started,
-                    ).await?;
+                    fail_optional_lease_and_journal_tx(tx, &caller.principal_id, &c.request_id, p083_active_gen,
+                        "run_already_terminal", &journal.id, &error.to_string(), "command.CancelRun", tx_started,).await?;
                     return Err(error);
                 }
 
@@ -3166,11 +2673,8 @@ impl CommandHandler {
                 // for this run, regardless of CHAINWORKS_RELEASE_SIDE_EFFECTS_ENABLED.
                 // Use the tx-scoped variant to avoid deadlocking on single-connection pools.
                 if let Err(ledger_err) = run_cancel_preflight_within_tx(&mut tx, &c.run_id).await {
-                    fail_optional_lease_and_journal_tx(
-                        tx, &caller.principal_id, &c.request_id, p083_active_gen,
-                        "preflight_failed", &journal.id, &ledger_err.to_string(),
-                        "command.CancelRun", tx_started,
-                    ).await?;
+                    fail_optional_lease_and_journal_tx(tx, &caller.principal_id, &c.request_id, p083_active_gen,
+                        "preflight_failed", &journal.id, &ledger_err.to_string(), "command.CancelRun", tx_started,).await?;
                     return Err(ledger_err);
                 }
 
@@ -3203,14 +2707,9 @@ impl CommandHandler {
                 let now = Utc::now();
                 let tx_started = Instant::now();
                 let mut tx = self.begin_command_transaction_with_journal("command.RunStewardAnalysis", journal).await?;
-                work_items::enqueue_tx(
-                    &mut tx,
-                    &new_pending_work_item(
-                        uuid::Uuid::new_v4().to_string(), WorkItemKind::StewardAnalysis,
-                        serde_json::to_string(&serde_json::json!({"reason": c.reason, "artifact_base": artifact_base,}))?,
-                        None, None, now,
-                    ),
-                ).await?;
+                work_items::enqueue_tx(&mut tx,
+                    &new_pending_work_item(uuid::Uuid::new_v4().to_string(), WorkItemKind::StewardAnalysis,
+                        serde_json::to_string(&serde_json::json!({"reason": c.reason, "artifact_base": artifact_base,}))?, None, None, now,),).await?;
                 complete_journal_and_commit_tx(tx, &journal.id, "command.RunStewardAnalysis", tx_started).await?;
                 Ok(CommandResult::StewardAnalysisQueued)
             }
@@ -3260,18 +2759,15 @@ impl CommandHandler {
                     // generic error so MCP callers can distinguish this outcome.
                     let reason = format!("confirmation status is '{}' (not pending)", confirmation.status);
                     fail_journal_and_commit_tx(tx, &journal.id, &format!("stale_or_terminal: {}", reason), "command.ResolveLeadMediationConfirmation", tx_started).await?;
-                    return Ok(CommandResult::LeadMediationConfirmationStaleOrTerminal {
-                        confirmation_subject_id: c.confirmation_subject_id, reason,
+                    return Ok(CommandResult::LeadMediationConfirmationStaleOrTerminal { confirmation_subject_id: c.confirmation_subject_id, reason,
                         journal_id: journal_id.to_string()});
                 }
 
                 // Validate conflict fingerprint matches
                 // CL-001: Do not leak stored fingerprint in error messages.
                 if confirmation.conflict_fingerprint != c.conflict_fingerprint {
-                    tracing::debug!(
-                        confirmation_id = %c.confirmation_subject_id,
-                        stored_fingerprint = %confirmation.conflict_fingerprint,
-                        supplied_fingerprint = %c.conflict_fingerprint,
+                    tracing::debug!(confirmation_id = %c.confirmation_subject_id,
+                        stored_fingerprint = %confirmation.conflict_fingerprint, supplied_fingerprint = %c.conflict_fingerprint,
                         "Conflict fingerprint mismatch detail");
                     let error = anyhow!("Conflict fingerprint mismatch (stale_or_superseded)");
                     fail_journal_and_commit_tx(tx, &journal.id, &error.to_string(), "command.ResolveLeadMediationConfirmation", tx_started).await?;
@@ -3284,18 +2780,15 @@ impl CommandHandler {
 
                 // Resolve the confirmation — MC-001: check rows_affected
                 // to detect concurrent resolution (CAS guard on status='pending').
-                let resolve_rows = db::repos::lead_mediation_confirmations::resolve_tx(
-                    &mut tx, &c.confirmation_subject_id, &c.decision.to_string(),
-                    c.comment.as_deref(), caller.principal_id.as_str(), now,
-                ).await?;
+                let resolve_rows = db::repos::lead_mediation_confirmations::resolve_tx(&mut tx, &c.confirmation_subject_id, &c.decision.to_string(),
+                    c.comment.as_deref(), caller.principal_id.as_str(), now,).await?;
 
                 if resolve_rows == 0 {
                     // Confirmation was concurrently resolved, expired, or superseded.
                     // DEF-002: Return typed stale_or_terminal result.
                     let reason = "concurrent resolution (CAS guard blocked update)".to_string();
                     fail_journal_and_commit_tx(tx, &journal.id, &format!("stale_or_terminal: {}", reason), "command.ResolveLeadMediationConfirmation", tx_started).await?;
-                    return Ok(CommandResult::LeadMediationConfirmationStaleOrTerminal {
-                        confirmation_subject_id: c.confirmation_subject_id, reason,
+                    return Ok(CommandResult::LeadMediationConfirmationStaleOrTerminal { confirmation_subject_id: c.confirmation_subject_id, reason,
                         journal_id: journal_id.to_string()});
                 }
 
@@ -3314,36 +2807,27 @@ impl CommandHandler {
                         domain::mediation::MediationConfirmationDecision::Confirm => { "lead_mediation_confirmed" }
                         domain::mediation::MediationConfirmationDecision::ManualFallback => { "manual_fallback" }
                     };
-                    workflow_conflicts::record_recovery_action_chosen_tx(&mut tx, &conflict, action_class, &caller.surface.to_string(), "accepted", now)
-                    .await?;
+                    workflow_conflicts::record_recovery_action_chosen_tx(&mut tx, &conflict, action_class, &caller.surface.to_string(), "accepted", now).await?;
                 }
 
                 complete_journal_and_commit_tx(tx, &journal.id, "command.ResolveLeadMediationConfirmation", tx_started).await?;
 
                 let mediation_record_id_owned = mediation_record_id.clone();
 
-                let _ = self.events.send(domain::events::DomainEvent::MediationConfirmationResolved {
-                            run_id: c.run_id,
-                            mediation_record_id: mediation_record_id_owned.clone(),
-                            confirmation_subject_id: c.confirmation_subject_id.clone(),
+                let _ = self.events.send(domain::events::DomainEvent::MediationConfirmationResolved { run_id: c.run_id,
+                            mediation_record_id: mediation_record_id_owned.clone(), confirmation_subject_id: c.confirmation_subject_id.clone(),
                             decision: c.decision.clone()});
 
                 // P017 B2-006: Enqueue AdvanceRun to re-advance the run after mediation
                 // settlement, just as ApproveStage does for stage approvals. This triggers
                 // the orchestrator to re-evaluate transitions with the mediation outcome.
-                self.work_queue.enqueue(
-                        WorkItemKind::AdvanceRun, Some(c.run_id), None,
-                        serde_json::json!({
-                            "run_id": c.run_id.to_string(),
-                            "trigger": "mediation_confirmation_resolved",
-                            "mediation_record_id": mediation_record_id_owned,
-                        }),
-                    ).await?;
+                self.work_queue.enqueue(WorkItemKind::AdvanceRun, Some(c.run_id), None,
+                        serde_json::json!({ "run_id": c.run_id.to_string(),
+                            "trigger": "mediation_confirmation_resolved", "mediation_record_id": mediation_record_id_owned, }),).await?;
 
                 projections::rebuild_all_for_run(&self.pool, c.run_id).await?;
 
-                Ok(CommandResult::LeadMediationConfirmationResolved {
-                    run_id: c.run_id, mediation_record_id: mediation_record_id_owned,
+                Ok(CommandResult::LeadMediationConfirmationResolved { run_id: c.run_id, mediation_record_id: mediation_record_id_owned,
                     confirmation_subject_id: c.confirmation_subject_id, journal_id: journal_id.to_string(),
                 })
             }
@@ -3361,38 +2845,27 @@ impl CommandHandler {
                     let executions = agent_executions::find_by_stage_tx(&mut tx, stage.id).await?;
                     for execution in executions {
                         if let Some(ref generation_id) = execution.session_generation_id {
-                            sessions::end_generation_tx(&mut tx, generation_id, domain::session::SessionGenerationStatus::Reset, "operator_reset", now)
-                            .await?;
+                            sessions::end_generation_tx(&mut tx, generation_id, domain::session::SessionGenerationStatus::Reset, "operator_reset", now).await?;
                             generation_ids_to_close.push(generation_id.clone());
                             if let Some(ref lineage_id) = execution.session_lineage_id {
                                 sessions::set_active_generation_tx(&mut tx, lineage_id, None).await?;
-                                sessions::insert_event_tx(
-                                    &mut tx,
-                                    &domain::session::SessionEvent {
-                                        id: uuid::Uuid::new_v4().to_string(), lineage_id: lineage_id.to_string(),
+                                sessions::insert_event_tx(&mut tx,
+                                    &domain::session::SessionEvent { id: uuid::Uuid::new_v4().to_string(), lineage_id: lineage_id.to_string(),
                                         generation_id: generation_id.to_string(),
                                         event_type:
                                             domain::session::SessionEventType::OperatorReset,
-                                        recorded_at: now,
-                                        details_json: Some(serde_json::json!({"reason": "operator_reset"}).to_string()),
-                                    },
-                                ).await?;
+                                        recorded_at: now, details_json: Some(serde_json::json!({"reason": "operator_reset"}).to_string()), },).await?;
                             }
                         }
                     }
                     stages::update_status_tx(&mut tx, stage.id, StageStatus::Pending).await?;
                 }
 
-                work_items::enqueue_tx(
-                    &mut tx,
-                    &new_pending_work_item(
-                        uuid::Uuid::new_v4().to_string(), WorkItemKind::StartupRepair,
+                work_items::enqueue_tx(&mut tx,
+                    &new_pending_work_item(uuid::Uuid::new_v4().to_string(), WorkItemKind::StartupRepair,
                         serde_json::json!({"run_id": c.run_id.to_string(), "stage_id": c.stage_id.clone()}).to_string(),
-                        Some(c.run_id), Some(c.stage_id.clone()), now,
-                    ),
-                ).await?;
-                let scheduler_refresh = refresh_complete_and_commit_tx(tx, &self.capacity_config, now, &journal.id, "command.ResetSession", tx_started)
-                .await?;
+                        Some(c.run_id), Some(c.stage_id.clone()), now,),).await?;
+                let scheduler_refresh = refresh_complete_and_commit_tx(tx, &self.capacity_config, now, &journal.id, "command.ResetSession", tx_started).await?;
                 self.work_queue.publish_scheduler_notification(scheduler_refresh);
 
                 // Notify session subscribers that a session event was persisted.
@@ -3409,13 +2882,9 @@ impl CommandHandler {
             // ── P072/P081/P083: Converged approval resolution by approval_id ──
             Command::ResolveApproval(c) => {
                 let now = Utc::now();
-                let decision = match c.decision {
-                    ApprovalResolutionDecision::Approved => ApprovalDecision::Granted,
-                    ApprovalResolutionDecision::Rejected => ApprovalDecision::Rejected,
-                };
-                let action_name = match c.decision {
-                    ApprovalResolutionDecision::Approved => "approve", ApprovalResolutionDecision::Rejected => "reject",
-                };
+                let decision = match c.decision { ApprovalResolutionDecision::Approved => ApprovalDecision::Granted,
+                    ApprovalResolutionDecision::Rejected => ApprovalDecision::Rejected, };
+                let action_name = match c.decision { ApprovalResolutionDecision::Approved => "approve", ApprovalResolutionDecision::Rejected => "reject", };
 
                 // P083: request_id is required; fail closed per command_idempotency_contract_v1.
                 // TTL=300s per command_idempotency_contract_v1.ttl_seconds.approvals.resolve.
@@ -3431,13 +2900,8 @@ impl CommandHandler {
                 let (p083_intent_hash, p083_expires_at, p083_generation): (Option<String>, Option<String>, Option<i64>) = {
                     let req_id = approval_req_id_str;
                     let principal_id = &caller.principal_id;
-                    let intent_hash = canonical_intent_hash(&[
-                        ("command", serde_json::Value::String("approvals.resolve".into())),
-                        ("approval_id", serde_json::Value::String(c.approval_id.to_string())),
-                        ("decision", serde_json::Value::String(action_name.to_string())),
-                    ]);
-                    let leases = Box::pin(command_idempotency::operator_leases(&self.pool, principal_id, req_id, "approvals.resolve", &intent_hash,))
-                    .await?;
+                    let intent_hash = presentation::approval_lease_intent(c.approval_id,action_name);
+                    let leases = Box::pin(command_idempotency::operator_leases(&self.pool, principal_id, req_id, "approvals.resolve", &intent_hash,)).await?;
                     fresh_request = leases.active.is_none();
                     if let Some(existing) = leases.active {
                         ensure_idempotency_intent_matches_short(&existing, "approvals.resolve", &intent_hash, req_id)?;
@@ -3455,15 +2919,12 @@ impl CommandHandler {
                     if let Some(canonical) = leases.committed {
                         if canonical.request_id != *req_id {
                             let replay = Box::pin(approval_replay(&self.pool, &canonical, &c)).await?;
-                            command_idempotency::insert_alias(
-                                &self.pool, principal_id, "approvals.resolve", &intent_hash,
-                                req_id, &canonical.request_id,
-                            ).await?;
+                            command_idempotency::insert_alias(&self.pool, principal_id, "approvals.resolve", &intent_hash,
+                                req_id, &canonical.request_id,).await?;
                             // P081 requires a typed conflict for a different request
                             // against an already resolved approval. No journal was
                             // created for this alias, so refer to the committed one.
-                            return Err(ApprovalResolutionConflict::ApprovalNotActionable {
-                                approval_id: c.approval_id, journal_id: replay.command_journal_id,
+                            return Err(ApprovalResolutionConflict::ApprovalNotActionable { approval_id: c.approval_id, journal_id: replay.command_journal_id,
                             }.into());
                         }
                     }
@@ -3497,26 +2958,19 @@ impl CommandHandler {
                     if current.is_some_and(|a| a.run_id==c.run_id && a.stage_id==c.stage_id
                         && a.decision==ApprovalDecision::Requested && a.expires_at.is_none())
                     {
-                        let (policy_mode, fixture_version) = match &self.boundary_policy {
-                            Some(p) => (p.mode().to_string(),p.fixture_digest().to_string()),
-                            None => ("legacy_compat".to_string(),"embedded".to_string()),
-                        };
-                        let grant = command_journal::ApprovalGrant {
-                            command: &c, caller, journal_id: &journal.id,
+                        let (policy_mode, fixture_version) = match &self.boundary_policy { Some(p) => (p.mode().to_string(),p.fixture_digest().to_string()),
+                            None => ("legacy_compat".to_string(),"embedded".to_string()), };
+                        let grant = command_journal::ApprovalGrant { command: &c, caller, journal_id: &journal.id,
                             payload_json: &journal.payload_json, created_at: journal.created_at,
-                            at: now, intent_hash: p083_intent_hash.as_deref().context("missing approval intent")?,
-                            workflow, catalog, catalog_path: Some(path),
-                            policy_mode:&policy_mode, fixture_version:&fixture_version, capacity:&self.capacity_config,
-                        };
+                            at: now, intent_hash: p083_intent_hash.as_deref().context("missing approval intent")?, workflow, catalog, catalog_path: Some(path),
+                            policy_mode:&policy_mode, fixture_version:&fixture_version, capacity:&self.capacity_config, };
                         if let Some(saved) = Box::pin(self.db_writer.grant_manual(&grant)).await? {
                             let acknowledged = db::writer::owner::trace_mono_us();
                             self.work_queue.notify_ready();
-                            crate::work_queue::trace_advance_enqueued(
-                                Some(c.run_id), &saved.work_id, "command.ResolveApproval", Some(&journal.id),
+                            crate::work_queue::trace_advance_enqueued(Some(c.run_id), &saved.work_id, "command.ResolveApproval", Some(&journal.id),
                                 saved.requested_mono_us, acknowledged);
                             db::pool::log_write_transaction("command.ResolveApproval", tx_started);
-                            db::metrics::record_p081_boundary_commit_transaction_latency(
-                                "graphql_mutation", action_name, "committed", tx_started.elapsed());
+                            db::metrics::record_p081_boundary_commit_transaction_latency("graphql_mutation", action_name, "committed", tx_started.elapsed());
                             self.work_queue.publish_scheduler_notification(saved.scheduler);
                             self.emit_stage_status(c.run_id, saved.stage, StageStatus::Completed);
                             self.emit_run_status(c.run_id, RunStatus::Running);
@@ -3532,15 +2986,11 @@ impl CommandHandler {
                 if let (Some(ref req_id), Some(ref intent_hash), Some(ref expires_at), Some(gen)) = (
                     &c.request_id, &p083_intent_hash, &p083_expires_at, p083_generation,
                 ) {
-                    let reacquired = command_idempotency::reacquire_expired_tx(
-                        &mut tx, &caller.principal_id, req_id, "approvals.resolve",
-                        intent_hash, expires_at,
-                    ).await?;
+                    let reacquired = command_idempotency::reacquire_expired_tx(&mut tx, &caller.principal_id, req_id, "approvals.resolve",
+                        intent_hash, expires_at,).await?;
                     if let Some(new_gen) = reacquired { p083_active_gen = Some(new_gen); } else {
-                        let acquired = command_idempotency::acquire_tx(
-                            &mut tx, &caller.principal_id, req_id, "approvals.resolve",
-                            intent_hash, gen, expires_at,
-                        ).await?;
+                        let acquired = command_idempotency::acquire_tx(&mut tx, &caller.principal_id, req_id, "approvals.resolve",
+                            intent_hash, gen, expires_at,).await?;
                         if !acquired {
                             tx.rollback().await.ok();
                             anyhow::bail!("IDEMPOTENCY_IN_FLIGHT: concurrent approval resolution for request_id {}", req_id);
@@ -3577,8 +3027,7 @@ impl CommandHandler {
                                             "graphql_mutation", action_name, "idempotency_replay", tx_started.elapsed());
                                         let was_approved = matches!(c.decision, ApprovalResolutionDecision::Approved);
                                         return Err(anyhow::Error::new(CommittedApprovalReplay {
-                                            command_journal_id: record.command_journal_id.clone(), was_approved,
-                                            approval_id: c.approval_id,
+                                            command_journal_id: record.command_journal_id.clone(), was_approved, approval_id: c.approval_id,
                                         }));
                                     }
                                 }
@@ -3588,28 +3037,21 @@ impl CommandHandler {
                         db::pool::log_write_transaction("command.ResolveApproval", tx_started);
                         db::metrics::record_p081_boundary_commit_transaction_latency(
                             "graphql_mutation", action_name, "terminal_rejected", tx_started.elapsed());
-                        return Err(ApprovalResolutionConflict::ApprovalNotActionable { approval_id: c.approval_id, journal_id: journal.id.clone() }
-                        .into());
+                        return Err(ApprovalResolutionConflict::ApprovalNotActionable { approval_id: c.approval_id, journal_id: journal.id.clone() }.into());
                     }
                     None => {
                         // P083: fail lease and commit before returning not-found error.
-                        fail_resolve_approval_tx(
-                            tx, &caller.principal_id, &c.request_id, p083_active_gen,
-                            "approval_not_found", action_name, "not_found", tx_started,
-                        ).await?;
+                        fail_resolve_approval_tx(tx, &caller.principal_id, &c.request_id, p083_active_gen,
+                            "approval_not_found", action_name, "not_found", tx_started,).await?;
                         return Err(anyhow!("Approval {} not found", c.approval_id));
                     }
                 };
                 if approval.run_id != c.run_id || approval.stage_id != c.stage_id {
-                    let err = anyhow!(
-                        "Approval {} provenance mismatch: command run/stage {}:{} but approval belongs to {}:{}",
+                    let err = anyhow!("Approval {} provenance mismatch: command run/stage {}:{} but approval belongs to {}:{}",
                         c.approval_id, c.run_id, c.stage_id, approval.run_id, approval.stage_id);
                     // P083: fail lease and commit before returning provenance-mismatch error.
-                    fail_resolve_approval_tx(
-                        tx, &caller.principal_id, &c.request_id, p083_active_gen,
-                        "provenance_mismatch", action_name, "provenance_mismatch",
-                        tx_started,
-                    ).await?;
+                    fail_resolve_approval_tx(tx, &caller.principal_id, &c.request_id, p083_active_gen,
+                        "provenance_mismatch", action_name, "provenance_mismatch", tx_started,).await?;
                     return Err(err);
                 }
                 let authoritative_run_id = approval.run_id;
@@ -3627,10 +3069,8 @@ impl CommandHandler {
                 let mut should_enqueue_advance = decision == ApprovalDecision::Granted;
 
                 if decision == ApprovalDecision::Granted {
-                    (stage_status_event, resumed_run) = settle_granted_stage_after_approval_tx(
-                        &mut tx, authoritative_run_id, &authoritative_stage_id,
-                        approval.id, p039.as_ref(), &post_approval, now,
-                    ).await?;
+                    (stage_status_event, resumed_run) = settle_granted_stage_after_approval_tx(&mut tx, authoritative_run_id, &authoritative_stage_id,
+                        approval.id, p039.as_ref(), &post_approval, now,).await?;
                 } else {
                     // Rejection path — mirrors RejectStage logic.
                     let run_stages = stages::list_by_run_tx(&mut tx, authoritative_run_id).await?;
@@ -3646,8 +3086,7 @@ impl CommandHandler {
                                 sqlx::query("UPDATE runs SET status = $1, current_state = $2 WHERE id = $3").bind(RunStatus::Running.to_string())
                                 .bind("state_10_implementation_refined").bind(authoritative_run_id.to_string()).execute(&mut **tx).await?;
                                 supersede_current_workflow_conflict_for_manual_release_rejection_tx(
-                                    &mut tx, authoritative_run_id, &stage.stage_id, now, &journal.id,
-                                ).await?;
+                                    &mut tx, authoritative_run_id, &stage.stage_id, now, &journal.id,).await?;
                                 artifact_contracts::rebuild_run_state_projection_tx(&mut tx, authoritative_run_id).await?;
                                 export_loopback_state = true;
                             } else {
@@ -3670,29 +3109,20 @@ impl CommandHandler {
                 if should_enqueue_advance {
                     let advance_work_item_id = uuid::Uuid::new_v4().to_string();
                     let advance_requested_mono_us = db::writer::owner::trace_mono_us();
-                    work_items::enqueue_coupled(
-                        &mut tx,
-                        &new_pending_work_item(
-                            advance_work_item_id.clone(), WorkItemKind::AdvanceRun,
-                            serde_json::json!({"run_id": authoritative_run_id.to_string()}).to_string(),
-                            Some(authoritative_run_id), None, now,
-                        ),
-                    ).await?;
+                    work_items::enqueue_coupled(&mut tx,
+                        &new_pending_work_item(advance_work_item_id.clone(), WorkItemKind::AdvanceRun,
+                            serde_json::json!({"run_id": authoritative_run_id.to_string()}).to_string(), Some(authoritative_run_id), None, now,),).await?;
                     advance_trace = Some((advance_work_item_id, advance_requested_mono_us));
                 }
                 projections::refresh_approval_resolution_tx(&mut tx, authoritative_run_id, &authoritative_stage_id, now).await?;
-                let scheduler_refresh = scheduler::refresh_queue_summaries_for_notification_tx(
-                    &mut tx, &self.capacity_config, now, "command.ResolveApproval",
-                    0,
-                ).await?;
+                let scheduler_refresh = scheduler::refresh_queue_summaries_for_notification_tx(&mut tx, &self.capacity_config, now, "command.ResolveApproval",
+                    0,).await?;
 
                 // P083/P081 idempotency record — mutually exclusive: P083 takes precedence.
                 if let (Some(ref req_id), Some(gen)) = (&c.request_id, p083_active_gen) {
                     // P083: commit idempotency lease atomically with settlement.
-                    let outcome = serde_json::json!({
-                        "approval_id": c.approval_id, "run_id": authoritative_run_id,
-                        "stage_id": authoritative_stage_id, "decision": action_name,
-                        "advance_work_item_id": advance_trace.as_ref().map(|(id, _)| id),
+                    let outcome = serde_json::json!({ "approval_id": c.approval_id, "run_id": authoritative_run_id,
+                        "stage_id": authoritative_stage_id, "decision": action_name, "advance_work_item_id": advance_trace.as_ref().map(|(id, _)| id),
                         "journal_id": journal.id, "request_id": req_id});
                     let committed = command_idempotency::commit_tx(&mut tx, &caller.principal_id, req_id, gen, &outcome.to_string()).await?;
                     anyhow::ensure!(committed, "approval lost its command lease");
@@ -3702,8 +3132,7 @@ impl CommandHandler {
                     let caller_fp = approval_caller_fingerprint(journal);
                     // SEC-P081-M002: canonical request hash for conflict detection.
                     let req_hash = approval_request_hash(action_name, c.approval_id, journal);
-                    let record = approval_mutation_idempotency::build_record(
-                        key, &c.approval_id.to_string(), action_name, &caller_fp,
+                    let record = approval_mutation_idempotency::build_record(key, &c.approval_id.to_string(), action_name, &caller_fp,
                         journal.request_id.as_deref(), Some(&req_hash), &journal.id,
                         None);
                     approval_mutation_idempotency::insert_tx(&mut tx, &record).await.map_err(|e| {
@@ -3716,64 +3145,22 @@ impl CommandHandler {
 
                 // P081 Phase 3: audit_log row for the allowed approval resolution.
                 // Committed in the same write unit as command_journal and settlement.
-                {
-                    let audit_id = uuid::Uuid::now_v7().to_string();
-                    let action_attempted = match c.decision {
-                        ApprovalResolutionDecision::Approved => "approveApproval",
-                        ApprovalResolutionDecision::Rejected => "rejectApproval",
-                    };
-                    let transport = match caller.surface {
-                        domain::commands::CallerSurface::Graphql => "graphql_mutation",
-                        domain::commands::CallerSurface::Mcp => "mcp_tools_call",
-                    };
-                    let audit_payload = serde_json::json!({
-                        "approval_id": c.approval_id.to_string(), "run_id": authoritative_run_id.to_string(),
+                    let audit_payload = serde_json::json!({ "approval_id": c.approval_id.to_string(), "run_id": authoritative_run_id.to_string(),
                         "stage_id": authoritative_stage_id, "decision": action_name,
-                    }).to_string();
-                    let (policy_mode, fixture_ver) = match &self.boundary_policy {
-                        Some(p) => (p.mode().to_string(), p.fixture_digest().to_string()),
-                        None => ("legacy_compat".to_string(), "embedded".to_string()),
-                    };
-                    let ts_ms = now.timestamp_millis();
-                    // Use journal.id as synthetic request_id when caller didn't supply one,
-                    // since the CHECK constraint requires length > 0.
-                    let audit_request_id = journal.request_id.as_deref().filter(|s| !s.is_empty()).unwrap_or(journal.id.as_str());
-                    let audit_entry = audit_log::AuditEntry {
-                        id: &audit_id, request_id: audit_request_id, timestamp_ms: ts_ms,
-                        event_type: "approval_resolved", principal_id: journal.caller_principal_id.as_deref(),
-                        principal_class: journal.caller_principal_class.as_deref(),
-                        caller_class: journal.caller_class.as_deref(), token_id: journal.token_id.as_deref(),
-                        transport, action_attempted, decision: "allow", denial_reason_code: None,
-                        row_id: Some(match transport {
-                            "graphql_mutation" => { "p081.ui_operator.graphql_mutation.approval_action" }
-                            _ => "p081.agent_operator.mcp_tools_call.command",
-                        }),
-                        env_gate_state: None, source_ip_hash_or_local_process_id: None,
-                        boundary_policy_mode: &policy_mode, fixture_version: &fixture_ver,
-                        payload: &audit_payload, original_payload_bytes: None, diagnostic_truncated: false,
-                        checkpoint_id: None, created_at_ms: ts_ms,
-                    };
-                    audit_log::append_tx(&mut tx, &audit_entry).await.map_err(|e| {
-                        tracing::warn!(error = %e, "audit_log append failed in ResolveApproval");
-                        e.context("audit_log append failed: failing closed per P081")
-                    })?;
-                }
+                    });self.audit_approval_resolution_tx(&mut tx, journal, caller, c.decision == ApprovalResolutionDecision::Approved, &audit_payload, now).await?;
 
                 command_journal::complete_entry_tx(&mut tx, &journal.id, Utc::now()).await?;
                 tx.commit().await?;
                 let advance_acknowledged_mono_us = db::writer::owner::trace_mono_us();
                 if should_enqueue_advance { self.work_queue.notify_ready(); }
                 if let Some((work_item_id, requested_mono_us)) = advance_trace {
-                    crate::work_queue::trace_advance_enqueued(
-                        Some(authoritative_run_id), &work_item_id, "command.ResolveApproval", Some(&journal.id),
+                    crate::work_queue::trace_advance_enqueued(Some(authoritative_run_id), &work_item_id, "command.ResolveApproval", Some(&journal.id),
                         requested_mono_us, advance_acknowledged_mono_us);
                 }
                 db::pool::log_write_transaction("command.ResolveApproval", tx_started);
                 db::metrics::record_p081_boundary_commit_transaction_latency("graphql_mutation", action_name, "committed", tx_started.elapsed());
                 self.work_queue.publish_scheduler_notification(scheduler_refresh);
-                if let Some((stage_execution_id, status)) = stage_status_event {
-                    self.emit_stage_status(authoritative_run_id, stage_execution_id, status);
-                }
+                if let Some((stage_execution_id, status)) = stage_status_event { self.emit_stage_status(authoritative_run_id, stage_execution_id, status); }
                 if resumed_run { self.emit_run_status(authoritative_run_id, RunStatus::Running); }
                 let _ = self.events.send(DomainEvent::ApprovalResolved {approval_id: approval.id, decision,});
                 if export_loopback_state {
@@ -3783,10 +3170,8 @@ impl CommandHandler {
                     { tracing::warn!(run_id = % authoritative_run_id, % error, "Failed to export manual release loopback state"); }
                 }
 
-                let result = match c.decision {
-                    ApprovalResolutionDecision::Approved => CommandResult::StageApproved { approval_id: approval.id },
-                    ApprovalResolutionDecision::Rejected => CommandResult::StageRejected { approval_id: approval.id },
-                };
+                let result = match c.decision { ApprovalResolutionDecision::Approved => CommandResult::StageApproved { approval_id: approval.id },
+                    ApprovalResolutionDecision::Rejected => CommandResult::StageRejected { approval_id: approval.id }, };
                 Ok(result)
             }
             Command::SettleProposalGate(mut c) => {
@@ -3811,8 +3196,7 @@ impl CommandHandler {
                 if let Some(reason) = worktree_truth.diagnostic_reason.as_deref() {
                     warn!(run_id = % run_id_str, reason, "P077: current worktree fingerprint truth unavailable; closeout will fail closed");
                 }
-                let closeout_fingerprint = build_closeout_fingerprint(
-                    &run, &c.stage_id, worktree_truth.worktree_head.clone(),
+                let closeout_fingerprint = build_closeout_fingerprint(&run, &c.stage_id, worktree_truth.worktree_head.clone(),
                     worktree_truth.dirty_or_changed_file_digest.clone(), upstream_generation_ids.clone(),
                     worktree_truth.latency_ms);
                 let fingerprint_latency_exceeded = worktree_truth.unavailable || worktree_truth.latency_exceeded
@@ -3826,8 +3210,7 @@ impl CommandHandler {
                     let execution_root = proposal_gate_execution_root(&run);
                     c.receipt_json = Some(execute_managed_proposal_gate_receipt(&c, &gate_id, &execution_root,)?);
                 }
-                let gate_result = build_proposal_gate_result_from_settlement(
-                    &c, &journal.id, &gate_id, &gate_generation_id,
+                let gate_result = build_proposal_gate_result_from_settlement(&c, &journal.id, &gate_id, &gate_generation_id,
                     settle_started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64,
                 )?;
 
@@ -3858,41 +3241,25 @@ impl CommandHandler {
                     { Ok(artifact_contracts::CanonicalContractField::Resolved(value)) => {value.as_str().map(ToOwned::to_owned)} _ => None };
                 let consecutive_no_diff_code_writer_attempts =
                     code_writer_completion_receipts::consecutive_completed_no_diff_count_by_run(&self.pool, run.id).await.unwrap_or_else(|error| {
-                        warn!(
-                            run_id = %run_id_str, error = %error,
-                            "failed to resolve no-diff code_writer convergence; continuing without runtime guard");
+                        warn!(run_id = %run_id_str, error = %error, "failed to resolve no-diff code_writer convergence; continuing without runtime guard");
                         0});
 
                 // Synthesize closeout readiness.
                 let synth_result = synthesize_implementation_closeout_readiness_for_state9_with_runtime_guards(
-                        SynthesizerInputs {
-                            run_id: &run_id_str, stage_id: &c.stage_id, gate_result: &gate_result,
-                            mode_result: &mode_result,
-                            implementation_review_status: implementation_review_status.as_deref(),
+                        SynthesizerInputs { run_id: &run_id_str, stage_id: &c.stage_id, gate_result: &gate_result,
+                            mode_result: &mode_result, implementation_review_status: implementation_review_status.as_deref(),
                             self_assessment: self_assessment_ref, accepted_risks: &c.accepted_risks,
-                            loop_budget_remaining, fingerprint: Some(closeout_fingerprint),
-                            fingerprint_latency_exceeded, controlled_reports_green,
-                            previous_blocker_digest: prior_blocker_digest.as_deref(),
-                        },
-                        Some(NoDiffConvergence {
-                            consecutive_attempts: consecutive_no_diff_code_writer_attempts,
-                            threshold: NO_DIFF_CONVERGENCE_THRESHOLD,
-                        }));
+                            loop_budget_remaining, fingerprint: Some(closeout_fingerprint), fingerprint_latency_exceeded, controlled_reports_green,
+                            previous_blocker_digest: prior_blocker_digest.as_deref(), },
+                        Some(NoDiffConvergence { consecutive_attempts: consecutive_no_diff_code_writer_attempts, threshold: NO_DIFF_CONVERGENCE_THRESHOLD, }));
 
                 // Atomically activate gate + readiness generations, then rebuild projections.
-                let closeout_tx_result = closeout::execute_closeout_transaction_with_projection_rebuild(
-                        &self.pool,
-                        closeout::CloseoutTransactionInputs {
-                            gate_result: &gate_result, readiness: &synth_result.readiness,
-                            accepted_risks: &c.accepted_risks,
-                            blocker_digest: synth_result.current_blocker_digest.as_deref(),
-                        },
-                    ).await?;
+                let closeout_tx_result = closeout::execute_closeout_transaction_with_projection_rebuild(&self.pool,
+                        closeout::CloseoutTransactionInputs { gate_result: &gate_result, readiness: &synth_result.readiness,
+                            accepted_risks: &c.accepted_risks, blocker_digest: synth_result.current_blocker_digest.as_deref(), },).await?;
 
-                Ok(CommandResult::ProposalGateSettled {
-                    run_id: c.run_id, gate_id, journal_id: journal.id.clone(),
-                    gate_generation_id: closeout_tx_result.gate_generation_id,
-                    readiness_generation_id: closeout_tx_result.readiness_generation_id,
+                Ok(CommandResult::ProposalGateSettled { run_id: c.run_id, gate_id, journal_id: journal.id.clone(),
+                    gate_generation_id: closeout_tx_result.gate_generation_id, readiness_generation_id: closeout_tx_result.readiness_generation_id,
                 })
             }
 
@@ -3910,10 +3277,7 @@ impl CommandHandler {
         }
     }
 
-    async fn consume_provider_quota_hold(
-        &self, c: ConsumeProviderQuotaHoldCmd, journal: &CommandJournalEntry,
-        journal_id: &str,
-    ) -> Result<CommandResult> {
+    async fn consume_provider_quota_hold(&self, c: ConsumeProviderQuotaHoldCmd, journal: &CommandJournalEntry, journal_id: &str,) -> Result<CommandResult> {
         let reason = c.reason.trim();
         if reason.is_empty() { anyhow::bail!("reason is required"); }
         if reason.chars().count() > 1000 { anyhow::bail!("reason must be 1000 characters or fewer"); }
@@ -3923,8 +3287,7 @@ impl CommandHandler {
         let mut tx = self.begin_command_transaction_with_journal("command.ConsumeProviderQuotaHold", journal).await?;
 
         let run = runs::find_by_id_tx(&mut tx, c.run_id).await?.ok_or_else(|| anyhow!("Run {} not found", c.run_id));
-        let run = match run {
-            Ok(run) => run,
+        let run = match run { Ok(run) => run,
             Err(error) => {
                 fail_journal_and_commit_tx(tx, &journal.id, &error.to_string(), "command.ConsumeProviderQuotaHold", tx_started).await?;
                 return Err(error);
@@ -3938,8 +3301,7 @@ impl CommandHandler {
 
         let run_stages = stages::list_by_run_tx(&mut tx, c.run_id).await?;
         let latest_stage = run_stages.iter().filter(|stage| stage.stage_id == c.stage_id).max_by_key(|stage| stage.started_at);
-        let latest_stage = match latest_stage {
-            Some(stage) => stage,
+        let latest_stage = match latest_stage { Some(stage) => stage,
             None => {
                 let error = anyhow!("Stage {} not found", c.stage_id);
                 fail_journal_and_commit_tx(tx, &journal.id, &error.to_string(), "command.ConsumeProviderQuotaHold", tx_started).await?;
@@ -3957,15 +3319,11 @@ impl CommandHandler {
         for item in pending_items {
             let last_error = item.last_error.as_deref().unwrap_or_default();
             if !last_error.starts_with("provider_quota_wait") { continue; }
-            let payload: serde_json::Value = serde_json::from_str(&item.payload_json)
-                .with_context(|| format!("parse InvokeAgent payload for {}", item.id))?;
-            let provider = payload
-                .get("provider")
-                .and_then(serde_json::Value::as_str)
+            let payload: serde_json::Value = serde_json::from_str(&item.payload_json).with_context(|| format!("parse InvokeAgent payload for {}", item.id))?;
+            let provider = payload.get("provider").and_then(serde_json::Value::as_str)
                 .ok_or_else(|| anyhow!("InvokeAgent work item {} has no provider", item.id))?;
             let provider_family = ProviderFamily::canonicalize_known_alias(provider).unwrap_or_else(|| provider.trim().to_ascii_lowercase());
-            let model = payload.get("model").and_then(serde_json::Value::as_str).map(str::trim).filter(|value| !value.is_empty())
-                .map(ToOwned::to_owned);
+            let model = payload.get("model").and_then(serde_json::Value::as_str).map(str::trim).filter(|value| !value.is_empty()).map(ToOwned::to_owned);
             candidates.push((item, provider_family, model));
         }
         if candidates.is_empty() {
@@ -3979,8 +3337,7 @@ impl CommandHandler {
         for (_, provider_family, model) in &candidates {
             if consumed_keys.iter().any(| (seen_family, seen_model, _) | {seen_family == provider_family && seen_model == model}) { continue; }
             let consumed = agent_retry_budget_ledger::consume_active_provider_family_quota_for_operator_override_tx(
-                    &mut tx, provider_family, model.as_deref(), now, journal_id,
-                ).await?;
+                    &mut tx, provider_family, model.as_deref(), now, journal_id,).await?;
             consumed_ledger_count += consumed;
             consumed_keys.push((provider_family.clone(), model.clone(), consumed > 0));
         }
@@ -3999,19 +3356,15 @@ impl CommandHandler {
             { released_work_item_count+= 1; }
         }
 
-        let scheduler_refresh = refresh_complete_and_commit_tx(
-            tx, &self.capacity_config, now, &journal.id, "command.ConsumeProviderQuotaHold",
-            tx_started,
-        ).await?;
+        let scheduler_refresh = refresh_complete_and_commit_tx(tx, &self.capacity_config, now, &journal.id, "command.ConsumeProviderQuotaHold",
+            tx_started,).await?;
         self.work_queue.publish_scheduler_notification(scheduler_refresh);
 
         Ok(CommandResult::ProviderQuotaHoldConsumed {run_id: c.run_id, stage_id: c.stage_id, consumed_ledger_count, released_work_item_count,})
     }
 
-    async fn retry_stage_latest_attempt(
-        &self, run_id: RunId, stage_id: &str, consume_quota_budget_now: bool,
-        journal_id: &str, journal: &CommandJournalEntry, retry_reason: &str,
-        validated_instruction: Option<&str>, caller: &CallerContext,
+    async fn retry_stage_latest_attempt(&self, run_id: RunId, stage_id: &str, consume_quota_budget_now: bool,
+        journal_id: &str, journal: &CommandJournalEntry, retry_reason: &str, validated_instruction: Option<&str>, caller: &CallerContext,
     ) -> Result<CommandResult> {
         let run_stages = stages::list_by_run(&self.pool, run_id).await?;
         let matching_stages = run_stages.iter().filter(|s| s.stage_id == stage_id).collect::<Vec<_>>();
@@ -4036,22 +3389,14 @@ impl CommandHandler {
         stages::settle_tx(&mut retry_tx, old_stage.id, StageSettlementKind::Skipped, now).await?;
         stages::insert_tx(&mut retry_tx, &new_stage).await?;
         retry_stage_execution_authorities::supersede_active_for_stage_tx(&mut retry_tx, run_id, stage_id, now, "superseded_by_new_retry").await?;
-        retry_stage_execution_authorities::create_tx(
-            &mut retry_tx,
-            &RetryStageExecutionAuthority {
-                id: retry_authority_id.clone(), run_id, stage_id: stage_id.to_string(),
+        retry_stage_execution_authorities::create_tx(&mut retry_tx,
+            &RetryStageExecutionAuthority { id: retry_authority_id.clone(), run_id, stage_id: stage_id.to_string(),
                 target_stage_execution_id: new_stage.id, entry_kind: RetryAuthorityEntryKind::FullStageRetry,
-                source_command_journal_id: Some(journal_id.to_string()),
-                source_retry_work_item_id: Some(retry_advance_work_item_id.clone()),
-                source_invoke_work_item_id: None, source_agent_execution_id: None,
-                authority_state: RetryAuthorityState::Active, created_at: now,
-                updated_at: now, terminal_reason: None,
-            },
-        ).await?;
+                source_command_journal_id: Some(journal_id.to_string()), source_retry_work_item_id: Some(retry_advance_work_item_id.clone()),
+                source_invoke_work_item_id: None, source_agent_execution_id: None, authority_state: RetryAuthorityState::Active, created_at: now,
+                updated_at: now, terminal_reason: None, },).await?;
         artifact_contracts::mark_active_claims_superseded_pending_retry_for_stage_tx(
-            &mut retry_tx, run_id, &old_stage.id.to_string(), &retry_invoke_work_item_id,
-            journal_id,
-        ).await?;
+            &mut retry_tx, run_id, &old_stage.id.to_string(), &retry_invoke_work_item_id, journal_id,).await?;
         sqlx::query("UPDATE runs SET status = $1, current_state = $2 WHERE id = $3").bind(RunStatus::Running.to_string()).bind(stage_id)
             .bind(run_id.to_string()).execute(&mut **retry_tx).await?;
         supersede_current_workflow_conflict_for_stage_retry_tx(&mut retry_tx, run_id, stage_id, now, journal_id).await?;
@@ -4060,48 +3405,32 @@ impl CommandHandler {
             let scope_kind = if retry_reason == "operator_retry_stale_targeted_retry" {
                 domain::retry_instruction::RetryInstructionScopeKind::TargetedRetryFallbackFullStage
             } else { domain::retry_instruction::RetryInstructionScopeKind::FullStageRetry };
-            let binding = retry_operator_instructions::create_for_retry_attempt_tx(
-                &mut retry_tx,
-                &domain::retry_instruction::RetryInstructionBindingInput {
-                    journal_id: journal_id.to_string(), run_id, stage_id: stage_id.to_string(),
+            let binding = retry_operator_instructions::create_for_retry_attempt_tx(&mut retry_tx,
+                &domain::retry_instruction::RetryInstructionBindingInput { journal_id: journal_id.to_string(), run_id, stage_id: stage_id.to_string(),
                     source_stage_execution_id: old_stage.id, retry_stage_execution_id: new_stage.id,
-                    retry_attempt_number: new_stage.attempt_number, target_agent_execution_id: None,
-                    scope_kind, instruction_text: instruction_text.to_string(),
-                    created_by_principal_id: caller.principal_id.clone(),
-                    created_by_principal_class: caller.principal_class.to_string(),
-                },
-            ).await?;
+                    retry_attempt_number: new_stage.attempt_number, target_agent_execution_id: None, scope_kind, instruction_text: instruction_text.to_string(),
+                    created_by_principal_id: caller.principal_id.clone(), created_by_principal_class: caller.principal_class.to_string(), },).await?;
             Some(binding.binding_id)
         } else { None };
-        work_items::enqueue_coupled(
-            &mut retry_tx,
-            &new_pending_work_item(
-                retry_advance_work_item_id.clone(), WorkItemKind::AdvanceRun,
-                serde_json::json!({
-                    "schema_version": "advance_run_payload.v1", "run_id": run_id.to_string(),
+        work_items::enqueue_coupled(&mut retry_tx,
+            &new_pending_work_item(retry_advance_work_item_id.clone(), WorkItemKind::AdvanceRun,
+                serde_json::json!({ "schema_version": "advance_run_payload.v1", "run_id": run_id.to_string(),
                     "stage_id": stage_id, "target_stage_execution_id": new_stage.id.to_string(),
                     "retry_authority_id": retry_authority_id, "source_stage_execution_id": old_stage.id.to_string(),
                     "source_work_item_id": retry_advance_work_item_id, "enqueue_reason": "retry_stage",
                     "reason": retry_reason
                 }).to_string(),
-                Some(run_id), Some(stage_id.to_string()), now,
-            ),
-        ).await?;
+                Some(run_id), Some(stage_id.to_string()), now,),).await?;
         complete_journal_and_commit_tx(retry_tx, &journal.id, "command.RetryStage", retry_tx_started).await?;
 
         // Refresh projections so reads reflect the retry.
         projections::rebuild_all_for_run(&self.pool, run_id).await?;
 
-        Ok(CommandResult::StageRetryScheduled {
-            run_id, stage_id: stage_id.to_string(), legacy_discovery_override_id: None,
-            retry_instruction_binding_id,
-        })
+        Ok(CommandResult::StageRetryScheduled { run_id, stage_id: stage_id.to_string(), legacy_discovery_override_id: None, retry_instruction_binding_id, })
     }
 
-    async fn retry_agent_execution(
-        &self, run_id: RunId, stage_id: &str, agent_execution_id: domain::ids::AgentExecutionId,
-        consume_quota_budget_now: bool, journal_id: &str, journal: &CommandJournalEntry,
-        validated_instruction: Option<&str>, caller: &CallerContext,
+    async fn retry_agent_execution(&self, run_id: RunId, stage_id: &str, agent_execution_id: domain::ids::AgentExecutionId,
+        consume_quota_budget_now: bool, journal_id: &str, journal: &CommandJournalEntry, validated_instruction: Option<&str>, caller: &CallerContext,
         narrow_idempotency: Option<NarrowIdempotencyGuard>,
     ) -> Result<CommandResult> {
         let run = runs::find_by_id(&self.pool, run_id).await?.ok_or_else(|| anyhow!("Run {} not found", run_id))?;
@@ -4112,8 +3441,7 @@ impl CommandHandler {
         if run_forbids_retry(&run) { return Err(anyhow!("Run {} is {} and cannot be retried", run_id, run.status)); }
 
         let target_exec = match agent_executions::find_by_id(&self.pool, agent_execution_id).await?
-        {
-            Some(target_exec) => target_exec,
+        { Some(target_exec) => target_exec,
             None => {
                 let as_stage_id = StageExecutionId::from(agent_execution_id.inner());
                 if let Some(stage) = stages::find_by_id(&self.pool, as_stage_id).await? {
@@ -4123,8 +3451,7 @@ impl CommandHandler {
                     let summary = format!(
                         "wrong_identifier_kind: targeted retry field agent_execution_id received stage_execution_uuid {}; use an agent execution id from stage_id '{}'",
                         agent_execution_id, stage.stage_id);
-                    let envelope = p082_retry_identifier_rejection_envelope(
-                        "RetryAgentExecution", &agent_execution_id.to_string(),
+                    let envelope = p082_retry_identifier_rejection_envelope("RetryAgentExecution", &agent_execution_id.to_string(),
                         "stage_execution_uuid", "stage_execution_uuid", &valid_examples,
                         &summary, journal_id);
                     self.record_failed_command_transaction(journal, "command.RetryAgentExecution", &envelope).await?;
@@ -4142,10 +3469,8 @@ impl CommandHandler {
         let old_stage = stages::find_by_id(&self.pool, old_stage_execution_id).await?
             .ok_or_else(|| {anyhow!("Stage execution {} for agent execution {} not found", old_stage_execution_id, agent_execution_id)})?;
         if old_stage.run_id != run_id || old_stage.stage_id != stage_id {
-            return Err(anyhow!(
-                "Agent execution {} belongs to run {} stage {}, not run {} stage {}",
-                agent_execution_id, old_stage.run_id, old_stage.stage_id,
-                run_id,
+            return Err(anyhow!("Agent execution {} belongs to run {} stage {}, not run {} stage {}",
+                agent_execution_id, old_stage.run_id, old_stage.stage_id, run_id,
                 stage_id
             ));
         }
@@ -4156,16 +3481,13 @@ impl CommandHandler {
         if latest_stage.id != old_stage.id {
             let valid_examples = agent_executions::find_by_stage(&self.pool, latest_stage.id).await?.into_iter()
                 .map(|execution| execution.id.to_string()).take(3).collect::<Vec<_>>();
-            let summary = format!(
-                "stale stage execution: agent execution {} belongs to stale stage {}; latest for {} is {}",
+            let summary = format!("stale stage execution: agent execution {} belongs to stale stage {}; latest for {} is {}",
                 agent_execution_id, old_stage.id, stage_id, latest_stage.id);
-            let envelope = p082_retry_identifier_rejection_envelope(
-                "RetryAgentExecution", &agent_execution_id.to_string(),
+            let envelope = p082_retry_identifier_rejection_envelope("RetryAgentExecution", &agent_execution_id.to_string(),
                 "unknown", "stage_execution_uuid", &valid_examples, &summary,
                 journal_id);
             self.record_failed_command_transaction(journal, "command.RetryAgentExecution", &envelope).await?;
-            return Err(anyhow!(
-                "Agent execution {} is on stale stage execution {}; latest for {} is {}",
+            return Err(anyhow!("Agent execution {} is on stale stage execution {}; latest for {} is {}",
                 agent_execution_id, old_stage.id, stage_id,
                 latest_stage.id
             ));
@@ -4187,8 +3509,7 @@ impl CommandHandler {
         let has_release_post_approval_tasks = match retry_state_has_release_post_approval_tasks(&run, &old_stage.stage_id) {
             Ok(has_release_post_approval_tasks) => has_release_post_approval_tasks,
             Err(e) => {
-                warn!(
-                    run_id = %run_id, stage_id = %old_stage.stage_id, error = %e,
+                warn!(run_id = %run_id, stage_id = %old_stage.stage_id, error = %e,
                     "RetryAgentExecution side-effect preflight could not inspect post_approval_tasks");
                 false
             }
@@ -4206,8 +3527,7 @@ impl CommandHandler {
         }
 
         let run_work_items = work_items::list_by_run(&self.pool, run_id).await?;
-        let source_item = find_source_invoke_work_item(
-            &run_work_items, &old_stage.id.to_string(), &target_exec.agent_id,
+        let source_item = find_source_invoke_work_item(&run_work_items, &old_stage.id.to_string(), &target_exec.agent_id,
             &agent_execution_id.to_string(),
         ).ok_or_else(|| {anyhow!("InvokeAgent work item for agent execution {} not found", agent_execution_id)})?;
         if matches!(source_item.status, WorkItemStatus::Pending | WorkItemStatus::Running) {
@@ -4215,10 +3535,8 @@ impl CommandHandler {
         }
         if let (Some(acp), Some(generation_id)) = (self.acp.as_ref(), target_exec.session_generation_id.as_deref()) {
             if !acp.has_live_session(generation_id, None).await {
-                warn!(
-                    run_id = %run_id, stage_id = %stage_id, agent_execution_id = %agent_execution_id,
-                    generation_id = %generation_id, source_work_item_id = %source_item.id,
-                    source_work_item_status = %source_item.status,
+                warn!(run_id = %run_id, stage_id = %stage_id, agent_execution_id = %agent_execution_id,
+                    generation_id = %generation_id, source_work_item_id = %source_item.id, source_work_item_status = %source_item.status,
                     "Targeted retry source ACP generation is no longer live; creating a fresh targeted retry from persisted payload");
             }
         }
@@ -4229,16 +3547,13 @@ impl CommandHandler {
             if let Some(idea) = frozen_idea.as_ref() {
                 let mediation_truth =
                     crate::agent_mission_context::load_mediation_copy_truth_for_execution(&self.pool, plan, &run, &target_exec, &retry_payload).await?;
-                crate::agent_mission_context::validate_persisted_v1_payload_prompt_with_copy_truth(
-                    plan, &run, idea, &retry_payload, mediation_truth.as_ref(),
+                crate::agent_mission_context::validate_persisted_v1_payload_prompt_with_copy_truth(plan, &run, idea, &retry_payload, mediation_truth.as_ref(),
                 )?;
             }
         }
         let runtime_facts = agent_execution_runtime_facts::find_by_execution_id(&self.pool, agent_execution_id).await?;
-        let active_p058_escalation = active_p058_escalation_context_for_targeted_retry(
-            &self.pool, run_id, stage_id, old_stage.id, &target_exec.agent_id,
-            &retry_payload,
-        ).await?;
+        let active_p058_escalation = active_p058_escalation_context_for_targeted_retry(&self.pool, run_id, stage_id, old_stage.id, &target_exec.agent_id,
+            &retry_payload,).await?;
         let p088_completion_retry_evidence = code_writer_completion_receipts::find_by_execution_id(&self.pool, agent_execution_id).await?
                 .and_then(| readback | {readback.receipt.failed_stage_evidence_path.clone().or(readback.receipt.receipt_artifact_path.clone())});
         let provider_fallback = targeted_retry_escalation_tier(
@@ -4253,22 +3568,17 @@ impl CommandHandler {
         .or_else(|| {targeted_retry_provider_fallback(
                 run.catalog_snapshot_json.as_deref(), &target_exec.agent_id, &retry_payload, runtime_facts.as_ref(),)});
         let now = Utc::now();
-        let new_stage = build_retry_stage_execution(
-            run_id, &old_stage, &matching_stages, StageStatus::Running,
+        let new_stage = build_retry_stage_execution(run_id, &old_stage, &matching_stages, StageStatus::Running,
             format!("operator_targeted_retry:{}", target_exec.agent_id),
             now);
         let retry_work_item_id = format!("p058-targeted-retry:{}:{}", new_stage.id, agent_execution_id);
         let retry_authority_id = format!("p091-retry-authority:{}", new_stage.id);
         if retry_payload.as_object().is_some() {
-            sanitize_targeted_retry_invoke_payload(
-                &mut retry_payload,
-                &TargetedRetryPayloadIdentity {
-                    run_id, stage_id: stage_id.to_string(), target_stage_execution_id: new_stage.id,
+            sanitize_targeted_retry_invoke_payload(&mut retry_payload,
+                &TargetedRetryPayloadIdentity { run_id, stage_id: stage_id.to_string(), target_stage_execution_id: new_stage.id,
                     retry_authority_id: retry_authority_id.clone(), source_stage_execution_id: old_stage.id,
                     source_agent_execution_id: Some(agent_execution_id.to_string()),
-                    source_work_item_id: source_item.id.clone(), reason: "operator_targeted_retry".to_string(),
-                    journal_id: Some(journal_id.to_string()),
-                },
+                    source_work_item_id: source_item.id.clone(), reason: "operator_targeted_retry".to_string(), journal_id: Some(journal_id.to_string()), },
             ).map_err(|error| anyhow!(error))?;
             rebase_safe_legacy_declared_outputs_for_targeted_retry(&mut retry_payload, &run);
             let object = retry_payload.as_object_mut().expect("sanitized targeted retry payload stays object");
@@ -4291,14 +3601,10 @@ impl CommandHandler {
                 object.remove("provider_health_fallback");
                 if let Some(targeted_retry) = object.get_mut("targeted_retry").and_then(serde_json::Value::as_object_mut)
                 {
-                    targeted_retry.insert(
-                        "provider_fallback".into(),
-                        serde_json::json!({
-                            "reason": fallback.reason,
-                            "from_backend_profile_id": fallback.from_backend_profile_id,
-                            "from_provider": fallback.from_provider,
-                            "to_backend_profile_id": fallback.backend_profile_id,
-                            "to_provider": fallback.provider,
+                    targeted_retry.insert("provider_fallback".into(),
+                        serde_json::json!({ "reason": fallback.reason,
+                            "from_backend_profile_id": fallback.from_backend_profile_id, "from_provider": fallback.from_provider,
+                            "to_backend_profile_id": fallback.backend_profile_id, "to_provider": fallback.provider,
                         }));
                 }
             }
@@ -4318,9 +3624,7 @@ impl CommandHandler {
             .rehydrate_targeted_retry_prompt(plan, &run, &idea, &old_stage, &mut retry_payload).await?;
             let mut projected_payload = retry_payload.clone();
             crate::orchestrator::append_current_proposal_writer_backlog_context(plan, &run, &target_exec.agent_id, &mut projected_payload)?;
-            let projected_bytes = crate::executor::validate_rehydrated_retry_prompt_budget(
-                &projected_payload, validated_instruction, &retry_work_item_id,
-            )?;
+            let projected_bytes = crate::executor::validate_rehydrated_retry_prompt_budget(&projected_payload, validated_instruction, &retry_work_item_id,)?;
             retry_payload["p049_prompt_rehydration"]["projected_final_prompt_bytes"] = serde_json::json!(projected_bytes);
         }
 
@@ -4330,17 +3634,12 @@ impl CommandHandler {
         // so that the idempotency lease and the retry side effects are atomic.
         let mut narrow_active_gen: i64 = 1;
         if let Some(ref idempotency) = narrow_idempotency {
-            match command_idempotency::reacquire_expired_tx(
-                &mut retry_tx, &idempotency.principal_id, &idempotency.request_id,
-                "stages.retry", &idempotency.intent_hash, &idempotency.expires_at,
-            ).await?
-            {
-                Some(new_gen) => narrow_active_gen = new_gen,
+            match command_idempotency::reacquire_expired_tx(&mut retry_tx, &idempotency.principal_id, &idempotency.request_id,
+                "stages.retry", &idempotency.intent_hash, &idempotency.expires_at,).await?
+            { Some(new_gen) => narrow_active_gen = new_gen,
                 None => {
-                    let acquired = command_idempotency::acquire_tx(
-                        &mut retry_tx, &idempotency.principal_id, &idempotency.request_id,
-                        "stages.retry", &idempotency.intent_hash, 1, &idempotency.expires_at,
-                    ).await?;
+                    let acquired = command_idempotency::acquire_tx(&mut retry_tx, &idempotency.principal_id, &idempotency.request_id,
+                        "stages.retry", &idempotency.intent_hash, 1, &idempotency.expires_at,).await?;
                     if !acquired {
                         retry_tx.rollback().await?;
                         anyhow::bail!("IDEMPOTENCY_IN_FLIGHT: concurrent narrow retry for request_id {}", idempotency.request_id);
@@ -4352,67 +3651,48 @@ impl CommandHandler {
         stages::settle_tx(&mut retry_tx, old_stage.id, StageSettlementKind::Skipped, now).await?;
         stages::insert_tx(&mut retry_tx, &new_stage).await?;
         let authority = retry_stage_execution_authorities::create_active_targeted_agent_retry_tx(
-            &mut retry_tx, run_id, stage_id, new_stage.id, Some(journal_id.to_string()),
-            None, retry_work_item_id.clone(), Some(agent_execution_id.to_string()),
-            now,
-        ).await?;
+            &mut retry_tx, run_id, stage_id, new_stage.id, Some(journal_id.to_string()), None, retry_work_item_id.clone(), Some(agent_execution_id.to_string()),
+            now,).await?;
         debug_assert_eq!(authority.id, retry_authority_id);
         sqlx::query("UPDATE runs SET status = $1, current_state = $2 WHERE id = $3").bind(RunStatus::Running.to_string()).bind(stage_id)
             .bind(run_id.to_string()).execute(&mut **retry_tx).await?;
         // P065: create parent binding + child delivery for targeted retry
         let retry_instruction_binding_id = if let Some(instruction_text) = validated_instruction {
-            let binding = retry_operator_instructions::create_for_retry_attempt_tx(
-                &mut retry_tx,
-                &domain::retry_instruction::RetryInstructionBindingInput {
-                    journal_id: journal_id.to_string(), run_id, stage_id: stage_id.to_string(),
+            let binding = retry_operator_instructions::create_for_retry_attempt_tx(&mut retry_tx,
+                &domain::retry_instruction::RetryInstructionBindingInput { journal_id: journal_id.to_string(), run_id, stage_id: stage_id.to_string(),
                     source_stage_execution_id: old_stage.id, retry_stage_execution_id: new_stage.id,
                     retry_attempt_number: new_stage.attempt_number, target_agent_execution_id: Some(agent_execution_id),
                     scope_kind: domain::retry_instruction::RetryInstructionScopeKind::TargetedRetry,
                     instruction_text: instruction_text.to_string(), created_by_principal_id: caller.principal_id.clone(),
-                    created_by_principal_class: caller.principal_class.to_string(),
-                },
-            ).await?;
+                    created_by_principal_class: caller.principal_class.to_string(), },).await?;
             // For targeted retry, the work item is known now — create child delivery row.
             retry_operator_instructions::create_for_work_item_tx(&mut retry_tx, &binding.binding_id, Some(&retry_work_item_id), None).await?;
             // Inject metadata into the payload so executor can find it.
             if let Some(object) = retry_payload.as_object_mut() {
-                object.insert(
-                    "operator_retry_instruction".into(),
-                    serde_json::json!({
-                        "binding_id": binding.binding_id, "journal_id": binding.journal_id,
-                        "scope_kind": binding.scope_kind.to_string(), "instruction": binding.instruction_text,
-                        "instruction_sha256": binding.instruction_sha256,
+                object.insert("operator_retry_instruction".into(),
+                    serde_json::json!({ "binding_id": binding.binding_id, "journal_id": binding.journal_id,
+                        "scope_kind": binding.scope_kind.to_string(), "instruction": binding.instruction_text, "instruction_sha256": binding.instruction_sha256,
                     }));
             }
             Some(binding.binding_id)
         } else { None };
-        work_items::enqueue_tx(
-            &mut retry_tx,
-            &new_pending_work_item(
-                retry_work_item_id.clone(), WorkItemKind::InvokeAgent, serde_json::to_string(&retry_payload)?,
-                Some(run_id), Some(stage_id.to_string()), now,
-            ),
-        ).await?;
+        work_items::enqueue_tx(&mut retry_tx,
+            &new_pending_work_item(retry_work_item_id.clone(), WorkItemKind::InvokeAgent, serde_json::to_string(&retry_payload)?,
+                Some(run_id), Some(stage_id.to_string()), now,),).await?;
         // This compact scheduler projection is part of the retry transaction and
         // wakes the worker after commit. Do not synchronously rebuild all
         // read/export projections here: that work is best-effort and must not
         // turn an already committed targeted retry into an MCP INTERNAL error.
         let scheduler_refresh = scheduler::refresh_queue_summaries_for_notification_tx(
-            &mut retry_tx, &self.capacity_config, now, "command.RetryAgentExecution",
-            0,
-        ).await?;
+            &mut retry_tx, &self.capacity_config, now, "command.RetryAgentExecution", 0,).await?;
         // P083: commit the narrow idempotency lease inside the same transaction.
         if let Some(ref idempotency) = narrow_idempotency {
-            let outcome = serde_json::json!({
-                "command": "stages.retry", "run_id": run_id, "stage_id": stage_id,
-                "request_id": idempotency.request_id, "journal_id": journal.id,
-                "retry_work_item_id": retry_work_item_id,
+            let outcome = serde_json::json!({ "command": "stages.retry", "run_id": run_id, "stage_id": stage_id,
+                "request_id": idempotency.request_id, "journal_id": journal.id, "retry_work_item_id": retry_work_item_id,
                 "retry_instruction_binding_id": retry_instruction_binding_id,
             }).to_string();
-            let committed = command_idempotency::commit_tx(
-                &mut retry_tx, &idempotency.principal_id, &idempotency.request_id,
-                narrow_active_gen, &outcome,
-            ).await?;
+            let committed = command_idempotency::commit_tx(&mut retry_tx, &idempotency.principal_id, &idempotency.request_id,
+                narrow_active_gen, &outcome,).await?;
             anyhow::ensure!(committed, "targeted retry lost its command lease");
         }
         complete_journal_and_commit_tx(retry_tx, &journal.id, "command.RetryAgentExecution", retry_tx_started).await?;
@@ -4422,16 +3702,11 @@ impl CommandHandler {
         self.emit_stage_status(run_id, new_stage.id, StageStatus::Running);
         self.emit_run_status(run_id, RunStatus::Running);
 
-        Ok(CommandResult::StageRetryScheduled {
-            run_id, stage_id: stage_id.to_string(), legacy_discovery_override_id: None,
-            retry_instruction_binding_id,
-        })
+        Ok(CommandResult::StageRetryScheduled { run_id, stage_id: stage_id.to_string(), legacy_discovery_override_id: None, retry_instruction_binding_id, })
     }
 
-    async fn finish_escalation_resume(
-        &self,
-        outcome: crate::p058_deadline_resume::ResumeEscalationDeadlineOutcome,
-        tx: db::writer::QueuedTransaction, journal_id: &str, tx_label: &'static str,
+    async fn finish_escalation_resume(&self,
+        outcome: crate::p058_deadline_resume::ResumeEscalationDeadlineOutcome, tx: db::writer::QueuedTransaction, journal_id: &str, tx_label: &'static str,
         tx_started: Instant, now: DateTime<Utc>,
     ) -> Result<crate::p058_deadline_resume::ResumeEscalationDeadlineOutcome> {
         let scheduler_refresh = refresh_complete_and_commit_tx(tx, &self.capacity_config, now, journal_id, tx_label, tx_started).await?;
@@ -4446,16 +3721,13 @@ impl CommandHandler {
     async fn record_retry_side_effect_rejection(&self, journal: &CommandJournalEntry, summary: &str, journal_id: &str) -> Result<()> {
         let envelope = p082_side_effect_rejection_envelope("RetryAgentExecution", summary, journal_id);
         self.record_failed_command_transaction(journal, "command.RetryAgentExecution", &envelope).await?;
-        db::metrics::increment_counter_with_label(
-            "p082_recovery_mutation_rejected_total",
+        db::metrics::increment_counter_with_label("p082_recovery_mutation_rejected_total",
             &format!("{}:RetryAgentExecution", domain::recovery_matrix::REASON_REQUIRES_EFFECT_RECONCILIATION));
         Ok(())
     }
 
-    async fn begin_idempotent_command_tx(
-        &self, operation_name: &'static str, journal: &CommandJournalEntry,
-        principal_id: &str, request_id: &str, command_name: &str,
-        intent_hash: &str, lease_expires_at: &str, in_flight_label: &str,
+    async fn begin_idempotent_command_tx(&self, operation_name: &'static str, journal: &CommandJournalEntry,
+        principal_id: &str, request_id: &str, command_name: &str, intent_hash: &str, lease_expires_at: &str, in_flight_label: &str,
     ) -> Result<(db::writer::QueuedTransaction, i64)> {
         let tx = self.begin_command_transaction_with_journal(operation_name, journal).await?;
         acquire_idempotency_lease_tx(tx, principal_id, request_id, command_name, intent_hash, lease_expires_at, in_flight_label).await
@@ -4479,29 +3751,18 @@ impl CommandHandler {
     /// Prepare only immutable facts. Unsupported contexts retain the existing
     /// pre-transaction inspection and its false-on-error behavior.
     async fn inspect_post_approval_tasks(&self, run_id: RunId, stage_id: &str) -> PostApprovalInspection {
-        let run = match runs::find_by_id(&self.pool, run_id).await {
-            Ok(Some(r)) => Arc::new(r),
-            _ => {
-                warn!(run_id = %run_id, "check_has_post_approval_tasks: run not found");
-                return PostApprovalInspection::default();
-            }
+        let run = match runs::find_by_id(&self.pool, run_id).await { Ok(Some(r)) => Arc::new(r),
+            _ => { warn!(run_id = %run_id, "check_has_post_approval_tasks: run not found"); return PostApprovalInspection::default(); }
         };
         let prepared = post_approval_preparation::prepare(Arc::clone(&run), stage_id).await;
         let fallback = if prepared.is_none() { Self::has_post_approval_tasks_for_run(&run, stage_id) } else { false };
         PostApprovalInspection { prepared, fallback }
     }
 
-    async fn current_post_approval_tasks_tx(
-        tx: &mut Transaction<'_, Postgres>, inspection: &PostApprovalInspection,
-        run_id: RunId, stage_id: &str,
-    ) -> bool {
+    async fn current_post_approval_tasks_tx(tx: &mut Transaction<'_, Postgres>, inspection: &PostApprovalInspection, run_id: RunId, stage_id: &str,) -> bool {
         let Some(prepared) = inspection.prepared.as_ref() else { return inspection.fallback; };
-        let run = match runs::find_by_id_tx(tx, run_id).await {
-            Ok(Some(run)) => run,
-            _ => {
-                warn!(run_id = %run_id, "check_has_post_approval_tasks: run not found");
-                return false;
-            }
+        let run = match runs::find_by_id_tx(tx, run_id).await { Ok(Some(run)) => run,
+            _ => { warn!(run_id = %run_id, "check_has_post_approval_tasks: run not found"); return false; }
         };
         match prepared.facts_for(&run, stage_id) { Some(facts) => facts.any, None => Self::has_post_approval_tasks_for_run(&run, stage_id) }
     }
@@ -4510,12 +3771,8 @@ impl CommandHandler {
     /// preparation. This function never downgrades an invalid frozen quartet.
     fn has_post_approval_tasks_for_run(run: &Run, stage_id: &str) -> bool {
         let run_id = run.id;
-        let plan = match compile_run_plan_for_run(run) {
-            Ok(Some(plan)) => plan, Ok(None) => return false,
-            Err(e) => {
-                warn!(run_id = % run_id, stage_id = % stage_id, error = % e, "check_has_post_approval_tasks: failed to compile plan");
-                return false;
-            }
+        let plan = match compile_run_plan_for_run(run) { Ok(Some(plan)) => plan, Ok(None) => return false,
+            Err(e) => { warn!(run_id = % run_id, stage_id = % stage_id, error = % e, "check_has_post_approval_tasks: failed to compile plan"); return false; }
         };
 
         match plan.states.get(stage_id) {
@@ -4536,8 +3793,7 @@ impl CommandHandler {
     ///
     /// Per SEC-M-001: provider_session_id ownership is verified before dispatch.
     /// Per SEC-M-002: principal_id is bound from CallerContext, not caller payload.
-    async fn handle_shutdown_provider_session(
-        &self, c: ShutdownProviderSessionCmd, journal: &CommandJournalEntry,
+    async fn handle_shutdown_provider_session(&self, c: ShutdownProviderSessionCmd, journal: &CommandJournalEntry,
         caller: &CallerContext,
     ) -> Result<CommandResult> {
         // SEC-P083-MED-002: validate at the durable authority boundary before any DB write.
@@ -4548,20 +3804,14 @@ impl CommandHandler {
         // Compute intent hash from caller-owned logical identity only.
         // The shutdown reason is service-owned diagnostic metadata and must not
         // split same-intent idempotency aliases.
-        let intent_hash = canonical_intent_hash(&[
-            ("command", serde_json::Value::String("provider_session.shutdown".into())),
-            ("provider_session_id", serde_json::Value::String(c.provider_session_id.clone())),
-        ]);
+        let intent_hash = canonical_intent_hash(&[("command", serde_json::Value::String("provider_session.shutdown".into())),
+            ("provider_session_id", serde_json::Value::String(c.provider_session_id.clone())),]);
 
         // Fast-path replay check (read-only, before opening transaction).
-        if let Some(replayed) = self.check_idempotency_replay(
-                principal_id, &c.request_id, "provider_session.shutdown",
-                "provider_session.shutdown", &intent_hash, "shutdown", "P083 ShutdownProviderSession",
-                false,
-            ).await?
+        if let Some(replayed) = self.check_idempotency_replay(principal_id, &c.request_id, "provider_session.shutdown",
+                "provider_session.shutdown", &intent_hash, "shutdown", "P083 ShutdownProviderSession", false,).await?
         {
-            let cancellation_epoch = idempotency_outcome_i64(
-                &replayed.outcome, "cancellation_epoch", replayed.key_label,
+            let cancellation_epoch = idempotency_outcome_i64(&replayed.outcome, "cancellation_epoch", replayed.key_label,
                 &replayed.key_value, replayed.is_canonical,
             )?;
             let replayed_journal_id = replayed_journal_id(&replayed)?;
@@ -4570,13 +3820,11 @@ impl CommandHandler {
             if held {
                 let operator_next_step_code = replayed.outcome.get("operator_next_step_code").and_then(|s| s.as_str())
                     .unwrap_or("manual_process_identity_check").to_string();
-                return Ok(CommandResult::ProviderSessionShutdownHeld {
-                    provider_session_id: c.provider_session_id.clone(), journal_id: replayed_journal_id,
+                return Ok(CommandResult::ProviderSessionShutdownHeld { provider_session_id: c.provider_session_id.clone(), journal_id: replayed_journal_id,
                     idempotency_request_id: replayed.request_id, cancellation_epoch,
                     operator_next_step_code});
             }
-            return Ok(CommandResult::ProviderSessionShutdownRecorded {
-                provider_session_id: c.provider_session_id.clone(), journal_id: replayed_journal_id,
+            return Ok(CommandResult::ProviderSessionShutdownRecorded { provider_session_id: c.provider_session_id.clone(), journal_id: replayed_journal_id,
                 idempotency_request_id: replayed.request_id, cancellation_epoch,
                 dispatched_count: 0, // Replay: original dispatch already occurred
             });
@@ -4600,11 +3848,7 @@ impl CommandHandler {
                 let run_id: String = row.get("run_id");
                 let provider: String = row.get("runtime_provider");
                 if let Err(e) = provider_sessions::insert_or_ignore(&self.pool, &c.provider_session_id, &run_id, None, &provider).await
-                {
-                    tracing::warn!(
-                        provider_session_id = %c.provider_session_id, error = %e,
-                        "P083 ShutdownProviderSession: fallback insert_or_ignore failed");
-                }
+                { tracing::warn!(provider_session_id = %c.provider_session_id, error = %e, "P083 ShutdownProviderSession: fallback insert_or_ignore failed"); }
                 provider_sessions::find_by_id(&self.pool, &c.provider_session_id).await?.ok_or_else(|| anyhow::anyhow!(
                         "PROVIDER_SESSION_NOT_FOUND: provider_session_id {} does not exist (fallback failed)",
                         c.provider_session_id
@@ -4633,10 +3877,8 @@ impl CommandHandler {
         let tx = self.begin_command_transaction_with_journal("command.ShutdownProviderSession", journal).await?;
 
         // Acquire idempotency lease inside the transaction (atomic with side effects).
-        let (mut tx, p083_active_gen) = acquire_idempotency_lease_tx(
-            tx, principal_id, &c.request_id, "provider_session.shutdown",
-            &intent_hash, &lease_expires_at, "shutdown request",
-        ).await?;
+        let (mut tx, p083_active_gen) = acquire_idempotency_lease_tx(tx, principal_id, &c.request_id, "provider_session.shutdown",
+            &intent_hash, &lease_expires_at, "shutdown request",).await?;
 
         // Record the cancellation intent (planned/requested state).
         // A TEMP view does not contribute to SQLite changes(). Use the
@@ -4654,10 +3896,8 @@ impl CommandHandler {
 
         match insert_result {
             Err(e) => {
-                fail_lease_journal_and_commit_tx(
-                    tx, principal_id, &c.request_id, p083_active_gen, "provider_cancellation_intents_insert_failed",
-                    &journal.id, &e.to_string(), "command.ShutdownProviderSession", tx_started,
-                ).await?;
+                fail_lease_journal_and_commit_tx(tx, principal_id, &c.request_id, p083_active_gen, "provider_cancellation_intents_insert_failed",
+                    &journal.id, &e.to_string(), "command.ShutdownProviderSession", tx_started,).await?;
                 return Err(e.into());
             }
             Ok(None) => {
@@ -4669,10 +3909,8 @@ impl CommandHandler {
                      cancellation_intent row for epoch {}; retry the shutdown command",
                     c.provider_session_id,
                     cancellation_epoch);
-                fail_lease_journal_and_commit_tx(
-                    tx, principal_id, &c.request_id, p083_active_gen, "cancellation_epoch_collision",
-                    &journal.id, &col_err.to_string(), "command.ShutdownProviderSession", tx_started,
-                ).await?;
+                fail_lease_journal_and_commit_tx(tx, principal_id, &c.request_id, p083_active_gen, "cancellation_epoch_collision",
+                    &journal.id, &col_err.to_string(), "command.ShutdownProviderSession", tx_started,).await?;
                 return Err(col_err);
             }
             Ok(_) => {}
@@ -4711,10 +3949,8 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
             ).bind(&signal_id_graceful).bind(&c.provider_session_id).bind(cancellation_epoch).bind(pid).bind(psi.as_str())
             .bind(baseline_sample_id.as_deref()).execute(&mut **tx).await
             {
-                fail_lease_journal_and_commit_tx(
-                    tx, principal_id, &c.request_id, p083_active_gen, "shutdown_signal_planned_graceful_insert_failed",
-                    &journal.id, &e.to_string(), "command.ShutdownProviderSession", tx_started,
-                ).await?;
+                fail_lease_journal_and_commit_tx(tx, principal_id, &c.request_id, p083_active_gen, "shutdown_signal_planned_graceful_insert_failed",
+                    &journal.id, &e.to_string(), "command.ShutdownProviderSession", tx_started,).await?;
                 return Err(e.into());
             }
             if let Err(e) = sqlx::query(
@@ -4727,14 +3963,11 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
             ).bind(&signal_id_kill).bind(&c.provider_session_id).bind(cancellation_epoch).bind(pid).bind(psi.as_str())
             .bind(baseline_sample_id.as_deref()).execute(&mut **tx).await
             {
-                fail_lease_journal_and_commit_tx(
-                    tx, principal_id, &c.request_id, p083_active_gen, "shutdown_signal_planned_kill_insert_failed",
-                    &journal.id, &e.to_string(), "command.ShutdownProviderSession", tx_started,
-                ).await?;
+                fail_lease_journal_and_commit_tx(tx, principal_id, &c.request_id, p083_active_gen, "shutdown_signal_planned_kill_insert_failed",
+                    &journal.id, &e.to_string(), "command.ShutdownProviderSession", tx_started,).await?;
                 return Err(e.into());
             }
-            tracing::debug!(
-                provider_session_id = %c.provider_session_id, shutdown_epoch = cancellation_epoch,
+            tracing::debug!(provider_session_id = %c.provider_session_id, shutdown_epoch = cancellation_epoch,
                 pid,
                 "P083 ShutdownProviderSession: planned shutdown signal rows inserted");
         } else {
@@ -4743,55 +3976,42 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
             // transition the intent to 'held', set process_fate='identity_ambiguous', commit with
             // a held outcome, and return ProviderSessionShutdownHeld (NOT success).
             // Committing a success result here would be unsafe: no durable signal dispatch path exists.
-            tracing::warn!(
-                provider_session_id = %c.provider_session_id,
+            tracing::warn!(provider_session_id = %c.provider_session_id,
                 "P083 ShutdownProviderSession: no process_id on session; transitioning to held/identity_ambiguous");
             let now_held = Utc::now().to_rfc3339();
-            if let Err(e) = sqlx::query(
-                "UPDATE provider_cancellation_intents SET intent_state='held' WHERE provider_session_id=$1 AND cancellation_epoch=$2",
+            if let Err(e) = sqlx::query("UPDATE provider_cancellation_intents SET intent_state='held' WHERE provider_session_id=$1 AND cancellation_epoch=$2",
             ).bind(&c.provider_session_id).bind(cancellation_epoch).execute(&mut **tx).await
             {
-                fail_lease_journal_and_commit_tx(
-                    tx, principal_id, &c.request_id, p083_active_gen, "held_intent_update_failed",
-                    &journal.id, &e.to_string(), "command.ShutdownProviderSession", tx_started,
-                ).await?;
+                fail_lease_journal_and_commit_tx(tx, principal_id, &c.request_id, p083_active_gen, "held_intent_update_failed",
+                    &journal.id, &e.to_string(), "command.ShutdownProviderSession", tx_started,).await?;
                 return Err(e.into());
             }
             if let Err(e) = sqlx::query(
                 "UPDATE provider_sessions SET process_fate='identity_ambiguous', process_fate_updated_at=$1 WHERE provider_session_id=$2",
             ).bind(&now_held).bind(&c.provider_session_id).execute(&mut **tx).await
             {
-                fail_lease_journal_and_commit_tx(
-                    tx, principal_id, &c.request_id, p083_active_gen, "process_fate_update_failed",
-                    &journal.id, &e.to_string(), "command.ShutdownProviderSession", tx_started,
-                ).await?;
+                fail_lease_journal_and_commit_tx(tx, principal_id, &c.request_id, p083_active_gen, "process_fate_update_failed",
+                    &journal.id, &e.to_string(), "command.ShutdownProviderSession", tx_started,).await?;
                 return Err(e.into());
             }
-            let held_outcome = serde_json::json!({
-                "provider_session_id": c.provider_session_id, "cancellation_epoch": cancellation_epoch,
+            let held_outcome = serde_json::json!({ "provider_session_id": c.provider_session_id, "cancellation_epoch": cancellation_epoch,
                 "request_id": c.request_id, "journal_id": journal.id, "held": true,
                 "operator_next_step_code": "manual_process_identity_check"});
-            commit_idempotency_and_journal_tx(
-                tx, principal_id, &c.request_id, p083_active_gen,
-                &held_outcome, &journal.id, "command.ShutdownProviderSession", tx_started,
-            ).await?;
+            commit_idempotency_and_journal_tx(tx, principal_id, &c.request_id, p083_active_gen,
+                &held_outcome, &journal.id, "command.ShutdownProviderSession", tx_started,).await?;
             db::metrics::record_p083_provider_cancellation_intent(&provider_label, "held", "operator_cancel");
-            return Ok(CommandResult::ProviderSessionShutdownHeld {
-                provider_session_id: c.provider_session_id, journal_id: journal.id.clone(),
+            return Ok(CommandResult::ProviderSessionShutdownHeld { provider_session_id: c.provider_session_id, journal_id: journal.id.clone(),
                 idempotency_request_id: c.request_id, cancellation_epoch,
                 operator_next_step_code: "manual_process_identity_check".to_string()});
         }
 
         // Commit idempotency lease atomically with side effects and journal.
         // Reached only when planned signal rows were inserted above.
-        let outcome = serde_json::json!({
-            "provider_session_id": c.provider_session_id, "cancellation_epoch": cancellation_epoch,
+        let outcome = serde_json::json!({ "provider_session_id": c.provider_session_id, "cancellation_epoch": cancellation_epoch,
             "request_id": c.request_id,
             "journal_id": journal.id});
-        commit_idempotency_and_journal_tx(
-            tx, principal_id, &c.request_id, p083_active_gen,
-            &outcome, &journal.id, "command.ShutdownProviderSession", tx_started,
-        ).await?;
+        commit_idempotency_and_journal_tx(tx, principal_id, &c.request_id, p083_active_gen,
+            &outcome, &journal.id, "command.ShutdownProviderSession", tx_started,).await?;
 
         db::metrics::record_p083_provider_cancellation_intent(&provider_label, "requested", "operator_cancel");
 
@@ -4804,15 +4024,13 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
             match crate::shutdown_service::dispatch_planned_shutdown_signals_scoped(&self.pool, &c.provider_session_id, cancellation_epoch).await
             {
                 Ok(n) => {
-                    tracing::info!(
-                        provider_session_id = %c.provider_session_id, shutdown_epoch = cancellation_epoch,
+                    tracing::info!(provider_session_id = %c.provider_session_id, shutdown_epoch = cancellation_epoch,
                         dispatched = n,
                         "P083 ShutdownProviderSession: dispatched identity-checked signal(s) on command path");
                     n
                 }
                 Err(e) => {
-                    tracing::warn!(
-                        provider_session_id = %c.provider_session_id, error = %e,
+                    tracing::warn!(provider_session_id = %c.provider_session_id, error = %e,
                         "P083 ShutdownProviderSession: signal dispatch after commit failed; \
                          durable intent preserved for startup recovery"
                     );
@@ -4820,16 +4038,13 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
                 }
             };
 
-        Ok(CommandResult::ProviderSessionShutdownRecorded {
-            provider_session_id: c.provider_session_id, journal_id: journal.id.clone(),
-            idempotency_request_id: c.request_id, cancellation_epoch,
-            dispatched_count,
+        Ok(CommandResult::ProviderSessionShutdownRecorded { provider_session_id: c.provider_session_id, journal_id: journal.id.clone(),
+            idempotency_request_id: c.request_id, cancellation_epoch, dispatched_count,
         })
     }
 
     /// P083: Handle rollback execution (revert enforcement mode to permissive or disabled).
-    async fn handle_p083_rollback_execution(
-        &self, c: P083RollbackExecutionCmd, journal: &CommandJournalEntry,
+    async fn handle_p083_rollback_execution(&self, c: P083RollbackExecutionCmd, journal: &CommandJournalEntry,
         caller: &CallerContext,
     ) -> Result<CommandResult> {
         // SEC-P083-MED-002: validate at the durable authority boundary before any DB write.
@@ -4841,21 +4056,15 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
             anyhow::bail!("target_enforcement_mode must be 'permissive' or 'disabled'");
         }
 
-        let intent_hash = canonical_intent_hash(&[
-            ("command", serde_json::Value::String("p083.rollback_execution".into())),
-            ("target_enforcement_mode", serde_json::Value::String(c.target_enforcement_mode.clone())),
-        ]);
+        let intent_hash = canonical_intent_hash(&[("command", serde_json::Value::String("p083.rollback_execution".into())),
+            ("target_enforcement_mode", serde_json::Value::String(c.target_enforcement_mode.clone())),]);
 
-        if let Some(replayed) = self.check_idempotency_replay(
-                principal_id, &c.request_id, "p083.rollback_execution",
-                "p083.rollback_execution", &intent_hash, "rollback", "P083 RollbackExecution",
-                false,
-            ).await?
+        if let Some(replayed) = self.check_idempotency_replay(principal_id, &c.request_id, "p083.rollback_execution",
+                "p083.rollback_execution", &intent_hash, "rollback", "P083 RollbackExecution", false,).await?
         {
             // Replay from stored outcome_json — both mode and journal_id must be byte-for-byte
             // identical to the original committed response per command_idempotency_contract_v1.
-            let rollback_mode = idempotency_outcome_str_or(
-                &replayed.outcome, "target_enforcement_mode", "rollback_mode",
+            let rollback_mode = idempotency_outcome_str_or(&replayed.outcome, "target_enforcement_mode", "rollback_mode",
                 replayed.key_label, &replayed.key_value, replayed.is_canonical,
             )?;
             let replayed_journal_id = replayed_journal_id(&replayed)?;
@@ -4872,20 +4081,16 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
         let action = match c.target_enforcement_mode.as_str() { "disabled" => "rollback_disable", _ => "enforce_to_permissive" };
         let lease_expires_at = (now + chrono::Duration::seconds(120)).to_rfc3339();
 
-        let (mut tx, p083_active_gen) = self.begin_idempotent_command_tx(
-                "command.P083RollbackExecution", journal, principal_id, &c.request_id,
-                "p083.rollback_execution", &intent_hash, &lease_expires_at, "rollback",
-            ).await?;
+        let (mut tx, p083_active_gen) = self.begin_idempotent_command_tx("command.P083RollbackExecution", journal, principal_id, &c.request_id,
+                "p083.rollback_execution", &intent_hash, &lease_expires_at, "rollback",).await?;
 
         // Update enforcement mode state to the rollback target.
         let now_rfc3339 = now.to_rfc3339();
         let upsert_result = upsert_p083_enforcement_mode_tx(&mut tx, &c.target_enforcement_mode, &c.reason, &now_rfc3339).await;
 
         if let Err(e) = upsert_result {
-            fail_lease_journal_and_commit_tx(
-                tx, principal_id, &c.request_id, p083_active_gen, "enforcement_mode_upsert_failed",
-                &journal.id, &e.to_string(), "command.P083RollbackExecution", tx_started,
-            ).await?;
+            fail_lease_journal_and_commit_tx(tx, principal_id, &c.request_id, p083_active_gen, "enforcement_mode_upsert_failed",
+                &journal.id, &e.to_string(), "command.P083RollbackExecution", tx_started,).await?;
             return Err(e.into());
         }
 
@@ -4899,35 +4104,28 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
         .execute(&mut **tx).await;
 
         if let Err(e) = insert_result {
-            fail_lease_journal_and_commit_tx(
-                tx, principal_id, &c.request_id, p083_active_gen, "rollback_audit_insert_failed",
-                &journal.id, &e.to_string(), "command.P083RollbackExecution", tx_started,
-            ).await?;
+            fail_lease_journal_and_commit_tx(tx, principal_id, &c.request_id, p083_active_gen, "rollback_audit_insert_failed",
+                &journal.id, &e.to_string(), "command.P083RollbackExecution", tx_started,).await?;
             return Err(e.into());
         }
 
         // Commit idempotency lease atomically with side effects and journal.
-        let outcome = serde_json::json!({
-            "target_enforcement_mode": c.target_enforcement_mode, "request_id": c.request_id,
+        let outcome = serde_json::json!({ "target_enforcement_mode": c.target_enforcement_mode, "request_id": c.request_id,
             "audit_id": audit_id,
             "journal_id": journal.id});
-        commit_idempotency_and_journal_tx(
-            tx, principal_id, &c.request_id, p083_active_gen,
-            &outcome, &journal.id, "command.P083RollbackExecution", tx_started,
-        ).await?;
+        commit_idempotency_and_journal_tx(tx, principal_id, &c.request_id, p083_active_gen,
+            &outcome, &journal.id, "command.P083RollbackExecution", tx_started,).await?;
 
         // status=pass: rollback committed successfully; reason=gate_failed: operator-initiated rollback.
         db::metrics::record_p083_rollback_execution(action, "pass", "gate_failed");
 
-        Ok(CommandResult::P083RollbackExecutionScheduled {
-            rollback_mode: c.target_enforcement_mode, journal_id: journal.id.clone(),
+        Ok(CommandResult::P083RollbackExecutionScheduled { rollback_mode: c.target_enforcement_mode, journal_id: journal.id.clone(),
             idempotency_request_id: c.request_id,
         })
     }
 
     /// P083: Handle set enforcement mode (disabled/permissive/enforce).
-    async fn handle_p083_set_enforcement_mode(
-        &self, c: P083SetEnforcementModeCmd, journal: &CommandJournalEntry,
+    async fn handle_p083_set_enforcement_mode(&self, c: P083SetEnforcementModeCmd, journal: &CommandJournalEntry,
         caller: &CallerContext,
     ) -> Result<CommandResult> {
         // SEC-P083-MED-002: validate at the durable authority boundary before any DB write.
@@ -4939,26 +4137,19 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
             anyhow::bail!("target_mode must be 'disabled', 'permissive', or 'enforce'");
         }
 
-        let intent_hash = canonical_intent_hash(&[
-            ("command", serde_json::Value::String("p083.set_enforcement_mode".into())),
-            ("target_mode", serde_json::Value::String(c.target_mode.clone())),
-        ]);
+        let intent_hash = canonical_intent_hash(&[("command", serde_json::Value::String("p083.set_enforcement_mode".into())),
+            ("target_mode", serde_json::Value::String(c.target_mode.clone())),]);
 
-        if let Some(replayed) = self.check_idempotency_replay(
-                principal_id, &c.request_id, "p083.set_enforcement_mode",
-                "p083.set_enforcement_mode", &intent_hash, "mode change",
-                "P083 SetEnforcementMode", false,
-            ).await?
+        if let Some(replayed) = self.check_idempotency_replay(principal_id, &c.request_id, "p083.set_enforcement_mode",
+                "p083.set_enforcement_mode", &intent_hash, "mode change", "P083 SetEnforcementMode", false,).await?
         {
             // Replay from stored outcome_json — enforcement_mode and journal_id must be
             // byte-for-byte identical per command_idempotency_contract_v1.
-            let enforcement_mode = idempotency_outcome_str_or(
-                &replayed.outcome, "target_mode", "enforcement_mode", replayed.key_label,
+            let enforcement_mode = idempotency_outcome_str_or(&replayed.outcome, "target_mode", "enforcement_mode", replayed.key_label,
                 &replayed.key_value, replayed.is_canonical,
             )?;
             let replayed_journal_id = replayed_journal_id(&replayed)?;
-            return Ok(CommandResult::P083EnforcementModeSet {
-                enforcement_mode, journal_id: replayed_journal_id, idempotency_request_id: replayed.request_id});
+            return Ok(CommandResult::P083EnforcementModeSet { enforcement_mode, journal_id: replayed_journal_id, idempotency_request_id: replayed.request_id});
         }
 
         // Per command_idempotency_contract_v1 transaction_rule: acquisition, side-effect writes,
@@ -4969,10 +4160,8 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
         let journal_id_inner = uuid::Uuid::new_v4().to_string();
         let lease_expires_at = (now + chrono::Duration::seconds(120)).to_rfc3339();
 
-        let (mut tx, p083_active_gen) = self.begin_idempotent_command_tx(
-                "command.P083SetEnforcementMode", journal, principal_id, &c.request_id,
-                "p083.set_enforcement_mode", &intent_hash, &lease_expires_at, "mode change",
-            ).await?;
+        let (mut tx, p083_active_gen) = self.begin_idempotent_command_tx("command.P083SetEnforcementMode", journal, principal_id, &c.request_id,
+                "p083.set_enforcement_mode", &intent_hash, &lease_expires_at, "mode change",).await?;
 
         // Read current mode (default to "disabled" if no row exists yet).
         let current_mode: String = sqlx::query_scalar("SELECT enforcement_mode FROM p083_enforcement_mode_state WHERE state_id = 'singleton'")
@@ -4983,8 +4172,7 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
         if current_mode == "disabled" && c.target_mode == "enforce" {
             let transition_label = "disabled_to_enforce_denied";
             db::metrics::record_p083_enforcement_mode_transition(transition_label, &current_mode);
-            fail_lease_journal_and_commit_tx(
-                tx, principal_id, &c.request_id, p083_active_gen, "disabled_to_enforce_denied",
+            fail_lease_journal_and_commit_tx(tx, principal_id, &c.request_id, p083_active_gen, "disabled_to_enforce_denied",
                 &journal.id, "ENFORCEMENT_TRANSITION_DENIED: disabled to enforce is not valid; transition through permissive first", "command.P083SetEnforcementMode", tx_started,
             ).await?;
             anyhow::bail!("ENFORCEMENT_TRANSITION_DENIED: cannot transition directly from disabled to enforce; use permissive first");
@@ -4997,14 +4185,11 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
                (journal_id, from_mode, to_mode, transition_state,
                 principal_id, request_id, commit_marker, initiated_at, committed_at)
                VALUES ($1, $2, $3, 'transitioning', $4, $5, NULL, $6, NULL)"#,
-        ).bind(&journal_id_inner).bind(&current_mode).bind(&c.target_mode).bind(principal_id).bind(&c.request_id).bind(&now_rfc3339).execute(&mut **tx)
-        .await;
+        ).bind(&journal_id_inner).bind(&current_mode).bind(&c.target_mode).bind(principal_id).bind(&c.request_id).bind(&now_rfc3339).execute(&mut **tx).await;
 
         if let Err(e) = insert_result {
-            fail_lease_journal_and_commit_tx(
-                tx, principal_id, &c.request_id, p083_active_gen, "transition_journal_insert_failed",
-                &journal.id, &e.to_string(), "command.P083SetEnforcementMode", tx_started,
-            ).await?;
+            fail_lease_journal_and_commit_tx(tx, principal_id, &c.request_id, p083_active_gen, "transition_journal_insert_failed",
+                &journal.id, &e.to_string(), "command.P083SetEnforcementMode", tx_started,).await?;
             return Err(e.into());
         }
 
@@ -5019,22 +4204,16 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
         ).bind(&journal_id_inner).bind(&now_rfc3339).bind(&journal_id_inner).execute(&mut **tx).await?;
 
         // Commit idempotency lease atomically with side effects and journal.
-        let outcome = serde_json::json!({
-            "target_mode": c.target_mode, "request_id": c.request_id,
+        let outcome = serde_json::json!({ "target_mode": c.target_mode, "request_id": c.request_id,
             "transition_journal_id": journal_id_inner,
             "journal_id": journal.id});
-        commit_idempotency_and_journal_tx(
-            tx, principal_id, &c.request_id, p083_active_gen,
-            &outcome, &journal.id, "command.P083SetEnforcementMode", tx_started,
-        ).await?;
+        commit_idempotency_and_journal_tx(tx, principal_id, &c.request_id, p083_active_gen,
+            &outcome, &journal.id, "command.P083SetEnforcementMode", tx_started,).await?;
 
         let transition_label = format!("{current_mode}_to_{}", c.target_mode);
         db::metrics::record_p083_enforcement_mode_transition(&transition_label, &c.target_mode);
 
-        Ok(CommandResult::P083EnforcementModeSet {
-            enforcement_mode: c.target_mode, journal_id: journal.id.clone(),
-            idempotency_request_id: c.request_id,
-        })
+        Ok(CommandResult::P083EnforcementModeSet { enforcement_mode: c.target_mode, journal_id: journal.id.clone(), idempotency_request_id: c.request_id, })
     }
 
     /// P083: Re-queue an AdvanceRun work item for a run that has failed or stalled.
@@ -5042,10 +4221,8 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
         validate_caller_request_id(&c.request_id)?;
         let principal_id = &caller.principal_id;
 
-        let intent_hash = canonical_intent_hash(&[
-            ("command", serde_json::Value::String("runs.retry".into())),
-            ("run_id", serde_json::Value::String(c.run_id.to_string())),
-        ]);
+        let intent_hash = canonical_intent_hash(&[("command", serde_json::Value::String("runs.retry".into())),
+            ("run_id", serde_json::Value::String(c.run_id.to_string())),]);
 
         if let Some(replayed) = self
             .check_idempotency_replay(principal_id, &c.request_id, "runs.retry", "runs.retry", &intent_hash, "retry", "RetryRun", true).await?
@@ -5060,49 +4237,36 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
 
         let tx = self.begin_run_command_with_journal("command.RetryRun", journal, c.run_id).await?;
 
-        let (mut tx, active_gen) = acquire_idempotency_lease_tx(tx, principal_id, &c.request_id, "runs.retry", &intent_hash, &lease_expires_at, "retry")
-        .await?;
+        let (mut tx, active_gen) = acquire_idempotency_lease_tx(tx, principal_id, &c.request_id, "runs.retry", &intent_hash, &lease_expires_at, "retry").await?;
 
-        let run = match runs::find_by_id_tx(&mut tx, c.run_id).await? {
-            Some(r) => r,
+        let run = match runs::find_by_id_tx(&mut tx, c.run_id).await? { Some(r) => r,
             None => {
                 let error = anyhow!("RUN_NOT_FOUND: run {} does not exist", c.run_id);
-                fail_lease_journal_and_commit_tx(
-                    tx, principal_id, &c.request_id, active_gen, "run_not_found",
-                    &journal.id, &error.to_string(), "command.RetryRun", tx_started,
-                ).await?;
+                fail_lease_journal_and_commit_tx(tx, principal_id, &c.request_id, active_gen, "run_not_found",
+                    &journal.id, &error.to_string(), "command.RetryRun", tx_started,).await?;
                 return Err(error);
             }
         };
 
         if run_forbids_retry(&run) {
             let error = anyhow!("RUN_NOT_RETRIABLE: run {} is in terminal state '{}' and cannot be retried", c.run_id, run.status);
-            fail_lease_journal_and_commit_tx(
-                tx, principal_id, &c.request_id, active_gen, "run_terminal",
-                &journal.id, &error.to_string(), "command.RetryRun", tx_started,
-            ).await?;
+            fail_lease_journal_and_commit_tx(tx, principal_id, &c.request_id, active_gen, "run_terminal",
+                &journal.id, &error.to_string(), "command.RetryRun", tx_started,).await?;
             return Err(error);
         }
 
         let work_item_id = uuid::Uuid::new_v4().to_string();
-        work_items::enqueue_coupled(
-            &mut tx,
-            &new_pending_work_item(
-                work_item_id.clone(), WorkItemKind::AdvanceRun,
-                serde_json::json!({
-                    "schema_version": "advance_run_payload.v1", "run_id": c.run_id.to_string(),
+        work_items::enqueue_coupled(&mut tx,
+            &new_pending_work_item(work_item_id.clone(), WorkItemKind::AdvanceRun,
+                serde_json::json!({ "schema_version": "advance_run_payload.v1", "run_id": c.run_id.to_string(),
                     "enqueue_reason": "retry_run",
                     "request_id": c.request_id
                 }).to_string(),
-                Some(c.run_id), None, now,
-            ),
-        ).await?;
+                Some(c.run_id), None, now,),).await?;
 
-        let scheduler_refresh = scheduler::refresh_queue_summaries_for_notification_tx(&mut tx, &self.capacity_config, now, "command.RetryRun", 0)
-        .await?;
+        let scheduler_refresh = scheduler::refresh_queue_summaries_for_notification_tx(&mut tx, &self.capacity_config, now, "command.RetryRun", 0).await?;
 
-        let outcome = serde_json::json!({
-            "command": "runs.retry", "run_id": c.run_id.to_string(),
+        let outcome = serde_json::json!({ "command": "runs.retry", "run_id": c.run_id.to_string(),
             "request_id": c.request_id, "work_item_id": work_item_id,
             "journal_id": journal.id});
         commit_idempotency_and_journal_tx(tx, principal_id, &c.request_id, active_gen, &outcome, &journal.id, "command.RetryRun", tx_started).await?;
@@ -5115,8 +4279,7 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
     /// P083: Force-reconcile a side effect to reconciled status with operator decision.
     /// command_idempotency_contract_v1 with TTL=300s; intent keyed on
     /// (command, side_effect_id, decision_json_digest).
-    async fn handle_force_reconcile_side_effect(
-        &self, c: ForceReconcileSideEffectCmd, journal: &CommandJournalEntry,
+    async fn handle_force_reconcile_side_effect(&self, c: ForceReconcileSideEffectCmd, journal: &CommandJournalEntry,
         caller: &CallerContext,
     ) -> Result<CommandResult> {
         use domain::side_effect::EffectRefusal;
@@ -5133,25 +4296,16 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
         // Include canonical decision_json digest in intent hash so same-effect/different-payload
         // requests cannot alias to a prior committed success (SEC-P083-HIGH-001).
         let decision_canonical = serde_json::to_string(&decision_value).unwrap_or_default();
-        let decision_json_intent_digest = {
-            use sha2::{Digest, Sha256};
-            format!("{:x}", Sha256::digest(decision_canonical.as_bytes()))
-        };
-        let intent_hash = canonical_intent_hash(&[
-            ("command", serde_json::Value::String("side_effects.force_reconcile".into())),
+        let decision_json_intent_digest = { use sha2::{Digest, Sha256}; format!("{:x}", Sha256::digest(decision_canonical.as_bytes())) };
+        let intent_hash = canonical_intent_hash(&[("command", serde_json::Value::String("side_effects.force_reconcile".into())),
             ("decision_json_digest", serde_json::Value::String(decision_json_intent_digest)),
-            ("side_effect_id", serde_json::Value::String(c.effect_id.clone())),
-        ]);
+            ("side_effect_id", serde_json::Value::String(c.effect_id.clone())),]);
 
-        if let Some(replayed) = self.check_idempotency_replay(
-                principal_id, &c.request_id, "side_effects.force_reconcile",
-                "side_effects.force_reconcile", &intent_hash, "force_reconcile",
-                "ForceReconcileSideEffect", true,
-            ).await?
+        if let Some(replayed) = self.check_idempotency_replay(principal_id, &c.request_id, "side_effects.force_reconcile",
+                "side_effects.force_reconcile", &intent_hash, "force_reconcile", "ForceReconcileSideEffect", true,).await?
         {
             let replayed_journal_id = replayed_journal_id(&replayed)?;
-            return Ok(CommandResult::SideEffectForceReconciled {
-                effect_id: c.effect_id, journal_id: replayed_journal_id,
+            return Ok(CommandResult::SideEffectForceReconciled { effect_id: c.effect_id, journal_id: replayed_journal_id,
                 idempotency_request_id: replayed.request_id});
         }
 
@@ -5160,26 +4314,20 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
         // TTL=300s per command_idempotency_contract_v1.ttl_seconds for side_effects.force_reconcile.
         let lease_expires_at = (now + chrono::Duration::seconds(300)).to_rfc3339();
 
-        let (mut tx, active_gen) = self.begin_idempotent_command_tx(
-                "command.ForceReconcileSideEffect", journal, principal_id, &c.request_id,
-                "side_effects.force_reconcile", &intent_hash, &lease_expires_at, "force_reconcile",
-            ).await?;
+        let (mut tx, active_gen) = self.begin_idempotent_command_tx("command.ForceReconcileSideEffect", journal, principal_id, &c.request_id,
+                "side_effects.force_reconcile", &intent_hash, &lease_expires_at, "force_reconcile",).await?;
 
         let effect_id = domain::side_effect::SideEffectId::from_str(&c.effect_id);
-        let effect = match side_effects_repo::find_by_id_conn(&mut tx, &effect_id).await? {
-            Some(e) => e,
+        let effect = match side_effects_repo::find_by_id_conn(&mut tx, &effect_id).await? { Some(e) => e,
             None => {
                 let error = anyhow!("EFFECT_NOT_FOUND: side effect {} does not exist", c.effect_id);
-                fail_lease_journal_and_commit_tx(
-                    tx, principal_id, &c.request_id, active_gen, "effect_not_found",
-                    &journal.id, &error.to_string(), "command.ForceReconcileSideEffect", tx_started,
-                ).await?;
+                fail_lease_journal_and_commit_tx(tx, principal_id, &c.request_id, active_gen, "effect_not_found",
+                    &journal.id, &error.to_string(), "command.ForceReconcileSideEffect", tx_started,).await?;
                 return Err(error);
             }
         };
 
-        if matches!(
-            effect.effect_kind,
+        if matches!(effect.effect_kind,
             domain::side_effect::EffectKind::GitPush
                 | domain::side_effect::EffectKind::ConnectUpload
         ) && runs::find_by_id_tx(&mut tx, effect.run_id).await?.is_some_and(|run| run.uses_versioned_outputs())
@@ -5193,15 +4341,12 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
             return Err(error);
         }
         if !effect.status.is_unresolved() {
-            let error: anyhow::Error = EffectRefusal::not_applicable(
-                &effect_id,
+            let error: anyhow::Error = EffectRefusal::not_applicable(&effect_id,
                 domain::side_effect::MCP_ERROR_INVALID_STATUS_TRANSITION,
                 format!("EFFECT_NOT_RECONCILABLE: side effect {} is already in terminal status '{}'", c.effect_id, effect.status),
             ).into();
-            fail_lease_journal_and_commit_tx(
-                tx, principal_id, &c.request_id, active_gen, "effect_terminal",
-                &journal.id, &error.to_string(), "command.ForceReconcileSideEffect", tx_started,
-            ).await?;
+            fail_lease_journal_and_commit_tx(tx, principal_id, &c.request_id, active_gen, "effect_terminal",
+                &journal.id, &error.to_string(), "command.ForceReconcileSideEffect", tx_started,).await?;
             return Err(error);
         }
 
@@ -5210,61 +4355,43 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
                 .map(|reason| ("effects.clear_after_manual_verification", reason))});
         if let Some((tool, reason)) = refused {
             let error: anyhow::Error = EffectRefusal::invalid_decision(&effect_id, tool, format!("EFFECT_NOT_RECONCILABLE: {reason}")).into();
-            fail_lease_journal_and_commit_tx(
-                tx, principal_id, &c.request_id, active_gen, "effect_not_reconcilable",
-                &journal.id, &error.to_string(), "command.ForceReconcileSideEffect", tx_started,
-            ).await?;
+            fail_lease_journal_and_commit_tx(tx, principal_id, &c.request_id, active_gen, "effect_not_reconcilable",
+                &journal.id, &error.to_string(), "command.ForceReconcileSideEffect", tx_started,).await?;
             return Err(error);
         }
 
         let decision_json_hash = sha256_hex(c.decision_json.as_bytes());
-        let disposition_outcome = side_effects_repo::apply_operator_disposition_tx(
-            &mut tx, &effect_id, domain::side_effect::SideEffectStatus::Reconciled,
-            "mcp_operator",
-            &c.request_id, &c.decision_json, &decision_json_hash, principal_id,
-            now,
-        ).await?;
+        let disposition_outcome = side_effects_repo::apply_operator_disposition_tx(&mut tx, &effect_id, domain::side_effect::SideEffectStatus::Reconciled,
+            "mcp_operator", &c.request_id, &c.decision_json, &decision_json_hash, principal_id, now,).await?;
 
         match &disposition_outcome {
             db::repos::side_effects::DispositionOutcome::Applied
             | db::repos::side_effects::DispositionOutcome::AlreadyApplied => {}
             db::repos::side_effects::DispositionOutcome::PayloadMismatch => {
-                let error: anyhow::Error = EffectRefusal::not_applicable(
-                    &effect_id,
+                let error: anyhow::Error = EffectRefusal::not_applicable(&effect_id,
                     domain::side_effect::MCP_ERROR_DISPOSITION_PAYLOAD_MISMATCH,
-                    format!(
-                        "DISPOSITION_PAYLOAD_MISMATCH: request_id {} already used for effect {} with different decision_json",
-                        c.request_id, c.effect_id
-                    ),
+                    format!("DISPOSITION_PAYLOAD_MISMATCH: request_id {} already used for effect {} with different decision_json", c.request_id, c.effect_id),
                 ).into();
-                fail_lease_journal_and_commit_tx(
-                    tx, principal_id, &c.request_id, active_gen, "disposition_payload_mismatch",
-                    &journal.id, &error.to_string(), "command.ForceReconcileSideEffect", tx_started,
-                ).await?;
+                fail_lease_journal_and_commit_tx(tx, principal_id, &c.request_id, active_gen, "disposition_payload_mismatch",
+                    &journal.id, &error.to_string(), "command.ForceReconcileSideEffect", tx_started,).await?;
                 return Err(error);
             }
             db::repos::side_effects::DispositionOutcome::NotApplicable => {
-                let error: anyhow::Error = EffectRefusal::not_applicable(
-                    &effect_id,
+                let error: anyhow::Error = EffectRefusal::not_applicable(&effect_id,
                     domain::side_effect::MCP_ERROR_INVALID_STATUS_TRANSITION,
                     format!("EFFECT_NOT_RECONCILABLE: side effect {} is not in a reconcilable state", c.effect_id),
                 ).into();
-                fail_lease_journal_and_commit_tx(
-                    tx, principal_id, &c.request_id, active_gen, "effect_not_reconcilable",
-                    &journal.id, &error.to_string(), "command.ForceReconcileSideEffect", tx_started,
-                ).await?;
+                fail_lease_journal_and_commit_tx(tx, principal_id, &c.request_id, active_gen, "effect_not_reconcilable",
+                    &journal.id, &error.to_string(), "command.ForceReconcileSideEffect", tx_started,).await?;
                 return Err(error);
             }
         }
 
-        let outcome = serde_json::json!({
-            "command": "side_effects.force_reconcile", "effect_id": c.effect_id,
+        let outcome = serde_json::json!({ "command": "side_effects.force_reconcile", "effect_id": c.effect_id,
             "request_id": c.request_id,
             "journal_id": journal.id});
-        commit_idempotency_and_journal_tx(
-            tx, principal_id, &c.request_id, active_gen,
-            &outcome, &journal.id, "command.ForceReconcileSideEffect", tx_started,
-        ).await?;
+        commit_idempotency_and_journal_tx(tx, principal_id, &c.request_id, active_gen,
+            &outcome, &journal.id, "command.ForceReconcileSideEffect", tx_started,).await?;
 
         Ok(CommandResult::SideEffectForceReconciled {effect_id: c.effect_id, journal_id: journal.id.clone(), idempotency_request_id: c.request_id,})
     }
@@ -5273,8 +4400,7 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
     /// Atomically: moves process_fate to absent_verified and transitions the held
     /// provider_cancellation_intents row back to requested so settlement can resume.
     /// Per manual_process_identity_check_ui_v1.available_actions.mark_process_absent.
-    async fn handle_mark_provider_session_process_absent(
-        &self, c: MarkProviderSessionProcessAbsentCmd, journal: &CommandJournalEntry,
+    async fn handle_mark_provider_session_process_absent(&self, c: MarkProviderSessionProcessAbsentCmd, journal: &CommandJournalEntry,
         caller: &CallerContext,
     ) -> Result<CommandResult> {
         validate_caller_request_id(&c.request_id)?;
@@ -5284,38 +4410,28 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
         let session = provider_sessions::find_by_id(&self.pool, &c.provider_session_id).await?
             .ok_or_else(|| {anyhow::anyhow!("PROVIDER_SESSION_NOT_FOUND: provider_session_id {} does not exist", c.provider_session_id)})?;
 
-        let intent_hash = canonical_intent_hash(&[
-            ("command", serde_json::Value::String("provider_session.mark_process_absent".into())),
+        let intent_hash = canonical_intent_hash(&[("command", serde_json::Value::String("provider_session.mark_process_absent".into())),
             ("provider_session_id", serde_json::Value::String(c.provider_session_id.clone())),
-            ("cancellation_epoch", serde_json::Value::Number(c.cancellation_epoch.into())),
-        ]);
+            ("cancellation_epoch", serde_json::Value::Number(c.cancellation_epoch.into())),]);
 
         let now = Utc::now();
         let tx_started = Instant::now();
         let lease_expires_at = (now + chrono::Duration::seconds(120)).to_rfc3339();
 
         // Fast-path replay check (read-only, before opening transaction).
-        if let Some(replayed) = self.check_idempotency_replay(
-                principal_id, &c.request_id, "provider_session.mark_process_absent",
-                "mark_process_absent", &intent_hash, "mark_process_absent",
-                "P083 MarkProviderSessionProcessAbsent", false,
-            ).await?
+        if let Some(replayed) = self.check_idempotency_replay(principal_id, &c.request_id, "provider_session.mark_process_absent",
+                "mark_process_absent", &intent_hash, "mark_process_absent", "P083 MarkProviderSessionProcessAbsent", false,).await?
         {
-            let cancellation_epoch = idempotency_outcome_i64(
-                &replayed.outcome, "cancellation_epoch", replayed.key_label,
+            let cancellation_epoch = idempotency_outcome_i64(&replayed.outcome, "cancellation_epoch", replayed.key_label,
                 &replayed.key_value, replayed.is_canonical,
             )?;
             let replayed_journal_id = replayed_journal_id(&replayed)?;
-            return Ok(CommandResult::ProviderSessionMarkedAbsent {
-                provider_session_id: c.provider_session_id.clone(), cancellation_epoch,
+            return Ok(CommandResult::ProviderSessionMarkedAbsent { provider_session_id: c.provider_session_id.clone(), cancellation_epoch,
                 journal_id: replayed_journal_id, idempotency_request_id: replayed.request_id});
         }
 
-        let (mut tx, active_gen) = self.begin_idempotent_command_tx(
-                "command.MarkProviderSessionProcessAbsent", journal, principal_id, &c.request_id,
-                "provider_session.mark_process_absent", &intent_hash, &lease_expires_at,
-                "mark_process_absent",
-            ).await?;
+        let (mut tx, active_gen) = self.begin_idempotent_command_tx("command.MarkProviderSessionProcessAbsent", journal, principal_id, &c.request_id,
+                "provider_session.mark_process_absent", &intent_hash, &lease_expires_at, "mark_process_absent",).await?;
 
         // Atomically: set process_fate=absent_verified and re-open the held intent.
         let updated = provider_sessions::mark_process_absent_verified_tx(&mut tx, &c.provider_session_id, c.cancellation_epoch).await?;
@@ -5326,51 +4442,40 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
                  provider_session_id={} cancellation_epoch={}",
                 c.provider_session_id,
                 c.cancellation_epoch);
-            fail_lease_journal_and_commit_tx(
-                tx, principal_id, &c.request_id, active_gen, "held_intent_not_found",
-                &journal.id, &error.to_string(), "command.MarkProviderSessionProcessAbsent", tx_started,
-            ).await?;
+            fail_lease_journal_and_commit_tx(tx, principal_id, &c.request_id, active_gen, "held_intent_not_found",
+                &journal.id, &error.to_string(), "command.MarkProviderSessionProcessAbsent", tx_started,).await?;
             return Err(error);
         }
 
-        let outcome = serde_json::json!({
-            "provider_session_id": c.provider_session_id, "cancellation_epoch": c.cancellation_epoch,
+        let outcome = serde_json::json!({ "provider_session_id": c.provider_session_id, "cancellation_epoch": c.cancellation_epoch,
             "request_id": c.request_id, "journal_id": journal.id});
-        commit_idempotency_and_journal_tx(
-            tx, principal_id, &c.request_id, active_gen,
-            &outcome, &journal.id, "command.MarkProviderSessionProcessAbsent", tx_started,
-        ).await?;
+        commit_idempotency_and_journal_tx(tx, principal_id, &c.request_id, active_gen,
+            &outcome, &journal.id, "command.MarkProviderSessionProcessAbsent", tx_started,).await?;
 
         let provider_label = session.provider.clone();
         db::metrics::record_p083_provider_cancellation_intent(&provider_label, "requested", "operator_cancel");
 
-        tracing::info!(
-            provider_session_id = %c.provider_session_id, cancellation_epoch = c.cancellation_epoch,
+        tracing::info!(provider_session_id = %c.provider_session_id, cancellation_epoch = c.cancellation_epoch,
             "P083 MarkProviderSessionProcessAbsent: process_fate=absent_verified; held intent re-opened to requested");
 
-        Ok(CommandResult::ProviderSessionMarkedAbsent {
-            provider_session_id: c.provider_session_id, cancellation_epoch: c.cancellation_epoch,
+        Ok(CommandResult::ProviderSessionMarkedAbsent { provider_session_id: c.provider_session_id, cancellation_epoch: c.cancellation_epoch,
             journal_id: journal.id.clone(), idempotency_request_id: c.request_id,
         })
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn check_idempotency_replay(
-        &self, principal_id: &str, request_id: &str, command_name: &str,
-        outcome_label: &str, intent_hash: &str, pending_label: &str,
-        log_label: &str, require_command_match: bool,
+    async fn check_idempotency_replay(&self, principal_id: &str, request_id: &str, command_name: &str,
+        outcome_label: &str, intent_hash: &str, pending_label: &str, log_label: &str, require_command_match: bool,
     ) -> Result<Option<ReplayedLease>> {
         if let Some(existing) = command_idempotency::find_active_by_request(&self.pool, principal_id, request_id).await?
         {
             ensure_idempotency_intent_matches(&existing, command_name, intent_hash, request_id)?;
             if existing.lease_state == "committed" {
                 tracing::info!(request_id = %request_id, "{log_label}: replaying committed lease");
-                let outcome = parse_idempotency_outcome_json(
-                    existing.outcome_json.as_deref(), outcome_label, "request_id",
+                let outcome = parse_idempotency_outcome_json(existing.outcome_json.as_deref(), outcome_label, "request_id",
                     request_id, false, require_command_match,
                 )?;
-                return Ok(Some(ReplayedLease {
-                    outcome, request_id: request_id.to_string(), key_label: "request_id",
+                return Ok(Some(ReplayedLease { outcome, request_id: request_id.to_string(), key_label: "request_id",
                     key_value: request_id.to_string(), is_canonical: false,
                 }));
             } else if existing.lease_state == "pending" { ensure_pending_lease_expired(&existing.expires_at, Utc::now(), pending_label, request_id,)?; }
@@ -5380,15 +4485,12 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
         {
             if canonical.request_id != request_id {
                 command_idempotency::insert_alias(&self.pool, principal_id, command_name, intent_hash, request_id, &canonical.request_id).await?;
-                let outcome = parse_idempotency_outcome_json(
-                    canonical.outcome_json.as_deref(), outcome_label, "intent_hash",
+                let outcome = parse_idempotency_outcome_json(canonical.outcome_json.as_deref(), outcome_label, "intent_hash",
                     intent_hash, true, require_command_match,
                 )?;
-                tracing::info!(
-                    request_id = %request_id, canonical_request_id = %canonical.request_id,
+                tracing::info!(request_id = %request_id, canonical_request_id = %canonical.request_id,
                     "{log_label}: alias replay for same-intent committed lease");
-                return Ok(Some(ReplayedLease {
-                    outcome, request_id: canonical.request_id, key_label: "intent_hash",
+                return Ok(Some(ReplayedLease { outcome, request_id: canonical.request_id, key_label: "intent_hash",
                     key_value: intent_hash.to_string(), is_canonical: true,
                 }));
             }
@@ -5399,35 +4501,25 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
 
 struct ReplayedLease { outcome: serde_json::Value, request_id: String, key_label: &'static str, key_value: String, is_canonical: bool }
 
-async fn acquire_idempotency_lease_tx(
-    mut tx: db::writer::QueuedTransaction, principal_id: &str,
-    request_id: &str, command_name: &str, intent_hash: &str,
-    lease_expires_at: &str, in_flight_label: &str,
+async fn acquire_idempotency_lease_tx(mut tx: db::writer::QueuedTransaction, principal_id: &str,
+    request_id: &str, command_name: &str, intent_hash: &str, lease_expires_at: &str, in_flight_label: &str,
 ) -> Result<(db::writer::QueuedTransaction, i64)> {
-    if let Some(new_gen) = command_idempotency::reacquire_expired_tx(&mut tx, principal_id, request_id, command_name, intent_hash, lease_expires_at)
-    .await?
+    if let Some(new_gen) = command_idempotency::reacquire_expired_tx(&mut tx, principal_id, request_id, command_name, intent_hash, lease_expires_at).await?
     { return Ok((tx, new_gen)); }
     let acquired = command_idempotency::acquire_tx(&mut tx, principal_id, request_id, command_name, intent_hash, 1, lease_expires_at).await?;
-    if !acquired {
-        tx.rollback().await.ok();
-        anyhow::bail!("IDEMPOTENCY_IN_FLIGHT: concurrent {in_flight_label} for request_id {request_id}");
-    }
+    if !acquired { tx.rollback().await.ok(); anyhow::bail!("IDEMPOTENCY_IN_FLIGHT: concurrent {in_flight_label} for request_id {request_id}"); }
     Ok((tx, 1))
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn commit_idempotency_and_journal_tx(
-    mut tx: db::writer::QueuedTransaction, principal_id: &str,
-    request_id: &str, active_gen: i64, outcome: &serde_json::Value,
-    journal_id: &str, tx_label: &str, tx_started: Instant,
+async fn commit_idempotency_and_journal_tx(mut tx: db::writer::QueuedTransaction, principal_id: &str,
+    request_id: &str, active_gen: i64, outcome: &serde_json::Value, journal_id: &str, tx_label: &str, tx_started: Instant,
 ) -> Result<()> {
     let commit_result = command_idempotency::commit_tx(&mut tx, principal_id, request_id, active_gen, &outcome.to_string()).await;
     match commit_result {
         Err(e) => {
-            fail_lease_journal_and_commit_tx(
-                tx, principal_id, request_id, active_gen, "commit_tx_failed",
-                journal_id, &e.to_string(), tx_label, tx_started,
-            ).await?;
+            fail_lease_journal_and_commit_tx(tx, principal_id, request_id, active_gen, "commit_tx_failed",
+                journal_id, &e.to_string(), tx_label, tx_started,).await?;
             return Err(e);
         }
         Ok(false) => { return Err(fail_journal_on_idempotency_cas_failure(tx, journal_id, request_id, tx_label, tx_started,).await); }
@@ -5443,8 +4535,7 @@ async fn complete_journal_and_commit_tx(mut tx: db::writer::QueuedTransaction, j
     Ok(())
 }
 
-async fn refresh_complete_and_commit_tx(
-    mut tx: db::writer::QueuedTransaction, capacity_config: &InvokeAgentCapacityConfig,
+async fn refresh_complete_and_commit_tx(mut tx: db::writer::QueuedTransaction, capacity_config: &InvokeAgentCapacityConfig,
     now: DateTime<Utc>, journal_id: &str, tx_label: &str, tx_started: Instant,
 ) -> Result<scheduler::RefreshQueueSummariesResult> {
     let scheduler_refresh = scheduler::refresh_queue_summaries_for_notification_tx(&mut tx, capacity_config, now, tx_label, 0).await?;
@@ -5453,10 +4544,8 @@ async fn refresh_complete_and_commit_tx(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn fail_resolve_approval_tx(
-    mut tx: db::writer::QueuedTransaction, principal_id: &str,
-    request_id: &Option<String>, active_gen: Option<i64>, failure_code: &str,
-    action_name: &str, latency_label: &str, tx_started: Instant,
+async fn fail_resolve_approval_tx(mut tx: db::writer::QueuedTransaction, principal_id: &str,
+    request_id: &Option<String>, active_gen: Option<i64>, failure_code: &str, action_name: &str, latency_label: &str, tx_started: Instant,
 ) -> Result<()> {
     if let (Some(ref req_id), Some(gen)) = (request_id, active_gen) {
         command_idempotency::fail_operator_tx(&mut tx, principal_id, req_id, gen, failure_code).await?;
@@ -5467,8 +4556,7 @@ async fn fail_resolve_approval_tx(
     Ok(())
 }
 
-async fn upsert_p083_enforcement_mode_tx(
-    tx: &mut db::writer::QueuedTransaction, enforcement_mode: &str,
+async fn upsert_p083_enforcement_mode_tx(tx: &mut db::writer::QueuedTransaction, enforcement_mode: &str,
     reason: &str, now_rfc3339: &str,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
@@ -5487,10 +4575,8 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
     Ok(())
 }
 
-async fn apply_quota_retry_budget_for_stage_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, run_id: RunId,
-    stage_execution_id: domain::ids::StageExecutionId, consume_quota_budget_now: bool,
-    journal_id: &str,
+async fn apply_quota_retry_budget_for_stage_tx(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, run_id: RunId,
+    stage_execution_id: domain::ids::StageExecutionId, consume_quota_budget_now: bool, journal_id: &str,
 ) -> Result<()> {
     let now = Utc::now();
     let ledgers = agent_retry_budget_ledger::list_quota_for_stage_tx(tx, run_id, stage_execution_id).await?;
@@ -5516,17 +4602,12 @@ fn phase_b_dogfood_exit_metric_snapshot(workspace_root: &str) -> Option<PhaseBDo
     let guidance_rate = gate_results.get("operator_guidance_sufficient_rate")?.as_f64()?;
     let evidence_source = payload.get("record_id").and_then(|value| value.as_str()).unwrap_or("phase_b_dogfood_exit_record").to_string();
 
-    Some(PhaseBDogfoodMetricSnapshot {
-        completion_rate, sample_size,
-        guidance_sufficient_count: (guidance_rate * sample_size as f64).round() as i64,
-        evidence_source,
+    Some(PhaseBDogfoodMetricSnapshot { completion_rate, sample_size,
+        guidance_sufficient_count: (guidance_rate * sample_size as f64).round() as i64, evidence_source,
     })
 }
 
-fn resolve_start_run_review_routing_json(
-    explicit_json: Option<&str>, idea_body: &str, operator_id: Option<&str>,
-    now: DateTime<Utc>,
-) -> Result<String> {
+fn resolve_start_run_review_routing_json(explicit_json: Option<&str>, idea_body: &str, operator_id: Option<&str>, now: DateTime<Utc>,) -> Result<String> {
     if let Some(json) = explicit_json {
         let opts: domain::routing::ReviewRoutingOptions = serde_json::from_str(json).map_err(|error| anyhow!("{error}"))?;
         validate_review_routing_options(&opts)?;
@@ -5537,10 +4618,7 @@ fn resolve_start_run_review_routing_json(
     let mut has_hint = false;
     if let Ok(yaml) = serde_yaml::from_str::<serde_yaml::Value>(idea_body) {
         if let Some(mode) = yaml_lookup_string(&yaml, &["idea.review_mode"]).or_else(|| yaml_lookup_string(&yaml, &["idea", "review_mode"]))
-        {
-            opts.mode = mode.parse::<domain::routing::ReviewRoutingMode>().map_err(|error| anyhow!("{error}"))?;
-            has_hint = true;
-        }
+        { opts.mode = mode.parse::<domain::routing::ReviewRoutingMode>().map_err(|error| anyhow!("{error}"))?; has_hint = true; }
 
         if let Some(override_node) = yaml_lookup(&yaml, &["reviewer_override"]) {
             opts.force_include = yaml_lookup_string_list(override_node, &["force_include"]);
@@ -5552,10 +4630,7 @@ fn resolve_start_run_review_routing_json(
 
     validate_review_routing_options(&opts)?;
     if has_hint && (opts.override_reason.is_some() || !opts.force_include.is_empty() || !opts.force_exclude.is_empty())
-    {
-        opts.operator_id = operator_id.map(str::to_string);
-        opts.created_at = Some(now);
-    }
+    { opts.operator_id = operator_id.map(str::to_string); opts.created_at = Some(now); }
 
     serde_json::to_string(&opts).map_err(Into::into)
 }
@@ -5586,8 +4661,7 @@ fn yaml_lookup_string_list(value: &serde_yaml::Value, path: &[&str]) -> Vec<Stri
     value.as_str().map(| item | {item.split(',').map(str::trim).filter(| item | !item.is_empty()).map(str::to_string).collect()}).unwrap_or_default()
 }
 
-async fn find_pending_stage_approval_tx(
-    tx: &mut Transaction<'_, Postgres>, run_id: RunId, stage_id: &str,
+async fn find_pending_stage_approval_tx(tx: &mut Transaction<'_, Postgres>, run_id: RunId, stage_id: &str,
     p039: Option<&crate::run_carry_forward::approval::ResolutionEvidence>,
 ) -> Result<Option<domain::approval::Approval>> {
     let pending = approvals::list_by_run_tx(tx, run_id).await?;
@@ -5597,18 +4671,15 @@ async fn find_pending_stage_approval_tx(
     }))
 }
 
-async fn validate_p039_resolution_tx(
-    tx: &mut Transaction<'_, Postgres>, approval_id: domain::ids::ApprovalId,
+async fn validate_p039_resolution_tx(tx: &mut Transaction<'_, Postgres>, approval_id: domain::ids::ApprovalId,
     p039: Option<&crate::run_carry_forward::approval::ResolutionEvidence>,
 ) -> Result<()> {
     if let Some(p039) = p039 { db::repos::run_continuation_approvals::validate_resolution_tx(tx, approval_id, p039.stage, &p039.evidence,).await?; }
     Ok(())
 }
 
-async fn settle_granted_stage_after_approval_tx(
-    tx: &mut Transaction<'_, Postgres>, run_id: RunId, stage_id: &str,
-    approval_id: domain::ids::ApprovalId,
-    p039: Option<&crate::run_carry_forward::approval::ResolutionEvidence>,
+async fn settle_granted_stage_after_approval_tx(tx: &mut Transaction<'_, Postgres>, run_id: RunId, stage_id: &str,
+    approval_id: domain::ids::ApprovalId, p039: Option<&crate::run_carry_forward::approval::ResolutionEvidence>,
     post_approval: &PostApprovalInspection, now: DateTime<Utc>,
 ) -> Result<(Option<(StageExecutionId, StageStatus)>, bool)> {
     let run_stages = stages::list_by_run_tx(tx, run_id).await?;
@@ -5629,61 +4700,39 @@ async fn settle_granted_stage_after_approval_tx(
     Ok((Some((stage.id, StageStatus::Running)), false))
 }
 
-async fn supersede_current_workflow_conflict_tx(
-    tx: &mut Transaction<'_, Postgres>, run_id: RunId, stage_id: &str,
-    now: DateTime<Utc>, resolution_json: serde_json::Value,
-    cursor_status: &str, selected_next_state_id: &str,
+async fn supersede_current_workflow_conflict_tx(tx: &mut Transaction<'_, Postgres>, run_id: RunId, stage_id: &str,
+    now: DateTime<Utc>, resolution_json: serde_json::Value, cursor_status: &str, selected_next_state_id: &str,
 ) -> Result<()> {
     let Some(conflict) = workflow_conflicts::get_current_blocking_conflict_tx(tx, run_id).await?
     else { return Ok(()); };
     if conflict.current_state_id != stage_id { return Ok(()); }
-    workflow_conflicts::transition_conflict_status_tx(
-        tx, &conflict.conflict_id, WorkflowConflictStatus::Superseded,
-        now, Some(resolution_json), None, None,
-    ).await?;
-    workflow_conflicts::upsert_transition_cursor_tx(
-        tx,
-        &WorkflowTransitionCursorRecord {
-            schema_version: WorkflowTransitionCursorRecord::SCHEMA_VERSION.to_string(),
-            run_id: run_id.to_string(), current_state_id: stage_id.to_string(),
-            cursor_status: cursor_status.to_string(),
-            resume_policy: "continue_from_selected_transition".to_string(),
-            selected_transition_id: None,
-            selected_next_state_id: Some(selected_next_state_id.to_string()),
-            conflict_id: Some(conflict.conflict_id),
-            conflict_fingerprint: Some(conflict.conflict_fingerprint),
-            candidate_transition_hash: Some(conflict.candidate_transition_hash),
-            terminal_failure_reason: None, updated_at: now,
-        },
-    ).await?;
+    workflow_conflicts::transition_conflict_status_tx(tx, &conflict.conflict_id, WorkflowConflictStatus::Superseded,
+        now, Some(resolution_json), None, None,).await?;
+    workflow_conflicts::upsert_transition_cursor_tx(tx,
+        &WorkflowTransitionCursorRecord { schema_version: WorkflowTransitionCursorRecord::SCHEMA_VERSION.to_string(),
+            run_id: run_id.to_string(), current_state_id: stage_id.to_string(), cursor_status: cursor_status.to_string(),
+            resume_policy: "continue_from_selected_transition".to_string(), selected_transition_id: None,
+            selected_next_state_id: Some(selected_next_state_id.to_string()), conflict_id: Some(conflict.conflict_id),
+            conflict_fingerprint: Some(conflict.conflict_fingerprint), candidate_transition_hash: Some(conflict.candidate_transition_hash),
+            terminal_failure_reason: None, updated_at: now, },).await?;
     Ok(())
 }
 
-async fn supersede_current_workflow_conflict_for_stage_retry_tx(
-    tx: &mut Transaction<'_, Postgres>, run_id: RunId, stage_id: &str,
+async fn supersede_current_workflow_conflict_for_stage_retry_tx(tx: &mut Transaction<'_, Postgres>, run_id: RunId, stage_id: &str,
     now: DateTime<Utc>, journal_id: &str,
 ) -> Result<()> {
-    supersede_current_workflow_conflict_tx(
-        tx, run_id, stage_id, now,
-        serde_json::json!({"resolution_kind": "operator_stage_retry", "stage_id": stage_id, "journal_id": journal_id,}),
-        "stage_retry_scheduled", stage_id,
+    supersede_current_workflow_conflict_tx(tx, run_id, stage_id, now,
+        serde_json::json!({"resolution_kind": "operator_stage_retry", "stage_id": stage_id, "journal_id": journal_id,}), "stage_retry_scheduled", stage_id,
     ).await
 }
 
-async fn supersede_current_workflow_conflict_for_manual_release_rejection_tx(
-    tx: &mut Transaction<'_, Postgres>, run_id: RunId, stage_id: &str,
+async fn supersede_current_workflow_conflict_for_manual_release_rejection_tx(tx: &mut Transaction<'_, Postgres>, run_id: RunId, stage_id: &str,
     now: DateTime<Utc>, journal_id: &str,
 ) -> Result<()> {
-    supersede_current_workflow_conflict_tx(
-        tx, run_id, stage_id, now,
-        serde_json::json!({
-            "resolution_kind": "manual_release_rejection_loopback",
-            "from_stage_id": stage_id,
-            "selected_next_state_id": "state_10_implementation_refined",
-            "journal_id": journal_id,
-        }),
-        "manual_release_rejection_loopback", "state_10_implementation_refined",
-    ).await
+    supersede_current_workflow_conflict_tx(tx, run_id, stage_id, now,
+        serde_json::json!({ "resolution_kind": "manual_release_rejection_loopback",
+            "from_stage_id": stage_id, "selected_next_state_id": "state_10_implementation_refined", "journal_id": journal_id, }),
+        "manual_release_rejection_loopback", "state_10_implementation_refined",).await
 }
 
 /// P077 BLK-010: Validate that the caller-supplied capability matches the canonical
@@ -5697,11 +4746,8 @@ fn validate_proposal_gate_authorization(c: &SettleProposalGateCmd) -> Result<()>
     const CANONICAL_CAPABILITY: &str = "ProposalGateSettle";
     if c.capability.trim().is_empty() { anyhow::bail!("empty capability: must be '{}'", CANONICAL_CAPABILITY); }
     if c.capability != CANONICAL_CAPABILITY { anyhow::bail!("invalid capability '{}': must be '{}'", c.capability, CANONICAL_CAPABILITY); }
-    const ALLOWED_AUTHORITIES: &[&str] =
-        &["release_owner", "control_plane_owner", "proposal_owner"];
-    if !ALLOWED_AUTHORITIES.contains(&c.authority.as_str()) {
-        anyhow::bail!("invalid authority '{}': must be one of {:?}", c.authority, ALLOWED_AUTHORITIES);
-    }
+    const ALLOWED_AUTHORITIES: &[&str] = &["release_owner", "control_plane_owner", "proposal_owner"];
+    if !ALLOWED_AUTHORITIES.contains(&c.authority.as_str()) { anyhow::bail!("invalid authority '{}': must be one of {:?}", c.authority, ALLOWED_AUTHORITIES); }
     Ok(())
 }
 
@@ -5712,21 +4758,15 @@ fn validate_accepted_risk_lineage(c: &SettleProposalGateCmd) -> Result<()> {
     Ok(())
 }
 
-
 // boundary-no-op: internal idempotency replay/lease/CAS helpers preserving exact wire/error/tx semantics.
-fn new_pending_work_item(
-    id: String, kind: WorkItemKind, payload_json: String, run_id: Option<RunId>,
+fn new_pending_work_item(id: String, kind: WorkItemKind, payload_json: String, run_id: Option<RunId>,
     stage_id: Option<String>, now: chrono::DateTime<Utc>,
 ) -> WorkItem {
-    WorkItem {
-        id, kind, payload_json, status: WorkItemStatus::Pending,
-        run_id, stage_id, created_at: now, scheduled_at: now, attempt_count: 0,
-        last_error: None,
-    }
+    WorkItem { id, kind, payload_json, status: WorkItemStatus::Pending,
+        run_id, stage_id, created_at: now, scheduled_at: now, attempt_count: 0, last_error: None, }
 }
 
-fn ensure_idempotency_intent_matches(
-    existing: &command_idempotency::CommandIdempotencyLease,
+fn ensure_idempotency_intent_matches(existing: &command_idempotency::CommandIdempotencyLease,
     expected_command: &str, intent_hash: &str, request_id: &str,
 ) -> Result<()> {
     if existing.command != expected_command || existing.intent_hash != intent_hash {
@@ -5735,8 +4775,7 @@ fn ensure_idempotency_intent_matches(
     Ok(())
 }
 
-fn ensure_idempotency_intent_matches_short(
-    existing: &command_idempotency::CommandIdempotencyLease,
+fn ensure_idempotency_intent_matches_short(existing: &command_idempotency::CommandIdempotencyLease,
     expected_command: &str, intent_hash: &str, request_id: &str,
 ) -> Result<()> {
     if existing.command != expected_command || existing.intent_hash != intent_hash {
@@ -5747,71 +4786,50 @@ fn ensure_idempotency_intent_matches_short(
 
 fn bail_idempotency_terminal_failure(request_id: &str, existing: &command_idempotency::CommandIdempotencyLease, default_code: &str) -> Result<()> {
     let failure_code = existing.failure_code.as_deref().unwrap_or(default_code);
-    anyhow::bail!(
-        "IDEMPOTENCY_TERMINAL_FAILURE: request_id {} previously failed with code '{}'; submit a new request_id to retry",
-        request_id,
-        failure_code);
+    anyhow::bail!("IDEMPOTENCY_TERMINAL_FAILURE: request_id {} previously failed with code '{}'; submit a new request_id to retry", request_id, failure_code);
 }
 
 fn ensure_pending_lease_expired(expires_at: &str, now: DateTime<Utc>, in_flight_label: &str, request_id: &str) -> Result<()> {
     let expires_at_dt = chrono::DateTime::parse_from_rfc3339(expires_at).map(|e| e.with_timezone(&Utc)).unwrap_or(now);
     if expires_at_dt > now {
         let retry_after = (expires_at_dt - now).num_seconds().max(1);
-        anyhow::bail!(
-            "IDEMPOTENCY_IN_FLIGHT: {} already in progress for request_id {}, retry_after_seconds={}",
-            in_flight_label, request_id,
-            retry_after);
+        anyhow::bail!("IDEMPOTENCY_IN_FLIGHT: {} already in progress for request_id {}, retry_after_seconds={}", in_flight_label, request_id, retry_after);
     }
     Ok(())
 }
 
-fn parse_idempotency_outcome_json(
-    outcome_json: Option<&str>, command_label: &str, key_label: &str,
+fn parse_idempotency_outcome_json(outcome_json: Option<&str>, command_label: &str, key_label: &str,
     key_value: &str, is_canonical: bool, include_cmd_in_missing_err: bool,
 ) -> Result<serde_json::Value> {
     let lease_kind = if is_canonical { "canonical" } else { "committed" };
     let outcome = outcome_json.ok_or_else(|| {
         if !include_cmd_in_missing_err {
-            tracing::error!(
-                key_label = key_label, key = %key_value,
-                "IDEMPOTENCY_REPLAY_CORRUPT: {} {} lease missing outcome_json",
-                lease_kind,
-                command_label);
+            tracing::error!(key_label = key_label, key = %key_value, "IDEMPOTENCY_REPLAY_CORRUPT: {} {} lease missing outcome_json", lease_kind, command_label);
             anyhow::anyhow!("IDEMPOTENCY_REPLAY_CORRUPT: {} lease for {} {} missing outcome_json", lease_kind, key_label, key_value)
-        } else {
-            anyhow::anyhow!("IDEMPOTENCY_REPLAY_CORRUPT: {} {} lease for {} {} missing outcome_json", lease_kind, command_label, key_label, key_value)
-        }
+        } else { anyhow::anyhow!("IDEMPOTENCY_REPLAY_CORRUPT: {} {} lease for {} {} missing outcome_json", lease_kind, command_label, key_label, key_value) }
     })?;
     serde_json::from_str(outcome).map_err(|e| {
         if include_cmd_in_missing_err {
-            anyhow::anyhow!(
-                "IDEMPOTENCY_REPLAY_CORRUPT: {}outcome_json for {} {} is not valid JSON: {}",
+            anyhow::anyhow!("IDEMPOTENCY_REPLAY_CORRUPT: {}outcome_json for {} {} is not valid JSON: {}",
                 if is_canonical { "canonical " } else { "" }, key_label,
                 key_value,
-                e
-            )
+                e)
         } else {
-            tracing::error!(
-                key_label = key_label, key = %key_value, error = %e,
-                "IDEMPOTENCY_REPLAY_CORRUPT: {} {} outcome_json unparsable",
-                lease_kind,
+            tracing::error!(key_label = key_label, key = %key_value, error = %e,
+                "IDEMPOTENCY_REPLAY_CORRUPT: {} {} outcome_json unparsable", lease_kind,
                 command_label);
-            anyhow::anyhow!(
-                "IDEMPOTENCY_REPLAY_CORRUPT: {}outcome_json for {} {} is not valid JSON",
+            anyhow::anyhow!("IDEMPOTENCY_REPLAY_CORRUPT: {}outcome_json for {} {} is not valid JSON",
                 if is_canonical { "canonical " } else { "" }, key_label,
-                key_value
-            )
+                key_value)
         }
     })
 }
 
 fn idempotency_outcome_missing_err(is_canonical: bool, key_label: &str, key_value: &str, field: &str) -> anyhow::Error {
-    anyhow::anyhow!(
-        "IDEMPOTENCY_REPLAY_CORRUPT: {}outcome_json for {} {} missing {}",
+    anyhow::anyhow!("IDEMPOTENCY_REPLAY_CORRUPT: {}outcome_json for {} {} missing {}",
         if is_canonical { "canonical " } else { "" }, key_label,
         key_value,
-        field
-    )
+        field)
 }
 
 fn replayed_journal_id(replayed: &ReplayedLease) -> Result<String> {
@@ -5819,12 +4837,10 @@ fn replayed_journal_id(replayed: &ReplayedLease) -> Result<String> {
 }
 
 fn idempotency_outcome_str(value: &serde_json::Value, field: &str, key_label: &str, key_value: &str, is_canonical: bool) -> Result<String> {
-    value.get(field).and_then(|v| v.as_str()).map(str::to_string)
-        .ok_or_else(|| idempotency_outcome_missing_err(is_canonical, key_label, key_value, field))
+    value.get(field).and_then(|v| v.as_str()).map(str::to_string).ok_or_else(|| idempotency_outcome_missing_err(is_canonical, key_label, key_value, field))
 }
 
-fn idempotency_outcome_str_or(
-    value: &serde_json::Value, primary_field: &str, fallback_field: &str,
+fn idempotency_outcome_str_or(value: &serde_json::Value, primary_field: &str, fallback_field: &str,
     key_label: &str, key_value: &str, is_canonical: bool,
 ) -> Result<String> {
     value.get(primary_field).or_else(|| value.get(fallback_field)).and_then(|v| v.as_str()).map(str::to_string)
@@ -5835,13 +4851,9 @@ fn idempotency_outcome_i64(value: &serde_json::Value, field: &str, key_label: &s
     value.get(field).and_then(|v| v.as_i64()).ok_or_else(|| idempotency_outcome_missing_err(is_canonical, key_label, key_value, field))
 }
 
-
-
 #[allow(clippy::too_many_arguments)]
-async fn fail_journal_and_operator_tx(
-    mut tx: db::writer::QueuedTransaction, journal_id: &str,
-    error: &str, principal_id: &str, request_id: &str, generation: i64,
-    failure_code: &str, tx_label: &str, tx_started: Instant,
+async fn fail_journal_and_operator_tx(mut tx: db::writer::QueuedTransaction, journal_id: &str,
+    error: &str, principal_id: &str, request_id: &str, generation: i64, failure_code: &str, tx_label: &str, tx_started: Instant,
 ) -> Result<()> {
     command_journal::fail_entry_tx(&mut tx, journal_id, Utc::now(), error).await?;
     command_idempotency::fail_operator_tx(&mut tx, principal_id, request_id, generation, failure_code).await?;
@@ -5851,10 +4863,8 @@ async fn fail_journal_and_operator_tx(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn fail_optional_lease_and_journal_tx(
-    mut tx: db::writer::QueuedTransaction, principal_id: &str,
-    request_id: &Option<String>, active_gen: Option<i64>, failure_code: &str,
-    journal_id: &str, error: &str, tx_label: &str, tx_started: Instant,
+async fn fail_optional_lease_and_journal_tx(mut tx: db::writer::QueuedTransaction, principal_id: &str,
+    request_id: &Option<String>, active_gen: Option<i64>, failure_code: &str, journal_id: &str, error: &str, tx_label: &str, tx_started: Instant,
 ) -> Result<()> {
     if let (Some(ref req_id), Some(gen)) = (request_id, active_gen) {
         command_idempotency::fail_lease_tx(&mut tx, principal_id, req_id, gen, failure_code).await.ok();
@@ -5863,27 +4873,21 @@ async fn fail_optional_lease_and_journal_tx(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn fail_lease_journal_and_commit_tx(
-    mut tx: db::writer::QueuedTransaction, principal_id: &str,
-    request_id: &str, active_gen: i64, failure_code: &str, journal_id: &str,
-    error: &str, tx_label: &str, tx_started: Instant,
+async fn fail_lease_journal_and_commit_tx(mut tx: db::writer::QueuedTransaction, principal_id: &str,
+    request_id: &str, active_gen: i64, failure_code: &str, journal_id: &str, error: &str, tx_label: &str, tx_started: Instant,
 ) -> Result<()> {
     command_idempotency::fail_lease_tx(&mut tx, principal_id, request_id, active_gen, failure_code).await.ok();
     fail_journal_and_commit_tx(tx, journal_id, error, tx_label, tx_started).await
 }
 
-async fn fail_journal_and_commit_tx(
-    mut tx: db::writer::QueuedTransaction, journal_id: &str,
-    error: &str, tx_label: &str, tx_started: Instant,
-) -> Result<()> {
+async fn fail_journal_and_commit_tx(mut tx: db::writer::QueuedTransaction, journal_id: &str, error: &str, tx_label: &str, tx_started: Instant,) -> Result<()> {
     command_journal::fail_entry_tx(&mut tx, journal_id, Utc::now(), error).await?;
     tx.commit().await?;
     db::pool::log_write_transaction(tx_label, tx_started);
     Ok(())
 }
 
-async fn fail_journal_on_idempotency_cas_failure(
-    mut tx: db::writer::QueuedTransaction, journal_id: &str,
+async fn fail_journal_on_idempotency_cas_failure(mut tx: db::writer::QueuedTransaction, journal_id: &str,
     request_id: &str, tx_label: &str, tx_started: Instant,
 ) -> anyhow::Error {
     if let Err(err) = command_journal::fail_entry_tx(&mut tx, journal_id, Utc::now(), "IDEMPOTENCY_COMMIT_CAS_FAILED").await
@@ -5902,32 +4906,20 @@ mod tests {
     use domain::ids::{IdeaId, RunId};
 
     fn test_run_stub(status: RunStatus, workspace_root: String, artifact_root: String, current_state: &str) -> Run {
-        Run {
-            id: RunId::new(), idea_id: IdeaId::new(), status, workflow_id: "workflow".into(),
-            workflow_title: "Workflow".into(), workspace_root, artifact_root,
-            started_at: Utc::now(), completed_at: None, cancellation_requested_at: None,
-            cancellation_settled_at: None, cancellation_settlement_log: None,
-            current_state: Some(current_state.into()), workflow_yaml_path: None,
-            agent_catalog_yaml_path: None, worktree_root: None, base_branch: None,
-            base_revision: None, target_branch: None, delivery_configuration_json: None,
-            delivery_preflight_json: None, workflow_family: None, project_key: None,
-            risk_class: None, stack: None, workflow_snapshot_hash: None,
-            catalog_snapshot_hash: None, workflow_snapshot_json: None,
-            catalog_snapshot_json: None, drift_detected_at: None, drift_details_json: None,
-            chainworks_meta_root: None, review_routing_json: None, closeout_readiness_mode: None,
-        }
+        Run { id: RunId::new(), idea_id: IdeaId::new(), status, workflow_id: "workflow".into(),
+            workflow_title: "Workflow".into(), workspace_root, artifact_root, started_at: Utc::now(), completed_at: None, cancellation_requested_at: None,
+            cancellation_settled_at: None, cancellation_settlement_log: None, current_state: Some(current_state.into()), workflow_yaml_path: None,
+            agent_catalog_yaml_path: None, worktree_root: None, base_branch: None, base_revision: None, target_branch: None, delivery_configuration_json: None,
+            delivery_preflight_json: None, workflow_family: None, project_key: None, risk_class: None, stack: None, workflow_snapshot_hash: None,
+            catalog_snapshot_hash: None, workflow_snapshot_json: None, catalog_snapshot_json: None, drift_detected_at: None, drift_details_json: None,
+            chainworks_meta_root: None, review_routing_json: None, closeout_readiness_mode: None, }
     }
 
     fn p084_test_ctx(now: chrono::DateTime<Utc>) -> (CommandJournalEntry, CallerContext) {
-        let journal = CommandJournalEntry {
-            id: "journal-1".into(), command_type: "StartRun", payload_json: "{}".into(),
-            run_id: None, created_at: now, caller_surface: Some("mcp".into()),
-            caller_principal_id: Some("operator-1".into()),
-            caller_principal_class: Some("operator".into()),
-            caller_tool: Some("runs.start".into()), request_id: None,
-            caller_class: None, token_id: None, mcp_idempotency_key: None,
-            mcp_idempotency_request_hash: None, boundary_row_id: None,
-        };
+        let journal = CommandJournalEntry { id: "journal-1".into(), command_type: "StartRun", payload_json: "{}".into(),
+            run_id: None, created_at: now, caller_surface: Some("mcp".into()), caller_principal_id: Some("operator-1".into()),
+            caller_principal_class: Some("operator".into()), caller_tool: Some("runs.start".into()), request_id: None,
+            caller_class: None, token_id: None, mcp_idempotency_key: None, mcp_idempotency_request_hash: None, boundary_row_id: None, };
         let caller = CallerContext::mcp("operator-1", &domain::PrincipalClass::Operator, "runs.start");
         (journal, caller)
     }
@@ -5952,8 +4944,7 @@ reviewer_override:
         assert_eq!(from_idea.operator_id.as_deref(), Some("operator-1"));
         assert_eq!(from_idea.created_at, Some(now));
 
-        let explicit = serde_json::json!({
-            "mode": "dynamic", "force_include": ["proposal_reviewer_api_contract"],
+        let explicit = serde_json::json!({ "mode": "dynamic", "force_include": ["proposal_reviewer_api_contract"],
             "override_reason": "Explicit run-start routing"
         }).to_string();
         let from_explicit: domain::routing::ReviewRoutingOptions = serde_json::from_str(
@@ -5966,12 +4957,10 @@ reviewer_override:
         assert_eq!(from_explicit.operator_id, None);
         assert_eq!(from_explicit.created_at, None);
 
-        let duplicate = serde_json::json!({
-            "mode": "dynamic", "force_include": ["proposal_reviewer_security"],
+        let duplicate = serde_json::json!({ "mode": "dynamic", "force_include": ["proposal_reviewer_security"],
             "force_exclude": ["proposal_reviewer_security"]
         }).to_string();
-        let err = resolve_start_run_review_routing_json(Some(&duplicate), "", None, now)
-            .expect_err("duplicate include/exclude IDs should fail validation");
+        let err = resolve_start_run_review_routing_json(Some(&duplicate), "", None, now).expect_err("duplicate include/exclude IDs should fail validation");
         assert!(err.to_string().contains("duplicate agent_id"));
     }
 
@@ -5993,15 +4982,13 @@ reviewer_override:
         assert_eq!(waiver["audit_event_id"], serde_json::json!("journal-1"));
 
         let spoofed = serde_json::json!({
-            "waiver": {
-                "state": "active", "decision": "waive", "reason_code": "emergency_override",
+            "waiver": { "state": "active", "decision": "waive", "reason_code": "emergency_override",
                 "expires_at": "2099-01-01T00:00:00Z",
                 "principal_id": "spoofed"
             }
         }).to_string();
         let oversized = " ".repeat(MAX_ROLLOUT_CONTRACT_PREFLIGHT_POLICY_JSON_BYTES + 1);
-        for (label, raw_policy, expected) in [
-            ("spoofed principal_id", spoofed.as_str(), "server-stamped"),
+        for (label, raw_policy, expected) in [("spoofed principal_id", spoofed.as_str(), "server-stamped"),
             ("oversized payload", oversized.as_str(), "exceeds maximum length"),
         ] {
             let err = merge_rollout_contract_preflight_policy(None, Some(raw_policy), &journal, &caller, now).unwrap_err();
@@ -6012,8 +4999,7 @@ reviewer_override:
     #[test]
     fn p017_phase_b_dogfood_metric_snapshot_reads_evidence_record() {
         let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let snapshot = phase_b_dogfood_exit_metric_snapshot(&workspace_root.to_string_lossy())
-            .expect("P017 Phase B dogfood evidence snapshot should parse");
+        let snapshot = phase_b_dogfood_exit_metric_snapshot(&workspace_root.to_string_lossy()).expect("P017 Phase B dogfood evidence snapshot should parse");
 
         assert_eq!(snapshot.sample_size, 10);
         assert!((snapshot.completion_rate - 1.0).abs() < 1e-6);
@@ -6047,6 +5033,7 @@ reviewer_override:
             let mut source: serde_json::Value =
                 serde_json::from_str(run.workflow_snapshot_json.as_deref().unwrap()).unwrap();
             source["workflow"]["execution"]["artifact_transport"] = transport.into();
+            if transport == "files" { source["states"][simple].as_object_mut().unwrap().remove("presentation_contract"); }
             let body = source.to_string();
             run.workflow_snapshot_hash = Some(db::evidence_spool::sha256_hex(body.as_bytes()));
             run.workflow_snapshot_json = Some(body);
@@ -6130,38 +5117,27 @@ reviewer_override:
     fn compile_run_plan_prefers_frozen_snapshots_over_yaml_paths() {
         let run = frozen_approval_run();
         let plan = compile_run_plan_for_run(&run).expect("snapshot-backed run should compile").expect("plan should exist");
-        assert!(
-            plan.states.get("state_11_manual_release").is_some_and(|state| !state.post_approval_tasks.is_empty()),
+        assert!(plan.states.get("state_11_manual_release").is_some_and(|state| !state.post_approval_tasks.is_empty()),
             "snapshot-backed compile should not depend on YAML paths once the run is frozen");
     }
 
     fn p077_settle_cmd(action: domain::commands::ProposalGateSettlementAction) -> domain::commands::SettleProposalGateCmd {
-        domain::commands::SettleProposalGateCmd {
-            run_id: RunId::new(), proposal_id: "077".into(), stage_id: "state_9_implementation_reviewed".into(),
-            action, principal: "operator-1".into(), capability: "ProposalGateSettle".into(),
-            journal_id: "journal-input".into(),
-            authority: "release_owner".into(),
-            reason: "operator settled proof gate".into(),
+        domain::commands::SettleProposalGateCmd { run_id: RunId::new(), proposal_id: "077".into(), stage_id: "state_9_implementation_reviewed".into(),
+            action, principal: "operator-1".into(), capability: "ProposalGateSettle".into(), journal_id: "journal-input".into(),
+            authority: "release_owner".into(), reason: "operator settled proof gate".into(),
             source_artifacts: vec!["implementation/self-assessment.json".into()],
             workflow_digest: "sha256:workflow".into(), worktree_head: "abcdef123456".into(),
             dirty_or_changed_file_digest: "sha256:dirty".into(), source_generation_ids: vec!["generation-1".into()],
-            current_fingerprint: "sha256:fingerprint-current".into(),
-            timeout_ms: None, receipt_json: None, accepted_risks: Vec::new(),
-        }
+            current_fingerprint: "sha256:fingerprint-current".into(), timeout_ms: None, receipt_json: None, accepted_risks: Vec::new(), }
     }
 
     fn p077_receipt_value(run_id: &RunId, current_fingerprint: &str, include_evidence_digest: bool) -> String {
-        let mut obj = serde_json::json!({
-            "schema_version": "proposal_gate_receipt.v1", "status": "passed",
-            "proposal_id": "077", "run_id": run_id.to_string(), "stage_id": "state_9_implementation_reviewed",
-            "executor_version": "proposal-gate-executor.v1",
+        let mut obj = serde_json::json!({ "schema_version": "proposal_gate_receipt.v1", "status": "passed",
+            "proposal_id": "077", "run_id": run_id.to_string(), "stage_id": "state_9_implementation_reviewed", "executor_version": "proposal-gate-executor.v1",
             "stdout_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-            "stderr_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-            "exit_code": 0, "elapsed_ms": 17,
+            "stderr_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "exit_code": 0, "elapsed_ms": 17,
             "current_fingerprint": current_fingerprint});
-        if include_evidence_digest {
-            obj["evidence_digest"] = serde_json::json!("sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
-        }
+        if include_evidence_digest { obj["evidence_digest"] = serde_json::json!("sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"); }
         obj.to_string()
     }
 
@@ -6191,8 +5167,7 @@ reviewer_override:
         assert_eq!(result.elapsed_ms, Some(9));
         assert_eq!(result.authorization_lineage.as_ref().map(| l | l.current_fingerprint.as_str()), Some("sha256:fingerprint-current"));
 
-        for (label, fp, with_digest, expected) in [
-            ("fingerprint mismatch", "sha256:stale", true, "current_fingerprint"),
+        for (label, fp, with_digest, expected) in [("fingerprint mismatch", "sha256:stale", true, "current_fingerprint"),
             ("missing evidence digest", "sha256:fingerprint-current", false, "evidence_digest"),
         ] {
             let mut cmd = p077_settle_cmd(domain::commands::ProposalGateSettlementAction::ImportReceipt);
@@ -6257,14 +5232,10 @@ reviewer_override:
 
     #[test]
     fn p077_authorization_validation_cases() {
-        let cases: &[(&str, &str, Option<&[&str]>)] = &[
-            ("ProposalGateSettle", "release_owner", None),
-            ("ProposalGateSettle", "control_plane_owner", None),
-            ("ProposalGateSettle", "proposal_owner", None),
+        let cases: &[(&str, &str, Option<&[&str]>)] = &[("ProposalGateSettle", "release_owner", None),
+            ("ProposalGateSettle", "control_plane_owner", None), ("ProposalGateSettle", "proposal_owner", None),
             ("SomeOtherCapability", "release_owner", Some(&["invalid capability", "ProposalGateSettle"])),
-            ("ProposalGateSettle", "rogue_authority", Some(&["invalid authority", "release_owner"])),
-            ("", "release_owner", Some(&["capability"])),
-        ];
+            ("ProposalGateSettle", "rogue_authority", Some(&["invalid authority", "release_owner"])), ("", "release_owner", Some(&["capability"])),];
         for &(capability, authority, expected_tokens) in cases {
             let mut cmd = p077_settle_cmd(domain::commands::ProposalGateSettlementAction::Execute);
             cmd.capability = capability.into();
@@ -6276,9 +5247,7 @@ reviewer_override:
                     let err = res.expect_err("invalid capability/authority must fail").to_string();
                     for tok in tokens { assert!(err.contains(tok), "capability='{capability}' authority='{authority}': expected '{tok}' in '{err}'"); }
                     if capability.is_empty() {
-                        assert!(
-                            err.contains("empty capability") || err.contains("invalid capability"),
-                            "empty capability error should be descriptive: {err}");
+                        assert!(err.contains("empty capability") || err.contains("invalid capability"), "empty capability error should be descriptive: {err}");
                     }
                 }
             }
@@ -6287,21 +5256,14 @@ reviewer_override:
 
     #[test]
     fn workflow_conflict_resolution_accepts_lowercase_loop_budget_exhausted_candidate() {
-        let candidate = CandidateTransitionEvaluation {
-            transition_id: "state_9_implementation_reviewed__to__state_10_implementation_refined__1".into(),
-            from_state_id: "state_9_implementation_reviewed".into(),
-            to_state_id: "state_10_implementation_refined".into(),
-            condition_expression_id: Some("transition_condition_1".into()),
-            result: CandidateTransitionResult::NotMatched,
-            required_artifacts: vec!["implementation_review_summary".into()],
-            missing_artifacts: vec![], missing_fields: vec![],
-            source_artifact_ids: vec!["implementation_review_summary".into()],
-            source_agent_execution_id: None,
+        let candidate = CandidateTransitionEvaluation { transition_id: "state_9_implementation_reviewed__to__state_10_implementation_refined__1".into(),
+            from_state_id: "state_9_implementation_reviewed".into(), to_state_id: "state_10_implementation_refined".into(),
+            condition_expression_id: Some("transition_condition_1".into()), result: CandidateTransitionResult::NotMatched,
+            required_artifacts: vec!["implementation_review_summary".into()], missing_artifacts: vec![], missing_fields: vec![],
+            source_artifact_ids: vec!["implementation_review_summary".into()], source_agent_execution_id: None,
             sanitized_diagnostic: Some(
                 "implementation_review_summary.status=needs_code_fixes requires refinement, but loop budget exhausted for implementation_revision_count: 12/12 iterations"
-                    .into(),
-            ),
-        };
+                    .into(),), };
 
         validate_operator_selected_candidate(&candidate).expect("operator override should accept orchestrator loop-budget diagnostics");
     }
@@ -6309,13 +5271,11 @@ reviewer_override:
     #[test]
     fn proposal_088_targeted_retry_payload_carries_completion_recovery_evidence() {
         let mut payload = serde_json::json!({"run_id": "run-1", "stage_id": "state_7_implementation_started", "agent_id": "code_writer"});
-        attach_p088_operator_retry_completion_recovery_payload(
-            payload.as_object_mut().expect("payload object"), "agent-exec-1",
+        attach_p088_operator_retry_completion_recovery_payload(payload.as_object_mut().expect("payload object"), "agent-exec-1",
             ".chainworks/evidence/p088/failed-stage.json");
 
         assert_eq!(payload.pointer("/p088/activation_source").and_then(serde_json::Value::as_str), Some("operator_retry_completion_recovery"));
-        assert_eq!(
-            payload.pointer("/p088/preserved_historical_evidence_packet_path").and_then(serde_json::Value::as_str),
+        assert_eq!(payload.pointer("/p088/preserved_historical_evidence_packet_path").and_then(serde_json::Value::as_str),
             Some(".chainworks/evidence/p088/failed-stage.json"));
         assert_eq!(payload.get("retry_reason").and_then(serde_json::Value::as_str), Some("operator_retry_completion_recovery"));
     }
@@ -6370,17 +5330,13 @@ reviewer_override:
         let workspace = tempfile::tempdir().unwrap();
         let legacy_root = workspace.path().join(".chainworks/legacy-artifacts");
         let meta_root = workspace.path().join(".chainworks/runs/run-1");
-        let mut run = test_run_stub(
-            RunStatus::Blocked, workspace.path().to_string_lossy().into_owned(),
+        let mut run = test_run_stub(RunStatus::Blocked, workspace.path().to_string_lossy().into_owned(),
             legacy_root.to_string_lossy().into_owned(), "finalize");
         run.chainworks_meta_root = Some(meta_root.to_string_lossy().into_owned());
         let escaped = legacy_root.join("../outside.json");
         let mut payload = serde_json::json!({
             "declared_outputs": [
-                {
-                    "output_name": "run_report", "target_path": legacy_root.join("run-report.json"),
-                    "companion_path": legacy_root.join("run-report.md")
-                },
+                { "output_name": "run_report", "target_path": legacy_root.join("run-report.json"), "companion_path": legacy_root.join("run-report.md") },
                 { "output_name": "must_remain_rejected", "target_path": escaped }
             ]});
 
@@ -6388,35 +5344,25 @@ reviewer_override:
 
         assert_eq!(payload.pointer("/declared_outputs/0/target_path"), Some(&serde_json::json!(meta_root.join("run-report.json"))));
         assert_eq!(payload.pointer("/declared_outputs/0/companion_path"), Some(&serde_json::json!(meta_root.join("run-report.md"))));
-        assert_eq!(
-            payload.pointer("/declared_outputs/1/target_path"), Some(&serde_json::json!(escaped)),
+        assert_eq!(payload.pointer("/declared_outputs/1/target_path"), Some(&serde_json::json!(escaped)),
             "unsafe paths must remain subject to SEC-001 validation");
     }
 
     fn force_reconcile_intent_hash(id_field: &str, effect_id: &str, decision_json: &str) -> String {
         let decision_value: serde_json::Value = serde_json::from_str(decision_json).expect("valid JSON");
         let decision_canonical = serde_json::to_string(&decision_value).unwrap_or_default();
-        let digest = {
-            use sha2::{Digest, Sha256};
-            format!("{:x}", Sha256::digest(decision_canonical.as_bytes()))
-        };
-        canonical_intent_hash(&[
-            ("command", serde_json::Value::String("side_effects.force_reconcile".into())),
-            ("decision_json_digest", serde_json::Value::String(digest)),
-            (id_field, serde_json::Value::String(effect_id.to_string())),
+        let digest = { use sha2::{Digest, Sha256}; format!("{:x}", Sha256::digest(decision_canonical.as_bytes())) };
+        canonical_intent_hash(&[("command", serde_json::Value::String("side_effects.force_reconcile".into())),
+            ("decision_json_digest", serde_json::Value::String(digest)), (id_field, serde_json::Value::String(effect_id.to_string())),
         ])
     }
 
     #[test]
     fn p083_canonical_intent_hash_and_force_reconcile_contracts() {
-        let h1 = canonical_intent_hash(&[
-            ("command", serde_json::json!("p083.rollback_execution")),
-            ("target_enforcement_mode", serde_json::json!("permissive")),
-        ]);
-        let h2 = canonical_intent_hash(&[
-            ("target_enforcement_mode", serde_json::json!("permissive")),
-            ("command", serde_json::json!("p083.rollback_execution")),
-        ]);
+        let h1 = canonical_intent_hash(&[("command", serde_json::json!("p083.rollback_execution")),
+            ("target_enforcement_mode", serde_json::json!("permissive")),]);
+        let h2 = canonical_intent_hash(&[("target_enforcement_mode", serde_json::json!("permissive")),
+            ("command", serde_json::json!("p083.rollback_execution")),]);
         assert_eq!(h1, h2, "canonical_intent_hash must ignore field order");
         assert_eq!(h1.len(), 64, "SHA-256 hex must be 64 characters");
 
@@ -6425,16 +5371,13 @@ reviewer_override:
         let rejected = r#"{"schema_version":"side_effect_decision_v1","decision":"rejected"}"#;
         let spaced = "{ \"schema_version\": \"side_effect_decision_v1\", \"decision\": \"approved\" }";
 
-        assert_ne!(
-            force_reconcile_intent_hash("side_effect_id", effect_id, approved),
+        assert_ne!(force_reconcile_intent_hash("side_effect_id", effect_id, approved),
             force_reconcile_intent_hash("side_effect_id", effect_id, rejected),
             "different decision_json must produce different intent hashes");
-        assert_eq!(
-            force_reconcile_intent_hash("side_effect_id", effect_id, approved),
+        assert_eq!(force_reconcile_intent_hash("side_effect_id", effect_id, approved),
             force_reconcile_intent_hash("side_effect_id", effect_id, spaced),
             "whitespace-variant equal JSON must produce the same intent hash");
-        assert_ne!(
-            force_reconcile_intent_hash("side_effect_id", effect_id, approved),
+        assert_ne!(force_reconcile_intent_hash("side_effect_id", effect_id, approved),
             force_reconcile_intent_hash("effect_id", effect_id, approved),
             "P083 canonical intent bytes must use the public side_effect_id field name");
     }
@@ -6442,8 +5385,7 @@ reviewer_override:
     #[test]
     fn p083_lifecycle_commands_require_operator_class_guard_fires_for_agent() {
         let guard_fires = |cmd: &Command, class: &PrincipalClass| {
-            matches!(
-                cmd,
+            matches!(cmd,
                 Command::ShutdownProviderSession(_)
                     | Command::P083RollbackExecution(_)
                     | Command::P083SetEnforcementMode(_)
@@ -6452,22 +5394,14 @@ reviewer_override:
             ) && *class != PrincipalClass::Operator
         };
         let cmds = [
-            Command::ShutdownProviderSession(ShutdownProviderSessionCmd {
-                provider_session_id: "ps-test".into(),
-                request_id: "550e8400-e29b-41d4-a716-446655440000".into(),
-                reason: "test".into(),
-            }),
-            Command::P083RollbackExecution(P083RollbackExecutionCmd {
-                request_id: "550e8400-e29b-41d4-a716-446655440001".into(),
-                target_enforcement_mode: "permissive".into(), reason: "test".into(),
-            }),
-            Command::P083SetEnforcementMode(P083SetEnforcementModeCmd {
-                request_id: "550e8400-e29b-41d4-a716-446655440002".into(),
-                target_mode: "permissive".into(), reason: "test".into(),
-            }),
+            Command::ShutdownProviderSession(ShutdownProviderSessionCmd { provider_session_id: "ps-test".into(),
+                request_id: "550e8400-e29b-41d4-a716-446655440000".into(), reason: "test".into(), }),
+            Command::P083RollbackExecution(P083RollbackExecutionCmd { request_id: "550e8400-e29b-41d4-a716-446655440001".into(),
+                target_enforcement_mode: "permissive".into(), reason: "test".into(), }),
+            Command::P083SetEnforcementMode(P083SetEnforcementModeCmd { request_id: "550e8400-e29b-41d4-a716-446655440002".into(),
+                target_mode: "permissive".into(), reason: "test".into(), }),
             Command::RetryRun(RetryRunCmd {run_id: RunId::new(), request_id: "550e8400-e29b-41d4-a716-446655440003".into(),}),
-            Command::ForceReconcileSideEffect(ForceReconcileSideEffectCmd {
-                effect_id: "550e8400-e29b-41d4-a716-446655440004".into(),
+            Command::ForceReconcileSideEffect(ForceReconcileSideEffectCmd { effect_id: "550e8400-e29b-41d4-a716-446655440004".into(),
                 request_id: "550e8400-e29b-41d4-a716-446655440005".into(),
                 decision_json:
                     r#"{"schema_version":"side_effect_decision_v1","decision":"reconciled"}"#.into(),
@@ -6483,14 +5417,10 @@ reviewer_override:
     fn p083_validate_caller_request_id_cases() {
         let valid = "550e8400-e29b-41d4-a716-446655440000";
         assert!(validate_caller_request_id(valid).is_ok(), "valid v4 must pass");
-        for (label, input) in [
-            ("uppercase", "550E8400-E29B-41D4-A716-446655440000"),
-            ("whitespace", " 550e8400-e29b-41d4-a716-446655440000"),
-            ("urn prefix", "urn:uuid:550e8400-e29b-41d4-a716-446655440000"),
-            ("braced", "{550e8400-e29b-41d4-a716-446655440000}"), ("non-v4", "550e8400-e29b-11d4-a716-446655440000"),
-            ("garbage", "not-a-uuid-at-all"),
-            ("invalid variant nibble", "550e8400-e29b-41d4-c716-446655440000"),
-            ("undashed", "550e8400e29b41d4a716446655440000"),
+        for (label, input) in [("uppercase", "550E8400-E29B-41D4-A716-446655440000"),
+            ("whitespace", " 550e8400-e29b-41d4-a716-446655440000"), ("urn prefix", "urn:uuid:550e8400-e29b-41d4-a716-446655440000"),
+            ("braced", "{550e8400-e29b-41d4-a716-446655440000}"), ("non-v4", "550e8400-e29b-11d4-a716-446655440000"), ("garbage", "not-a-uuid-at-all"),
+            ("invalid variant nibble", "550e8400-e29b-41d4-c716-446655440000"), ("undashed", "550e8400e29b41d4a716446655440000"),
         ] {
             let err = validate_caller_request_id(input).unwrap_err();
             assert!(err.to_string().contains("MALFORMED_REQUEST_ID"), "{label} ({input}): expected MALFORMED_REQUEST_ID, got {err}");
@@ -6509,25 +5439,17 @@ reviewer_override:
 
     #[test]
     fn p083_provider_session_shutdown_result_variants() {
-        let dispatched = CommandResult::ProviderSessionShutdownRecorded {
-            provider_session_id: "ps-test".into(), journal_id: "journal-test".into(),
-            idempotency_request_id: "550e8400-e29b-41d4-a716-446655440000".into(),
-            cancellation_epoch: 42, dispatched_count: 1,
-        };
-        let held = CommandResult::ProviderSessionShutdownHeld {
-            provider_session_id: "ps-test-nopid".into(), journal_id: "journal-test".into(),
-            idempotency_request_id: "550e8400-e29b-41d4-a716-446655440001".into(),
-            cancellation_epoch: 43,
-            operator_next_step_code: "manual_process_identity_check".into(),
-        };
-        assert!(matches!(
-            dispatched,
+        let dispatched = CommandResult::ProviderSessionShutdownRecorded { provider_session_id: "ps-test".into(), journal_id: "journal-test".into(),
+            idempotency_request_id: "550e8400-e29b-41d4-a716-446655440000".into(), cancellation_epoch: 42, dispatched_count: 1, };
+        let held = CommandResult::ProviderSessionShutdownHeld { provider_session_id: "ps-test-nopid".into(), journal_id: "journal-test".into(),
+            idempotency_request_id: "550e8400-e29b-41d4-a716-446655440001".into(), cancellation_epoch: 43,
+            operator_next_step_code: "manual_process_identity_check".into(), };
+        assert!(matches!(dispatched,
             CommandResult::ProviderSessionShutdownRecorded {
                 ref provider_session_id, cancellation_epoch: 42, dispatched_count: 1,..
             } if provider_session_id == "ps-test"
         ));
-        assert!(matches!(
-            held,
+        assert!(matches!(held,
             CommandResult::ProviderSessionShutdownHeld {
                 ref provider_session_id, cancellation_epoch: 43, ref operator_next_step_code,..
             } if provider_session_id == "ps-test-nopid" && operator_next_step_code == "manual_process_identity_check"

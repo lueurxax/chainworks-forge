@@ -178,6 +178,12 @@ states:
     type: manual_gate
     owner: lead_orchestrator
     approval: required
+    presentation_contract: immutable_v1
+    inputs:
+      - proposal_current
+      - proposal_review_summary
+      - proposal_decomposition_plan
+      - score_lift_backlog
     transitions:
       - to: state_7_implementation_started
         when: approval.granted == true

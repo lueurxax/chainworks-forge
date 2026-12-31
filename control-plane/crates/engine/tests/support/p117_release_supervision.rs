@@ -207,6 +207,7 @@ async fn run_file_control(
     )?;
     let mut frozen: Value = serde_json::from_str(&source.workflow_snapshot_json)?;
     frozen["workflow"]["execution"]["artifact_transport"] = json!("files");
+    frozen["states"]["state_6_implementation_approval"].as_object_mut().unwrap().remove("presentation_contract");
     if review_v1 {
         frozen["workflow"]["review_context_contract_version"] = json!("v1");
     }

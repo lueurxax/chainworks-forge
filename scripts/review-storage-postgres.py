@@ -144,7 +144,7 @@ def provision_disposable(container_id, port, *, restart_owner=None):
             REVOKE CREATE ON DATABASE review_storage FROM PUBLIC;
         """ + provision_schema() +
         f"ALTER DATABASE review_storage SET chainworks.test_instance = '{instance}';")
-    if sql("SELECT current_setting('chainworks.test_instance') || '/' || forge.revision();") != instance + "/150":
+    if sql("SELECT current_setting('chainworks.test_instance') || '/' || forge.revision();") != instance + "/151":
         raise RuntimeError("failed to bind disposable PostgreSQL instance")
     return instance
 

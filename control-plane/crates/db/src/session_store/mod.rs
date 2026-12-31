@@ -70,6 +70,12 @@ pub(crate) async fn operator_owner(pool: &PgPool) -> Result<Option<Arc<Store>>> 
     Ok(None)
 }
 
+/// Identity of the execution store behind this pool. It survives a restart and
+/// a changed port, so a client can bind an unfinished request to one store.
+pub fn store_id(pool: &PgPool) -> Option<String> {
+    get(pool).map(|store| store.id.clone())
+}
+
 pub(crate) fn get(pool: &PgPool) -> Option<Arc<Store>> {
     // A retired repository must not extend its authority by borrowing
     // the still-live snapshot connections after shutdown.
