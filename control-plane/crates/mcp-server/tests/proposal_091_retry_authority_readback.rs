@@ -1,255 +1,65 @@
 #[path = "../../domain/test-support/records.rs"]
 mod test_records;
-
 #[path = "../../../test-support/northbound/pool.rs"]
 mod pool_fixture;
-use pool_fixture::test_pool;
-
-use chrono::Utc;
-use db::repos::{
-    ideas, retry_payload_recovery_events, retry_stage_execution_authorities, runs, stages,
-};
-use domain::idea::Idea;
-use domain::ids::{IdeaId, RunId, StageExecutionId};
-use domain::retry_authority::{
-    RetryAuthorityEntryKind, RetryAuthorityState, RetryPayloadRecoveryEvent,
-    RetryStageExecutionAuthority,
-};
-use domain::run::{Run, RunStatus};
-use domain::stage::StageExecution;
-use engine::command_handler::CommandHandler;
-use engine::event_bus;
-use engine::work_queue::WorkQueue;
-use mcp_server::tools::{reports, runs as mcp_runs};
-
-fn command_handler(pool: sqlx::PgPool) -> CommandHandler {
-    let events = event_bus::new_bus(64);
-    CommandHandler::new(pool.clone(), events, WorkQueue::new(pool))
-}
-
-fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
-    Run {
-        id: run_id,
-        status: RunStatus::Ready,
-        workflow_id: "wf-p091".into(),
-        workflow_title: "P091".into(),
-        current_state: Some("implement".into()),
-        ..crate::test_records::test_run(idea_id)
-    }
-}
-
-async fn seed_retry_authority(pool: &sqlx::PgPool) -> (RunId, String) {
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    ideas::insert(
-        pool,
-        &Idea {
-            id: idea_id,
-            title: "P091 idea".into(),
-            body: "Retry authority readback".into(),
-            ..crate::test_records::test_idea()
-        },
-    )
-    .await
-    .unwrap();
-    runs::insert(pool, &make_run(run_id, idea_id))
-        .await
-        .unwrap();
-
-    let now = Utc::now();
-    let target_stage_execution_id = StageExecutionId::new();
-    stages::insert(
-        pool,
-        &StageExecution {
-            id: target_stage_execution_id,
-            stage_id: "implement".into(),
-            label: "Implement".into(),
-            iteration: 0,
-            attempt_number: 2,
-            started_at: now,
-            owner_agent: Some("code_writer".into()),
-            provider: Some("junie".into()),
-            retry_reason: Some("operator retry".into()),
-            ..crate::test_records::test_stage(run_id)
-        },
-    )
-    .await
-    .unwrap();
-    retry_stage_execution_authorities::create_active(
-        pool,
-        &RetryStageExecutionAuthority {
-            id: "p091-active-authority".into(),
-            run_id,
-            stage_id: "implement".into(),
-            target_stage_execution_id,
-            entry_kind: RetryAuthorityEntryKind::FullStageRetry,
-            source_command_journal_id: Some("journal-1".into()),
-            source_retry_work_item_id: Some("retry-work-1".into()),
-            source_invoke_work_item_id: Some("invoke-work-1".into()),
-            source_agent_execution_id: Some("agent-exec-1".into()),
-            authority_state: RetryAuthorityState::Active,
-            created_at: now,
-            updated_at: now,
-            terminal_reason: None,
-        },
-    )
-    .await
-    .unwrap();
-    retry_payload_recovery_events::upsert(
-        pool,
-        &RetryPayloadRecoveryEvent {
-            idempotency_key: "p092:mcp-readback".into(),
-            run_id,
-            invoke_work_item_id: "invoke-work-1".into(),
-            retry_authority_id: Some("p091-active-authority".into()),
-            target_stage_execution_id: Some(target_stage_execution_id),
-            completed_agent_execution_id: Some("agent-exec-1".into()),
-            reason_code: "valid_retry_invoke_completion_recovered".into(),
-            mode: "diagnostic".into(),
-            repaired: false,
-            current_json: serde_json::json!({
-                "run_id": run_id.to_string(),
-                "target_stage_execution_id": target_stage_execution_id.to_string(),
-                "retry_authority_id": "p091-active-authority",
-                "completed_agent_execution_id": "agent-exec-1",
-                "invoke_work_item_id": "invoke-work-1"
-            }),
-            provenance_json: Some(serde_json::json!({
-                "source_agent_execution_id": "old-agent"
-            })),
-            repaired_fields_json: Some(serde_json::json!(["target_stage_execution_id"])),
-            diagnostic_json: Some(serde_json::json!({"would_repair": true})),
-            created_at: now,
-            updated_at: now,
-        },
-    )
-    .await
-    .unwrap();
-    retry_payload_recovery_events::upsert(
-        pool,
-        &RetryPayloadRecoveryEvent {
-            idempotency_key: "p092:mcp-missing-authority".into(),
-            run_id,
-            invoke_work_item_id: "invoke-missing-authority".into(),
-            retry_authority_id: None,
-            target_stage_execution_id: Some(target_stage_execution_id),
-            completed_agent_execution_id: None,
-            reason_code: "retry_authority_missing_for_targeted_invoke".into(),
-            mode: "enforce".into(),
-            repaired: false,
-            current_json: serde_json::json!({
-                "run_id": run_id.to_string(),
-                "target_stage_execution_id": target_stage_execution_id.to_string(),
-                "retry_authority_id": null,
-                "invoke_work_item_id": "invoke-missing-authority"
-            }),
-            provenance_json: Some(serde_json::json!({
-                "payload_retry_authority_id": "stale-auth"
-            })),
-            repaired_fields_json: Some(serde_json::json!([])),
-            diagnostic_json: Some(serde_json::json!({"fail_closed": true})),
-            created_at: now,
-            updated_at: now,
-        },
-    )
-    .await
-    .unwrap();
-
-    pg_test_support::execute!(
+use pool_fixture::test_pool; use chrono::Utc; use db::repos::{ ideas, retry_payload_recovery_events, retry_stage_execution_authorities, runs, stages, };
+use domain::idea::Idea; use domain::ids::{IdeaId, RunId, StageExecutionId}; use domain::retry_authority::{
+    RetryAuthorityEntryKind, RetryAuthorityState, RetryPayloadRecoveryEvent, RetryStageExecutionAuthority, }; use domain::run::{Run, RunStatus};
+use domain::stage::StageExecution; use engine::command_handler::CommandHandler; use engine::event_bus; use engine::work_queue::WorkQueue;
+use mcp_server::tools::{reports, runs as mcp_runs}; fn command_handler(pool: sqlx::PgPool) -> CommandHandler { let events = event_bus::new_bus(64);
+    CommandHandler::new(pool.clone(), events, WorkQueue::new(pool)) } fn make_run(run_id: RunId, idea_id: IdeaId) -> Run { Run { id: run_id,
+        status: RunStatus::Ready, workflow_id: "wf-p091".into(), workflow_title: "P091".into(), current_state: Some("implement".into()),
+        ..crate::test_records::test_run(idea_id) }} async fn seed_retry_authority(pool: &sqlx::PgPool) -> (RunId, String) { let idea_id = IdeaId::new();
+    let run_id = RunId::new(); ideas::insert(pool, &Idea { id: idea_id, title: "P091 idea".into(), body: "Retry authority readback".into(),
+            ..crate::test_records::test_idea() },).await.unwrap(); runs::insert(pool, &make_run(run_id, idea_id)).await.unwrap(); let now = Utc::now();
+    let target_stage_execution_id = StageExecutionId::new(); stages::insert(pool, &StageExecution { id: target_stage_execution_id,
+            stage_id: "implement".into(), label: "Implement".into(), iteration: 0, attempt_number: 2, started_at: now,
+            owner_agent: Some("code_writer".into()), provider: Some("junie".into()), retry_reason: Some("operator retry".into()),
+            ..crate::test_records::test_stage(run_id) },).await.unwrap(); retry_stage_execution_authorities::create_active(pool,
+        &RetryStageExecutionAuthority { id: "p091-active-authority".into(), run_id, stage_id: "implement".into(), target_stage_execution_id,
+            entry_kind: RetryAuthorityEntryKind::FullStageRetry, source_command_journal_id: Some("journal-1".into()),
+            source_retry_work_item_id: Some("retry-work-1".into()), source_invoke_work_item_id: Some("invoke-work-1".into()),
+            source_agent_execution_id: Some("agent-exec-1".into()), authority_state: RetryAuthorityState::Active, created_at: now, updated_at: now,
+            terminal_reason: None, },).await.unwrap(); retry_payload_recovery_events::upsert(pool, &RetryPayloadRecoveryEvent {
+            idempotency_key: "p092:mcp-readback".into(), run_id, invoke_work_item_id: "invoke-work-1".into(),
+            retry_authority_id: Some("p091-active-authority".into()), target_stage_execution_id: Some(target_stage_execution_id),
+            completed_agent_execution_id: Some("agent-exec-1".into()), reason_code: "valid_retry_invoke_completion_recovered".into(),
+            mode: "diagnostic".into(), repaired: false, current_json: serde_json::json!({ "run_id": run_id.to_string(),
+                "target_stage_execution_id": target_stage_execution_id.to_string(), "retry_authority_id": "p091-active-authority",
+                "completed_agent_execution_id": "agent-exec-1", "invoke_work_item_id": "invoke-work-1" }), provenance_json: Some(serde_json::json!({
+                "source_agent_execution_id": "old-agent" })), repaired_fields_json: Some(serde_json::json!(["target_stage_execution_id"])),
+            diagnostic_json: Some(serde_json::json!({"would_repair": true})), created_at: now, updated_at: now, },).await.unwrap();
+    retry_payload_recovery_events::upsert(pool, &RetryPayloadRecoveryEvent { idempotency_key: "p092:mcp-missing-authority".into(), run_id,
+            invoke_work_item_id: "invoke-missing-authority".into(), retry_authority_id: None, target_stage_execution_id: Some(target_stage_execution_id),
+            completed_agent_execution_id: None, reason_code: "retry_authority_missing_for_targeted_invoke".into(), mode: "enforce".into(), repaired: false,
+            current_json: serde_json::json!({ "run_id": run_id.to_string(), "target_stage_execution_id": target_stage_execution_id.to_string(),
+                "retry_authority_id": null, "invoke_work_item_id": "invoke-missing-authority" }), provenance_json: Some(serde_json::json!({
+                "payload_retry_authority_id": "stale-auth" })), repaired_fields_json: Some(serde_json::json!([])),
+            diagnostic_json: Some(serde_json::json!({"fail_closed": true})), created_at: now, updated_at: now, },).await.unwrap(); pg_test_support::execute!(
         pool,
         r#"INSERT INTO p091_orphan_repair_passes
            (id, mode, disabled, run_id, candidates_total, excluded_total,
             would_repair_total, repaired_total, disabled_total,
             bounded_samples_json, created_at)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"#,
-        "p091-readback-pass",
-        "diagnostic",
-        0_i64,
-        run_id.to_string(),
-        2_i64,
-        1_i64,
-        1_i64,
-        0_i64,
-        0_i64,
-        r#"[{"stage_execution_id":"sample","reason":"settled_sibling_without_live_retry_driver"}]"#,
-        now.to_rfc3339(),
-    );
-
-    (run_id, "p091-active-authority".into())
-}
-
-#[tokio::test]
-async fn retry_authority_history_and_current_readback_include_active_authority() {
-    let pool = test_pool().await;
-    let (run_id, authority_id) = seed_retry_authority(&pool).await;
-    let handler = command_handler(pool.clone());
-    let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
-
-    let report_payload = reports::execute(
-        "reports.get",
-        serde_json::json!({ "run_id": run_id.to_string() }),
-        &pool,
-        &handler,
-        &principal,
-    )
-    .await
-    .unwrap();
-    let reports = report_payload["reports"].as_array().expect("reports array");
-    let mcp_truth = reports
-        .iter()
-        .find(|report| report["report_kind"] == serde_json::json!("mcp_execution_truth"))
-        .expect("mcp execution truth report");
-    assert_eq!(mcp_truth["retryAuthority"]["id"], authority_id);
-    assert_eq!(mcp_truth["retryAuthorityHistory"][0]["id"], authority_id);
-    assert_eq!(
-        mcp_truth["retryAuthority"]["retryPayloadRecovery"]["reason_code"],
-        "valid_retry_invoke_completion_recovered"
-    );
-    let report_missing = mcp_truth["retryAuthorityHistory"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|entry| entry["authority_state"] == serde_json::json!("missing_authority"))
-        .expect("report missing-authority history row");
-    assert_eq!(
-        report_missing["retryPayloadRecovery"]["reason_code"],
-        "retry_authority_missing_for_targeted_invoke"
-    );
-    assert_eq!(
-        mcp_truth["p091OrphanRepairReadback"]["latest_pass"]["candidates_total"],
-        2
-    );
-
-    let run_payload = mcp_runs::execute(
-        "runs.get",
-        serde_json::json!({ "run_id": run_id.to_string() }),
-        &pool,
-        &handler,
-        &principal,
-    )
-    .await
-    .unwrap();
-    assert_eq!(run_payload["retry_authority"]["id"], authority_id);
-    assert_eq!(
-        run_payload["retry_authority_history"][0]["id"],
-        authority_id
-    );
-    assert_eq!(
-        run_payload["retry_authority"]["retry_payload_recovery"]["current"]["invoke_work_item_id"],
-        "invoke-work-1"
-    );
-    let run_missing = run_payload["retry_authority_history"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|entry| entry["authority_state"] == serde_json::json!("missing_authority"))
-        .expect("runs.get missing-authority history row");
-    assert_eq!(
-        run_missing["retry_payload_recovery"]["current"]["retry_authority_id"],
-        serde_json::Value::Null
-    );
-    assert_eq!(
-        run_payload["p091_orphan_repair_readback"]["latest_pass"]["would_repair_total"],
-        1
-    );
-}
+        "p091-readback-pass", "diagnostic", 0_i64, run_id.to_string(), 2_i64, 1_i64, 1_i64, 0_i64, 0_i64,
+        r#"[{"stage_execution_id":"sample","reason":"settled_sibling_without_live_retry_driver"}]"#, now.to_rfc3339(),);
+    (run_id, "p091-active-authority".into()) } #[tokio::test] async fn retry_authority_history_and_current_readback_include_active_authority() {
+    let pool = test_pool().await; let (run_id, authority_id) = seed_retry_authority(&pool).await; let handler = command_handler(pool.clone());
+    let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator); let report_payload = reports::execute("reports.get",
+        serde_json::json!({ "run_id": run_id.to_string() }), &pool, &handler, &principal,).await.unwrap();
+    let reports = report_payload["reports"].as_array().expect("reports array"); let mcp_truth = reports.iter()
+        .find(|report| report["report_kind"] == serde_json::json!("mcp_execution_truth")).expect("mcp execution truth report");
+    assert_eq!(mcp_truth["retryAuthority"]["id"], authority_id); assert_eq!(mcp_truth["retryAuthorityHistory"][0]["id"], authority_id); assert_eq!(
+        mcp_truth["retryAuthority"]["retryPayloadRecovery"]["reason_code"], "valid_retry_invoke_completion_recovered");
+    let report_missing = mcp_truth["retryAuthorityHistory"].as_array().unwrap().iter()
+        .find(|entry| entry["authority_state"] == serde_json::json!("missing_authority")).expect("report missing-authority history row"); assert_eq!(
+        report_missing["retryPayloadRecovery"]["reason_code"], "retry_authority_missing_for_targeted_invoke"); assert_eq!(
+        mcp_truth["p091OrphanRepairReadback"]["latest_pass"]["candidates_total"], 2); let run_payload = mcp_runs::execute("runs.get",
+        serde_json::json!({ "run_id": run_id.to_string() }), &pool, &handler, &principal,).await.unwrap();
+    assert_eq!(run_payload["retry_authority"]["id"], authority_id); assert_eq!(run_payload["retry_authority_history"][0]["id"], authority_id); assert_eq!(
+        run_payload["retry_authority"]["retry_payload_recovery"]["current"]["invoke_work_item_id"], "invoke-work-1");
+    let run_missing = run_payload["retry_authority_history"].as_array().unwrap().iter()
+        .find(|entry| entry["authority_state"] == serde_json::json!("missing_authority")).expect("runs.get missing-authority history row"); assert_eq!(
+        run_missing["retry_payload_recovery"]["current"]["retry_authority_id"], serde_json::Value::Null); assert_eq!(
+        run_payload["p091_orphan_repair_readback"]["latest_pass"]["would_repair_total"], 1); }

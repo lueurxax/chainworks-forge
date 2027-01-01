@@ -8,301 +8,94 @@
 /// - Absolute paths are not exposed on the northbound surface
 #[path = "support/operator.rs"]
 mod operator_fixture;
-use operator_fixture::operator_request;
-
-#[path = "support/schema.rs"]
+use operator_fixture::operator_request; #[path = "support/schema.rs"]
 mod schema_fixture;
-use schema_fixture::make_schema;
-
-use domain::ids::{AgentExecutionId, RunId, StageExecutionId};
-
+use schema_fixture::make_schema; use domain::ids::{AgentExecutionId, RunId, StageExecutionId};
 #[path = "../../../test-support/northbound/toolchain_mapping.rs"]
 mod fixtures;
-use fixtures::test_pool;
-
-async fn seed_execution(
-    pool: &sqlx::PgPool,
-    toolchain_diagnostics_json: Option<&str>,
-) -> (RunId, StageExecutionId, AgentExecutionId) {
-    fixtures::seed_execution(
-        pool,
-        toolchain_diagnostics_json,
-        "wf-p066",
-        "P066 Toolchain Test",
-        "P066 test idea",
-    )
-    .await
+use fixtures::test_pool; async fn seed_execution(pool: &sqlx::PgPool, toolchain_diagnostics_json: Option<&str>,
+) -> (RunId, StageExecutionId, AgentExecutionId) { fixtures::seed_execution(pool, toolchain_diagnostics_json, "wf-p066", "P066 Toolchain Test",
+        "P066 test idea",).await } const FULL_DIAGNOSTIC_FIELDS: &str =
+    "mappingState mappingEnabled inactiveReason policySource policyVersion providerFamily version"; async fn stage_with_toolchain_diagnostics(
+    schema: &graphql_server::schema::AppSchema, stage_id: StageExecutionId, fields: &str,) -> serde_json::Value { let query = format!(
+        r#"{{ stage(id: "{stage_id}") {{ id executions {{ actualToolchainMappingDiagnostics {{ {fields} }} }} }} }}"#);
+    let response = operator_request(schema, query).await; assert!(response.errors.is_empty(), "graphql errors: {:?}", response.errors);
+    response.data.into_json().unwrap() } fn diagnostics_payload(mapping_state: &str, mapping_enabled: bool, inactive_reason: Option<&str>,
+    policy_version: Option<i64>, provider_family: &str,) -> serde_json::Value { serde_json::json!({ "version": 1, "mapping_state": mapping_state,
+        "mapping_enabled": mapping_enabled, "inactive_reason": inactive_reason, "policy_source": "runplan_snapshot", "policy_version": policy_version,
+        "provider_family": provider_family }) } async fn query_toolchain_diagnostics(diagnostics_json: Option<&str>, fields: &str,) -> serde_json::Value {
+    let pool = test_pool().await; let (_, stage_id, _) = seed_execution(&pool, diagnostics_json).await; let schema = make_schema(pool);
+    let data = stage_with_toolchain_diagnostics(&schema, stage_id, fields).await; data["stage"]["executions"][0]["actualToolchainMappingDiagnostics"].clone()
 }
-
-const FULL_DIAGNOSTIC_FIELDS: &str =
-    "mappingState mappingEnabled inactiveReason policySource policyVersion providerFamily version";
-
-async fn stage_with_toolchain_diagnostics(
-    schema: &graphql_server::schema::AppSchema,
-    stage_id: StageExecutionId,
-    fields: &str,
-) -> serde_json::Value {
-    let query = format!(
-        r#"{{ stage(id: "{stage_id}") {{ id executions {{ actualToolchainMappingDiagnostics {{ {fields} }} }} }} }}"#
-    );
-    let response = operator_request(schema, query).await;
-    assert!(
-        response.errors.is_empty(),
-        "graphql errors: {:?}",
-        response.errors
-    );
-    response.data.into_json().unwrap()
-}
-
-fn diagnostics_payload(
-    mapping_state: &str,
-    mapping_enabled: bool,
-    inactive_reason: Option<&str>,
-    policy_version: Option<i64>,
-    provider_family: &str,
-) -> serde_json::Value {
-    serde_json::json!({
-        "version": 1,
-        "mapping_state": mapping_state,
-        "mapping_enabled": mapping_enabled,
-        "inactive_reason": inactive_reason,
-        "policy_source": "runplan_snapshot",
-        "policy_version": policy_version,
-        "provider_family": provider_family
-    })
-}
-
-async fn query_toolchain_diagnostics(
-    diagnostics_json: Option<&str>,
-    fields: &str,
-) -> serde_json::Value {
-    let pool = test_pool().await;
-    let (_, stage_id, _) = seed_execution(&pool, diagnostics_json).await;
-    let schema = make_schema(pool);
-    let data = stage_with_toolchain_diagnostics(&schema, stage_id, fields).await;
-    data["stage"]["executions"][0]["actualToolchainMappingDiagnostics"].clone()
-}
-
 /// P066: NULL diagnostics column → legacy_row_unavailable sentinel is synthesized.
 /// Matches normative example graphql_legacy from proposal §normative_examples.
-#[tokio::test]
-async fn p066_null_toolchain_diagnostics_synthesizes_legacy_row_unavailable() {
-    let diag = query_toolchain_diagnostics(None, FULL_DIAGNOSTIC_FIELDS).await;
-
-    assert_eq!(
-        diag["mappingState"], "legacy_row_unavailable",
-        "NULL column must synthesize legacy_row_unavailable"
-    );
-    assert_eq!(
-        diag["mappingEnabled"], false,
-        "legacy sentinel must have mappingEnabled=false"
-    );
-    assert_eq!(
-        diag["inactiveReason"], "legacy_row",
-        "legacy sentinel must have inactiveReason=legacy_row"
-    );
-    assert_eq!(
-        diag["policySource"], "synthesized_legacy",
-        "legacy sentinel must have policySource=synthesized_legacy"
-    );
-    assert!(
-        diag["policyVersion"].is_null(),
-        "legacy sentinel policyVersion must be null"
-    );
-    assert_eq!(
-        diag["providerFamily"], "unknown",
-        "legacy sentinel providerFamily must be unknown"
-    );
-    assert_eq!(diag["version"], 1, "diagnostics doc version must be 1");
-}
-
+#[tokio::test] async fn p066_null_toolchain_diagnostics_synthesizes_legacy_row_unavailable() {
+    let diag = query_toolchain_diagnostics(None, FULL_DIAGNOSTIC_FIELDS).await; assert_eq!(diag["mappingState"], "legacy_row_unavailable",
+        "NULL column must synthesize legacy_row_unavailable"); assert_eq!(diag["mappingEnabled"], false, "legacy sentinel must have mappingEnabled=false");
+    assert_eq!(diag["inactiveReason"], "legacy_row", "legacy sentinel must have inactiveReason=legacy_row"); assert_eq!(
+        diag["policySource"], "synthesized_legacy", "legacy sentinel must have policySource=synthesized_legacy"); assert!(diag["policyVersion"].is_null(),
+        "legacy sentinel policyVersion must be null"); assert_eq!(diag["providerFamily"], "unknown", "legacy sentinel providerFamily must be unknown");
+    assert_eq!(diag["version"], 1, "diagnostics doc version must be 1"); }
 /// P066: Stored disabled_by_policy JSON → fields exposed correctly.
 /// policy_source must be runplan_snapshot (never agent_catalog).
-#[tokio::test]
-async fn p066_disabled_by_policy_diagnostics_exposed_correctly() {
-    let diagnostics_json = diagnostics_payload(
-        "disabled_by_policy",
-        false,
-        Some("policy_disabled"),
-        Some(1),
-        "claude",
-    )
-    .to_string();
-    let diag =
-        query_toolchain_diagnostics(Some(diagnostics_json.as_str()), FULL_DIAGNOSTIC_FIELDS).await;
-
-    assert_eq!(diag["mappingState"], "disabled_by_policy");
-    assert_eq!(diag["mappingEnabled"], false);
-    assert_eq!(diag["inactiveReason"], "policy_disabled");
-    assert_eq!(
-        diag["policySource"], "runplan_snapshot",
-        "authoritative policy_source must be runplan_snapshot, not agent_catalog"
-    );
-    assert_eq!(diag["policyVersion"], 1);
-    assert_eq!(diag["providerFamily"], "claude");
-    assert_eq!(diag["version"], 1);
-
+#[tokio::test] async fn p066_disabled_by_policy_diagnostics_exposed_correctly() { let diagnostics_json = diagnostics_payload("disabled_by_policy", false,
+        Some("policy_disabled"), Some(1), "claude",).to_string(); let diag =
+        query_toolchain_diagnostics(Some(diagnostics_json.as_str()), FULL_DIAGNOSTIC_FIELDS).await; assert_eq!(diag["mappingState"], "disabled_by_policy");
+    assert_eq!(diag["mappingEnabled"], false); assert_eq!(diag["inactiveReason"], "policy_disabled"); assert_eq!(diag["policySource"], "runplan_snapshot",
+        "authoritative policy_source must be runplan_snapshot, not agent_catalog"); assert_eq!(diag["policyVersion"], 1);
+    assert_eq!(diag["providerFamily"], "claude"); assert_eq!(diag["version"], 1);
     // policy_source must never be "agent_catalog" per DEC-003.
-    assert_ne!(
-        diag["policySource"], "agent_catalog",
-        "agent_catalog must never be an authoritative policy_source"
-    );
-}
-
+    assert_ne!(diag["policySource"], "agent_catalog", "agent_catalog must never be an authoritative policy_source"); }
 /// P066: Stored active mapping JSON → fields exposed correctly.
 /// Matches normative example graphql_active from proposal §normative_examples (key fields only).
-#[tokio::test]
-async fn p066_active_mapping_diagnostics_exposed_correctly() {
-    let diagnostics_json =
-        diagnostics_payload("active", true, None, Some(1), "xcode").to_string();
-    let diag =
-        query_toolchain_diagnostics(Some(diagnostics_json.as_str()), FULL_DIAGNOSTIC_FIELDS).await;
-
-    assert_eq!(diag["mappingState"], "active");
-    assert_eq!(diag["mappingEnabled"], true);
-    assert!(
-        diag["inactiveReason"].is_null(),
-        "active state must have null inactiveReason"
-    );
-    assert_eq!(diag["policySource"], "runplan_snapshot");
-    assert_eq!(diag["policyVersion"], 1);
-    assert_eq!(diag["providerFamily"], "xcode");
-    assert_eq!(diag["version"], 1);
-}
-
+#[tokio::test] async fn p066_active_mapping_diagnostics_exposed_correctly() { let diagnostics_json =
+        diagnostics_payload("active", true, None, Some(1), "xcode").to_string(); let diag =
+        query_toolchain_diagnostics(Some(diagnostics_json.as_str()), FULL_DIAGNOSTIC_FIELDS).await; assert_eq!(diag["mappingState"], "active");
+    assert_eq!(diag["mappingEnabled"], true); assert!(diag["inactiveReason"].is_null(), "active state must have null inactiveReason");
+    assert_eq!(diag["policySource"], "runplan_snapshot"); assert_eq!(diag["policyVersion"], 1); assert_eq!(diag["providerFamily"], "xcode");
+    assert_eq!(diag["version"], 1); }
 /// P066: Absolute filesystem paths must not be exposed via GraphQL.
 /// The northbound surface only exposes structured fields.
-#[tokio::test]
-async fn p066_absolute_paths_not_exposed_on_graphql_surface() {
+#[tokio::test] async fn p066_absolute_paths_not_exposed_on_graphql_surface() {
     // Include absolute paths in the stored JSON to verify they are not surfaced.
-    let mut payload = diagnostics_payload("active", true, None, Some(1), "xcode");
-    payload["absolute_derived_data_path"] = serde_json::json!(
-        "/Users/testuser/toolchain_home/providers/xcode/run-123/xcode/DerivedData"
-    );
-    payload["absolute_tmpdir"] =
-        serde_json::json!("/Users/testuser/toolchain_home/providers/xcode/run-123/xcode/tmp");
-    let diagnostics_json = payload.to_string();
+    let mut payload = diagnostics_payload("active", true, None, Some(1), "xcode"); payload["absolute_derived_data_path"] = serde_json::json!(
+        "/Users/testuser/toolchain_home/providers/xcode/run-123/xcode/DerivedData"); payload["absolute_tmpdir"] =
+        serde_json::json!("/Users/testuser/toolchain_home/providers/xcode/run-123/xcode/tmp"); let diagnostics_json = payload.to_string();
     // Only query structured fields — absolute path fields are not on the GQL type.
-    let diag = query_toolchain_diagnostics(
-        Some(diagnostics_json.as_str()),
-        "mappingState mappingEnabled policySource providerFamily version",
-    )
-    .await;
-    let diag_str = diag.to_string();
-
-    assert!(
-        !diag_str.contains("/Users/testuser"),
-        "absolute paths must not appear in GraphQL response"
-    );
-    assert_eq!(diag["mappingState"], "active");
-}
-
+    let diag = query_toolchain_diagnostics(Some(diagnostics_json.as_str()), "mappingState mappingEnabled policySource providerFamily version",).await;
+    let diag_str = diag.to_string(); assert!(!diag_str.contains("/Users/testuser"), "absolute paths must not appear in GraphQL response");
+    assert_eq!(diag["mappingState"], "active"); }
 /// P066: policy_absent state — agent without toolchain_cache_policy block.
 /// inactive_reason=policy_absent, policy_source=runplan_snapshot, policy_version=null.
-#[tokio::test]
-async fn p066_policy_absent_diagnostics_exposed_correctly() {
-    let diagnostics_json = diagnostics_payload(
-        "policy_absent",
-        false,
-        Some("policy_absent"),
-        None,
-        "gemini",
-    )
-    .to_string();
-    let diag =
-        query_toolchain_diagnostics(Some(diagnostics_json.as_str()), FULL_DIAGNOSTIC_FIELDS).await;
-
-    assert_eq!(diag["mappingState"], "policy_absent");
-    assert_eq!(diag["mappingEnabled"], false);
-    assert_eq!(diag["inactiveReason"], "policy_absent");
-    assert_eq!(diag["policySource"], "runplan_snapshot");
-    assert!(
-        diag["policyVersion"].is_null(),
-        "policy_absent has no policy_version"
-    );
-    assert_eq!(diag["providerFamily"], "gemini");
-    assert_ne!(
-        diag["policySource"], "agent_catalog",
-        "DEC-003: agent_catalog must never be authoritative"
-    );
-}
-
+#[tokio::test] async fn p066_policy_absent_diagnostics_exposed_correctly() { let diagnostics_json = diagnostics_payload("policy_absent", false,
+        Some("policy_absent"), None, "gemini",).to_string(); let diag =
+        query_toolchain_diagnostics(Some(diagnostics_json.as_str()), FULL_DIAGNOSTIC_FIELDS).await; assert_eq!(diag["mappingState"], "policy_absent");
+    assert_eq!(diag["mappingEnabled"], false); assert_eq!(diag["inactiveReason"], "policy_absent"); assert_eq!(diag["policySource"], "runplan_snapshot");
+    assert!(diag["policyVersion"].is_null(), "policy_absent has no policy_version"); assert_eq!(diag["providerFamily"], "gemini"); assert_ne!(
+        diag["policySource"], "agent_catalog", "DEC-003: agent_catalog must never be authoritative"); }
 /// P066: unsupported_family state — provider not covered by P066 mapping.
 /// inactive_reason=unsupported_family, mapping_enabled=false.
-#[tokio::test]
-async fn p066_unsupported_family_diagnostics_exposed_correctly() {
-    let diagnostics_json = diagnostics_payload(
-        "unsupported_family",
-        false,
-        Some("unsupported_family"),
-        None,
-        "auggie",
-    )
-    .to_string();
-    let diag = query_toolchain_diagnostics(
-        Some(diagnostics_json.as_str()),
-        "mappingState mappingEnabled inactiveReason policySource version",
-    )
-    .await;
-
-    assert_eq!(diag["mappingState"], "unsupported_family");
-    assert_eq!(diag["mappingEnabled"], false);
-    assert_eq!(diag["inactiveReason"], "unsupported_family");
-    assert_eq!(diag["policySource"], "runplan_snapshot");
+#[tokio::test] async fn p066_unsupported_family_diagnostics_exposed_correctly() { let diagnostics_json = diagnostics_payload("unsupported_family", false,
+        Some("unsupported_family"), None, "auggie",).to_string(); let diag = query_toolchain_diagnostics(Some(diagnostics_json.as_str()),
+        "mappingState mappingEnabled inactiveReason policySource version",).await; assert_eq!(diag["mappingState"], "unsupported_family");
+    assert_eq!(diag["mappingEnabled"], false); assert_eq!(diag["inactiveReason"], "unsupported_family"); assert_eq!(diag["policySource"], "runplan_snapshot");
 }
-
 /// P066: setup_failed state — directory preparation failed before any toolchain work.
 /// mapping_enabled=true (mapping was attempted), inactive_reason=null, policy_source=runplan_snapshot.
-#[tokio::test]
-async fn p066_setup_failed_diagnostics_exposed_correctly() {
-    let diagnostics_json =
-        diagnostics_payload("setup_failed", true, None, Some(1), "xcode").to_string();
-    let diag = query_toolchain_diagnostics(
-        Some(diagnostics_json.as_str()),
-        "mappingState mappingEnabled inactiveReason policySource policyVersion version",
-    )
-    .await;
-
-    assert_eq!(diag["mappingState"], "setup_failed");
-    assert_eq!(
-        diag["mappingEnabled"], true,
-        "setup_failed must have mappingEnabled=true (mapping was attempted before failing)"
-    );
-    assert!(
-        diag["inactiveReason"].is_null(),
-        "setup_failed has no inactive_reason"
-    );
-    assert_eq!(diag["policySource"], "runplan_snapshot");
+#[tokio::test] async fn p066_setup_failed_diagnostics_exposed_correctly() { let diagnostics_json =
+        diagnostics_payload("setup_failed", true, None, Some(1), "xcode").to_string(); let diag = query_toolchain_diagnostics(Some(diagnostics_json.as_str()),
+        "mappingState mappingEnabled inactiveReason policySource policyVersion version",).await; assert_eq!(diag["mappingState"], "setup_failed"); assert_eq!(
+        diag["mappingEnabled"], true, "setup_failed must have mappingEnabled=true (mapping was attempted before failing)"); assert!(
+        diag["inactiveReason"].is_null(), "setup_failed has no inactive_reason"); assert_eq!(diag["policySource"], "runplan_snapshot");
     assert_eq!(diag["policyVersion"], 1);
     // setup_failed must not be misidentified as queue_timeout
-    assert_ne!(diag["mappingState"], "queue_timeout");
-}
-
+    assert_ne!(diag["mappingState"], "queue_timeout"); }
 /// P066: queue_timeout state — per-run Xcode lease wait exceeded deadline.
 /// mapping_enabled=true, inactive_reason=null. Must NOT be setup_failed.
-#[tokio::test]
-async fn p066_queue_timeout_diagnostics_exposed_correctly() {
-    let diagnostics_json =
-        diagnostics_payload("queue_timeout", true, None, Some(1), "xcode").to_string();
-    let diag = query_toolchain_diagnostics(
-        Some(diagnostics_json.as_str()),
-        "mappingState mappingEnabled inactiveReason policySource policyVersion version",
-    )
-    .await;
-
-    assert_eq!(diag["mappingState"], "queue_timeout");
-    assert_eq!(
-        diag["mappingEnabled"], true,
-        "queue_timeout implies mapping was enabled"
-    );
-    assert!(
-        diag["inactiveReason"].is_null(),
-        "queue_timeout has no inactive_reason"
-    );
-    assert_eq!(diag["policySource"], "runplan_snapshot");
+#[tokio::test] async fn p066_queue_timeout_diagnostics_exposed_correctly() { let diagnostics_json =
+        diagnostics_payload("queue_timeout", true, None, Some(1), "xcode").to_string(); let diag = query_toolchain_diagnostics(
+        Some(diagnostics_json.as_str()), "mappingState mappingEnabled inactiveReason policySource policyVersion version",).await;
+    assert_eq!(diag["mappingState"], "queue_timeout"); assert_eq!(diag["mappingEnabled"], true, "queue_timeout implies mapping was enabled"); assert!(
+        diag["inactiveReason"].is_null(), "queue_timeout has no inactive_reason"); assert_eq!(diag["policySource"], "runplan_snapshot");
     // queue_timeout must not be misidentified as setup_failed (DEC-007)
-    assert_ne!(
-        diag["mappingState"], "setup_failed",
-        "DEC-007: queue_timeout is not a setup failure"
-    );
-}
+    assert_ne!(diag["mappingState"], "setup_failed", "DEC-007: queue_timeout is not a setup failure"); }
