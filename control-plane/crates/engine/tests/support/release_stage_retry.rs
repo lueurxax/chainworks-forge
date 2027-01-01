@@ -54,8 +54,6 @@ impl Release {
             stage_id: GATE.into(),
             consume_quota_budget_now: false,
             agent_execution_id: None,
-            legacy_discovery_override_policy: None,
-            legacy_discovery_override_reason: None,
             operator_instruction: None,
             request_id: Some(request.clone()),
         });

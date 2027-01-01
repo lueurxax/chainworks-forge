@@ -101,7 +101,7 @@ async fn commands_that_resume_a_run_refuse_an_old_file_run() {
             }
             let request = || uuid::Uuid::new_v4().to_string();
             let retry = |agent_execution_id| Command::RetryStage(RetryStageCmd { run_id: run.id, stage_id: FIRST_STATE.into(), consume_quota_budget_now: false,
-                agent_execution_id, legacy_discovery_override_policy: None, legacy_discovery_override_reason: None, operator_instruction: None,
+                agent_execution_id, operator_instruction: None,
                 request_id: Some(request()) });
             let command = match name {
                 "retry one agent" => retry(Some(AgentExecutionId::new())),

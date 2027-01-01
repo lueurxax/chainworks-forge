@@ -441,8 +441,8 @@ The stable values are:
 - `invalid_required_outputs`
 - `ignored_late_outputs`
 
-This settlement is derived from `OutputDiscoveryDecision` records built by the engine discovery pipeline, stored on runtime facts, and copied into artifact-contract generation
-evidence. The raw bounded meta-root and exact-path discovery logs live in `agent_execution_discovery_diagnostics`. It must not be collapsed into `AgentFailureKind`; for example,
+This settlement is derived from the validation of the returned outputs, stored on runtime facts, and copied into artifact-contract generation
+evidence. Startup and prompt timings live in `agent_execution_discovery_diagnostics`. It must not be collapsed into `AgentFailureKind`; for example,
 `ignored_late_outputs` is output ownership truth, not a provider failure reason.
 
 ### Source-generation claims own active artifact writes

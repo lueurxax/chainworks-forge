@@ -71,13 +71,7 @@ fn validate_request_inner(req: &crate::ExecutionRequest) -> Result<()> {
     ensure!(req.prompt.len() <= MAX_PROMPT_BYTES,
         "input_context_prompt_too_large: {} bytes exceeds {}", req.prompt.len(), MAX_PROMPT_BYTES);
     let Some(manifest) = req.input_manifest.as_ref() else { return Ok(()); };
-    ensure!(
-        manifest.run_id == req.run_id
-            && req.expected_output_paths.is_empty()
-            && req.expected_outputs.is_empty()
-            && req.legacy_broad_discovery_policy == domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-        "workflow_record_transport_binding_changed"
-    );
+    ensure!(manifest.run_id == req.run_id, "workflow_record_transport_binding_changed");
     let records = &manifest.records;
     ensure!(
         records.len() <= 128
@@ -112,14 +106,11 @@ mod review_context_tests { use super::*; fn request() -> crate::ExecutionRequest
                 serde_json::json!([{"id":"upstream","item_revision":2,"source_review_pass_id":"origin","owner_class":"upstream_team","resume_when":"The upstream gate publishes a passing receipt","pointer":"/items/1"},
                     {"id":"owner-wait","item_revision":1,"source_review_pass_id":"pass","owner_class":"external_prerequisite_owner","resume_when":"The release signer publishes proof","pointer":"/items/2"}])
             ); }} #[test]
-    fn a_request_with_records_cannot_ask_for_output_files() {
+    fn a_request_cannot_carry_the_records_of_another_run() {
         let mut req = request();
         req.input_manifest = Some(InputManifest::from_workflow_records(req.run_id, vec![]));
         validate_request(&req).unwrap();
-        req.expected_output_paths = vec!["/tmp/proposal.json".into()];
-        assert!(validate_request(&req).is_err());
-        req.expected_output_paths.clear();
         req.input_manifest = Some(InputManifest::from_workflow_records(RunId::new(), vec![]));
-        assert!(validate_request(&req).is_err(), "another run's records");
+        assert!(validate_request(&req).is_err());
     }
 }

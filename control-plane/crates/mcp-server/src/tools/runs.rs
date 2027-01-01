@@ -3,7 +3,7 @@ use sqlx::PgPool;
 use std::path::{Path, PathBuf};
 
 use db::repos::{ artifact_contracts, cancel_late_output_overflow as cancel_late_output_overflow_repo, closeout,
-    code_writer_completion_receipts, escalation as escalation_repo, legacy_discovery_overrides, rollout_contract_checks, runs, side_effects,
+    code_writer_completion_receipts, escalation as escalation_repo, rollout_contract_checks, runs, side_effects,
 };
 use domain::commands::{ CancelRunCmd, Command, ForceReconcileSideEffectCmd, KnowledgeCapsuleIgnoreCmd, MainSyncMode,
     MainSyncRecordRecoveryDecisionCmd, MainSyncRecoveryDecision, MainSyncRepairStateCmd, MainSyncRequestCmd, MainSyncRetryCmd, MainSyncSetRunOverrideCmd, MainSyncTriggerReason,
@@ -323,9 +323,6 @@ async fn execute_inner(tool_name: &str, params: serde_json::Value, pool: &PgPool
                                     serde_json::to_value(db::repos::artifact_contracts::list_overrides(pool, run_id).await?,
                                     )?,);
                             }
-                            obj.insert("legacy_discovery_overrides".into(),
-                                serde_json::to_value(legacy_discovery_overrides::list_by_run(pool, run_id).await?,
-                                )?,);
                             obj.insert("retry_authority".into(),
                                 crate::tools::reports::retry_authority_current_json(pool, run_id).await?,);
                             obj.insert("retry_authority_history".into(),

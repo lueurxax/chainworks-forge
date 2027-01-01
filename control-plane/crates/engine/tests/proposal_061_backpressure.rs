@@ -48,8 +48,7 @@ fn base_host_interruption(now: DateTime<Utc>) -> HostInterruptionEvent {
 
 fn base_retry_cmd(run_id: RunId, stage_id: &str) -> RetryStageCmd {
     RetryStageCmd { run_id,
-        stage_id: stage_id.into(), agent_execution_id: None, consume_quota_budget_now: false, legacy_discovery_override_policy: None,
-        legacy_discovery_override_reason: None, operator_instruction: None, request_id: Some(uuid::Uuid::new_v4().to_string()), }
+        stage_id: stage_id.into(), agent_execution_id: None, consume_quota_budget_now: false, operator_instruction: None, request_id: Some(uuid::Uuid::new_v4().to_string()), }
 }
 
 fn make_run(run_id: RunId, idea_id: IdeaId) -> Run { Run { id: run_id, current_state: Some("implementation".into()),..test_records::test_run(idea_id) } }

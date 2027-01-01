@@ -100,7 +100,6 @@ Implementation: `control-plane/crates/domain/src/commands.rs` (`PrincipalClass`,
 | `ApprovalsResolve` | `approvals.resolve` | yes |
 | `StagesRetry` | `stages.retry` | yes |
 | `WorkflowConflictsResolve` | `workflow_conflicts.resolve` | yes |
-| `LegacyDiscoveryOverrideCreate` | `legacy_discovery_override_create` | yes |
 | `ReportsGet` | `reports.get` | no (direct) |
 | `ArtifactsOverrideContract` | `artifacts.override_contract` | yes |
 | `StewardRunAnalysis` | `steward.run_analysis` | yes |
@@ -374,7 +373,6 @@ Both checks are required, so a future change that wants to narrow a specific pri
 | `approvals.resolve` | yes | no | no | (Resolves stage approvals or lead mediation confirmations) |
 | `stages.retry` | yes | no | no |
 | `workflow_conflicts.resolve` | yes | no | no |
-| `legacy_discovery_override_create` | yes | no | no |
 | `reports.get` | yes | no | no | (SEC-HIGH-001: returns operator-grade evidence, rollout readback, and local `file_path` values — Operator-only, matches the `report://` resource boundary.) |
 | `artifacts.override_contract` | yes | no | no |
 | `steward.run_analysis` | yes | no | no |
@@ -439,7 +437,6 @@ The following operations are MCP-only for agents, CLIs, automations, and operato
 | Cancel run | `runs.cancel` | no |
 | Retry stage | `stages.retry` | no |
 | Resolve workflow conflict | `workflow_conflicts.resolve` | no |
-| Override legacy discovery policy | `legacy_discovery_override_create` | no |
 | Override artifact contract | `artifacts.override_contract` | no |
 | Force-reconcile side effect | `side_effects.force_reconcile` | no |
 | Run Steward analysis | `steward.run_analysis` | no |
@@ -553,7 +550,6 @@ Each decision is one of:
 | `RejectStage` | `comment` | **redact** | Same rationale as `ApproveStage.comment`. |
 | `RetryStage` | all fields | preserve | No sensitive payload. |
 | `ResolveWorkflowConflictTransition` | all fields | preserve | Operator selections are audit material. |
-| `OverrideLegacyDiscoveryPolicy` | all fields | preserve | Typed override fields are audit material. |
 | `CancelRun` | all fields | preserve | No sensitive payload. |
 | `ResetSession` | all fields | preserve | No sensitive payload. |
 | `RunStewardAnalysis` | `reason`, `artifact_base` | preserve | Operator label + optional output path override. |

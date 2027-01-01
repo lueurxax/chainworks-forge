@@ -66,7 +66,7 @@ pub fn claude_provider_session_resurrection_capability() -> ProviderSessionResur
             stage_execution_id: Some("stage-exec".to_string()), stage_id: "implementation".to_string(), attempt_number: 1,
             agent_id: "code_writer".to_string(), provider: "claude".to_string(), model: Some("fixture-model".to_string()),
             workspace_root: "/tmp/workspace".to_string(), prompt: "prompt".to_string(), provider_session_id: provider_session_id.map(str::to_string),
-            legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled, owner_kind: "stage_execution".to_string(),
+            owner_kind: "stage_execution".to_string(),
             owner_id: Some("stage-exec".to_string()),..crate::test_requests::execution_request() }} #[test]
     fn claude_resurrection_capability_declares_session_new_identity_proof() { let adapter = ClaudeAgentAdapter::new_with_binary("/bin/echo");
         let capability = adapter.provider_session_resurrection_capability().expect("claude capability"); assert!(capability.attach_resume_supported);

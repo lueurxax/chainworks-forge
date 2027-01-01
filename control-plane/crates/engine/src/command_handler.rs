@@ -22,7 +22,7 @@ use tracing::{info, warn};
 use db::repos::{ agent_execution_runtime_facts, agent_execution_runtime_receipts, agent_executions,
     agent_retry_budget_ledger, approval_mutation_idempotency, approvals, artifact_contracts,
     audit_log, closeout, code_writer_completion_receipts, command_idempotency, command_journal,
-    escalation as escalation_repo, ideas, legacy_discovery_overrides, mcp_command_idempotency,
+    escalation as escalation_repo, ideas, mcp_command_idempotency,
     projections, provider_sessions, retry_operator_instructions, retry_stage_execution_authorities,
     runs, scheduler, sessions, side_effects as side_effects_repo, stages, work_items, workflow_conflicts,
 };
@@ -39,7 +39,6 @@ use domain::commands::{ ApprovalResolutionDecision, CallerContext, Command, Cons
 use domain::commands::{ ForceReconcileSideEffectCmd, MarkProviderSessionProcessAbsentCmd, P083RollbackExecutionCmd,
     P083SetEnforcementModeCmd, RetryRunCmd, ShutdownProviderSessionCmd,
 };
-use domain::discovery::{LegacyBroadDiscoveryPolicy, LegacyDiscoveryOverrideInput};
 use domain::events::DomainEvent;
 use domain::ids::{ApprovalId, RunId, StageExecutionId};
 use domain::proposal_gate_result::{ ProposalGateFailureClassification, ProposalGateLineage, ProposalGateResult, ProposalGateStatus };
@@ -238,7 +237,7 @@ pub struct CommandHandler {
 pub enum CommandResult {
     IdeaCreated { idea: domain::idea::Idea }, RunStarted { run_id: RunId }, StartRunBlockedByDeliveryPreflight(StartRunBlockedByDeliveryPreflight),
     StageApproved { approval_id: ApprovalId }, StageRejected { approval_id: ApprovalId },
-    StageRetryScheduled { run_id: RunId, stage_id: String, legacy_discovery_override_id: Option<String>,
+    StageRetryScheduled { run_id: RunId, stage_id: String,
         /// P065: binding id when operator instruction was attached.
         retry_instruction_binding_id: Option<String>, },
     ProviderQuotaHoldConsumed { run_id: RunId, stage_id: String, consumed_ledger_count: u64, released_work_item_count: u64 },
@@ -246,7 +245,6 @@ pub enum CommandResult {
         selected_next_state_id: String, retry_instruction_binding_id: Option<String>, },
     WorkflowLoopBudgetExtended { run_id: RunId, counter: String, previous_max: u64, new_max: u64 },
     CatalogSnapshotRetrofitted { run_id: RunId, previous_catalog_snapshot_hash: String, new_catalog_snapshot_hash: String, applied_policy_ids: Vec<String>, },
-    LegacyDiscoveryOverrideCreated { override_id: String },
     /// P058: an operator opened a new bounded window for an elapsed escalation.
     EscalationDeadlineResumed { run_id: RunId, escalation_ledger_id: String, deadline_window_id: String,
         retry_stage_execution_id: StageExecutionId, work_item_id: String, tier_id: String, backend_profile_id: String, provider: String,
@@ -310,7 +308,7 @@ impl std::error::Error for CommittedApprovalReplay {}
 #[derive(Debug, ThisError, serde::Deserialize)]
 #[error("committed retry replay for journal {journal_id}")]
 struct CommittedRetryReplay { journal_id: String, request_id: String, run_id: RunId, stage_id: String,
-    legacy_discovery_override_id: Option<String>, retry_instruction_binding_id: Option<String>,
+    retry_instruction_binding_id: Option<String>,
 }
 
 async fn retry_replay(pool: &PgPool, lease: &command_idempotency::CommandIdempotencyLease, run_id: RunId, stage_id: &str,) -> Result<CommittedRetryReplay> {
@@ -732,7 +730,7 @@ impl CommandJournalEntry {
             Command::ApproveStage(_) => "ApproveStage", Command::RejectStage(_) => "RejectStage", Command::RetryStage(_) => "RetryStage",
             Command::ConsumeProviderQuotaHold(_) => "ConsumeProviderQuotaHold",
             Command::ResolveWorkflowConflictTransition(_) => "ResolveWorkflowConflictTransition",
-            Command::ExtendWorkflowLoopBudget(_) => "ExtendWorkflowLoopBudget", Command::OverrideLegacyDiscoveryPolicy(_) => "OverrideLegacyDiscoveryPolicy",
+            Command::ExtendWorkflowLoopBudget(_) => "ExtendWorkflowLoopBudget",
             Command::MainSyncRequest(_) => "MainSyncRequest", Command::MainSyncRetry(_) => "MainSyncRetry",
             Command::MainSyncSetRunOverride(_) => "MainSyncSetRunOverride", Command::MainSyncRepairState(_) => "MainSyncRepairState",
             Command::MainSyncRecordRecoveryDecision(_) => "MainSyncRecordRecoveryDecision", Command::KnowledgeCapsuleIgnore(_) => "KnowledgeCapsuleIgnore",
@@ -751,7 +749,7 @@ impl CommandJournalEntry {
             Command::ApproveStage(c) => Some(c.run_id.to_string()),
             Command::RejectStage(c) => Some(c.run_id.to_string()), Command::RetryStage(c) => Some(c.run_id.to_string()),
             Command::ConsumeProviderQuotaHold(c) => Some(c.run_id.to_string()), Command::ResolveWorkflowConflictTransition(c) => Some(c.run_id.to_string()),
-            Command::ExtendWorkflowLoopBudget(c) => Some(c.run_id.to_string()), Command::OverrideLegacyDiscoveryPolicy(c) => Some(c.run_id.to_string()),
+            Command::ExtendWorkflowLoopBudget(c) => Some(c.run_id.to_string()),
             Command::MainSyncRequest(c) => Some(c.run_id.to_string()), Command::MainSyncRetry(c) => Some(c.run_id.to_string()),
             Command::MainSyncSetRunOverride(c) => Some(c.run_id.to_string()), Command::MainSyncRepairState(c) => Some(c.run_id.to_string()),
             Command::MainSyncRecordRecoveryDecision(c) => Some(c.run_id.to_string()), Command::KnowledgeCapsuleIgnore(c) => Some(c.run_id.to_string()),
@@ -784,7 +782,6 @@ impl CommandJournalEntry {
                 | "ConsumeProviderQuotaHold"
                 | "ResolveWorkflowConflictTransition"
                 | "ExtendWorkflowLoopBudget"
-                | "OverrideLegacyDiscoveryPolicy"
                 | "CancelRun"
                 | "ResetSession"
                 | "ResolveLeadMediationConfirmation"
@@ -1286,19 +1283,6 @@ fn classify_phase_c_failure_kind(error_message: &str) -> String {
     "other_compile_failure".to_string()
 }
 
-fn frozen_legacy_broad_discovery_policy(run: &Run) -> Result<LegacyBroadDiscoveryPolicy> {
-    let Some(snapshot_json) = run.workflow_snapshot_json.as_deref() else { return Ok(LegacyBroadDiscoveryPolicy::Disabled); };
-    let workflow: workflow::definition::WorkflowFile = serde_json::from_str(snapshot_json)
-        .map_err(|e| anyhow!("parse workflow_snapshot_json for legacy discovery policy: {e}"))?;
-    Ok(
-        match workflow.discovery.and_then(|discovery| discovery.legacy_broad_discovery_policy)
-            .unwrap_or(workflow::definition::LegacyBroadDiscoveryPolicyDef::Disabled)
-        {
-            workflow::definition::LegacyBroadDiscoveryPolicyDef::Disabled => { LegacyBroadDiscoveryPolicy::Disabled }
-            workflow::definition::LegacyBroadDiscoveryPolicyDef::WorkflowOptIn => { LegacyBroadDiscoveryPolicy::WorkflowOptIn }
-        },)
-}
-
 fn validate_operator_selected_candidate(candidate: &CandidateTransitionEvaluation) -> Result<()> {
     match candidate.result {
         CandidateTransitionResult::Matched => Ok(()),
@@ -1479,8 +1463,6 @@ impl CommandHandler {
         { anyhow::bail!("forbidden: OverrideArtifactContract requires operator principal"); }
         if matches!(&cmd, Command::StartRun(c) if c.rollout_contract_preflight_policy_json.is_some()) && caller.principal_class != PrincipalClass::Operator
         { anyhow::bail!("forbidden: StartRun rollout_contract_preflight_policy_json requires operator principal"); }
-        if matches!(&cmd, Command::RetryStage(c) if c.legacy_discovery_override_policy.is_some()) && caller.principal_class != PrincipalClass::Operator
-        { anyhow::bail!("forbidden: RetryStage legacy_discovery_override_policy requires operator principal"); }
         // P065: operator_instruction requires operator principal
         if matches!(&cmd, Command::RetryStage(c) if c.operator_instruction.is_some()) && caller.principal_class != PrincipalClass::Operator
         { anyhow::bail!("forbidden: RetryStage operator_instruction requires operator principal"); }
@@ -1490,8 +1472,6 @@ impl CommandHandler {
         { anyhow::bail!("forbidden: ResolveWorkflowConflictTransition requires operator principal"); }
         if matches!(&cmd, Command::ExtendWorkflowLoopBudget(_)) && caller.principal_class != PrincipalClass::Operator
         { anyhow::bail!("forbidden: ExtendWorkflowLoopBudget requires operator principal"); }
-        if matches!(&cmd, Command::OverrideLegacyDiscoveryPolicy(_)) && caller.principal_class != PrincipalClass::Operator
-        { anyhow::bail!("forbidden: OverrideLegacyDiscoveryPolicy requires operator principal"); }
         if matches!(&cmd,
             Command::MainSyncRequest(_)
                 | Command::MainSyncRetry(_)
@@ -1623,7 +1603,6 @@ impl CommandHandler {
             if let Some(replay) = e.downcast_ref::<CommittedRetryReplay>() {
                 return Ok(Commanded { journal_id: replay.journal_id.clone(),
                     result: CommandResult::StageRetryScheduled { run_id: replay.run_id, stage_id: replay.stage_id.clone(),
-                        legacy_discovery_override_id: replay.legacy_discovery_override_id.clone(),
                         retry_instruction_binding_id: replay.retry_instruction_binding_id.clone(),
                     }});
             }
@@ -2002,9 +1981,6 @@ impl CommandHandler {
                 validate_caller_request_id(retry_req_id_str)?;
 
                 if let Some(agent_execution_id) = c.agent_execution_id {
-                    if c.legacy_discovery_override_policy.is_some() {
-                        anyhow::bail!("legacy_discovery_override_policy is only supported for full stage retry");
-                    }
                     // P083: Idempotency for narrow (agent_execution_id) retry.
                     // Intent hash includes agent_execution_id to distinguish from full stage retry.
                     let narrow_principal = caller.principal_id.clone();
@@ -2051,8 +2027,8 @@ impl CommandHandler {
                     let intent_hash = canonical_intent_hash(&[("command", serde_json::Value::String("stages.retry".into())),
                         ("run_id", serde_json::Value::String(c.run_id.to_string())), ("stage_id", serde_json::Value::String(c.stage_id.clone())),
                         ("consume_quota_budget_now", serde_json::Value::Bool(c.consume_quota_budget_now)),
-                        ("legacy_discovery_override_policy", serde_json::Value::from(c.legacy_discovery_override_policy.as_ref().map(| p | format!("{p:?}"))),),
-                        ("legacy_discovery_override_reason", serde_json::Value::from(c.legacy_discovery_override_reason.clone())),
+                        // These two keys stay null in the hash: a stored retry must still replay.
+                        ("legacy_discovery_override_policy", serde_json::Value::Null), ("legacy_discovery_override_reason", serde_json::Value::Null),
                         ("operator_instruction", serde_json::Value::from(c.operator_instruction.clone())),]);
                     // Fast-path replay: check for existing active lease.
                     let leases = Box::pin(command_idempotency::operator_leases(&self.pool, principal_id, req_id, "stages.retry", &intent_hash,)).await?;
@@ -2090,7 +2066,6 @@ impl CommandHandler {
                     _ => None, };
                 let retry_tx_started = Instant::now();
                 if fresh_retry && !c.consume_quota_budget_now && c.operator_instruction.is_none()
-                    && c.legacy_discovery_override_policy.is_none() && c.legacy_discovery_override_reason.is_none()
                     && caller.principal_class == domain::commands::PrincipalClass::Operator
                     && journal.mcp_idempotency_key.is_none() && journal.mcp_idempotency_request_hash.is_none()
                     && self.retry_stage_failure_injection.is_none() && uuid::Uuid::parse_str(&c.stage_id).is_err()
@@ -2115,7 +2090,7 @@ impl CommandHandler {
                                     saved.requested_mono_us,acknowledged);
                                 db::pool::log_write_transaction("command.RetryStage",retry_tx_started);
                                 self.work_queue.publish_scheduler_notification(saved.scheduler);
-                                return Ok(CommandResult::StageRetryScheduled { run_id:c.run_id,stage_id:c.stage_id,legacy_discovery_override_id:None,
+                                return Ok(CommandResult::StageRetryScheduled { run_id:c.run_id,stage_id:c.stage_id,
                                     retry_instruction_binding_id:None,
                                 })
                             }
@@ -2224,18 +2199,6 @@ impl CommandHandler {
                 }
 
                 let new_stage = build_retry_stage_execution(c.run_id, old_stage, &matching_stages, StageStatus::Pending, "operator_retry".into(), now);
-                let next_attempt_number = new_stage.attempt_number;
-                let legacy_discovery_override_input = if let Some(requested_policy) = c.legacy_discovery_override_policy
-                {
-                    let reason = c.legacy_discovery_override_reason.clone().ok_or_else(|| {
-                            anyhow!("legacy_discovery_override_reason is required with legacy_discovery_override_policy")
-                        })?;
-                    Some(LegacyDiscoveryOverrideInput { run_id: c.run_id, stage_id: c.stage_id.clone(), workflow_id: run.workflow_id.clone(),
-                        target_stage_execution_id: new_stage.id, target_attempt_number: next_attempt_number,
-                        actor_id: caller.principal_id.clone(), reason, requested_policy, from_policy: frozen_legacy_broad_discovery_policy(&run)?,
-                        approval_source: caller.caller_tool.clone(), journal_id: journal_id.to_string(),
-                    })
-                } else { None };
                 let retry_advance_work_item_id = new_stage.id.to_string();
                 let retry_invoke_work_item_id = format!("p058-invoke:{}:0", new_stage.id);
                 let retry_authority_id = format!("p091-retry-authority:{}", new_stage.id);
@@ -2262,19 +2225,6 @@ impl CommandHandler {
                 self.maybe_inject_retry_stage_failure("update_run_for_retry")?;
                 supersede_current_workflow_conflict_for_stage_retry_tx(&mut retry_tx, c.run_id, &c.stage_id, now, journal_id).await?;
                 self.maybe_inject_retry_stage_failure("supersede_workflow_conflict")?;
-                let legacy_discovery_override_id = if let Some(input) = legacy_discovery_override_input.as_ref()
-                {
-                    let override_record = legacy_discovery_overrides::create_for_pending_retry_tx(&mut retry_tx, input).await?;
-                    // OPS-001 (P017 R2 audit): an operator-attested
-                    // legacy/external catalog override is the canonical
-                    // external-catalog warning decision point. Emit one
-                    // metric event per override so rollout dashboards can
-                    // track override volume + decision class.
-                    let _ = db::repos::workflow_conflicts::record_external_catalog_warning_tx(
-                        &mut retry_tx, &c.run_id.to_string(), "P017_PHASE_C_EXTERNAL_CATALOG_UNDISCOVERED", "enabled", "legacy_discovery_override", now,
-                    ).await;
-                    Some(override_record.override_id)
-                } else { None };
                 // P065: create parent binding for operator instruction (full-stage retry).
                 // Child delivery rows are deferred to the orchestrator's fanout.
                 let retry_instruction_binding_id = if let Some(ref instruction_text) = validated_instruction
@@ -2314,7 +2264,6 @@ impl CommandHandler {
                 if let (Some(ref req_id), Some(gen)) = (&c.request_id, p083_retry_active_gen) {
                     let outcome = serde_json::json!({ "command": "stages.retry", "run_id": c.run_id, "stage_id": c.stage_id,
                         "request_id": req_id, "journal_id": journal.id, "advance_work_item_id": retry_advance_work_item_id,
-                        "legacy_discovery_override_id": legacy_discovery_override_id,
                         "retry_instruction_binding_id": retry_instruction_binding_id});
                     let committed = command_idempotency::commit_tx(&mut retry_tx, &caller.principal_id, req_id, gen, &outcome.to_string()).await?;
                     anyhow::ensure!(committed, "retry lost its command lease");
@@ -2327,7 +2276,7 @@ impl CommandHandler {
                 db::pool::log_write_transaction("command.RetryStage", retry_tx_started);
                 self.work_queue.publish_scheduler_notification(scheduler_refresh);
 
-                Ok(CommandResult::StageRetryScheduled { run_id: c.run_id, stage_id: c.stage_id, legacy_discovery_override_id, retry_instruction_binding_id, })
+                Ok(CommandResult::StageRetryScheduled { run_id: c.run_id, stage_id: c.stage_id, retry_instruction_binding_id, })
             }
 
             Command::ResolveWorkflowConflictTransition(c) => {
@@ -2548,46 +2497,6 @@ impl CommandHandler {
                 projections::rebuild_all_for_run(&self.pool, run_id).await?;
 
                 Ok(CommandResult::CatalogSnapshotRetrofitted {run_id, previous_catalog_snapshot_hash, new_catalog_snapshot_hash, applied_policy_ids,})
-            }
-
-            Command::OverrideLegacyDiscoveryPolicy(c) => {
-                let run = runs::find_by_id(&self.pool, c.run_id).await?.ok_or_else(|| anyhow!("Run {} not found", c.run_id))?;
-                let target_stage = stages::find_by_id(&self.pool, c.target_stage_execution_id).await?
-                    .ok_or_else(|| {anyhow!("legacy discovery override target stage execution {} not found", c.target_stage_execution_id)})?;
-                if target_stage.run_id != c.run_id || target_stage.stage_id != c.stage_id {
-                    return Err(anyhow!("legacy discovery override target stage execution {} does not match run {} stage {}",
-                        c.target_stage_execution_id, c.run_id,
-                        c.stage_id
-                    ));
-                }
-                if target_stage.attempt_number != c.target_attempt_number {
-                    return Err(anyhow!("legacy discovery override target attempt mismatch: requested {}, found {}",
-                        c.target_attempt_number,
-                        target_stage.attempt_number
-                    ));
-                }
-                if target_stage.status != StageStatus::Pending {
-                    return Err(anyhow!("legacy discovery override target stage execution {} already started or settled with status {}",
-                        c.target_stage_execution_id,
-                        target_stage.status
-                    ));
-                }
-
-                let input = LegacyDiscoveryOverrideInput { run_id: c.run_id, stage_id: c.stage_id.clone(), workflow_id: run.workflow_id.clone(),
-                    target_stage_execution_id: c.target_stage_execution_id,
-                    target_attempt_number: c.target_attempt_number, actor_id: caller.principal_id.clone(),
-                    reason: c.legacy_discovery_override_reason, requested_policy: c.legacy_discovery_override_policy,
-                    from_policy: frozen_legacy_broad_discovery_policy(&run)?, approval_source: caller.caller_tool.clone(), journal_id: journal_id.to_string(),
-                };
-                let tx_started = Instant::now();
-                let mut tx = self.begin_command_transaction("command.OverrideLegacyDiscoveryPolicy", journal.id.clone()).await?;
-                record_command_journal_tx(&mut tx, journal).await?;
-                let created = legacy_discovery_overrides::create_for_pending_retry_tx(&mut tx, &input).await?;
-                complete_journal_and_commit_tx(tx, &journal.id, "command.OverrideLegacyDiscoveryPolicy", tx_started).await?;
-
-                projections::rebuild_all_for_run(&self.pool, c.run_id).await?;
-
-                Ok(CommandResult::LegacyDiscoveryOverrideCreated {override_id: created.override_id,})
             }
 
             Command::CancelRun(c) => {
@@ -3423,7 +3332,7 @@ impl CommandHandler {
         // Refresh projections so reads reflect the retry.
         projections::rebuild_all_for_run(&self.pool, run_id).await?;
 
-        Ok(CommandResult::StageRetryScheduled { run_id, stage_id: stage_id.to_string(), legacy_discovery_override_id: None, retry_instruction_binding_id, })
+        Ok(CommandResult::StageRetryScheduled { run_id, stage_id: stage_id.to_string(), retry_instruction_binding_id, })
     }
 
     async fn retry_agent_execution(&self, run_id: RunId, stage_id: &str, agent_execution_id: domain::ids::AgentExecutionId,
@@ -3692,7 +3601,7 @@ impl CommandHandler {
         self.emit_stage_status(run_id, new_stage.id, StageStatus::Running);
         self.emit_run_status(run_id, RunStatus::Running);
 
-        Ok(CommandResult::StageRetryScheduled { run_id, stage_id: stage_id.to_string(), legacy_discovery_override_id: None, retry_instruction_binding_id, })
+        Ok(CommandResult::StageRetryScheduled { run_id, stage_id: stage_id.to_string(), retry_instruction_binding_id, })
     }
 
     async fn finish_escalation_resume(&self,

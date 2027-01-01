@@ -43,7 +43,7 @@ impl acp::adapters::AcpAdapter for ReplyAdapter {
     async fn execute(&self, req: acp::ExecutionRequest) -> anyhow::Result<acp::ExecutionResult> {
         Ok(acp::ExecutionResult {
             discovered_artifacts: vec![acp::DiscoveredArtifact { name: self.output.0.into(),
-                content: self.output.1.to_vec(), source_path: None, source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
+                content: self.output.1.to_vec(), source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
             }],
             transcript_text: Some(self.transcript.into()), session_generation_id: req.session_generation_id,
             ..acp::ExecutionResult::new(AgentExecutionId::new(), self.status.clone()) })

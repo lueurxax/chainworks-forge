@@ -58,24 +58,21 @@ impl AcpSession { pub(crate) fn bind_source_gate(&mut self, gate: crate::source_
                 if !req.uses_workflow_records() { if let Some(result) = self.recover_codex_task_complete_after_prompt_error(req, error.to_string())
                         .or_else(|| {self.recover_claude_task_complete_after_prompt_error(req, error.to_string(),)}) { return Ok(result); }}
                 if let Some(receipt) = self.transport.runtime_receipt().cloned() { let message = error.to_string();
-                    return Err(anyhow::Error::new(AcpExecutionError::new(message, Some(receipt))).context(error),); } return Err(error); }}; let (
-            status, artifact_paths, mut discovered_artifacts, pre_prompt_expected_outputs, mut transcript_text, mut completion_text_capture, usage,
-            xcode_shim_warning_events, acp_pre_initialize_local_latency_ms, acp_initialize_latency_ms, acp_session_new_latency_ms, acp_prompt_duration_ms,
-            acp_pre_prompt_metadata_latency_ms, acp_pre_prompt_metadata_timeout, acp_pre_prompt_metadata_digest_bytes, legacy_broad_discovery_snapshot,
-        ) = prompt_result; let mut provider_session_store_recovery = None;
+                    return Err(anyhow::Error::new(AcpExecutionError::new(message, Some(receipt))).context(error),); } return Err(error); }}; let crate::transport::AcpPromptOutput {
+            status, mut discovered_artifacts, mut transcript_text, mut completion_text_capture, usage, xcode_shim_warning_events, acp_prompt_duration_ms,
+        } = prompt_result; let mut provider_session_store_recovery = None;
         if !req.uses_workflow_records() && completion_text_capture.capture_status == crate::AcpCompletionCaptureStatus::Absent
             && discovered_artifacts.is_empty() { if let Some(recovery) = self.recover_claude_task_complete_after_missing_completion_capture(req) {
                 transcript_text = Some(recovery.text); discovered_artifacts = recovery.discovered_artifacts;
                 completion_text_capture = recovery.completion_text_capture; provider_session_store_recovery = recovery.metadata; }}
         let mcp_observation = self.transport.mcp_observation();
         let (actual_mcp_extensions, actual_mcp_runtime_ids) = mcp_extensions_and_runtime_ids(&mcp_observation); Ok(ExecutionResult {
-            artifact_paths, discovered_artifacts, pre_prompt_expected_outputs, transcript_text, completion_text_capture,
+            discovered_artifacts, transcript_text, completion_text_capture,
             cost_cents: usage.as_ref().and_then(|snapshot| snapshot.cost_cents), usage, provider_session_id: Some(self.transport.session_id().to_string()),
             mcp_observation, actual_mcp_extensions, actual_mcp_runtime_ids, mcp_session_startup_latency_ms: self.transport.mcp_session_startup_latency_ms(),
-            xcode_shim_warning_events, provider_session_store_recovery, acp_pre_initialize_local_latency_ms: Some(acp_pre_initialize_local_latency_ms),
-            acp_initialize_latency_ms: Some(acp_initialize_latency_ms), acp_session_new_latency_ms: Some(acp_session_new_latency_ms),
-            acp_prompt_duration_ms: Some(acp_prompt_duration_ms), acp_pre_prompt_metadata_latency_ms: Some(acp_pre_prompt_metadata_latency_ms),
-            acp_pre_prompt_metadata_timeout, acp_pre_prompt_metadata_digest_bytes, legacy_broad_discovery_snapshot,
+            xcode_shim_warning_events, provider_session_store_recovery, acp_pre_initialize_local_latency_ms: Some(self.transport.acp_pre_initialize_local_latency_ms()),
+            acp_initialize_latency_ms: Some(self.transport.acp_initialize_latency_ms()),
+            acp_session_new_latency_ms: Some(self.transport.acp_session_new_latency_ms()), acp_prompt_duration_ms: Some(acp_prompt_duration_ms),
             runtime_receipt: self.transport.runtime_receipt().cloned(),
             ..ExecutionResult::new(req.agent_execution_id.unwrap_or_else(AgentExecutionId::new), status,) }) }
     /// Close the live ACP session and wait for the subprocess to exit.
@@ -100,7 +97,7 @@ impl AcpSession { pub(crate) fn bind_source_gate(&mut self, gate: crate::source_
     pub fn is_live(&mut self) -> bool { !self.transport.is_closed() && matches!(self.transport.try_wait(), Ok(None)) }
     fn recover_codex_task_complete_after_prompt_error(&self, req: &ExecutionRequest, error_message: String,) -> Option<ExecutionResult> {
         if self.restricted_evidence || req.provider.trim().to_ascii_lowercase() != "codex" { return None; }
-        let recovery = recover_codex_task_complete_from_cleanup_paths(&self.cleanup_paths, req)?;
+        let recovery = recover_codex_task_complete_from_cleanup_paths(&self.cleanup_paths)?;
         Some(self.recovered_execution_result(req, self.transport.session_id().to_string(), recovery, &error_message,)) }
     fn recover_claude_task_complete_after_prompt_error(&self, req: &ExecutionRequest, error_message: String,) -> Option<ExecutionResult> {
         let (provider_session_id, recovery) = self.recover_claude_task_complete(req)?;
@@ -109,8 +106,7 @@ impl AcpSession { pub(crate) fn bind_source_gate(&mut self, gate: crate::source_
         if self.restricted_evidence || req.provider.trim().to_ascii_lowercase() != "claude" { return None; }
         let provider_session_id = req.provider_session_id.as_deref().filter(|value| !value.trim().is_empty()).map(str::to_string)
             .unwrap_or_else(|| self.transport.session_id().to_string()); let recovery_target = claude_session_store_recovery_target_from_request(req);
-        let recovery = recover_claude_task_complete_from_projects_root(&claude_projects_root(), &provider_session_id, &req.expected_outputs,
-            recovery_target.as_ref(),)?; Some((provider_session_id, recovery)) } fn recovered_execution_result(
+        let recovery = recover_claude_task_complete_from_projects_root(&claude_projects_root(), &provider_session_id, recovery_target.as_ref(),)?; Some((provider_session_id, recovery)) } fn recovered_execution_result(
         &self, req: &ExecutionRequest, provider_session_id: String, recovery: ProviderSessionStoreTaskCompleteRecovery, error_message: &str,
     ) -> ExecutionResult { let mcp_observation = self.transport.mcp_observation();
         let (actual_mcp_extensions, actual_mcp_runtime_ids) = mcp_extensions_and_runtime_ids(&mcp_observation);
@@ -183,19 +179,19 @@ const PROVIDER_SESSION_STORE_RECOVERY_SCAN_LIMIT: usize = 20_000; const PROVIDER
 #[derive(Clone, Debug, Default)] struct ClaudeSessionStoreRecoveryTarget { prompt_turn_marker_id: Option<String>, request_fingerprint_sha256: Option<String>,
     stage_execution_id: Option<String>, agent_execution_id: Option<String>, } #[derive(Clone, Debug)]
 struct ProviderSessionStoreRecoveredText { text: String, path: PathBuf, } fn recover_codex_task_complete_from_cleanup_paths(
-    cleanup_paths: &[CleanupPathSpec], req: &ExecutionRequest,) -> Option<ProviderSessionStoreTaskCompleteRecovery> {
+    cleanup_paths: &[CleanupPathSpec],) -> Option<ProviderSessionStoreTaskCompleteRecovery> {
     cleanup_paths.iter().filter(|spec| spec.policy == CleanupPathPolicy::StageCodexSessionStore)
-        .find_map(|spec| recover_codex_task_complete_from_runtime_home(&spec.path, req)) }
-fn recover_codex_task_complete_from_runtime_home(runtime_home: &Path, req: &ExecutionRequest,) -> Option<ProviderSessionStoreTaskCompleteRecovery> {
+        .find_map(|spec| recover_codex_task_complete_from_runtime_home(&spec.path)) }
+fn recover_codex_task_complete_from_runtime_home(runtime_home: &Path,) -> Option<ProviderSessionStoreTaskCompleteRecovery> {
     let text = latest_codex_task_complete_text(runtime_home)?;
-    let discovered_artifacts = crate::transport::extract_output_envelopes(&text, &req.expected_outputs); if discovered_artifacts.is_empty() { return None; }
+    let discovered_artifacts = crate::transport::extract_output_envelopes(&text); if discovered_artifacts.is_empty() { return None; }
     let completion_text_capture = crate::transport::recovered_completion_text_capture_metadata(&text,
         AcpCompletionCaptureSource::ProviderSessionStoreTaskComplete,);
     Some(ProviderSessionStoreTaskCompleteRecovery {text, discovered_artifacts, completion_text_capture, metadata: None,}) }
 #[cfg_attr(not(test), allow(dead_code))] fn recover_claude_task_complete_from_projects_root(projects_root: &Path, provider_session_id: &str,
-    expected_outputs: &[domain::discovery::ExpectedOutputSpec], target: Option<&ClaudeSessionStoreRecoveryTarget>,
+    target: Option<&ClaudeSessionStoreRecoveryTarget>,
 ) -> Option<ProviderSessionStoreTaskCompleteRecovery> { let recovered = latest_claude_task_complete_text(projects_root, provider_session_id, target)?;
-    let text = recovered.text; let discovered_artifacts = crate::transport::extract_output_envelopes(&text, expected_outputs);
+    let text = recovered.text; let discovered_artifacts = crate::transport::extract_output_envelopes(&text);
     if discovered_artifacts.is_empty() && target.is_none() { return None; }
     let completion_text_capture = crate::transport::recovered_completion_text_capture_metadata(&text,
         AcpCompletionCaptureSource::ProviderSessionStoreFinalResponse,); Some(ProviderSessionStoreTaskCompleteRecovery {
@@ -341,9 +337,6 @@ fn find_file_named(root: &Path, name: &str) -> Result<Option<PathBuf>> { let (mu
             provider: provider.into(), run_id: "run-1".into(), stage_id: "state_9".into(), agent_id: "proposal_implementation_auditor".into(),
             agent_execution_id: Some("agent-exec-1".into()), session_generation_id: Some("session-gen-1".into()),
             provider_session_id: provider_session_id.map(str::to_string), failure_kind: "provider_timeout".into(), }}
-    fn expected_output(name: &str) -> domain::discovery::ExpectedOutputSpec { domain::discovery::ExpectedOutputSpec {
-            output_name: name.into(), target_path: format!("/tmp/{name}.json"), display_label: name.into(), contract_id: Some(format!("{name}_v1")),
-            max_bytes: 128 * 1024, aggregate_acceptance_cap_bytes: 256 * 1024,..crate::test_records::test_expected_output() }}
     fn claude_assistant_line(id: &str, text: &str) -> String {
         json!({"type": "assistant", "message": {"id": id, "stop_reason": "end_turn", "content": [{"type": "text", "text": text}]}}).to_string() }
     fn runtime_receipt(provider: &str) -> AcpRuntimeReceipt { AcpRuntimeReceipt {
@@ -373,28 +366,22 @@ fn find_file_named(root: &Path, name: &str) -> Result<Option<PathBuf>> { let (mu
                 "last_agent_message": json!({"CHAINWORKS_OUTPUT": {
                     output_path_string.as_str(): {"status": "needs_code_fixes", "matches_proposal": false, "missing_items": []}}}).to_string() }});
         write_file(&runtime_home.join("sessions/2026/05/31/rollout-2026-05-31.jsonl"), &format!("{session_line}\n"));
-        let mut expected = expected_output("audit_report"); expected.target_path = output_path_string.clone(); expected.display_label = "Audit report".into();
-        let req = ExecutionRequest { run_id: domain::ids::RunId::new(), stage_id: "state_9_implementation_reviewed".into(), attempt_number: 1,
-            agent_id: "proposal_implementation_auditor".into(), provider: "codex".into(), model: Some("gpt-5.6".into()),
-            workspace_root: temp.path().to_string_lossy().into_owned(), prompt: "audit".into(), expected_outputs: vec![expected],
-            legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-            owner_kind: "stage_execution".into(),..crate::test_requests::execution_request() };
-        let recovery = recover_codex_task_complete_from_runtime_home(&runtime_home, &req).expect("Codex recovery expected");
+        let recovery = recover_codex_task_complete_from_runtime_home(&runtime_home).expect("Codex recovery expected");
         assert_eq!(recovery.discovered_artifacts.len(), 1); assert_eq!(recovery.discovered_artifacts[0].name, output_path_string);
         assert_eq!(recovery.completion_text_capture.capture_source, Some(AcpCompletionCaptureSource::ProviderSessionStoreTaskComplete));
         assert!(recovery.text.contains("\"CHAINWORKS_OUTPUT\"")); } #[test]
     fn claude_session_store_recovers_latest_transcript_output_for_provider_session_id() { let temp = tempdir().unwrap();
-        let projects_root = temp.path().join("claude-projects"); let expected_outputs = vec![expected_output("implementation_report")]; let body = format!(
+        let projects_root = temp.path().join("claude-projects"); let body = format!(
             "{}\n{}\n", claude_assistant_line("msg-older", r#"{"CHAINWORKS_OUTPUT":{"implementation_report":{"status":"stale"}}}"#),
             claude_assistant_line("msg-latest", r#"{"CHAINWORKS_OUTPUT":{"implementation_report":{"status":"ready"}}}"#),);
         write_file(&projects_root.join("-workspace/provider-session-1.jsonl"), &body);
-        let recovery = recover_claude_task_complete_from_projects_root(&projects_root, "provider-session-1", &expected_outputs, None)
+        let recovery = recover_claude_task_complete_from_projects_root(&projects_root, "provider-session-1", None)
             .expect("Claude recovery expected"); assert_eq!(recovery.discovered_artifacts.len(), 1);
         assert_eq!(recovery.discovered_artifacts[0].name, "implementation_report");
         assert!(std::str::from_utf8(&recovery.discovered_artifacts[0].content).unwrap().contains("\"ready\"")); assert!(!recovery.text.contains("stale"));
         assert_eq!(recovery.completion_text_capture.capture_source, Some(AcpCompletionCaptureSource::ProviderSessionStoreFinalResponse)); } #[test]
     fn claude_session_store_recovery_requires_matching_p086_target() { let temp = tempdir().unwrap(); let projects_root = temp.path().join("claude-projects");
-        let expected_outputs = vec![expected_output("implementation_report")]; let target = ClaudeSessionStoreRecoveryTarget {
+        let target = ClaudeSessionStoreRecoveryTarget {
             prompt_turn_marker_id: Some("p086-prompt-turn:cont-expected:provider_session_attach".into()), request_fingerprint_sha256: Some("f".repeat(64)),
             stage_execution_id: Some("stage-exec-expected".into()), agent_execution_id: Some("agent-exec-expected".into()), }; let wrong_text = format!(
             "p086-prompt-turn:cont-other:provider_session_attach\n{}\nstage-exec-other\nagent-exec-other\n{}", "0".repeat(64),
@@ -404,21 +391,21 @@ fn find_file_named(root: &Path, name: &str) -> Result<Option<PathBuf>> { let (mu
             target.agent_execution_id.as_deref().unwrap(), r#"{"CHAINWORKS_OUTPUT":{"implementation_report":{"status":"ready"}}}"#); write_file(
             &projects_root.join("-workspace/provider-session-1.jsonl"),
             &format!("{}\n{}\n", claude_assistant_line("msg-wrong-target", &wrong_text), claude_assistant_line("msg-matching-target", &matching_text)),);
-        let recovery = recover_claude_task_complete_from_projects_root(&projects_root, "provider-session-1", &expected_outputs, Some(&target))
+        let recovery = recover_claude_task_complete_from_projects_root(&projects_root, "provider-session-1", Some(&target))
             .expect("Claude target-bound recovery expected");
         assert!(std::str::from_utf8(&recovery.discovered_artifacts[0].content).unwrap().contains("\"ready\""));
         assert!(!recovery.text.contains("wrong-target"));
         let mismatched = ClaudeSessionStoreRecoveryTarget { request_fingerprint_sha256: Some("1".repeat(64)), ..target };
-        assert!(recover_claude_task_complete_from_projects_root(&projects_root, "provider-session-1", &expected_outputs, Some(&mismatched)).is_none()); }
+        assert!(recover_claude_task_complete_from_projects_root(&projects_root, "provider-session-1", Some(&mismatched)).is_none()); }
     #[test] fn claude_session_store_ignores_transcript_for_different_provider_session_id() { let temp = tempdir().unwrap();
         let projects_root = temp.path().join("claude-projects");
         let line = claude_assistant_line("msg-1", r#"{"CHAINWORKS_OUTPUT":{"implementation_report":{"status":"ready"}}}"#);
         write_file(&projects_root.join("-workspace/other-provider-session.jsonl"), &format!("{line}\n"));
-        assert!(recover_claude_task_complete_from_projects_root(&projects_root, "provider-session-1", &[expected_output("implementation_report")], None).is_none());
+        assert!(recover_claude_task_complete_from_projects_root(&projects_root, "provider-session-1", None).is_none());
     } #[test] fn claude_session_store_returns_none_without_chainworks_output() { let temp = tempdir().unwrap();
         let projects_root = temp.path().join("claude-projects"); let line = claude_assistant_line("msg-1", "Finished without a structured output envelope.");
         write_file(&projects_root.join("-workspace/provider-session-1.jsonl"), &format!("{line}\n"));
-        assert!(recover_claude_task_complete_from_projects_root(&projects_root, "provider-session-1", &[expected_output("implementation_report")], None).is_none());
+        assert!(recover_claude_task_complete_from_projects_root(&projects_root, "provider-session-1", None).is_none());
     } #[test] fn stage_claude_session_store_copies_native_transcript_by_provider_session_id() { let _guard = SESSION_STORE_ENV_LOCK.lock().unwrap();
         let temp = tempdir().unwrap(); let _env = EnvVars::set(&[("CHAINWORKS_SESSION_STORE_ROOT", temp.path().join("pending-root")),
             ("CHAINWORKS_CLAUDE_SESSION_STORE_ROOT", temp.path().join("claude-projects")),]);

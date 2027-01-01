@@ -16,7 +16,7 @@ impl acp::adapters::AcpAdapter for Lead {
     async fn execute(&self, request: acp::ExecutionRequest) -> Result<acp::ExecutionResult> {
         let mut result = acp::ExecutionResult::new(request.agent_execution_id.context("missing execution id")?, AgentStatus::Completed);
         result.discovered_artifacts = self.parts.iter().map(|(name, body)| acp::DiscoveredArtifact { name: (*name).into(),
-            content: body.clone().into_bytes(), source_path: None, source_kind: acp::DiscoveredArtifactSourceKind::ChainworksOutput }).collect();
+            content: body.clone().into_bytes(), source_kind: acp::DiscoveredArtifactSourceKind::ChainworksOutput }).collect();
         self.requests.lock().unwrap().push(request);
         Ok(result)
     }
@@ -99,7 +99,6 @@ async fn mediate(parts: Vec<(&'static str, String)>) -> (Mediation, LeadConflict
         let requests = queued.requests.lock().unwrap();
         assert_eq!(requests.len(), 1, "one mediation is one provider call");
         assert!(requests[0].prompt.contains("CHAINWORKS_OUTPUT for lead_resolution") && requests[0].prompt.contains(r#""outputs":["lead_resolution"]"#));
-        assert!(requests[0].expected_output_paths.is_empty() && requests[0].expected_outputs.is_empty(), "the provider must not be asked for a file");
     }
     let mediation = db::repos::lead_conflict_mediations::find_by_id(pool, &queued.id).await.unwrap().unwrap();
     (queued, mediation)

@@ -485,50 +485,6 @@ async fn invoke_provenance_and_actual_observation_do_not_reserve_the_writer() ->
 
 #[tokio::test]
 #[ignore = "isolated PostgreSQL"]
-async fn invoke_discovery_override_is_consumed_once_for_exact_attempt_on_owner() -> Result<()> {
-    use crate::repos::legacy_discovery_overrides::consume_pending_for_stage as consume;
-    let (mut f, key) = active_invocation().await?;
-    let stage = key.stage_execution_id.unwrap();
-    let run = key.run_id;
-    let mut tx = writer::begin_repository_transaction(&f.pool, "command.ResolveApproval").await?;
-    sqlx::query("INSERT INTO legacy_discovery_overrides
-        (override_id,run_id,stage_id,workflow_id,target_stage_execution_id,target_attempt_number,
-        actor_id,reason,created_at,expires_at_attempt,requested_policy,from_policy,approval_source,idempotency_key,
-        status,journal_id) VALUES('once',$1,'invoke','wf',$2,1,'operator','test',$3,1,'workflow_opt_in',
-        'disabled','operator','one-use','pending','51edc008-4770-4043-8852-3d30a9e33e23')")
-        .bind(run.to_string()).bind(stage.to_string()).bind(Utc::now().to_rfc3339()).execute(&mut **tx).await?;
-    tx.commit().await?;
-    let mut held = Vec::new();
-    for _ in 0..f.pool.options().get_max_connections() {
-        held.push(f.pool.acquire().await?);
-    }
-    tokio::time::timeout(std::time::Duration::from_secs(3), async {
-        assert!(consume(&f.pool, run, "invoke", stage, 2).await?.is_none());
-        assert!(consume(&f.pool, run, "foreign", stage, 1).await?.is_none());
-        let (a, b) = tokio::join!(
-            consume(&f.pool, run, "invoke", stage, 1),
-            consume(&f.pool, run, "invoke", stage, 1)
-        );
-        let wins: Vec<_> = [a?, b?].into_iter().flatten().collect();
-        assert_eq!(wins.len(), 1);
-        assert!(wins[0].requested_policy.allows_broad_discovery());
-        assert!(wins[0].consumed_at.is_some());
-        assert!(consume(&f.pool, run, "invoke", stage, 1).await?.is_none());
-        anyhow::Ok(())
-    })
-    .await??;
-    drop(held);
-    f.close().await;
-    f.pool = connect(&f.url, &f.pg).await?;
-    let status:String=sqlx::query_scalar(
-        "SELECT status FROM legacy_discovery_overrides WHERE override_id='once' AND consumed_at IS NOT NULL")
-        .fetch_one(&f.pool).await?;
-    assert_eq!(status, "consumed");
-    f.finish().await
-}
-
-#[tokio::test]
-#[ignore = "isolated PostgreSQL"]
 async fn invoke_session_retry_uses_the_durable_policy_generation() -> Result<()> {
     use crate::repos::work_items::requeue_attempt_after_transient_persistence_contention as retry;
     let (mut f, key) = active_invocation().await?;

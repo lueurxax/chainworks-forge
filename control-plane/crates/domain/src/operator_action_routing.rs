@@ -77,14 +77,6 @@ const ROUTES: &[(&str, &str, Option<&str>, &str, Option<&str>, bool)] = &[
         None,
         false,
     ),
-    (
-        "override_legacy_discovery_policy",
-        "Override legacy discovery policy for a stage",
-        Some("overrideLegacyDiscoveryPolicy"),
-        "legacy_discovery_override_create",
-        None,
-        false,
-    ),
 ];
 
 impl OperatorActionRoutingRegistry {

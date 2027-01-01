@@ -16,7 +16,7 @@ let facts = domain::agent::AgentExecutionRuntimeFacts::defaults_for (execution, 
 , &facts).await?; sqlx::query ("UPDATE work_items SET status='failed' WHERE id=$1").bind (parent).execute (pool).await?; let handler = crate::command_handler
 ::CommandHandler::new (pool.clone (), crate::event_bus::new_bus (64), crate::work_queue::WorkQueue::new (pool.clone ()), ); handler.handle (Command::
 RetryStage (RetryStageCmd { run_id : run, stage_id : stage.into (), consume_quota_budget_now : false, agent_execution_id : Some (execution),
-legacy_discovery_override_policy : None, legacy_discovery_override_reason : None, operator_instruction : None, request_id : Some (uuid::Uuid::new_v4 ().
+operator_instruction : None, request_id : Some (uuid::Uuid::new_v4 ().
 to_string ()), } ), CallerContext::test_fixture (), ).await?; let id : String = sqlx::query_scalar (
 "SELECT source_invoke_work_item_id FROM retry_stage_execution_authorities
         WHERE run_id=$1 AND source_agent_execution_id=$2", ).bind (run.to_string ()).bind (execution.to_string ()).fetch_one (pool).await?; let child =

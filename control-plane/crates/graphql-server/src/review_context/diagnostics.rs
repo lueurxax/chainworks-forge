@@ -64,8 +64,7 @@ fn diagnostic_values<'a>(fields: impl IntoIterator<Item = Option<&'a str>>) -> (
     principal: &auth::Principal, run: &mut GqlRun,) -> Result<()> { let id: RunId = run.id.as_str().parse().map_err(|_| AccessError::NotFound)?;
     require_public_run_scope(principal, id)?; let (mut values, malformed) = diagnostic_values([run.active_artifact_index_json.as_deref(),
         run.run_state_projection_json.as_deref(), run.operator_overrides_json.as_deref(), run.delivery_configuration_json.as_deref(),
-        run.review_routing_json.as_deref(), run.delivery_preflight_json.as_deref(), run.drift_details_json.as_deref(),
-        run.legacy_discovery_overrides_json.as_deref(),]); for value in [run.implementation_handoff_status_json.as_ref(),
+        run.review_routing_json.as_deref(), run.delivery_preflight_json.as_deref(), run.drift_details_json.as_deref(),]); for value in [run.implementation_handoff_status_json.as_ref(),
         run.main_sync_readback_json.as_ref(), run.knowledge_capsule_readback_json.as_ref(), run.rollout_contract_readback_json.as_ref(),
         run.side_effect_readback_json.as_ref(), run.retry_authority_json.as_ref(), run.retry_authority_history_json.as_ref(),
         run.p091_orphan_repair_readback_json.as_ref(), run.closeout_readiness_summary_json.as_ref(), run.implementation_closeout_readiness_summary.as_ref(),
@@ -73,7 +72,7 @@ fn diagnostic_values<'a>(fields: impl IntoIterator<Item = Option<&'a str>>) -> (
     if authorize_diagnostics(pool, id, principal, &values, malformed).await.is_ok() { return Ok(()); } if super::can_project_idea_seed(pool, id, principal)
         .await.is_err() { run.project_key = None; } run.active_artifact_index_json = None; run.run_state_projection_json = None;
     run.operator_overrides_json = None; run.delivery_configuration_json = None; run.review_routing_json = None; run.delivery_preflight_json = None;
-    run.drift_details_json = None; run.workflow_conflict = None; run.implementation_handoff_status_json = None; run.legacy_discovery_overrides_json = None;
+    run.drift_details_json = None; run.workflow_conflict = None; run.implementation_handoff_status_json = None;
     run.implementation_self_assessment_summary = None; run.main_sync_readback_json = None; run.knowledge_capsule_readback_json = None;
     run.rollout_contract_readback_json = None; run.side_effect_readback_json = None; run.code_writer_completion_receipts.clear();
     run.retry_authority_json = None; run.retry_authority_history_json = None; run.p091_orphan_repair_readback_json = None;

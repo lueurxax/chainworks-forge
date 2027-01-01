@@ -3,7 +3,7 @@ use sqlx::{Row, PgPool};
 use std::collections::HashMap;
 
 use db::repos::{ agent_execution_discovery_diagnostics, agent_execution_runtime_facts,
-    agent_execution_runtime_receipts, agent_executions, artifact_contracts, artifacts, closeout, code_writer_completion_receipts, lead_conflict_mediations, legacy_discovery_overrides,
+    agent_execution_runtime_receipts, agent_executions, artifact_contracts, artifacts, closeout, code_writer_completion_receipts, lead_conflict_mediations,
     output_contract_repair, retry_payload_recovery_events, retry_stage_execution_authorities, rollout_contract_checks, runs, sessions, validation, workflow_conflicts,
 };
 use db::write_class::WriteLane;
@@ -183,7 +183,7 @@ async fn execute_inner(tool_name: &str, params: serde_json::Value, pool: &PgPool
                     "checksum_sha256": serde_json::Value::Null, "size_bytes": serde_json::Value::Null, "provider": "system", "model": serde_json::Value::Null,
                     "created_at": projection.updated_at.to_rfc3339(), "is_pinned": true, "report_kind": "canonical_artifact_contracts", "report_version": 1,
                     "active_index": projection.active_index_json, "run_state_projection": projection.run_state_json, "p094_boundary_readback": p094_boundary_readback,
-                    "operator_overrides": overrides, "legacy_discovery_overrides": legacy_discovery_overrides::list_by_run(pool, run_id).await?,
+                    "operator_overrides": overrides,
                 }));
             }
             Ok(serde_json::json!({ "reports": reports,

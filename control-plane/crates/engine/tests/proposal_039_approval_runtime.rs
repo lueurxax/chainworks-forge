@@ -112,11 +112,7 @@ impl acp::adapters::AcpAdapter for PromptFixtureAdapter {
         &self.provider
     }
 
-    fn prepare_launch_spec(&self, req: &acp::ExecutionRequest, _: &mut acp::adapters::LaunchResourceGuard) -> anyhow::Result<acp::adapters::AcpLaunchSpec> {
-        anyhow::ensure!(
-            !req.expected_outputs.iter().any(|o| o.output_name == "approved_proposal"),
-            "P039 engine snapshot must not be requested as a provider-written output"
-        );
+    fn prepare_launch_spec(&self, _: &acp::ExecutionRequest, _: &mut acp::adapters::LaunchResourceGuard) -> anyhow::Result<acp::adapters::AcpLaunchSpec> {
         Ok(acp::adapters::AcpLaunchSpec::new("/usr/bin/python3")
             .with_arg(self.script.to_string_lossy()).with_arg(self.marker.to_string_lossy())
             .with_arg(if self.fail_session_new { "fail" } else { "ok" })

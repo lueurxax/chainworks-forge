@@ -12,7 +12,7 @@ tokio::time::timeout (std::time::Duration::from_secs (10), async { tokio::select
 async_trait] impl acp::adapters::AcpAdapter for ActivePromptCloseOnceAdapter { fn provider_name (&self) -> &str { "active_prompt_close_once" } async
 fn execute (&self, req : acp::ExecutionRequest) -> anyhow::Result < acp::ExecutionResult > { if self.attempts.fetch_add (1, Ordering::SeqCst) == 0 { anyhow::
 bail !("ACP session closed during active prompt"); } Ok (acp::ExecutionResult { discovered_artifacts : vec ![acp::DiscoveredArtifact { name :
-"prompt_recovery_report".into (), content : br#"{"summary":"fresh retry completed"}"#.to_vec (), source_path : None, source_kind : acp::
+"prompt_recovery_report".into (), content : br#"{"summary":"fresh retry completed"}"#.to_vec (), source_kind : acp::
 DiscoveredArtifactSourceKind::ProviderEnvelope, } ], transcript_text : Some ("recovered".into ()), session_generation_id : req.session_generation_id.clone (), .. acp::ExecutionResult::new (req.agent_execution_id.expect (
 "test request should carry agent execution id"), AgentStatus::Completed, ) } ) } } #[tokio::test] async
 fn test_invoke_agent_active_prompt_close_auto_requeues_with_fresh_attempt () { assert_ordinary_active_prompt_recovery (false).await; } #[tokio::test] async

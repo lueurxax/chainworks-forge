@@ -648,7 +648,7 @@ async fn cold_retry_denies_substituted_target_and_requires_a_durable_ledger() ->
         insert_guards(source, owner.id(), &guards).await?; let request=uuid::Uuid::new_v4().to_string();
         let mut caller=CallerContext::graphql("operator",&PrincipalClass::Operator,"retryStage"); caller.request_id=Some(request.clone());
         let command=RetryStageCmd{run_id:run,stage_id:"review".into(),consume_quota_budget_now:false,
-           legacy_discovery_override_policy:None,legacy_discovery_override_reason:None,agent_execution_id:None,
+           agent_execution_id:None,
            operator_instruction:None,request_id:Some(request)};
         let payload=serde_json::to_string(&Command::RetryStage(command.clone()))?; let journal=uuid::Uuid::new_v4().to_string();
         let hash=crate::session_store::authority::native::manual_retry::intent(&command)?; let capacity=domain::provider::InvokeAgentCapacityConfig::default();

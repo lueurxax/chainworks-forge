@@ -356,7 +356,7 @@ fn xcode_failure_class_from_error(error: &anyhow::Error) -> XcodeRuntimeFailureC
 impl Default for AcpRuntimeManager { fn default() -> Self {Self::new()} }
 fn should_keep_session_alive_after_prompt(requested: bool, status: &AgentStatus) -> bool {
     requested && matches!(status, AgentStatus::Completed | AgentStatus::Failed) } #[cfg(test)] mod tests { use super::*;
-    use crate::adapters::{AcpLaunchSpec, AcpSessionNewSpec, LaunchResourceGuard}; use domain::discovery::LegacyBroadDiscoveryPolicy;
+    use crate::adapters::{AcpLaunchSpec, AcpSessionNewSpec, LaunchResourceGuard};
     use domain::ids::AgentExecutionId; use std::sync::atomic::{AtomicUsize, Ordering}; use tokio::sync::Mutex as TokioMutex;
     /// The kill switch belongs to the whole process, and tests of the enabled broker run in parallel threads.
     /// So a test of the switch repeats itself in a process that starts with the switch set. True in that process.
@@ -395,7 +395,7 @@ fn should_keep_session_alive_after_prompt(requested: bool, status: &AgentStatus)
             self.calls.fetch_add(1, Ordering::SeqCst); Ok(ExecutionResult::new(req.agent_execution_id.unwrap(), AgentStatus::Completed)) }}
     fn request_with_go_toolchain_scope() -> ExecutionRequest { ExecutionRequest { run_id: domain::ids::RunId::new(), stage_id: "stage_go".into(),
             attempt_number: 1, agent_id: "agent_go".into(), provider: "fixture".into(), workspace_root: "/tmp/workspace".into(), prompt: "prompt".into(),
-            session_generation_id: Some("generation-go".into()), legacy_broad_discovery_policy: LegacyBroadDiscoveryPolicy::Disabled,
+            session_generation_id: Some("generation-go".into()),
             owner_kind: "stage_execution".into(), toolchain_home: Some("/tmp/toolchain-home".into()),
             toolchain_go_scope_enabled: true,..crate::test_requests::execution_request() }}
     fn active_probe(runtime: &Arc<HeadlessRuntime>, wait: bool) -> Arc<ActiveProbeAdapter> {

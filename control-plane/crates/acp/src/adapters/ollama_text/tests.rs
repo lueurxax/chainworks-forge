@@ -188,16 +188,3 @@ async fn bounded_http_does_not_dispatch_without_exact_model_catalog() {
     assert_eq!(observer.0.load(Ordering::SeqCst), 0);
     assert!(crate::runtime_receipt_from_error(&error).unwrap().handshake.prompt_sent_at_ms.is_none());
 }
-
-#[tokio::test]
-async fn bounded_http_refuses_a_request_that_asks_for_output_files() {
-    let workspace = tempfile::tempdir().unwrap();
-    let mut request = request(workspace.path());
-    request.expected_output_paths = vec![workspace.path().join("proposal_current").to_string_lossy().into_owned()];
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let adapter = OllamaTextAdapter { endpoint: listener.local_addr().unwrap() };
-    let observer = Observer::default();
-    assert!(adapter.execute_observed(request, &observer).await.is_err());
-    assert_eq!(observer.0.load(Ordering::SeqCst), 0);
-    assert!(tokio::time::timeout(Duration::from_millis(100), listener.accept()).await.is_err());
-}

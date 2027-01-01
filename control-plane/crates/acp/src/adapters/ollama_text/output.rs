@@ -46,7 +46,6 @@ pub(super) fn parse(text: &str) -> Result<Vec<DiscoveredArtifact>> {
             Ok(DiscoveredArtifact {
                 name,
                 content,
-                source_path: None,
                 source_kind: DiscoveredArtifactSourceKind::ChainworksOutput,
             })
         })

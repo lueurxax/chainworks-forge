@@ -13,7 +13,6 @@ use std::sync::{
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 
 pub(crate) mod claim;
-pub(crate) mod discovery;
 pub(crate) mod enqueue;
 pub(crate) mod grant;
 pub(crate) mod idea;

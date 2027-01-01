@@ -60,7 +60,6 @@ impl Invocation<'_> {
             "total_tasks": total_tasks,
             "worktree_write_enabled": agent.worktree_write_enabled,
             "worktree_strategy": worktree_strategy,
-            "legacy_broad_discovery_policy": plan.legacy_broad_discovery_policy,
             "session_reuse_scope": agent.session_reuse_scope,
             "session_family_id": agent.session_family_id,
             "declared_outputs": declared_outputs,

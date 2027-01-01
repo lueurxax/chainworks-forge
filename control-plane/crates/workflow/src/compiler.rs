@@ -286,10 +286,6 @@ fn compile_loaded(mut wf: WorkflowFile, cat: &AgentCatalogFile, wf_raw: serde_ya
     let workflow_family = meta.and_then(|m| m.family.clone().or_else(|| m.id.clone())).ok_or_else(|| anyhow!("workflow.family or workflow.id is required"))?;
     let risk_class = Some(meta.and_then(|m| m.risk_class.clone()).unwrap_or_else(|| "standard".into()),);
     let stack = Some(meta.and_then(|m| m.stack.clone()).unwrap_or_else(|| "unknown".into()),);
-    let legacy_broad_discovery_policy = match wf.discovery.as_ref().and_then(|d| d.legacy_broad_discovery_policy)
-    {
-        Some(definition::LegacyBroadDiscoveryPolicyDef::WorkflowOptIn) => { LegacyBroadDiscoveryPolicy::WorkflowOptIn }
-        _ => LegacyBroadDiscoveryPolicy::Disabled, };
     let closeout_readiness_mode = meta.and_then(|m| m.closeout_readiness_mode.clone());
     let review_ctx_ver = meta.and_then(|m| m.review_context_contract_version.clone());
     ensure!(review_ctx_ver.as_deref().is_none_or(|v| v == "v1"), "unsupported review_context_contract_version");
@@ -370,7 +366,7 @@ fn compile_loaded(mut wf: WorkflowFile, cat: &AgentCatalogFile, wf_raw: serde_ya
     if review_ctx_ver.as_deref() == Some("v1") { apply_review_context_v1(&mut states, review_ob_ver.is_some())?; }
     let plan = RunPlan { review_context_contract_version: review_ctx_ver, review_obligation_schema_version: review_ob_ver,
         initial_state: wf.initial_state, states, variables, artifact_paths: cat.artifacts.clone().unwrap_or_default(),
-        workflow_family: Some(workflow_family), risk_class, stack, legacy_broad_discovery_policy, workflow_snapshot_hash, catalog_snapshot_hash,
+        workflow_family: Some(workflow_family), risk_class, stack, legacy_broad_discovery_policy: Default::default(), workflow_snapshot_hash, catalog_snapshot_hash,
         workflow_snapshot_json, catalog_snapshot_json, mission_context_version: opts.mission_ver, dynamic_candidate_bindings, run_plan_snapshot_format_version,
         closeout_readiness_mode, escalation_policies, };
     crate::versioned_admission::validate_bindings(&plan, frozen)?;

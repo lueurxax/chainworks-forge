@@ -2145,7 +2145,7 @@ impl Orchestrator {
                     "xcode_broker_required": agent.xcode_broker_required, "xcode_shim_injection_signal": agent.xcode_shim_injection_signal,
                     "requires_xcode_host_execution": agent.requires_xcode_host_execution, "output_contract": agent.output_contract, "prompt": prompt,
                     "task_index": task_index, "total_tasks": total_tasks, "worktree_write_enabled": agent.worktree_write_enabled,
-                    "worktree_strategy": agent.worktree_strategy, "legacy_broad_discovery_policy": workflow::plan::LegacyBroadDiscoveryPolicy::Disabled,
+                    "worktree_strategy": agent.worktree_strategy,
                     "session_reuse_scope": agent.session_reuse_scope, "session_family_id": agent.session_family_id,
                     "declared_outputs": Vec::<crate::contracts::DeclaredOutput>::new(), }),).await
     }
@@ -2738,7 +2738,7 @@ impl Orchestrator {
                 "xcode_shim_injection_signal": task.agent.xcode_shim_injection_signal,
                 "requires_xcode_host_execution": task.agent.requires_xcode_host_execution, "output_contract": task.agent.output_contract, "prompt": prompt,
                 "task_index": idx, "total_tasks": total_tasks, "worktree_write_enabled": task.agent.worktree_write_enabled,
-                "worktree_strategy": task.agent.worktree_strategy, "legacy_broad_discovery_policy": plan.legacy_broad_discovery_policy,
+                "worktree_strategy": task.agent.worktree_strategy,
                 "session_reuse_scope": task.agent.session_reuse_scope, "session_family_id": task.agent.session_family_id, "declared_outputs": declared_outputs,
                 "provider_health_fallback": provider_health_fallback, "p060_dynamic_phase": 0, "p060_dispatch_mode": selection_plan.mode.to_string(),
                 "p060_plan_hash": selection_plan.plan_hash, "p060_binding_id": binding.binding_id, });
@@ -3332,7 +3332,7 @@ impl Orchestrator {
             "requires_xcode_host_execution": lead.requires_xcode_host_execution, "output_contract": lead_resolution_contract_id,
             "mediation_origin": "p017_conflict", "conflict_or_escalation_id": conflict.conflict_id, "prompt": prompt, "task_index": 0, "total_tasks": 1,
             "worktree_write_enabled": lead.worktree_write_enabled, "worktree_strategy": lead.worktree_strategy,
-            "legacy_broad_discovery_policy": plan.legacy_broad_discovery_policy, "session_reuse_scope": lead.session_reuse_scope,
+            "session_reuse_scope": lead.session_reuse_scope,
             "session_family_id": lead.session_family_id, "owner_kind": "lead_conflict_mediation", "owner_id": mediation_id,
             "origin_stage_id": conflict.current_state_id, "origin_stage_execution_id": conflict.stage_execution_id, "mediation_record_id": mediation_id,
             "conflict_fingerprint": conflict.conflict_fingerprint, });

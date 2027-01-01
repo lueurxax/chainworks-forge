@@ -223,9 +223,7 @@ impl OllamaTextAdapter {
                 && req.provider_runtime_home.is_none()
                 && req.provider_session_id.is_none()
                 && req.mcp_servers.is_empty()
-                && req.p079_repair_canonical_paths.as_ref().is_some_and(Vec::is_empty)
-                && req.expected_outputs.is_empty()
-                && req.expected_output_paths.is_empty(),
+                && req.p079_repair_canonical_paths.as_ref().is_some_and(Vec::is_empty),
             "ollama_text_permission_scope"
         );
         // Dispatch only the exact frozen identity. Catalog lookup below must

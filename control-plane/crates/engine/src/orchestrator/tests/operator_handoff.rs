@@ -140,8 +140,6 @@ impl Ladder {
                         stage_id: self.stage_id.clone(),
                         consume_quota_budget_now: true,
                         agent_execution_id: Some(execution.id),
-                        legacy_discovery_override_policy: None,
-                        legacy_discovery_override_reason: None,
                         operator_instruction: None,
                         request_id: Some(uuid::Uuid::new_v4().to_string()),
                     }),

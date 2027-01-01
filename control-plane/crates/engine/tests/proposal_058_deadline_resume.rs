@@ -28,7 +28,7 @@ impl Fixture {
         self.handler.handle(
                 Command::RetryStage(RetryStageCmd { run_id: self.run_id,
                     stage_id: "state_5_proposal_refined".into(), consume_quota_budget_now: false, agent_execution_id: Some(self.source_agent_execution_id),
-                    legacy_discovery_override_policy: None, legacy_discovery_override_reason: None, operator_instruction: None,
+                    operator_instruction: None,
                     request_id: Some(uuid::Uuid::new_v4().to_string()), }),
                 CallerContext::test_fixture(),).await
     }

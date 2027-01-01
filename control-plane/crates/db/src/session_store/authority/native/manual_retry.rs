@@ -11,10 +11,10 @@ pub struct ManualRetry<'a> {pub command: &'a RetryStageCmd, pub source: StageExe
     pub catalog_path: Option<&'a str>, pub capacity: &'a InvokeAgentCapacityConfig,}
 pub struct Retried {pub work_id: String, pub requested_mono_us: u64, pub scheduler: scheduler::RefreshQueueSummariesResult,}
 pub(crate) fn intent(command: &RetryStageCmd) -> Result<String> {ensure!(command.agent_execution_id.is_none() && !command.consume_quota_budget_now
-            && command.legacy_discovery_override_policy.is_none() && command.legacy_discovery_override_reason.is_none()
             && command.operator_instruction.is_none() && !command.stage_id.is_empty() && uuid::Uuid::parse_str(&command.stage_id).is_err(),
         "manual_retry_scope_changed"); stage_intent(command)}
-/// Hash of a full stage retry that carries no free text.
+/// Hash of a full stage retry that carries no free text. The two discovery
+/// override keys stay null in it: a stored retry must still replay.
 pub(crate) fn stage_intent(command: &RetryStageCmd) -> Result<String> {
     let fields = std::collections::BTreeMap::from([("command", json!("stages.retry")), ("run_id", json!(command.run_id)),
         ("stage_id", json!(command.stage_id)), ("consume_quota_budget_now", json!(command.consume_quota_budget_now)),
@@ -90,6 +90,6 @@ pub(crate) async fn execute(store: &Arc<Store>, g: &ManualRetry<'_>, paired: boo
     let scheduler = scheduler::owner::refresh_in(&mut tx.pg, store, g.capacity, g.at, OP, 0, None, None).await?;
     let outcome = json!({"command":"stages.retry","run_id":key,"stage_id":c.stage_id,
          "request_id":request,"journal_id":g.journal_id,"advance_work_item_id":work_id,
-         "legacy_discovery_override_id":null,"retry_instruction_binding_id":null}); operator::Receipt {caller: g.caller, journal_id: g.journal_id,
+         "retry_instruction_binding_id":null}); operator::Receipt {caller: g.caller, journal_id: g.journal_id,
         payload_json: g.payload_json, created_at: g.created_at, at: g.at, intent_hash: g.intent_hash, request, run_id: c.run_id, command: "stages.retry",
         kind: "RetryStage", lifetime: 120,}.save(&mut tx, outcome).await?; admission.commit(tx).await?; Ok(Retried {work_id, requested_mono_us, scheduler,})}

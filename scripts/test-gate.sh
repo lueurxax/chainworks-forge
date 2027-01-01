@@ -2272,7 +2272,7 @@ Available gates:
   proposal-050    Proposal 050 per-run workspace isolation gate
   p051-scaffold   Proposal 051 scaffold gate for shared Xcode MCP bridge pool substrate
   proposal-051|p051  Proposal 051 shared Xcode MCP bridge pool fixture/readback gate
-  proposal-053    Proposal 053 bounded ACP artifact discovery gate
+  proposal-053    Proposal 053 agent output settlement gate
   proposal-057    Proposal 057 canonical artifact contracts and run-state projection gate
   proposal-058    Proposal 058 ACP failure classification, artifact ownership, and escalation schema gate
   proposal-060|p060  Proposal 060 Phase 0a/0b control artifact wrapper gate
@@ -3229,27 +3229,16 @@ PY
     log "Proposal 057 control-plane gate passed"
     ;;
   proposal-053|p053)
-    log "Proposal 053 control-plane gate: bounded ACP artifact discovery"
+    log "Proposal 053 control-plane gate: agent output settlement"
     cp_cargo_seq cargo "jobs1:target/proposal-053-gate" \
-      "test -p domain discovery::tests::generated_state_denylist_matches_p053_roots -- --exact --nocapture" \
-      "test -p domain discovery::tests::proposal_053_operation_recorder_observes_bounded_discovery_without_generated_state_reads -- --exact --nocapture" \
-      "test -p domain discovery::tests::proposal_053_gate_uses_discovery_filesystem_trait_fake -- --exact --nocapture" \
-      "test -p domain discovery::tests::proposal_053_operation_recorder_orders_metadata_before_file_read -- --exact --nocapture" \
-      "test -p domain discovery::tests::expected_output_spec_serializes_p053_policy_fields -- --exact --nocapture" \
-      "test -p domain bounded_pre_prompt_metadata -- --nocapture" \
-      "test -p domain proposal_053_bounded_meta_root -- --nocapture" \
-      "test -p domain proposal_053_legacy_broad_discovery -- --nocapture" \
+      "test -p domain discovery::tests -- --nocapture" \
       "test -p db proposal_053_discovery_diagnostics --test proposal_053_discovery_diagnostics -- --nocapture" \
       "test -p workflow proposal_053_output_policies -- --nocapture" \
-      "test -p workflow proposal_053_legacy_broad_discovery_policy -- --nocapture" \
-      "test -p acp caps_declared_payload_before_settlement -- --nocapture" \
-      "test -p acp proposal_053_acp_prompt_metadata_uses_discovery_filesystem_fake --lib -- --nocapture" \
-      "test -p acp test_claude_adapter_keeps_legacy_broad_discovery_disabled_by_default --test integration -- --nocapture" \
-      "test -p acp test_claude_adapter_executes_subprocess_and_returns_artifacts --test integration -- --nocapture" \
+      "test -p acp caps_payload_before_settlement -- --nocapture" \
+      "test -p acp test_claude_adapter_executes_subprocess_and_reports_no_written_file --test integration -- --nocapture" \
       "test -p engine run_state_output_tests --lib -- --nocapture" \
       "test -p engine runtime_invocation_contract_ --lib -- --nocapture" \
       "test -p engine proposal_053_git_manifest_runner -- --nocapture" \
-      "test -p engine test_retry_stage_legacy_discovery_override_validation_failure_leaves_no_journal --test integration -- --nocapture" \
       "test -p graphql-server proposal_053_agent_execution_projects_discovery_reconciliation_pending --test proposal_058_runtime_facts -- --nocapture" \
       "test -p mcp-server proposal_053_reports_get_projects_discovery_reconciliation_pending --test proposal_058_runtime_facts -- --nocapture"
     log "Proposal 053 control-plane gate passed"

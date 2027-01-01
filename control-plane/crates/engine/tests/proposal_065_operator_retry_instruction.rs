@@ -55,8 +55,6 @@ fn retry_cmd(
         stage_id: "implementation".into(),
         consume_quota_budget_now: false,
         agent_execution_id,
-        legacy_discovery_override_policy: None,
-        legacy_discovery_override_reason: None,
         operator_instruction,
         request_id: Some(uuid::Uuid::new_v4().to_string()),
     })

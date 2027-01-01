@@ -546,7 +546,6 @@ fn env_nonempty(name: &str) -> Option<String> { std::env::var(name).ok().filter(
     fn meta_req(provider: &str, workspace_root: &Path) -> crate::ExecutionRequest { crate::ExecutionRequest {
             run_id: domain::ids::RunId::new(), stage_id: "stage_meta".into(), attempt_number: 1, agent_id: "agent_meta".into(), provider: provider.into(),
             workspace_root: workspace_root.to_string_lossy().into_owned(), prompt: "prompt".into(), chainworks_meta_root: Some(".chainworks/run-meta".into()),
-            legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
             owner_kind: "stage_execution".into(),..crate::test_requests::execution_request() }}
     fn fixture_binary(tmp: &tempfile::TempDir, content: &str) -> PathBuf { let binary = tmp.path().join("provider-acp");
         std::fs::write(&binary, content).unwrap(); binary } #[tokio::test]

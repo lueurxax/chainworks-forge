@@ -1,11 +1,11 @@
-use serde::{Deserialize, Serialize}; use crate::discovery::LegacyBroadDiscoveryPolicy;
-use crate::ids::{AgentExecutionId, ApprovalId, IdeaId, RunId, StageExecutionId}; use crate::mediation::MediationConfirmationDecision;
+use serde::{Deserialize, Serialize};
+use crate::ids::{AgentExecutionId, ApprovalId, IdeaId, RunId}; use crate::mediation::MediationConfirmationDecision;
 use crate::risk_lineage::RiskAcceptanceLineage; crate::enum_text::impl_text_codec! { #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")] pub enum PrincipalClass { Operator => "operator", Agent => "agent", Observer => "observer",
         ReadOnlyOperator => "read_only_operator", }} #[derive(Clone, Debug, Serialize, Deserialize)] pub enum Command { CreateIdea(CreateIdeaCmd),
     StartRun(StartRunCmd), ApproveStage(ApproveStageCmd), RejectStage(RejectStageCmd), RetryStage(RetryStageCmd),
     ConsumeProviderQuotaHold(ConsumeProviderQuotaHoldCmd), ResolveWorkflowConflictTransition(ResolveWorkflowConflictTransitionCmd),
-    ExtendWorkflowLoopBudget(ExtendWorkflowLoopBudgetCmd), OverrideLegacyDiscoveryPolicy(OverrideLegacyDiscoveryPolicyCmd),
+    ExtendWorkflowLoopBudget(ExtendWorkflowLoopBudgetCmd),
     MainSyncRequest(MainSyncRequestCmd), MainSyncRetry(MainSyncRetryCmd), MainSyncSetRunOverride(MainSyncSetRunOverrideCmd),
     MainSyncRepairState(MainSyncRepairStateCmd), MainSyncRecordRecoveryDecision(MainSyncRecordRecoveryDecisionCmd),
     KnowledgeCapsuleIgnore(KnowledgeCapsuleIgnoreCmd), RetrofitCatalogSnapshot(RetrofitCatalogSnapshotCmd), CancelRun(CancelRunCmd), RetryRun(RetryRunCmd),
@@ -26,8 +26,6 @@ use crate::risk_lineage::RiskAcceptanceLineage; crate::enum_text::impl_text_code
     pub struct RejectStageCmd { pub run_id: RunId, pub stage_id: String, pub comment: Option<String> } pub struct RetryStageCmd {
         pub run_id: RunId, pub stage_id: String, #[serde(default)] pub consume_quota_budget_now: bool,
         #[serde(default)] pub agent_execution_id: Option<AgentExecutionId>,
-        #[serde(default, skip_serializing_if = "Option::is_none")] pub legacy_discovery_override_policy: Option<LegacyBroadDiscoveryPolicy>,
-        #[serde(default, skip_serializing_if = "Option::is_none")] pub legacy_discovery_override_reason: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")] pub operator_instruction: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")] pub request_id: Option<String>, }
     pub struct ConsumeProviderQuotaHoldCmd { pub run_id: RunId, pub stage_id: String, pub reason: String } pub struct ResumeEscalationDeadlineCmd {
@@ -39,9 +37,7 @@ use crate::risk_lineage::RiskAcceptanceLineage; crate::enum_text::impl_text_code
         #[serde(default, skip_serializing_if = "Option::is_none")] pub loop_budget_extension: Option<WorkflowLoopBudgetExtensionCmd>, }
     pub struct WorkflowLoopBudgetExtensionCmd { pub counter: String, pub additional_cycles: u32, pub reason: String,
         #[serde(default, skip_serializing_if = "Option::is_none")] pub target_conflict_id: Option<String>, }
-    pub struct ExtendWorkflowLoopBudgetCmd { pub run_id: RunId, pub extension: WorkflowLoopBudgetExtensionCmd } pub struct OverrideLegacyDiscoveryPolicyCmd {
-        pub run_id: RunId, pub stage_id: String, pub target_stage_execution_id: StageExecutionId,
-        pub target_attempt_number: i64, pub legacy_discovery_override_policy: LegacyBroadDiscoveryPolicy, pub legacy_discovery_override_reason: String, }
+    pub struct ExtendWorkflowLoopBudgetCmd { pub run_id: RunId, pub extension: WorkflowLoopBudgetExtensionCmd }
     pub struct RetrofitCatalogSnapshotCmd { pub run_id: RunId, pub expected_catalog_snapshot_hash: String, pub reason: String,
         #[serde(default)] pub scope: CatalogSnapshotRetrofitScope, } pub struct CancelRunCmd { pub run_id: RunId,
         #[serde(default, skip_serializing_if = "Option::is_none")] pub request_id: Option<String>, }

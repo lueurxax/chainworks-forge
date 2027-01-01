@@ -552,7 +552,7 @@ async fn sec_high_002_runs_get_redacts_sensitive_fields_for_non_operator() {
         "delivery_preflight_json", "workflow_snapshot_json", "catalog_snapshot_json",
         "workflow_snapshot_hash", "catalog_snapshot_hash", "drift_details_json",
         "chainworks_meta_root", "review_routing_json", "cancellation_settlement_log",
-        "operator_overrides", "legacy_discovery_overrides", "retry_authority",
+        "operator_overrides", "retry_authority",
         "retry_authority_history", "p091_orphan_repair_readback",];
     for class in AGENT_AND_OBSERVER {
         let result = run.get_run(&non_op(class)).await.unwrap();

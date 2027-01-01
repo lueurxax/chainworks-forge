@@ -1,6 +1,6 @@
 use anyhow::Result; use serde_json::{json, Value}; use sqlx::PgPool; use domain::commands::{
-    Command, ConsumeProviderQuotaHoldCmd, ExtendWorkflowLoopBudgetCmd, OverrideLegacyDiscoveryPolicyCmd, ResolveWorkflowConflictTransitionCmd, RetryStageCmd,
-    WorkflowLoopBudgetExtensionCmd, }; use domain::discovery::LegacyBroadDiscoveryPolicy; use domain::ids::{RunId, StageExecutionId};
+    Command, ConsumeProviderQuotaHoldCmd, ExtendWorkflowLoopBudgetCmd, ResolveWorkflowConflictTransitionCmd, RetryStageCmd,
+    WorkflowLoopBudgetExtensionCmd, }; use domain::ids::{RunId, StageExecutionId};
 use engine::command_handler::{validate_caller_request_id, CommandHandler}; use super::{
     p083_caller_request_id_prop, p083_lifecycle_output_schema_inner, p083_lifecycle_success_value, req_str, req_string, tool_spec, tool_spec_with_output, };
 use crate::protocol::McpTool; use crate::request_context::mcp_caller; fn p083_lifecycle_output_schema() -> Value { p083_lifecycle_output_schema_inner(false) }
@@ -15,22 +15,13 @@ pub fn tool_specs() -> Vec<McpTool> { let retry_idem = json!({ "type": "string",
                     "agent_execution_id": { "type": "string",
                         "description": "Optional. Retry only this InvokeAgent execution instead of the full stage fanout." },
                     "consume_quota_budget_now": { "type": "boolean", "description": "Allow an early retry before a persisted quota retry_after has elapsed." },
-                    "legacy_discovery_override_policy": { "type": "string", "enum": ["workflow_opt_in"], "description": "Optional audited one-shot legacy discovery policy for this retry attempt." },
-                    "legacy_discovery_override_reason": { "type": "string", "description": "Required reason when legacy_discovery_override_policy is set." },
                     "operator_instruction": { "type": "string", "description": "Optional one-shot operator instruction for the retry-created invocation scope (1-2000 chars, operator-only)." }
                 }}), p083_lifecycle_output_schema(),), tool_spec("stages.consume_provider_quota_hold",
             "Consume an active provider quota hold for an existing pending InvokeAgent", json!({ "type": "object",
                 "required": ["run_id", "stage_id", "reason", "idempotency_key"], "properties": { "run_id": { "type": "string" },
                     "stage_id": { "type": "string" },
                     "reason": { "type": "string", "description": "Operator audit reason for overriding the active quota hold." },
-                    "idempotency_key": { "type": "string", "description": "Required UUIDv7 per attempt for safe repair." }}}),), tool_spec(
-            "legacy_discovery_override_create", "Attach an audited one-shot legacy discovery override to a pending retry attempt", json!({ "type": "object",
-                "required": ["run_id", "stage_id", "target_stage_execution_id", "target_attempt_number",
-                    "legacy_discovery_override_policy", "legacy_discovery_override_reason", "idempotency_key"], "properties": {
-                    "run_id": { "type": "string" }, "stage_id": { "type": "string" }, "target_stage_execution_id": { "type": "string" },
-                    "target_attempt_number": { "type": "integer", "minimum": 1 },
-                    "legacy_discovery_override_policy": { "type": "string", "enum": ["workflow_opt_in"] },
-                    "legacy_discovery_override_reason": { "type": "string" }, "idempotency_key": retry_idem }}),), tool_spec("workflow_conflicts.resolve",
+                    "idempotency_key": { "type": "string", "description": "Required UUIDv7 per attempt for safe repair." }}}),), tool_spec("workflow_conflicts.resolve",
             "Resolve a blocking workflow conflict by selecting an existing candidate transition", json!({ "type": "object",
                 "required": ["run_id", "conflict_id", "selected_transition_id", "resolution_reason", "idempotency_key"], "properties": {
                     "run_id": { "type": "string" }, "conflict_id": { "type": "string" }, "selected_transition_id": { "type": "string" },
@@ -54,8 +45,6 @@ pub fn tool_specs() -> Vec<McpTool> { let retry_idem = json!({ "type": "string",
             let caller = mcp_caller(principal, "stages.retry").with_request_id(request_id.clone()); let cmd = Command::RetryStage(RetryStageCmd {
                 run_id: stage.run_id, stage_id: stage.stage_id, consume_quota_budget_now: params["consume_quota_budget_now"].as_bool().unwrap_or(false),
                 agent_execution_id: params["agent_execution_id"].as_str().map(str::parse).transpose()?,
-                legacy_discovery_override_policy: params["legacy_discovery_override_policy"].as_str().map(parse_legacy_broad_discovery_policy).transpose()?,
-                legacy_discovery_override_reason: params["legacy_discovery_override_reason"].as_str().map(String::from),
                 operator_instruction: params["operator_instruction"].as_str().map(String::from), request_id: Some(request_id.clone()), });
             if let Err(error) = cmd_handler.handle(cmd, caller).await { let text = error.to_string();
                 if text.starts_with(domain::side_effect::MCP_ERROR_REQUIRES_RECONCILIATION) || text.contains("cannot be retried yet")
@@ -71,15 +60,7 @@ pub fn tool_specs() -> Vec<McpTool> { let retry_idem = json!({ "type": "string",
                     mcp_caller(principal, "stages.consume_provider_quota_hold"),).await?; let CommandResult::ProviderQuotaHoldConsumed { run_id, stage_id,
                 consumed_ledger_count, released_work_item_count, } = &commanded.result else { anyhow::bail!("Unexpected command result"); }; Ok(json!({
                 "consumed": true, "run_id": run_id.to_string(), "stage_id": stage_id, "consumed_ledger_count": consumed_ledger_count,
-                "released_work_item_count": released_work_item_count, "journal_id": commanded.journal_id, })) } "legacy_discovery_override_create" => {
-            let cmd = Command::OverrideLegacyDiscoveryPolicy(OverrideLegacyDiscoveryPolicyCmd { run_id: req_str(&params, "run_id")?.parse::<RunId>()?,
-                stage_id: req_string(&params, "stage_id")?, target_stage_execution_id: req_str(&params, "target_stage_execution_id")?
-                    .parse::<StageExecutionId>()?, target_attempt_number: parse_target_attempt_number(params.get("target_attempt_number"),)?,
-                legacy_discovery_override_policy: parse_legacy_broad_discovery_policy(req_str(&params, "legacy_discovery_override_policy",)?)?,
-                legacy_discovery_override_reason: req_string(&params, "legacy_discovery_override_reason",)?, }); let commanded = cmd_handler.handle(cmd,
-                    mcp_caller(principal, "legacy_discovery_override_create"),).await?;
-            let CommandResult::LegacyDiscoveryOverrideCreated { override_id } = &commanded.result else { anyhow::bail!("Unexpected command result"); };
-            Ok(json!({ "override_id": override_id, "journal_id": commanded.journal_id })) } "workflow_conflicts.resolve" => { let cmd =
+                "released_work_item_count": released_work_item_count, "journal_id": commanded.journal_id, })) } "workflow_conflicts.resolve" => { let cmd =
                 Command::ResolveWorkflowConflictTransition(ResolveWorkflowConflictTransitionCmd { run_id: req_str(&params, "run_id")?.parse::<RunId>()?,
                     conflict_id: req_string(&params, "conflict_id")?, selected_transition_id: req_string(&params, "selected_transition_id")?,
                     resolution_reason: req_string(&params, "resolution_reason")?,
@@ -100,18 +81,11 @@ pub fn tool_specs() -> Vec<McpTool> { let retry_idem = json!({ "type": "string",
     let additional_cycles = u32::try_from(value["additional_cycles"].as_u64().ok_or_else(|| anyhow::anyhow!("Missing 'additional_cycles'"))?,)
     .map_err(|_| anyhow::anyhow!("additional_cycles is too large"))?; Ok(Some(WorkflowLoopBudgetExtensionCmd { counter: req_string(value, "counter")?,
         additional_cycles, reason: req_string(value, "reason")?, target_conflict_id: value["target_conflict_id"].as_str().map(String::from), })) }
-fn parse_legacy_broad_discovery_policy(value: &str) -> Result<LegacyBroadDiscoveryPolicy> { match value {
-        "workflow_opt_in" => Ok(LegacyBroadDiscoveryPolicy::WorkflowOptIn), "disabled" => Ok(LegacyBroadDiscoveryPolicy::Disabled),
-        _ => anyhow::bail!("unknown legacy_discovery_override_policy: {value}"), }} fn parse_target_attempt_number(value: Option<&Value>) -> Result<i64> {
-    let attempt_number = value.and_then(Value::as_i64).ok_or_else(|| anyhow::anyhow!("Missing 'target_attempt_number'"))?; if attempt_number <= 0 {
-        anyhow::bail!("target_attempt_number must be greater than 0"); } Ok(attempt_number) } #[cfg(test)] mod tests { use super::*; use chrono::Utc;
+#[cfg(test)] mod tests { use super::*; use chrono::Utc;
     use db::repos::{ideas, runs, stages, workflow_conflicts}; use domain::idea::Idea; use domain::ids::{IdeaId, StageExecutionId};
     use domain::run::{Run, RunStatus}; use domain::stage::{StageExecution, StageStatus}; use domain::workflow_conflict::{
         candidate_transition_hash, workflow_conflict_fingerprint, CandidateTransitionEvaluation,
         WorkflowConflictReason, WorkflowConflictRecord, WorkflowConflictStatus, }; use engine::event_bus; use engine::work_queue::WorkQueue; #[test]
-    fn parse_target_attempt_number_rejects_non_positive_values() { assert!(parse_target_attempt_number(Some(&serde_json::json!(0))).is_err());
-        assert!(parse_target_attempt_number(Some(&serde_json::json!(-1))).is_err()); assert_eq!(
-            parse_target_attempt_number(Some(&serde_json::json!(1))).unwrap(), 1); } #[test]
     fn workflow_conflicts_resolve_schema_accepts_operator_instruction() { let spec = tool_specs().into_iter()
             .find(|tool| tool.name == "workflow_conflicts.resolve").expect("workflow_conflicts.resolve tool spec exists"); assert_eq!(
             spec.input_schema["properties"]["operator_instruction"]["type"], serde_json::json!("string")); assert!(!spec.input_schema["required"].as_array()

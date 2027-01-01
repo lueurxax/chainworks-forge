@@ -611,7 +611,7 @@ impl acp::adapters::AcpAdapter for FixtureAcpAdapter {
         Ok(acp::ExecutionResult {
             discovered_artifacts: self.artifacts.iter().filter(|a| a.stage_id == req.stage_id).map(|a| acp::DiscoveredArtifact { name: a.name.clone(),
                 content: serde_json::to_vec(&json!({"fixture_artifact": a.name, "contract_id": a.contract_id, "format": a.format, "report_kind": a.report_kind})).expect("serialize"),
-                source_path: None, source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
+                source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
             }).collect(),
             mcp_observation: Some(acp::McpActualObservation { source: "p041_fixture_adapter".into(),
                 trust_level: "fixture".into(), actual_equals_predicted: true, provider_session_id: Some("p041-fixture".into()), actual_extensions: Vec::new(),

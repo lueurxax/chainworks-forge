@@ -41,7 +41,7 @@ impl WriterAdapter {
 
 fn push_envelope(result: &mut ExecutionResult, name: &str, content: Vec<u8>) {
     result.discovered_artifacts.push(acp::DiscoveredArtifact {
-        name: name.to_owned(), content, source_path: None, source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope, });
+        name: name.to_owned(), content, source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope, });
 }
 
 fn parse_first_json<T: serde::de::DeserializeOwned>(after: &str, prompt: &str, marker: &str) -> Result<T> {
@@ -612,7 +612,6 @@ async fn p114_acceptance_redaction_permissions_and_initial_draft() -> Result<()>
     }
     let reqs = h.adapter.requests.lock().unwrap();
     assert_eq!((reqs[0].agent_id.as_str(), &reqs[0].p079_repair_canonical_paths), ("proposal_writer", &Some(Vec::new())));
-    assert!(reqs[0].expected_output_paths.is_empty());
     assert!(reqs[0].input_manifest.as_ref().unwrap().workflow_records().iter().any(|i| i.name == "score_lift_backlog" && i.content.contains("pass-A")));
     drop(reqs);
 

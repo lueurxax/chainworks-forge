@@ -116,8 +116,6 @@ async fn proposal_088_targeted_retry_recovery_carries_preserved_evidence_to_acti
                 stage_id: "state_code".into(),
                 consume_quota_budget_now: false,
                 agent_execution_id: Some(agent_execution_id),
-                legacy_discovery_override_policy: None,
-                legacy_discovery_override_reason: None,
                 operator_instruction: None,
                 request_id: Some(uuid::Uuid::new_v4().to_string()),
             }),

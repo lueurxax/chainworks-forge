@@ -152,9 +152,7 @@ fn validate_binding(plan: &RunPlan, facts: &ExecutionFacts, request: &ExecutionR
             && agent.toolchain_cache_policy.is_none()
             && agent.requested_mcp_server_ids.is_empty()
             && agent.session_reuse_scope.is_none()
-            && agent.session_family_id.is_none()
-            && plan.legacy_broad_discovery_policy
-                == workflow::plan::LegacyBroadDiscoveryPolicy::Disabled,
+            && agent.session_family_id.is_none(),
         "source_role_grants_unsupported");
     if let Some(profile) = agent.backend_profile_id.as_deref() {
         let runtime = &catalog["backend_profiles"][profile]["runtime_profile"];
@@ -172,14 +170,11 @@ fn validate_binding(plan: &RunPlan, facts: &ExecutionFacts, request: &ExecutionR
             && !request.worktree_write_enabled
             && request.worktree_root.is_none()
             && request.worktree_strategy.is_none()
-            && request.expected_output_paths.is_empty()
-            && request.expected_outputs.is_empty()
             && request.mcp_servers.is_empty()
             && !request.requires_xcode_host_execution
             && !request.xcode_shim_injection_signal
             && request.toolchain_home.is_none()
-            && !request.toolchain_go_scope_enabled
-            && !request.legacy_broad_discovery_policy.allows_broad_discovery(),
+            && !request.toolchain_go_scope_enabled,
         "source_request_outside_confined_contract");
     ensure!(task.inputs == facts.task_inputs, "source_input_set_not_frozen");
     let mut outputs = task.outputs.iter().cloned().collect::<BTreeSet<_>>();

@@ -836,7 +836,6 @@ The command handler at `crates/engine/src/command_handler.rs` processes the doma
 | `RejectStage` | Resolves approval as Rejected, marks stage Blocked. |
 | `RetryStage` | Marks old stage Skipped, creates new `StageExecution` with incremented attempt, enqueues `AdvanceRun`. Supports optional `operator_instruction` (P065). |
 | `ResolveWorkflowConflictTransition` | Resolves a blocking workflow conflict by selecting a legal graph transition manually. |
-| `OverrideLegacyDiscoveryPolicy` | Overrides the artifact discovery policy for a specific stage execution. |
 | `CancelRun` | Sets run to Cancelling, rebuilds projections. |
 | `ResetSession` | Resets stage to Pending, enqueues StartupRepair. |
 | `RunStewardAnalysis` | Triggers a Steward system-health analysis. |

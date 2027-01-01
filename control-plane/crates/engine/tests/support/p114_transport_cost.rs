@@ -20,7 +20,7 @@ if let Some (text) = &self.trial.original_completion { result.completion_text_ca
 AcpCompletionCaptureStatus::Captured, capture_source : Some (acp::AcpCompletionCaptureSource::TerminalFinalResponse), captured_text : Some (text.clone ()),
 raw_byte_limit : text.len () as u64, captured_byte_count : text.len () as u64, extraction_input_sha256 : self.trial.completion_sha256.clone (), absence_reason
 : None, .. Default::default () } ; } if let Some (candidate) = &self.trial.candidate { for (name, body) in candidate { result.discovered_artifacts.push (acp::DiscoveredArtifact { name : name.clone (), content : body.as_bytes ().to_vec (),
-source_path : None, source_kind : acp::DiscoveredArtifactSourceKind::ProviderEnvelope, } ); } } ledger.first_return_at = Some (chrono::Utc::now ()); ledger.first_seconds = Some (began.elapsed ().as_secs_f64 ()); Ok (result) } }
+source_kind : acp::DiscoveredArtifactSourceKind::ProviderEnvelope, } ); } } ledger.first_return_at = Some (chrono::Utc::now ()); ledger.first_seconds = Some (began.elapsed ().as_secs_f64 ()); Ok (result) } }
 async fn settle (trial : Trial, wire : &Path) -> Result < Value > { let source = engine::p114_rollout::compiled_source_sha256 (); ensure !(source == trial.
 compiled_source_sha256, "wrong executable source"); ensure !(hashes (&trial.inputs) == trial.input_sha256, "input changed"); ensure !(trial.
 original_completion.as_ref ().map (| text | sha256_hex (text.as_bytes ())) == trial.completion_sha256, "recorded completion changed"); if let Some (candidate)

@@ -10,7 +10,7 @@ use crate::release::{ coordinator::ReleaseResult,
 use acp::AcpRuntimeManager; use db::repos::{ agent_execution_discovery_diagnostics, agent_execution_runtime_facts,
     agent_execution_runtime_receipts, agent_executions, agent_retry_budget_ledger,
     artifact_contracts, artifacts, escalation as escalation_repo,
-    evidence_spool_refs, ideas, legacy_discovery_overrides,
+    evidence_spool_refs, ideas,
     p080, projections, provider_sessions, retry_operator_instructions, rollout_contract_checks,
     runs, scheduler, sessions, stages, storage_health, validation, work_items, workflow_conflicts, };
 use db::work_item::{WorkItem, WorkItemKind, WorkItemStatus}; use db::write_class::{WriteLane, WriteResult}; use db::writer::{class_a_operation, DbWriter};
@@ -19,8 +19,7 @@ use domain::agent::{ AgentExecutionRuntimeFacts,
 use domain::artifact::{Artifact, ArtifactFormat}; use domain::artifact_contracts::{
     known_contract_id, ArtifactSourceGenerationClaimKey, };
  use domain::continuation::ResurrectionPhase; use domain::discovery::{
-    AgentExecutionDiscoveryDiagnostics, DiscoveryDiagnosticsV1, DiscoveryFilesystem, ExpectedOutputSpec, LegacyBroadDiscoveryPolicy,
-    NoopDiscoveryOperationRecorder, OutputRootClass, DISCOVERY_DIAGNOSTICS_V1_SCHEMA_VERSION,
+    AgentExecutionDiscoveryDiagnostics, DiscoveryDiagnosticsV1, DISCOVERY_DIAGNOSTICS_V1_SCHEMA_VERSION,
 }; use domain::error_sanitizer::sanitize_error_for_storage; use domain::ids::RunId; use domain::provider::ProviderFamily;
 use domain::retry_authority::AdvanceRunPayloadV1; use domain::run::DeliveryConfiguration; use workflow::catalog::{AgentCatalogFile, AgentEntry}; #[cfg(test)]
 mod accepted_output_replay_tests;
@@ -701,11 +700,10 @@ struct BackgroundStewardAgentExecutor { pool: PgPool, acp: Arc<AcpRuntimeManager
         let result = self.acp.execute(acp::ExecutionRequest { agent_execution_id: None, run_id: RunId::new(), stage_execution_id: None,
                 stage_id: format!("steward_{}", agent.id), attempt_number: 1, agent_id: agent.id.clone(), provider, model: profile.model.clone(),
                 effort: profile.effort.clone(), workspace_root: invocation.chainworks_meta_root.to_string_lossy().into_owned(),
-                prompt, worktree_root: None, worktree_write_enabled: false, worktree_strategy: None, expected_output_paths, expected_outputs: Vec::new(),
+                prompt, worktree_root: None, worktree_write_enabled: false, worktree_strategy: None,
                 keep_session_alive: false, reuse_existing_session: false, session_generation_id: None, provider_session_id: None,
                 provider_runtime_home: None, mcp_servers: mcp_resolution.payloads,
-                chainworks_meta_root: Some(invocation.chainworks_meta_root.to_string_lossy().into_owned()), legacy_broad_discovery_policy:
-                    domain::discovery::LegacyBroadDiscoveryPolicy::Disabled, xcode_shim_injection_signal: false, requires_xcode_host_execution: false,
+                chainworks_meta_root: Some(invocation.chainworks_meta_root.to_string_lossy().into_owned()), xcode_shim_injection_signal: false, requires_xcode_host_execution: false,
                 owner_kind: "stage_execution".to_string(), owner_id: None, origin_stage_id: None, origin_stage_execution_id: None,
                 mediation_record_id: None, toolchain_home: None, toolchain_go_scope_enabled: false,
                 approved_metadata_root: None, p079_repair_canonical_paths: None, input_manifest: None, }).await?;
@@ -765,21 +763,7 @@ const CONTROL_PLANE_RUN_STATE_UNAVAILABLE: &str = "control_plane_run_state_unava
 pub(crate) fn is_control_plane_run_state_failure(facts: &AgentExecutionRuntimeFacts) -> bool {
     facts.failure_kind == Some(AgentFailureKind::Unknown) && facts.operator_action_hint == Some(OperatorActionHint::InspectLogs)
         && facts.supervision_classification.as_deref() == Some(CONTROL_PLANE_RUN_STATE_UNAVAILABLE) }
-
-
-
-
-fn authorized_root_class_for_canonical_path(spec: &ExpectedOutputSpec, canonical_path: &Path, filesystem: &dyn DiscoveryFilesystem) -> Option<OutputRootClass> {
-    let recorder = NoopDiscoveryOperationRecorder; spec.authorized_roots.iter().find_map(|root| { let root_path = Path::new(&root.root_path);
-        let canonical_root = filesystem.canonicalize_path_with_recorder(root_path, &recorder).unwrap_or_else(|| {
-                if root_path.is_absolute() { root_path.to_path_buf() } else {
-                    std::env::current_dir().map(|cwd| cwd.join(root_path)).unwrap_or_else(|_| root_path.to_path_buf()) }});
-        canonical_path.starts_with(&canonical_root).then_some(root.root_class) }) }
-
-
-
-
- fn sha256_digest(bytes: &[u8]) -> String { format!("sha256:{:x}", Sha256::digest(bytes)) }
+fn sha256_digest(bytes: &[u8]) -> String { format!("sha256:{:x}", Sha256::digest(bytes)) }
 fn sha256_hex_digest(bytes: &[u8]) -> String { format!("{:x}", Sha256::digest(bytes)) } #[allow(clippy::too_many_arguments)]
 fn p086_canonical_request_fingerprint(agent_execution_id: &str, run_id: &str, stage_execution_id: &str,
     caller_principal_id: &str, mode: &str, trigger_kind: &str, idempotency_scope: &str, idempotency_key: &str, lead_decision_artifact_id: Option<&str>,
@@ -1080,37 +1064,18 @@ fn proposal_current_freeze_readiness_issue(captured_outputs: &[CapturedOutput], 
     })) }
 /// The receipt of a task that declares no outputs: no output was expected and none was decided.
 fn discovery_diagnostics_for_execution_result(agent_exec_id: domain::ids::AgentExecutionId, result: &acp::ExecutionResult,
-    policy: LegacyBroadDiscoveryPolicy, override_status: String, now: chrono::DateTime<chrono::Utc>,) -> AgentExecutionDiscoveryDiagnostics {
-    let broad = policy.allows_broad_discovery();
+    now: chrono::DateTime<chrono::Utc>,) -> AgentExecutionDiscoveryDiagnostics {
     let payload = DiscoveryDiagnosticsV1 { schema_version: DISCOVERY_DIAGNOSTICS_V1_SCHEMA_VERSION.to_string(),
-        agent_execution_id: agent_exec_id.to_string(), decisions: Vec::new(), pre_prompt_expected_outputs: result.pre_prompt_expected_outputs.clone(),
-        legacy_broad_discovery_used: broad, bounded_meta_root_discovery: None, git_manifest_status: None, resume_warnings: Vec::new(),
-        warnings: Vec::new(), generated_at: now, acp_pre_initialize_local_latency_ms: result.acp_pre_initialize_local_latency_ms,
+        agent_execution_id: agent_exec_id.to_string(), generated_at: now, acp_pre_initialize_local_latency_ms: result.acp_pre_initialize_local_latency_ms,
         acp_initialize_latency_ms: result.acp_initialize_latency_ms, acp_session_new_latency_ms: result.acp_session_new_latency_ms,
-        acp_prompt_duration_ms: result.acp_prompt_duration_ms, acp_pre_prompt_metadata_latency_ms: result.acp_pre_prompt_metadata_latency_ms,
-        acp_pre_prompt_metadata_timeout: Some(result.acp_pre_prompt_metadata_timeout),
-        acp_pre_prompt_metadata_digest_bytes: Some(result.acp_pre_prompt_metadata_digest_bytes), acp_expected_output_spec_count: Some(0),
-        acp_control_plane_manifest_latency_ms: None, acp_exact_output_acceptance_latency_ms: None, acp_meta_root_discovery_latency_ms: None,
-        acp_git_changed_files_latency_ms: None, acp_expected_outputs_found_count: None, acp_expected_outputs_missing_count: None,
-        acp_expected_outputs_stale_count: None, acp_expected_outputs_rejected_count: None,
-        acp_meta_discovery_truncated: None, acp_meta_discovery_truncation_reason: None,
-        acp_legacy_broad_discovery_policy: Some(legacy_broad_discovery_policy_name(policy)), acp_legacy_broad_discovery_used: Some(broad),
-        acp_git_manifest_status: None, acp_resume_discovery_warning: None,
+        acp_prompt_duration_ms: result.acp_prompt_duration_ms, acp_expected_output_spec_count: Some(0),
+        acp_legacy_broad_discovery_policy: Some("disabled".to_string()), acp_legacy_broad_discovery_used: Some(false),
         acp_discovery_schema_version: Some(DISCOVERY_DIAGNOSTICS_V1_SCHEMA_VERSION.to_string()),
-        acp_discovery_override_status: Some(override_status), acp_missing_required_output_count: None, acp_rejected_output_count: None,
-        acp_stale_output_count: None, acp_exact_output_acceptance_timeout: Some(false),
-        acp_exact_output_aggregate_bytes: Some(0), acp_exact_output_aggregate_cap_hit: Some(false), acp_cap_validation_sample_size: None,
-        acp_cap_validation_p90_output_bytes: None, acp_cap_validation_p90_aggregate_bytes: None, acp_legacy_broad_discovery_timeout_ms: Some(5_000),
-        acp_legacy_broad_discovery_truncation_reason: legacy_broad_discovery_truncation_reason(result.legacy_broad_discovery_snapshot.as_ref()),
-        acp_reconciliation_pending: Some(false), };
+        acp_discovery_override_status: Some("not_requested".to_string()), acp_exact_output_acceptance_timeout: Some(false),
+        acp_exact_output_aggregate_bytes: Some(0), acp_exact_output_aggregate_cap_hit: Some(false),
+        acp_reconciliation_pending: Some(false),..Default::default() };
     AgentExecutionDiscoveryDiagnostics::from_payload(payload, now) }
-fn legacy_broad_discovery_policy_name(policy: domain::discovery::LegacyBroadDiscoveryPolicy) -> String { match policy {
-        domain::discovery::LegacyBroadDiscoveryPolicy::Disabled => "disabled".to_string(),
-        domain::discovery::LegacyBroadDiscoveryPolicy::WorkflowOptIn => { "workflow_opt_in".to_string() }}}
-fn legacy_broad_discovery_truncation_reason(snapshot: Option<&domain::discovery::LegacyBroadDiscoverySnapshot>) -> Option<String> { let snapshot = snapshot?;
-    if snapshot.timed_out { Some("timeout".to_string()) } else if snapshot.truncated_by_file_cap { Some("file_cap".to_string())
-    } else if snapshot.truncated_by_file_size { Some("per_file_bytes".to_string()) } else if snapshot.truncated_by_total_bytes {
-        Some("total_bytes".to_string()) } else { None }} fn session_reuse_reason_for_policy_decision(decision: &SessionPolicyDecision) -> String {
+fn session_reuse_reason_for_policy_decision(decision: &SessionPolicyDecision) -> String {
     match decision.disposition { domain::session::SessionReuseDisposition::Fresh => "legacy_unknown".to_string(),
         domain::session::SessionReuseDisposition::Reused => "same_family_within_run".to_string(),
         domain::session::SessionReuseDisposition::ReusedAfterResume => { "budget_guardrail".to_string() }
@@ -1975,10 +1940,8 @@ impl BackgroundExecutor { async fn record_continuation_metric(&self, continuatio
             agent_execution_id: None, run_id, stage_execution_id: Some(stage_execution_id.to_string()),
             stage_id: format!("{stage_id_prefix}_{}", &continuation_id[..8.min(continuation_id.len())]), attempt_number: 1,
             agent_id: "code_writer".to_string(), provider: provider.to_string(), model, effort: None, workspace_root: workspace_root.to_string(),
-            prompt, worktree_write_enabled: worktree_root.is_some(), worktree_root, worktree_strategy: None, expected_output_paths: Vec::new(),
-            expected_outputs: Vec::new(), keep_session_alive, reuse_existing_session, session_generation_id: Some(session_generation_id.to_string()),
-            provider_session_id, provider_runtime_home: None, mcp_servers: Vec::new(), chainworks_meta_root, legacy_broad_discovery_policy:
-                domain::discovery::LegacyBroadDiscoveryPolicy::Disabled, xcode_shim_injection_signal: false, requires_xcode_host_execution: false,
+            prompt, worktree_write_enabled: worktree_root.is_some(), worktree_root, worktree_strategy: None, keep_session_alive, reuse_existing_session, session_generation_id: Some(session_generation_id.to_string()),
+            provider_session_id, provider_runtime_home: None, mcp_servers: Vec::new(), chainworks_meta_root, xcode_shim_injection_signal: false, requires_xcode_host_execution: false,
             owner_kind: "stage_execution".to_string(), owner_id: Some(stage_execution_id.to_string()), origin_stage_id: None, origin_stage_execution_id: None,
             mediation_record_id: None, toolchain_home: None, toolchain_go_scope_enabled: false,
             approved_metadata_root: None, p079_repair_canonical_paths: None, input_manifest, }}
@@ -2700,8 +2663,6 @@ impl BackgroundExecutor { async fn record_continuation_metric(&self, continuatio
                 let output_contract = payload["output_contract"].as_str().map(String::from); let max_turns = payload["max_turns"].as_i64();
                 let temperature = payload["temperature"].as_f64(); let worktree_write_enabled = payload["worktree_write_enabled"].as_bool().unwrap_or(false);
                 let worktree_strategy = payload["worktree_strategy"].as_str().map(String::from);
-                let mut legacy_broad_discovery_policy: LegacyBroadDiscoveryPolicy = payload.get("legacy_broad_discovery_policy").cloned()
-                    .map(serde_json::from_value).transpose().map_err(|e| anyhow::anyhow!("parse legacy_broad_discovery_policy: {e}"))?.unwrap_or_default();
                 let session_reuse_scope = payload["session_reuse_scope"].as_str().map(String::from);
                 let session_family_id = payload["session_family_id"].as_str().map(String::from);
                 let xcode_broker_required = xcode_broker_required_for_invocation(&requested_mcp_server_ids,
@@ -2875,15 +2836,6 @@ impl BackgroundExecutor { async fn record_continuation_metric(&self, continuatio
                 // otherwise consumes the native release worker's stack on every call.
                 return Box::pin(async move { let stage_attempt_number = if let Some(stage_execution_id) = stage_execution_id {
                     stages::find_by_id(&self.pool, stage_execution_id).await?.map(|stage| stage.attempt_number).unwrap_or(1) } else { 1 };
-                let mut discovery_override_status =
-                    if legacy_broad_discovery_policy.allows_broad_discovery() { "workflow_opt_in".to_string() } else { "not_requested".to_string() };
-                if !legacy_broad_discovery_policy.allows_broad_discovery() && stage_execution_id.is_some() {
-                    let stage_execution_id = stage_execution_id.expect("checked is_some"); if let Some(override_row) =
-                        legacy_discovery_overrides::consume_pending_for_stage(&self.pool, run_id, &stage_id, stage_execution_id, stage_attempt_number).await?
-                    { legacy_broad_discovery_policy = override_row.requested_policy; discovery_override_status = "consumed".to_string(); warn!(
-                            run_id = %run_id, stage_id = %stage_id, stage_execution_id = %stage_execution_id,
-                            attempt = stage_attempt_number, override_id = %override_row.override_id,
-                            "P053 legacy broad discovery override consumed for this prompt"); }}
                 let has_existing_approved_proposal = artifacts::list_by_run(&self.pool, run_id).await?.iter()
                     .any(|artifact| artifact.name == APPROVED_PROPOSAL_OUTPUT_NAME);
                 let p039_owned_snapshot = crate::run_carry_forward::approval::owns_preparation_snapshot(&self.pool, run_id, &stage_id, &task_name).await?;
@@ -2933,7 +2885,6 @@ impl BackgroundExecutor { async fn record_continuation_metric(&self, continuatio
                                 );
                             }}}
                     record_manifest = Some(acp::input_context::InputManifest::from_workflow_records(run_id, inputs)); record_generation = Some(generation);
-                    legacy_broad_discovery_policy = LegacyBroadDiscoveryPolicy::Disabled;
                     let mut binding = record_binding(&run_id.to_string(), &stage_id, stage_execution_id.map(|id| id.to_string()).as_deref(),
                         &agent_exec_id.to_string(), generation, &task_name, &declared_outputs);
                     if let Some(diagnostic) = retry_diagnostic {
@@ -2957,12 +2908,11 @@ impl BackgroundExecutor { async fn record_continuation_metric(&self, continuatio
                     attempt_number: u32::try_from(stage_attempt_number).unwrap_or(1), agent_id: agent_id.clone(), provider: provider.clone(),
                     model: model.clone(), effort, workspace_root: run.workspace_root.clone(),
                     prompt: execution_prompt, worktree_root: run.worktree_root.clone(), worktree_write_enabled, worktree_strategy,
-                    expected_output_paths: Vec::new(), expected_outputs: Vec::new(),
                     keep_session_alive: should_keep_invocation_session_alive(policy_decision.as_ref(), !declared_outputs.is_empty()), reuse_existing_session,
                     session_generation_id: policy_decision.as_ref().map(|decision| decision.generation.id.clone()),
                     provider_session_id: provider_session_id_for_invocation_request(policy_decision.as_ref(), reuse_existing_session),
                     provider_runtime_home: None, mcp_servers: mcp_resolution.payloads, chainworks_meta_root: run.chainworks_meta_root.clone(),
-                    legacy_broad_discovery_policy: legacy_broad_discovery_policy.clone(), xcode_shim_injection_signal, requires_xcode_host_execution,
+                    xcode_shim_injection_signal, requires_xcode_host_execution,
                     // P017: owner-aware execution identity from payload.
                     // MF-PRE-ENABLE-003: For mediation-owned executions, owner_id and
                     // origin_stage_execution_id must not fall back to synthetic stage IDs.
@@ -3357,7 +3307,6 @@ impl BackgroundExecutor { async fn record_continuation_metric(&self, continuatio
                             .filter_map(|output| output.schema.as_ref()).collect();
                         repair_request.prompt.push_str(&format!("\nFrozen output schema: {}", serde_json::to_string(&schemas)?));
                         repair_request.keep_session_alive = false; repair_request.reuse_existing_session = false; repair_request.mcp_servers.clear();
-                        repair_request.expected_output_paths.clear(); repair_request.expected_outputs.clear();
                         repair_request.p079_repair_canonical_paths = Some(Vec::new()); acp::input_context::validate_request(&repair_request)?;
                         let repair_key = format!("draft_repair:{}", grant.grant_id); if review_context_v1 {
                             review_context_measurements::admit_repair(&self.pool, &repair_request, &payload, repair_package.as_ref(), &repair_key).await?;
@@ -3418,7 +3367,7 @@ impl BackgroundExecutor { async fn record_continuation_metric(&self, continuatio
                         frozen_plan.as_ref().and_then(|plan| plan.states.get(&stage_id)).is_some_and(|state| state.tasks.iter().any(|task|
                                 task.task_name == task_name && task.agent.agent_id == agent_id && task.outputs.is_empty())) };
                 let discovery_diagnostics = empty_output_task.then(|| discovery_diagnostics_for_execution_result(agent_exec_id,
-                    &result, legacy_broad_discovery_policy.clone(), discovery_override_status.clone(), completed_at));
+                    &result, completed_at));
                 let record_commit = record_candidate.as_ref().and_then(|candidate| {
                     record_generation.map(|generation| db::repos::workflow_outputs::CommitOutputs {
                         run_id, stage_execution_id: &record_stage, agent_execution_id: Some(&record_execution),
@@ -4330,7 +4279,7 @@ plain progress line without gate evidence";
         let phase = db::repos::agent_work_continuations::find_by_id(&pool, "cont-launch").await.unwrap().unwrap().resurrection_phase;
         assert_eq!(phase, Some(ResurrectionPhase::Attaching)); } #[test] fn p086_resurrection_terminal_correlation_requires_provider_session_id() {
         let result = acp::ExecutionResult { agent_execution_id: domain::ids::AgentExecutionId::new(), status: domain::agent::AgentStatus::Completed,
-            artifact_paths: Vec::new(), discovered_artifacts: Vec::new(), pre_prompt_expected_outputs: Vec::new(), transcript_text: Some(
+            discovered_artifacts: Vec::new(), transcript_text: Some(
                 "p086-prompt-turn:cont-1:provider_session_attach\n\
                  request-fingerprint-1\n\
                  stage-exec-1\n\
@@ -4341,8 +4290,7 @@ plain progress line without gate evidence";
             actual_mcp_extensions: Vec::new(), actual_mcp_runtime_ids: Vec::new(), mcp_session_startup_latency_ms: None,
             xcode_shim_warning_events: Vec::new(), close_diagnostic: None, provider_session_store_capture: None, provider_session_store_recovery: None,
             acp_pre_initialize_local_latency_ms: None, acp_initialize_latency_ms: None, acp_session_new_latency_ms: None, acp_prompt_duration_ms: None,
-            acp_pre_prompt_metadata_latency_ms: None, acp_pre_prompt_metadata_timeout: false, acp_pre_prompt_metadata_digest_bytes: 0,
-            legacy_broad_discovery_snapshot: None, runtime_receipt: None, runtime_tool_path_preflight_json: None, }; assert!(
+            runtime_receipt: None, runtime_tool_path_preflight_json: None, }; assert!(
             BackgroundExecutor::p086_result_contains_all_correlation_terms(&result, &["p086-prompt-turn:cont-1:provider_session_attach",
                     "request-fingerprint-1", "stage-exec-1", "agent-exec-1", "provider-session-1",],)); assert!(
             !BackgroundExecutor::p086_result_contains_all_correlation_terms(&result, &["p086-prompt-turn:cont-1:provider_session_attach",
@@ -4409,25 +4357,22 @@ plain progress line without gate evidence";
                 validation_mode: Some("strict_structured".to_string()), normalized_artifact_name: None, raw_artifact_name: None,
                 required_fields: fields.iter().map(|s| (*s).to_string()).collect(), }), reuse_policy: None, companion_output_name: None, companion_path: None,
         }} #[test] fn record_transport_accepts_only_declared_inline_outputs() { use crate::workflow_records::{captured, envelope, Candidate};
-        use acp::DiscoveredArtifactSourceKind::{ChainworksOutput, ExactPath, ProviderEnvelope}; let declared = [DeclaredOutput {
+        use acp::DiscoveredArtifactSourceKind::{ChainworksOutput, ProviderEnvelope}; let declared = [DeclaredOutput {
             companion_output_name: Some("proposal_current_markdown".into()), ..test_declared_output("proposal_current", "proposal_current", None) }];
-        let part = |name: &str, content: &[u8], path: Option<&str>, kind| acp::DiscoveredArtifact { name: name.into(), content: content.to_vec(),
-            source_path: path.map(Into::into), source_kind: kind, };
-        let accepted = envelope(&declared, &[part("proposal_current", b"{}", None, ChainworksOutput),
-            part("proposal_current_markdown", b"# Plan", None, ProviderEnvelope)]).unwrap();
+        let part = |name: &str, content: &[u8], kind| acp::DiscoveredArtifact { name: name.into(), content: content.to_vec(), source_kind: kind };
+        let accepted = envelope(&declared, &[part("proposal_current", b"{}", ChainworksOutput),
+            part("proposal_current_markdown", b"# Plan", ProviderEnvelope)]).unwrap();
         let outputs = captured(&declared, &Candidate { key: "turn".into(), outputs: accepted }).unwrap(); assert_eq!(outputs.len(), 1);
         assert_eq!(outputs[0].machine_bytes.as_deref(), Some(&b"{}"[..])); assert_eq!(outputs[0].companion_bytes.as_deref(), Some(&b"# Plan"[..]));
         let missing = captured(&declared, &Candidate { key: "turn".into(), outputs: envelope(&declared, &[]).unwrap() }).unwrap();
         assert!(missing[0].machine_bytes.is_none() && missing[0].companion_bytes.is_none());
         let large = vec![b'x'; 10 * 1024 * 1024 + 1]; for (parts, reason) in [
-            (vec![part("proposal_current", b"{}", None, ExactPath)], "file output received by Forge record transport"),
-            (vec![part("proposal_current", b"{}", Some("/worktree/proposal.json"), ChainworksOutput)], "file output received by Forge record transport"),
-            (vec![part("approved_proposal", b"{}", None, ChainworksOutput)], "undeclared Forge output approved_proposal"),
-            (vec![part("proposal_current", &large, None, ChainworksOutput)], "Forge output exceeds transport limit"),
-            (vec![part("proposal_current", b"{}", None, ChainworksOutput), part("proposal_current", b"[]", None, ProviderEnvelope)],
+            (vec![part("approved_proposal", b"{}", ChainworksOutput)], "undeclared Forge output approved_proposal"),
+            (vec![part("proposal_current", &large, ChainworksOutput)], "Forge output exceeds transport limit"),
+            (vec![part("proposal_current", b"{}", ChainworksOutput), part("proposal_current", b"[]", ProviderEnvelope)],
                 "duplicate Forge output proposal_current"),] { assert_eq!(envelope(&declared, &parts).unwrap_err().to_string(), reason); }
         for body in [r#"{"mode":"direct_file","path":"/worktree/proposal.json"}"#, r#"{"mode":"direct_file_ref"}"#, r#"{"direct_file_ref":{"path":"a"}}"#] {
-            let outputs = envelope(&declared, &[part("proposal_current", body.as_bytes(), None, ChainworksOutput)]).unwrap();
+            let outputs = envelope(&declared, &[part("proposal_current", body.as_bytes(), ChainworksOutput)]).unwrap();
             assert_eq!(captured(&declared, &Candidate { key: "turn".into(), outputs }).err().unwrap().to_string(),
                 "workflow output requires inline contents"); }}
     #[test] fn rehydrated_retry_budget_covers_the_final_record_binding() { let (run_id, stage_execution_id, agent_execution_id) = (RunId::new().to_string(),
@@ -4755,11 +4700,11 @@ plain progress line without gate evidence";
             stage_id: "implementation".into(), attempt_number: 1, agent_id: "code_writer".into(),
             provider: "junie".into(), model: Some("junie".into()), effort: None,
             workspace_root: tmp.path().to_string_lossy().into_owned(), prompt: "test".into(),
-            worktree_root: None, worktree_write_enabled: false, worktree_strategy: None, expected_output_paths: Vec::new(), expected_outputs: Vec::new(),
+            worktree_root: None, worktree_write_enabled: false, worktree_strategy: None,
             keep_session_alive: false, reuse_existing_session: false,
             session_generation_id: Some("session-generation-p090".into()), provider_session_id: None, provider_runtime_home: None, mcp_servers: Vec::new(),
             chainworks_meta_root: Some(meta_root.to_string_lossy().into_owned()),
-            legacy_broad_discovery_policy: Default::default(), xcode_shim_injection_signal: false,
+            xcode_shim_injection_signal: false,
             requires_xcode_host_execution: false, owner_kind: "stage_execution".into(), owner_id: None,
             origin_stage_id: None, origin_stage_execution_id: None, mediation_record_id: None,
             toolchain_home: None, toolchain_go_scope_enabled: false, approved_metadata_root: None, p079_repair_canonical_paths: None, input_manifest: None, };

@@ -6,7 +6,7 @@
 //! - Streaming `session/update` notifications during the prompt phase
 //! - Auto-grant for `session/request_permission` (selects `allow_once` first)
 //! - `session/close` + graceful SIGTERM/SIGKILL subprocess shutdown
-//! - Artifact discovery via workspace filesystem diff captured after ACP startup
+//! - Output envelopes taken from the agent's answer
 //!
 //! Provider differences are expressed through [`AcpSessionConfig`]:
 //! - Claude: `mode = "bypassPermissions"`, includes `_meta.claudeCode.options`
@@ -14,13 +14,11 @@
 //! - Antigravity: exact model and thought-level options after session/new
 mod usage;
 use anyhow::{bail, Context, Result}; use domain::agent::AgentStatus;
-use domain::discovery::{ DiscoveryFilesystem, ExpectedOutputSpec, ExpectedPathBaseline, ExpectedPathBaselineStatus,
-    LegacyBroadDiscoverySnapshot, NoopDiscoveryOperationRecorder, PrePromptExpectedOutputContext, PrePromptExpectedOutputMetadata, StdDiscoveryFilesystem, };
 use domain::tool_policy::{ preflight_shell_command, ToolPreflightDecision, DEFAULT_CUMULATIVE_TOOL_OUTPUT_MAX_BYTES,
     DEFAULT_TOOL_OUTPUT_MAX_BYTES, DEFAULT_TOOL_OUTPUT_MAX_LINES, GENERATED_ROOT_DENYLIST, TOOL_GUARD_VERSION, TOOL_POLICY_VERSION, };
 use domain::xcode_runtime::XcodeShimWarningEvent; use serde::Deserialize; use serde_json::Value; use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet}; use std::io::{BufRead, Read, Seek, SeekFrom}; use std::path::{Path, PathBuf}; use std::sync::Arc;
-use std::time::{Duration, SystemTime}; use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader}; use tokio::process::Child; use tokio::sync::watch;
+use std::time::Duration; use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader}; use tokio::process::Child; use tokio::sync::watch;
 use tokio::time::{timeout, timeout_at, Instant}; use tracing::{debug, error, info, warn}; use crate::adapters::claude::claude_sdk_debug_file_path;
 use crate::provider_process::{ExitRecord, ProviderProcess};
 use crate::{ AcpClaudeRuntimeDiagnostics, AcpCloseDiagnostic, AcpCompletionAbsenceReason,
@@ -122,6 +120,7 @@ enum AcpPromptReadOutcome { Read(Result<usize>), PollElapsed, CloseRequested, } 
 const OUTPUT_END_MARKER: &str = "<<<END_CHAINWORKS_OUTPUT>>>";
 const RESIDUAL_XCODE_PATH_PATTERNS: &[&str] = &["/Applications/Xcode.app", "/Library/Developer", "com.apple.CoreSimulator", "xcrun simctl", "xcodebuild",];
 const DEFAULT_PROVIDER_ENVELOPE_MAX_BYTES: usize = 10 * 1024 * 1024; const ACP_NDJSON_LINE_OVERHEAD_BYTES: usize = 64 * 1024;
+const NDJSON_LINE_CAP_BYTES: usize = DEFAULT_PROVIDER_ENVELOPE_MAX_BYTES + ACP_NDJSON_LINE_OVERHEAD_BYTES;
 const MAX_STREAMED_TRANSCRIPT_BYTES: usize = 10 * 1024 * 1024;
 const STREAMED_TRANSCRIPT_TRUNCATION_MARKER: &str = "\n[chainworks transcript truncated at 10485760 bytes]\n";
 const COMPLETION_CAPTURE_RAW_BYTE_LIMIT: usize = 1024 * 1024; const RUNTIME_RECEIPT_EVENT_SAMPLE_LIMIT: usize = 8;
@@ -376,16 +375,7 @@ pub(crate) fn signal_process_group(pid: u32, signal: libc::c_int) { if pid > lib
     let rc = unsafe { libc::killpg(pid as libc::pid_t, signal) }; if rc != 0 { let error = std::io::Error::last_os_error(); let errno = error.raw_os_error();
         if errno != Some(libc::ESRCH) { warn!(pid, signal, error = %error, "ACP process-group signal failed"); }}} #[cfg(test)]
 fn stderr_line_is_diagnostic_warning(line: &str) -> bool { line.contains("EPIPE") || line.contains("write EPIPE") }
-fn legacy_broad_file_modified_after_prompt_start(path: &str, prompt_started_at: SystemTime,) -> bool {
-    std::fs::metadata(path).and_then(|metadata| metadata.modified()).is_ok_and(|modified| modified >= prompt_started_at) }
-pub(crate) fn pre_prompt_expected_output_context(req: &ExecutionRequest, session_id: &str, prompt_id: u64,) -> PrePromptExpectedOutputContext {
-    PrePromptExpectedOutputContext { agent_execution_id: req.agent_execution_id.map(|id| id.to_string()).unwrap_or_else(|| req.agent_id.clone()),
-        stage_execution_id: req.stage_execution_id.clone().unwrap_or_else(|| req.stage_id.clone()), attempt_number: req.attempt_number,
-        session_generation_id: req.session_generation_id.clone().unwrap_or_else(|| session_id.to_string()), prompt_turn_id: format!("prompt-{prompt_id}"),
-        discovery_generation_id: uuid::Uuid::new_v4().to_string(), }} pub(crate) fn capture_pre_prompt_expected_outputs(filesystem: &dyn DiscoveryFilesystem,
-    req: &ExecutionRequest, context: &PrePromptExpectedOutputContext,) -> Vec<PrePromptExpectedOutputMetadata> { req.expected_outputs.iter().map(|spec| {
-            let recorder = NoopDiscoveryOperationRecorder; filesystem.capture_pre_prompt_expected_output_metadata_with_recorder(spec, context, &recorder)
-        }).collect() } fn extract_text_from_value(value: &Value) -> Option<String> { match value { Value::String(text) => Some(text.to_string()),
+fn extract_text_from_value(value: &Value) -> Option<String> { match value { Value::String(text) => Some(text.to_string()),
         Value::Array(items) => { let parts: Vec<String> = items.iter().filter_map(extract_text_from_value).filter(|part| !part.is_empty()).collect();
             (!parts.is_empty()).then(|| parts.join("")) } Value::Object(map) => { for key in ["text", "content", "message", "delta", "parts", "output"] {
                 if let Some(text) = map.get(key).and_then(extract_text_from_value) { return Some(text); }} None } _ => None, }}
@@ -511,79 +501,42 @@ fn observe_mcp_actuals(session_new_result: &Value, req: &ExecutionRequest, provi
                 .to_string(),], }) }
 fn push_unique_artifacts(target: &mut Vec<DiscoveredArtifact>, seen: &mut HashSet<String>, items: impl IntoIterator<Item = DiscoveredArtifact>,) {
     for artifact in items { if seen.insert(artifact.name.clone()) { target.push(artifact); } }}
-pub fn extract_output_envelopes(stream_text: &str, expected_outputs: &[ExpectedOutputSpec],) -> Vec<DiscoveredArtifact> { let mut artifacts = Vec::new();
+pub fn extract_output_envelopes(stream_text: &str) -> Vec<DiscoveredArtifact> { let mut artifacts = Vec::new();
     let mut cursor = 0usize; while let Some(start_rel) = stream_text[cursor..].find(OUTPUT_START_MARKER) {
         let header_start = cursor + start_rel + OUTPUT_START_MARKER.len(); let Some(header_end_rel) = stream_text[header_start..].find(">>>") else { break; };
         let header_end = header_start + header_end_rel; let output_name = stream_text[header_start..header_end].trim(); let content_start = header_end + 3;
         if output_name.is_empty() { cursor = content_start; continue; }
         let Some(end_rel) = stream_text[content_start..].find(OUTPUT_END_MARKER) else { break; }; let content_end = content_start + end_rel;
         artifacts.push(DiscoveredArtifact { name: output_name.to_string(),
-            content: bounded_envelope_payload_bytes(output_name, stream_text[content_start..content_end].as_bytes(), expected_outputs,), source_path: None,
+            content: bounded_envelope_payload_bytes(stream_text[content_start..content_end].as_bytes()),
             source_kind: DiscoveredArtifactSourceKind::ProviderEnvelope, }); cursor = content_end + OUTPUT_END_MARKER.len(); }
     let mut seen: HashSet<String> = artifacts.iter().map(|a| a.name.clone()).collect();
-    push_unique_artifacts(&mut artifacts, &mut seen, extract_json_object_output_envelopes(stream_text, expected_outputs));
-    push_unique_artifacts(&mut artifacts, &mut seen, extract_labeled_expected_output_json_blocks(stream_text, expected_outputs)); artifacts }
-fn extract_json_object_output_envelopes(stream_text: &str, expected_outputs: &[ExpectedOutputSpec],) -> Vec<DiscoveredArtifact> {
-    let mut artifacts = Vec::new(); append_json_value_output_envelopes_from_text(stream_text, expected_outputs, &mut artifacts, 0);
+    push_unique_artifacts(&mut artifacts, &mut seen, extract_json_object_output_envelopes(stream_text)); artifacts }
+fn extract_json_object_output_envelopes(stream_text: &str) -> Vec<DiscoveredArtifact> {
+    let mut artifacts = Vec::new(); append_json_value_output_envelopes_from_text(stream_text, &mut artifacts, 0);
     let mut seen: HashSet<String> = artifacts.iter().map(|a| a.name.clone()).collect(); let mut cursor = 0usize; const KEY: &str = "\"CHAINWORKS_OUTPUT\"";
     while let Some(found_rel) = stream_text[cursor..].find(KEY) { let found = cursor + found_rel; cursor = found + KEY.len();
-        if let Some(value) = parse_enclosing_json_object_with_chainworks_output(stream_text, found, expected_outputs) {
-            push_unique_artifacts(&mut artifacts, &mut seen, chainworks_output_artifacts_from_value(&value, expected_outputs)); }} artifacts }
-fn append_json_value_output_envelopes_from_text(text: &str, expected_outputs: &[ExpectedOutputSpec], artifacts: &mut Vec<DiscoveredArtifact>, depth: usize,) {
+        if let Some(value) = parse_enclosing_json_object_with_chainworks_output(stream_text, found) {
+            push_unique_artifacts(&mut artifacts, &mut seen, chainworks_output_artifacts_from_value(&value)); }} artifacts }
+fn append_json_value_output_envelopes_from_text(text: &str, artifacts: &mut Vec<DiscoveredArtifact>, depth: usize,) {
     if depth > 2 || !text.contains("CHAINWORKS_OUTPUT") { return; } let Ok(value) = serde_json::from_str::<Value>(text.trim()) else { return; }; match value {
-        Value::String(inner) => { append_json_value_output_envelopes_from_text(&inner, expected_outputs, artifacts, depth + 1,); }
-        other => { artifacts.extend(chainworks_output_artifacts_from_value(&other, expected_outputs,)); }}}
-fn parse_enclosing_json_object_with_chainworks_output(stream_text: &str, marker: usize, expected_outputs: &[ExpectedOutputSpec],) -> Option<Value> {
-    let parse_cap = ndjson_line_cap_bytes(expected_outputs);
+        Value::String(inner) => { append_json_value_output_envelopes_from_text(&inner, artifacts, depth + 1); }
+        other => { artifacts.extend(chainworks_output_artifacts_from_value(&other)); }}}
+fn parse_enclosing_json_object_with_chainworks_output(stream_text: &str, marker: usize) -> Option<Value> {
     let mut starts: Vec<usize> = stream_text[..marker].match_indices('{').map(|(idx, _)| idx).collect(); starts.push(marker);
-    starts.into_iter().rev().find_map(|start| { let candidate = &stream_text[start..]; if candidate.len() > parse_cap { return None; }
+    starts.into_iter().rev().find_map(|start| { let candidate = &stream_text[start..]; if candidate.len() > NDJSON_LINE_CAP_BYTES { return None; }
         let mut deserializer = serde_json::Deserializer::from_str(candidate); let value = Value::deserialize(&mut deserializer).ok()?;
         value.get("CHAINWORKS_OUTPUT").is_some().then_some(value) }) }
-fn chainworks_output_artifacts_from_value(value: &Value, expected_outputs: &[ExpectedOutputSpec],) -> Vec<DiscoveredArtifact> {
+fn chainworks_output_artifacts_from_value(value: &Value) -> Vec<DiscoveredArtifact> {
     let Some(Value::Object(outputs)) = value.get("CHAINWORKS_OUTPUT") else { return Vec::new(); }; outputs.iter().filter_map(|(name, payload)| {
             if name.trim().is_empty() { return None; } let content = match payload {
-                Value::String(text) => { bounded_envelope_payload_bytes(name, text.as_bytes(), expected_outputs) }
-                other => { let bytes = serde_json::to_vec(other).ok()?; bounded_envelope_payload_bytes(name, &bytes, expected_outputs) }};
-            Some(DiscoveredArtifact { name: name.clone(), content, source_path: None, source_kind: DiscoveredArtifactSourceKind::ChainworksOutput, })
+                Value::String(text) => bounded_envelope_payload_bytes(text.as_bytes()),
+                other => bounded_envelope_payload_bytes(&serde_json::to_vec(other).ok()?), };
+            Some(DiscoveredArtifact { name: name.clone(), content, source_kind: DiscoveredArtifactSourceKind::ChainworksOutput, })
         }).collect() }
-fn extract_labeled_expected_output_json_blocks(stream_text: &str, expected_outputs: &[ExpectedOutputSpec],) -> Vec<DiscoveredArtifact> {
-    let ascii_lower = stream_text.to_ascii_lowercase(); expected_outputs.iter().filter_map(|spec| { let labels = labeled_output_candidates(spec);
-            let payload = labels.iter().find_map(|label| labeled_json_payload_after(stream_text, &ascii_lower, label))?;
-            let bytes = bounded_envelope_payload_bytes(&spec.output_name, payload.as_bytes(), expected_outputs,);
-            Some(DiscoveredArtifact { name: spec.output_name.clone(),
-                content: bytes, source_path: None, source_kind: DiscoveredArtifactSourceKind::ChainworksOutput, }) }).collect() }
-fn labeled_output_candidates(spec: &ExpectedOutputSpec) -> Vec<String> { let mut labels = Vec::new(); let mut push = |candidate: &str| {
-        let normalized = candidate.trim().to_ascii_lowercase();
-        if !normalized.is_empty() && !labels.iter().any(|existing| existing == &normalized) { labels.push(normalized); }}; push(&spec.output_name);
-    push(&spec.output_name.replace('_', " ")); push(&spec.display_label); if let Some(contract_id) = spec.contract_id.as_deref() { push(contract_id); } labels
-} fn labeled_json_payload_after<'a>(stream_text: &'a str, ascii_lower: &str, label: &str,) -> Option<&'a str> { let bytes = stream_text.as_bytes();
-    let mut cursor = 0usize; while let Some(found_rel) = ascii_lower[cursor..].find(label) { let label_start = cursor + found_rel;
-        let label_end = label_start + label.len(); cursor = label_end; if label_start > 0
-            && !matches!(bytes[label_start - 1], b'\n' | b'\r' | b'\t' | b' ' | b'#' | b'*' | b'-' | b'`') { continue; } let mut idx = label_end;
-        while matches!(bytes.get(idx), Some(b' ' | b'\t')) { idx += 1; } idx = match bytes.get(idx) { Some(b':') => idx + 1,
-            Some(b'\n' | b'\r' | b'`' | b'{') => idx, Some(b'-') if bytes.get(idx + 1) == Some(&b' ') => idx + 1, _ => continue, };
-        while bytes.get(idx).is_some_and(u8::is_ascii_whitespace) { idx += 1; } if let Some(payload) =
-            fenced_json_payload_at(stream_text, idx).or_else(|| inline_json_payload_at(stream_text, idx)) { return Some(payload); }} None }
-fn fenced_json_payload_at(text: &str, start: usize) -> Option<&str> { let rest = text.get(start..)?; let after_ticks = rest.strip_prefix("```")?;
-    let content_start_rel = after_ticks.find('\n')? + 1; let content_start = start + 3 + content_start_rel; let content_rest = text.get(content_start..)?;
-    let end_rel = content_rest.find("\n```").or_else(|| content_rest.find("```"))?; let payload = content_rest[..end_rel].trim();
-    serde_json::from_str::<Value>(payload).ok()?; Some(payload) } fn inline_json_payload_at(text: &str, start: usize) -> Option<&str> {
-    let rest = text.get(start..)?; let end = json_value_prefix_len(rest)?; let payload = rest[..end].trim(); serde_json::from_str::<Value>(payload).ok()?;
-    Some(payload) } fn json_value_prefix_len(text: &str) -> Option<usize> { let mut chars = text.char_indices(); let (_, first) = chars.next()?;
-    let expected_close = match first { '{' => '}', '[' => ']', _ => return None, }; let mut stack = vec![expected_close]; let mut in_string = false;
-    let mut escaped = false; for (idx, ch) in chars { if in_string {
-            if escaped { escaped = false; } else if ch == '\\' { escaped = true; } else if ch == '"' { in_string = false; } continue; } match ch {
-            '"' => in_string = true, '{' => stack.push('}'), '[' => stack.push(']'),
-            '}' | ']' => { if stack.pop()? != ch { return None; } if stack.is_empty() { return Some(idx + ch.len_utf8()); } } _ => {}}} None }
 /// Return cap + 1 bytes on truncation so settlement can distinguish an
 /// oversized declared payload without materializing the full provider output.
-fn bounded_envelope_payload_bytes(output_name: &str, bytes: &[u8], expected_outputs: &[ExpectedOutputSpec],) -> Vec<u8> {
-    let cap = expected_outputs.iter().find(|spec| spec.output_name == output_name || spec.target_path == output_name)
-        .and_then(|spec| usize::try_from(spec.max_bytes).ok()).unwrap_or(DEFAULT_PROVIDER_ENVELOPE_MAX_BYTES);
-    if bytes.len() <= cap { return bytes.to_vec(); } bytes[..cap.saturating_add(1).min(bytes.len())].to_vec() }
-fn ndjson_line_cap_bytes(expected_outputs: &[ExpectedOutputSpec]) -> usize {
-    let payload_cap = expected_outputs.iter().filter_map(|spec| usize::try_from(spec.max_bytes).ok()).max().unwrap_or(DEFAULT_PROVIDER_ENVELOPE_MAX_BYTES)
-        .max(DEFAULT_PROVIDER_ENVELOPE_MAX_BYTES); payload_cap.saturating_add(ACP_NDJSON_LINE_OVERHEAD_BYTES) }
+fn bounded_envelope_payload_bytes(bytes: &[u8]) -> Vec<u8> { bytes[..bytes.len().min(DEFAULT_PROVIDER_ENVELOPE_MAX_BYTES + 1)].to_vec() }
 async fn read_capped_ndjson_line<R>(reader: &mut R, line: &mut String, max_bytes: usize, context: &str,) -> Result<usize> where
     R: tokio::io::AsyncBufRead + Unpin, { line.clear(); let mut bytes = Vec::new(); loop {
         let buffer = reader.fill_buf().await.with_context(|| format!("{context} fill_buf error"))?;
@@ -622,7 +575,7 @@ pub(crate) async fn await_response(reader: &mut BufReader<tokio::process::ChildS
     loop { ensure_provider_process_alive(child, phase)?; let elapsed = start.elapsed();
         if elapsed >= time_limit { bail!("ACP handshake timed out waiting for response id={expected_id}"); } let remaining = time_limit - elapsed;
         let read_wait = remaining.min(PROVIDER_PROCESS_POLL_INTERVAL); line.clear();
-        let n = match timeout(read_wait, read_capped_ndjson_line(reader, &mut line, ndjson_line_cap_bytes(&[]), "ACP handshake read_line",),).await
+        let n = match timeout(read_wait, read_capped_ndjson_line(reader, &mut line, NDJSON_LINE_CAP_BYTES, "ACP handshake read_line",),).await
         { Ok(Ok(n)) => n, Ok(Err(err)) => return Err(err).context("ACP handshake read_line error"), Err(_) => { ensure_provider_process_alive(child, phase)?;
                 if read_wait < remaining { continue; } return diagnose_late_handshake_response(reader, expected_id, start, time_limit).await; }};
         if n == 0 { bail!("ACP subprocess stdout closed before responding to id={expected_id}"); } let trimmed = line.trim();
@@ -646,7 +599,7 @@ async fn diagnose_late_handshake_response(reader: &mut BufReader<tokio::process:
 ) -> Result<Value> { let timed_out = |detail: String| {
         anyhow::anyhow!("ACP handshake timed out after {}s waiting for response id={expected_id}; {detail}", time_limit.as_secs()) };
     let mut line = String::new(); match timeout(LATE_RESPONSE_DIAGNOSTIC_WINDOW,
-        read_capped_ndjson_line(reader, &mut line, ndjson_line_cap_bytes(&[]), "ACP late handshake diagnostic read_line",),).await
+        read_capped_ndjson_line(reader, &mut line, NDJSON_LINE_CAP_BYTES, "ACP late handshake diagnostic read_line",),).await
     { Ok(Ok(0)) => Err(timed_out("subprocess stdout closed during late-response diagnostic window".to_string(),)), Ok(Ok(_)) => { let trimmed = line.trim();
             if trimmed.is_empty() { return Err(timed_out(format!("only an empty late line arrived within {}s", LATE_RESPONSE_DIAGNOSTIC_WINDOW.as_secs()))); }
             let parsed: Value = serde_json::from_str(trimmed).map_err(|e| timed_out(format!("late line was not valid JSON ({e}): {:.200}", trimmed)))?;
@@ -784,7 +737,7 @@ fn normalize_jsonrpc_id(value: &Value) -> Option<String> {
 pub struct AcpTransportSession { pub(crate) source_gate: Option<crate::source_confinement::PromptGate>, process: ProviderProcess, stdin: Option<tokio::process::ChildStdin>,
     reader: BufReader<tokio::process::ChildStdout>, session_id: String, mcp_observation: Option<McpActualObservation>,
     mcp_session_startup_latency_ms: Option<i64>, acp_pre_initialize_local_latency_ms: u64, acp_initialize_latency_ms: u64, acp_session_new_latency_ms: u64,
-    snapshot_root: String, baseline_files: Option<LegacyBroadDiscoverySnapshot>, discovery_filesystem: Box<dyn DiscoveryFilesystem>, request_counter: u64,
+    request_counter: u64,
     closed: bool, provider: String, model: Option<String>, xcode_shim_injected: bool, requires_xcode_host_execution: bool,
     claude_sdk_debug_file_path: Option<String>, last_runtime_receipt: Option<AcpRuntimeReceipt>, } #[derive(Clone, Debug)]
 struct RuntimeReceiptTracker { started_at_wall: chrono::DateTime<chrono::Utc>,
@@ -1090,10 +1043,10 @@ fn record_recovered_claude_final_response(completion_capture: &mut CompletionTex
     runtime_receipt.push_event("provider_session_store_final_response_recovered",
         Some(format!("captured_byte_count={}", final_response.len().min(COMPLETION_CAPTURE_RAW_BYTE_LIMIT))),);
     runtime_receipt.push_event("terminal_response_missing_session_store_final_available", Some(format!("phase={phase}"))); }
-/// Output of one ACP prompt, including discovery, completion and timing evidence.
-pub type AcpPromptOutput = (AgentStatus,
-    Vec<String>, Vec<DiscoveredArtifact>, Vec<PrePromptExpectedOutputMetadata>, Option<String>, AcpCompletionTextCaptureMetadata, Option<UsageSnapshot>,
-    Vec<XcodeShimWarningEvent>, u64, u64, u64, u64, u64, bool, u64, Option<LegacyBroadDiscoverySnapshot>,);
+/// Output of one ACP prompt: the agent's answer, its completion evidence and the prompt duration.
+pub struct AcpPromptOutput { pub status: AgentStatus, pub discovered_artifacts: Vec<DiscoveredArtifact>, pub transcript_text: Option<String>,
+    pub completion_text_capture: AcpCompletionTextCaptureMetadata, pub usage: Option<UsageSnapshot>,
+    pub xcode_shim_warning_events: Vec<XcodeShimWarningEvent>, pub acp_prompt_duration_ms: u64, }
 fn spawn_stderr_logger(stderr: tokio::process::ChildStderr, req: &ExecutionRequest) {
     let (run_id, stage_id, provider) = (req.run_id, req.stage_id.clone(), req.provider.clone());
     let log_path = format!("{}/.chainworks/acp-stderr.log", req.workspace_root); tokio::spawn(async move {
@@ -1104,15 +1057,7 @@ fn spawn_stderr_logger(stderr: tokio::process::ChildStderr, req: &ExecutionReque
             } else if clean.contains("WARN") || clean.contains("usage_limit") { warn!(run_id = %run_id, provider = %provider, "{clean}"); } else {
                 debug!(run_id = %run_id, provider = %provider, "{clean}"); } let ts = chrono::Utc::now().to_rfc3339();
             let _ = tokio::io::AsyncWriteExt::write_all(&mut log_file, format!("[{ts}] [{provider}] {clean}\n").as_bytes()).await; }}); }
-fn summarize_pre_prompt_expected_outputs(outputs: &[PrePromptExpectedOutputMetadata],) -> (usize, usize, usize, bool, u64) {
-    let (mut missing, mut stale, mut rejected, mut timed_out, mut digest_bytes) = (0, 0, 0, false, 0u64); for m in outputs { match m.baseline_status {
-            ExpectedPathBaselineStatus::Absent => missing += 1, ExpectedPathBaselineStatus::RegularContentCaptured => stale += 1,
-            ExpectedPathBaselineStatus::MetadataTimeout => { rejected += 1; timed_out = true; } ExpectedPathBaselineStatus::Oversized
-            | ExpectedPathBaselineStatus::Unreadable | ExpectedPathBaselineStatus::NotRegularFile | ExpectedPathBaselineStatus::SymlinkEscape
-            | ExpectedPathBaselineStatus::UnauthorizedRoot | ExpectedPathBaselineStatus::Uncertain => rejected += 1,
-            ExpectedPathBaselineStatus::DirectoryManifestCaptured => {}}
-        if m.content_digest.is_some() { if let Some(size_bytes) = m.size_bytes { digest_bytes += size_bytes; } }}
-    (missing, stale, rejected, timed_out, digest_bytes) } impl AcpTransportSession {
+impl AcpTransportSession {
     async fn send(&mut self, message: &Value) -> Result<()> { send_ndjson(open_input(&mut self.stdin)?, message).await }
 
     #[allow(clippy::too_many_arguments)]
@@ -1211,24 +1156,20 @@ fn summarize_pre_prompt_expected_outputs(outputs: &[PrePromptExpectedOutputMetad
                     None, "P079 no_allow_once", format!("no_allow_once:{p079_safe_label}"),
                     format!("p079_unsafe_continuation:no_allow_once_option:{p079_safe_label}"),).await); }
         warn!(session_id = %self.session_id, request = %request_summary, "ACP: permission request had no supported auto-grant option"); Ok(()) }
-    async fn diagnose_claude_watchdog_timeout(&mut self, req: &ExecutionRequest, prompt_id: &str, phase: &str, runtime_receipt: &mut RuntimeReceiptTracker,) {
+    async fn diagnose_claude_watchdog_timeout(&mut self, prompt_id: &str, phase: &str, runtime_receipt: &mut RuntimeReceiptTracker,) {
         if !is_claude_provider(&self.provider) { return; } runtime_receipt.push_event("claude_watchdog_cancel_requested", Some(format!("phase={phase}")),);
         let Ok(stdin) = open_input(&mut self.stdin) else { return; };
         if let Err(error) = cancel_and_drain_claude_watchdog(&mut self.reader,
-            stdin, &self.session_id, prompt_id, ndjson_line_cap_bytes(&req.expected_outputs), CLAUDE_WATCHDOG_CANCEL_DRAIN_WINDOW, runtime_receipt,
+            stdin, &self.session_id, prompt_id, NDJSON_LINE_CAP_BYTES, CLAUDE_WATCHDOG_CANCEL_DRAIN_WINDOW, runtime_receipt,
         ).await { runtime_receipt.push_event("claude_watchdog_cancel_drain_failed", Some(error.to_string()),);
             warn!(session_id = %self.session_id, phase = phase, error = %error, "Claude watchdog cancel-drain failed"); }}
-    pub async fn start(child: Child, req: &ExecutionRequest, config: &AcpSessionConfig<'_>,) -> Result<Self> {
-        Self::start_with_discovery_filesystem(child, req, config, Box::new(StdDiscoveryFilesystem)).await }
-    pub async fn start_with_discovery_filesystem(mut child: Child,
-        req: &ExecutionRequest, config: &AcpSessionConfig<'_>, discovery_filesystem: Box<dyn DiscoveryFilesystem>,) -> Result<Self> {
+    pub async fn start(mut child: Child, req: &ExecutionRequest, config: &AcpSessionConfig<'_>,) -> Result<Self> {
         let startup_wall_started = chrono::Utc::now(); let startup_started = Instant::now();
         let mut stdin = child.stdin.take().context("ACP subprocess has no stdin pipe (was it spawned with Stdio::piped()?)")?;
         let stdout = child.stdout.take().context("ACP subprocess has no stdout pipe")?;
         if let Some(stderr) = child.stderr.take() { spawn_stderr_logger(stderr, req); } let mut reader = BufReader::new(stdout); let mut req_counter: u64 = 0;
         let mut next_id = |purpose: &str| { req_counter += 1; format_client_request_id(purpose, req_counter) };
-        let snapshot_root = if req.worktree_write_enabled { req.worktree_root.as_deref().unwrap_or(&req.workspace_root).to_string()
-        } else { req.workspace_root.clone() }; let acp_pre_initialize_local_latency_ms = startup_started.elapsed().as_millis() as u64;
+        let acp_pre_initialize_local_latency_ms = startup_started.elapsed().as_millis() as u64;
         info!(run_id = %req.run_id, stage_id = %req.stage_id, provider = %req.provider, acp_pre_initialize_local_latency_ms = acp_pre_initialize_local_latency_ms, "P053 ACP pre-initialize local overhead measured");
         let init_id = next_id("initialize"); let initialize_started = Instant::now();
         let mut startup_receipt = RuntimeReceiptTracker::new(startup_wall_started, startup_started); startup_receipt.note_initialize_sent(&init_id);
@@ -1266,7 +1207,7 @@ fn summarize_pre_prompt_expected_outputs(outputs: &[PrePromptExpectedOutputMetad
         let process = ProviderProcess::follow(child).context("ACP subprocess exited during startup")?;
         Ok(Self { process, stdin: Some(stdin), reader, session_id, mcp_observation, mcp_session_startup_latency_ms,
             acp_pre_initialize_local_latency_ms, acp_initialize_latency_ms, acp_session_new_latency_ms,
-            snapshot_root, baseline_files: None, discovery_filesystem, request_counter: req_counter,
+            request_counter: req_counter,
             closed: false, provider: req.provider.clone(), model: req.model.clone(), xcode_shim_injected: req.xcode_shim_injection_signal,
             requires_xcode_host_execution: req.requires_xcode_host_execution,
             claude_sdk_debug_file_path: claude_sdk_debug_file_path(req).map(|p| p.to_string_lossy().into_owned()), last_runtime_receipt, source_gate: None, })
@@ -1289,15 +1230,7 @@ fn summarize_pre_prompt_expected_outputs(outputs: &[PrePromptExpectedOutputMetad
     ) -> Result<AcpPromptOutput> { self.prompt_with_optional_close_signal(req, Some(close_rx), Arc::new(NoopAcpPromptProgressSink)).await }
     pub async fn prompt_with_close_signal_and_progress_sink(&mut self,
         req: &ExecutionRequest, close_rx: &mut watch::Receiver<bool>, progress_sink: Arc<dyn AcpPromptProgressSink>,
-    ) -> Result<AcpPromptOutput> { self.prompt_with_optional_close_signal(req, Some(close_rx), progress_sink).await } #[allow(clippy::too_many_arguments)]
-    fn build_prompt_output(&self, status: AgentStatus, new_files: Vec<String>, discovered_artifacts: Vec<DiscoveredArtifact>,
-        pre_prompt_expected_outputs: Vec<PrePromptExpectedOutputMetadata>, transcript_text: Option<String>,
-        completion_metadata: AcpCompletionTextCaptureMetadata, latest_usage_snapshot: Option<UsageSnapshot>,
-        xcode_shim_warning_events: Vec<XcodeShimWarningEvent>, acp_prompt_duration_ms: u64, acp_pre_prompt_metadata_latency_ms: u64,
-        pre_prompt_metadata_timeout: bool, pre_prompt_metadata_digest_bytes: u64, post_files: Option<LegacyBroadDiscoverySnapshot>,) -> AcpPromptOutput {
-        (status, new_files, discovered_artifacts, pre_prompt_expected_outputs, transcript_text, completion_metadata, latest_usage_snapshot,
-            xcode_shim_warning_events, self.acp_pre_initialize_local_latency_ms, self.acp_initialize_latency_ms, self.acp_session_new_latency_ms,
-            acp_prompt_duration_ms, acp_pre_prompt_metadata_latency_ms, pre_prompt_metadata_timeout, pre_prompt_metadata_digest_bytes, post_files,) }
+    ) -> Result<AcpPromptOutput> { self.prompt_with_optional_close_signal(req, Some(close_rx), progress_sink).await }
     async fn prompt_with_optional_close_signal(&mut self,
         req: &ExecutionRequest, mut close_rx: Option<&mut watch::Receiver<bool>>, progress_sink: Arc<dyn AcpPromptProgressSink>,) -> Result<AcpPromptOutput> {
         let startup_offset_ms = if req.reuse_existing_session { 0 } else { self.acp_pre_initialize_local_latency_ms + self.acp_initialize_latency_ms
@@ -1311,25 +1244,9 @@ fn summarize_pre_prompt_expected_outputs(outputs: &[PrePromptExpectedOutputMetad
             runtime_receipt.handshake.initialize_received_at_ms = Some(self.acp_pre_initialize_local_latency_ms + self.acp_initialize_latency_ms);
             runtime_receipt.handshake.session_new_sent_at_ms = runtime_receipt.handshake.initialize_received_at_ms;
             runtime_receipt.handshake.session_new_received_at_ms = Some(self.acp_pre_initialize_local_latency_ms + self.acp_initialize_latency_ms
-                    + self.acp_session_new_latency_ms,); } let typed_expected_outputs = !req.expected_outputs.is_empty();
-        let expected_baseline_paths: Vec<&str> = if typed_expected_outputs { Vec::new() } else {
-            req.expected_output_paths.iter().take(200).map(String::as_str).collect() };
-        let expected_path_baselines: Vec<ExpectedPathBaseline> = expected_baseline_paths.iter().map(|path| { let recorder = NoopDiscoveryOperationRecorder;
-                self.discovery_filesystem.capture_expected_path_baseline_with_recorder(Path::new(*path), &recorder) }).collect(); self.request_counter += 1;
-        let prompt_sequence = self.request_counter; let prompt_id = format_client_request_id("session-prompt", prompt_sequence);
-        let metadata_context = pre_prompt_expected_output_context(req, &self.session_id, prompt_sequence); let pre_prompt_metadata_started = Instant::now();
-        let pre_prompt_expected_outputs: Vec<PrePromptExpectedOutputMetadata> =
-            capture_pre_prompt_expected_outputs(self.discovery_filesystem.as_ref(), req, &metadata_context,); let (missing_count,
-            stale_or_digest_count, rejected_baseline_count, pre_prompt_metadata_timeout, pre_prompt_metadata_digest_bytes,
-        ) = summarize_pre_prompt_expected_outputs(&pre_prompt_expected_outputs);
-        let acp_pre_prompt_metadata_latency_ms = pre_prompt_metadata_started.elapsed().as_millis() as u64; info!(run_id = %req.run_id,
-            stage_id = %req.stage_id, provider = %req.provider, acp_pre_prompt_metadata_latency_ms = acp_pre_prompt_metadata_latency_ms,
-            acp_pre_prompt_metadata_timeout = pre_prompt_metadata_timeout, acp_pre_prompt_metadata_digest_bytes = pre_prompt_metadata_digest_bytes,
-            acp_expected_output_spec_count = req.expected_outputs.len(), acp_expected_outputs_missing_count = missing_count,
-            acp_expected_outputs_stale_count = stale_or_digest_count, acp_expected_outputs_rejected_count = rejected_baseline_count,
-            "P053 pre-prompt expected-output metadata measured");
-        let legacy_broad_discovery_enabled = req.legacy_broad_discovery_policy.allows_broad_discovery(); let broad_baseline = self.baseline_files.clone();
-        let prompt_started_at = SystemTime::now();
+                    + self.acp_session_new_latency_ms,); } self.request_counter += 1;
+        let prompt_id = format_client_request_id("session-prompt", self.request_counter);
+        let prompt_started = Instant::now();
         // A provider session-store file can become an alternative response source
         // during a timeout. Record-backed invocations consume the ACP stream and
         // the durable Forge submission only, including after an interruption.
@@ -1368,7 +1285,7 @@ fn summarize_pre_prompt_expected_outputs(outputs: &[PrePromptExpectedOutputMetad
                 WatchdogDeadlineOutcome::ProviderFailure(provider_failure) => {
                     return Err(self.provider_failure_error(&mut runtime_receipt, req, provider_failure)); }
                 WatchdogDeadlineOutcome::TimedOut { phase, message } => { failure_phase = Some(phase.to_string());
-                    self.diagnose_claude_watchdog_timeout(req, &prompt_id, phase, &mut runtime_receipt).await;
+                    self.diagnose_claude_watchdog_timeout(&prompt_id, phase, &mut runtime_receipt).await;
                     return Err(self.fail_with_receipt(&runtime_receipt, req, failure_phase.clone(), anyhow::anyhow!(message))); }}
             let remaining_idle = IDLE_TIMEOUT.saturating_sub(idle);
             let remaining_progress = local_activity_progress_timeout_limit(local_activity.has_open_local_activity()).saturating_sub(progress_idle);
@@ -1378,7 +1295,7 @@ fn summarize_pre_prompt_expected_outputs(outputs: &[PrePromptExpectedOutputMetad
             let mut deferred_provider_failure: Option<ProviderFailureEvent> = None;
             let mut deferred_claude_final_response: Option<(String, &'static str)> = None; let n_result: Result<usize> = { line.clear();
                 let session_id = self.session_id.clone(); let read_line = read_capped_ndjson_line(
-                    &mut self.reader, &mut line, ndjson_line_cap_bytes(&req.expected_outputs), "ACP prompt stream read_line",); tokio::pin!(read_line); loop {
+                    &mut self.reader, &mut line, NDJSON_LINE_CAP_BYTES, "ACP prompt stream read_line",); tokio::pin!(read_line); loop {
                     let sleep = tokio::time::sleep(read_wait); tokio::pin!(sleep);
                     let read_outcome = match close_rx.as_deref_mut() { Some(close_rx) if *close_rx.borrow() => AcpPromptReadOutcome::CloseRequested,
                         Some(close_rx) => tokio::select! { _ = close_rx.changed() => AcpPromptReadOutcome::CloseRequested,
@@ -1417,7 +1334,7 @@ fn summarize_pre_prompt_expected_outputs(outputs: &[PrePromptExpectedOutputMetad
                     if let Some(provider_failure) = deferred_provider_failure {
                         return Err(self.provider_failure_error(&mut runtime_receipt, req, provider_failure)); }
                     if matches!(failure_phase.as_deref(), Some("idle_timeout" | "progress_timeout")) {
-                        self.diagnose_claude_watchdog_timeout(req, &prompt_id, failure_phase.as_deref().unwrap_or("prompt_stream_failed"), &mut runtime_receipt).await;
+                        self.diagnose_claude_watchdog_timeout(&prompt_id, failure_phase.as_deref().unwrap_or("prompt_stream_failed"), &mut runtime_receipt).await;
                     }
                     return Err(self.fail_with_receipt(&runtime_receipt, req, failure_phase.clone().or_else(|| Some("prompt_stream_failed".to_string())), error));
                 }}; if n == 0 { let err = anyhow::anyhow!("ACP stdout closed before terminal response (session={})", self.session_id);
@@ -1470,62 +1387,30 @@ fn summarize_pre_prompt_expected_outputs(outputs: &[PrePromptExpectedOutputMetad
                         let _receipt = self.provider_failure_receipt(
                             &mut runtime_receipt, req, &provider_failure, Some("failed"), jsonrpc_error_code, Some(transcript_error),);
                         warn!(session_id = %self.session_id, failure_phase = provider_failure.failure_phase, "ACP session/prompt returned error: {err_msg}");
-                        return Ok(self.build_prompt_output(AgentStatus::Failed, vec![], vec![], pre_prompt_expected_outputs,
-                            transcript_with_prompt_error(streamed_text, transcript_error),
-                            completion_capture.select_extraction_input_with_capped_stream(None, true).metadata,
-                            latest_usage_snapshot, xcode_shim_warning_events, 0,
-                            acp_pre_prompt_metadata_latency_ms, pre_prompt_metadata_timeout, pre_prompt_metadata_digest_bytes, None,)); }
+                        return Ok(AcpPromptOutput { status: AgentStatus::Failed, discovered_artifacts: vec![],
+                            transcript_text: transcript_with_prompt_error(streamed_text, transcript_error),
+                            completion_text_capture: completion_capture.select_extraction_input_with_capped_stream(None, true).metadata,
+                            usage: latest_usage_snapshot, xcode_shim_warning_events, acp_prompt_duration_ms: 0, }); }
                     if let Some(chunk) = extract_text_chunk(&parsed) {
                         // The diagnostic capture below retains at most 1 MiB. Parse a
                         // larger record response from the bounded wire message itself.
                         if !provider_store_enabled && chunk.len() > COMPLETION_CAPTURE_RAW_BYTE_LIMIT {
-                            record_terminal_outputs = Some(extract_output_envelopes(&chunk, &req.expected_outputs)); }
+                            record_terminal_outputs = Some(extract_output_envelopes(&chunk)); }
                         completion_capture.set_terminal_final_response(&chunk);
                         self.record_prompt_progress_detail(req, &progress_sink, AcpPromptProgressKind::MeaningfulProgress,
                             "Final response", bounded_timeline_detail(&chunk), "final_response",).await;
                         push_streamed_transcript_chunk(&mut streamed_text, &chunk, &mut streamed_text_truncated); }
                     runtime_receipt.note_terminal_response("completed"); break 'streaming; } continue; }}
-        let acp_prompt_duration_ms = SystemTime::now().duration_since(prompt_started_at).unwrap_or_default().as_millis() as u64;
+        let acp_prompt_duration_ms = prompt_started.elapsed().as_millis() as u64;
         info!(run_id = %req.run_id, stage_id = %req.stage_id, provider = %req.provider, acp_prompt_duration_ms = acp_prompt_duration_ms, "P053 ACP prompt duration measured");
         self.last_runtime_receipt = Some(self.build_runtime_receipt(&runtime_receipt, req, "completed", None));
-        let post_files = legacy_broad_discovery_enabled.then(|| { let recorder = NoopDiscoveryOperationRecorder;
-            self.discovery_filesystem.snapshot_legacy_broad_discovery_with_recorder(Path::new(&self.snapshot_root), &recorder)});
-        let mut new_files: Vec<String> = match (broad_baseline.as_ref(), post_files.as_ref()) { (Some(baseline), Some(post_files)) => {
-                let paths: Vec<String> = post_files.files.difference(&baseline.files).cloned().collect();
-                warn!(run_id = %req.run_id, stage_id = %req.stage_id, root = %self.snapshot_root,
-                    discovered_count = paths.len(), baseline_files_visited = baseline.files_visited,
-                    post_files_visited = post_files.files_visited, baseline_truncated = baseline.was_truncated(),
-                    post_truncated = post_files.was_truncated(), baseline_total_bytes = baseline.total_bytes, post_total_bytes = post_files.total_bytes,
-                    "ACP legacy broad discovery is enabled for this prompt"); paths } (None, Some(post_files)) => {
-                let paths: Vec<String> = post_files.files.iter().filter(|path| legacy_broad_file_modified_after_prompt_start(path, prompt_started_at)).cloned()
-                    .collect(); warn!(run_id = %req.run_id, stage_id = %req.stage_id, root = %self.snapshot_root,
-                    discovered_count = paths.len(), post_files_visited = post_files.files_visited,
-                    post_truncated = post_files.was_truncated(), post_total_bytes = post_files.total_bytes,
-                    "ACP legacy broad discovery is enabled for this prompt without a previous post-prompt baseline"); paths } _ => Vec::new(), };
-        let recorder = NoopDiscoveryOperationRecorder; let expected_statuses: Vec<(String, bool)> = if typed_expected_outputs {
-            req.expected_outputs.iter().map(|spec| {
-                    let current = pre_prompt_expected_outputs.iter().find(|m| m.output_name == spec.output_name && m.target_path == spec.target_path)
-                        .is_some_and(|m| { self.discovery_filesystem.expected_output_has_current_content_with_recorder(spec, m, &metadata_context, &recorder)});
-                    (spec.target_path.clone(), current) }).collect() } else { expected_path_baselines.iter()
-                .map(|b| (b.target_path.clone(), self.discovery_filesystem.expected_path_has_current_content_with_recorder(b, &recorder))).collect() };
-        new_files.retain(|path| expected_statuses.iter().find(|(t, _)| t == path).is_none_or(|(_, current)| *current));
-        for (target, current) in expected_statuses { if current && !new_files.contains(&target) { new_files.push(target); } } new_files.sort();
-        if let Some(post_files_snapshot) = post_files.clone() { self.baseline_files = Some(post_files_snapshot); }
         let completion_selection = completion_capture.select_extraction_input_with_capped_stream(
             non_empty_transcript(completion_streamed_text.clone()).as_deref(), completion_streamed_text_truncated,);
-        let mut discovered_artifacts = record_terminal_outputs.unwrap_or_else(|| {
+        let discovered_artifacts = record_terminal_outputs.unwrap_or_else(|| {
             completion_selection.text.as_deref().filter(|_| provider_store_enabled || !completion_selection.metadata.extraction_input_truncated)
-                .map(|text| extract_output_envelopes(text, &req.expected_outputs)).unwrap_or_default()}); for path in &new_files {
-            let path_obj = Path::new(path);
-            let name = path_obj.file_stem().or_else(|| path_obj.file_name()).and_then(|n| n.to_str()).unwrap_or("artifact").to_string();
-            if discovered_artifacts.iter().any(|artifact| artifact.name == name) { continue; }
-            let max_bytes = req.expected_outputs.iter().find(|s| s.target_path == *path).map_or(DEFAULT_PROVIDER_ENVELOPE_MAX_BYTES as u64, |s| s.max_bytes);
-            if let Some(content) = read_file_with_cap(path_obj, max_bytes.saturating_add(1)) { discovered_artifacts.push(DiscoveredArtifact {
-                    name, content, source_path: Some(path.clone()), source_kind: DiscoveredArtifactSourceKind::ExactPath, }); }}
-        Ok(self.build_prompt_output(AgentStatus::Completed, new_files, discovered_artifacts, pre_prompt_expected_outputs,
-            non_empty_transcript(streamed_text), completion_selection.metadata, latest_usage_snapshot,
-            xcode_shim_warning_events, acp_prompt_duration_ms, acp_pre_prompt_metadata_latency_ms,
-            pre_prompt_metadata_timeout, pre_prompt_metadata_digest_bytes, post_files,)) }
+                .map(extract_output_envelopes).unwrap_or_default()});
+        Ok(AcpPromptOutput { status: AgentStatus::Completed, discovered_artifacts, transcript_text: non_empty_transcript(streamed_text),
+            completion_text_capture: completion_selection.metadata, usage: latest_usage_snapshot, xcode_shim_warning_events, acp_prompt_duration_ms, }) }
 
     /// Let the agent leave and wait until its whole process group is gone.
     /// Claude itself, for one, outlives its adapter by two to three seconds and
@@ -1566,7 +1451,7 @@ fn summarize_pre_prompt_expected_outputs(outputs: &[PrePromptExpectedOutputMetad
         let (reader, process) = (&mut self.reader, &self.process);
         let answered = async {
             let mut line = String::new();
-            while let Ok(1..) = read_capped_ndjson_line(reader, &mut line, ndjson_line_cap_bytes(&[]), "ACP session/close read_line").await {
+            while let Ok(1..) = read_capped_ndjson_line(reader, &mut line, NDJSON_LINE_CAP_BYTES, "ACP session/close read_line").await {
                 let Ok(message) = serde_json::from_str::<Value>(line.trim()) else { continue; };
                 if message.get("method").is_none() && message.get("id").and_then(normalize_jsonrpc_id).as_ref() == Some(&close_id) { break; }
             }
@@ -1574,8 +1459,6 @@ fn summarize_pre_prompt_expected_outputs(outputs: &[PrePromptExpectedOutputMetad
         tokio::select! { _ = answered => {}, _ = process.exited() => {} }
     }
 }
-fn read_file_with_cap(path: &Path, cap_bytes: u64) -> Option<Vec<u8>> { let file = std::fs::File::open(path).ok()?; let mut reader = file.take(cap_bytes);
-    let mut content = Vec::new(); reader.read_to_end(&mut content).ok()?; Some(content) }
 fn merge_close_diagnostic(diagnostic: &mut Option<AcpCloseDiagnostic>,
     message: Option<String>, transport_error_code: Option<String>, provider_exit_status: Option<i64>,) { match diagnostic { Some(existing) => {
             if let Some(message) = message { if !existing.message.is_empty() { existing.message.push_str("; "); } existing.message.push_str(&message); }
@@ -1583,23 +1466,9 @@ fn merge_close_diagnostic(diagnostic: &mut Option<AcpCloseDiagnostic>,
             if existing.provider_exit_status.is_none() { existing.provider_exit_status = provider_exit_status; }} None => {
             *diagnostic = Some(AcpCloseDiagnostic { transport_error_code,
                 provider_exit_status, message: message.unwrap_or_else(|| "ACP session close diagnostic".to_string()), }); }}}
-/// Execute the full ACP JSON-RPC 2.0 protocol with an already-spawned subprocess.
-///
-/// This remains the one-shot convenience wrapper used by existing adapters.
-pub async fn run_acp_session(child: Child, req: &ExecutionRequest, config: &AcpSessionConfig<'_>,
-) -> Result<(AgentStatus, Vec<String>, Vec<DiscoveredArtifact>)> { let mut session = AcpTransportSession::start(child, req, config).await?;
-    let (status, paths, artifacts, ..) = session.prompt(req).await?; let _ = session.close().await; Ok((status, paths, artifacts)) }
 impl Drop for AcpTransportSession { fn drop(&mut self) { if !self.closed { self.process.terminate(); }}}
 // boundary-no-op: waveak-ak2 test-only compaction; no ACP wire or permission contract change
 #[cfg(test)] mod tests { use super::*; use serde_json::json; use std::io::Write;
-    fn expected_output(name: &str, path: &str, label: &str) -> ExpectedOutputSpec {
-        ExpectedOutputSpec { output_name: name.into(), target_path: path.into(), display_label: label.into(),
-            max_bytes: 1024, aggregate_acceptance_cap_bytes: 4096, authorized_roots: vec![],..crate::test_records::test_expected_output() }}
-    fn expected_output_with_root(name: &str, path: &str, label: &str, max_bytes: u64, contract_id: Option<&str>) -> ExpectedOutputSpec {
-        ExpectedOutputSpec { max_bytes, aggregate_acceptance_cap_bytes: if max_bytes < 1024 { 64 } else { 4096 },
-            contract_id: contract_id.map(str::to_string),
-            authorized_roots: vec![domain::discovery::AuthorizedRoot { root_class: domain::discovery::OutputRootClass::ChainworksMetaRoot, root_path: "/tmp/run".into() }],
-            ..expected_output(name, path, label) }}
     fn test_tracker() -> RuntimeReceiptTracker { RuntimeReceiptTracker::new(chrono::Utc::now(), Instant::now()) }
     fn failed_receipt(t: &RuntimeReceiptTracker, provider: &str, phase: &str) -> AcpRuntimeReceipt {
         t.build(provider, None, "provider-session-1", None, false, false, "failed", Some(phase.into())) }
@@ -1610,7 +1479,6 @@ impl Drop for AcpTransportSession { fn drop(&mut self) { if !self.closed { self.
         (dir, path.clone(), CodexLocalActivityMonitor::new_for_path(path)) } fn codex_request(workspace_root: String, prompt: &str) -> ExecutionRequest {
         ExecutionRequest { run_id: domain::ids::RunId::new(), stage_id: "stage-1".into(), attempt_number: 1,
             agent_id: "agent-1".into(), provider: "codex".into(), workspace_root, prompt: prompt.into(),
-            legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
             owner_kind: "stage_execution".into(), ..crate::test_requests::execution_request() }}
     fn append_line(file: &mut std::fs::File, line: &str) { writeln!(file, "{line}").expect("write line"); file.flush().expect("flush line"); }
     fn sdk_msg(message: Value) -> Value { json!({"method": "_claude/sdkMessage", "params": {"message": message}}) }
@@ -1763,30 +1631,14 @@ impl Drop for AcpTransportSession { fn drop(&mut self) { if !self.closed { self.
         assert!(obs.should_extend_watchdog && obs.has_open_local_activity && monitor.summary_for_error().contains("open_background_agent_waits=1"));
         std::fs::write(&path, format!("{wait_call}\n{wait_result}\n")).expect("write"); let obs = monitor.poll(Instant::now()).expect("poll");
         assert!(obs.should_extend_watchdog && !obs.has_open_local_activity && monitor.summary_for_error().contains("background_agent_waits_finished=1") && !monitor.poll(Instant::now()).expect("poll").should_extend_watchdog);
-    } #[test] fn proposal_053_acp_prompt_metadata_uses_discovery_filesystem_fake() {
-        let expected_output = expected_output_with_root("proposal_review", "/tmp/run/proposal_review.json", "Proposal review", 1024, None);
-        let agent_execution_id = domain::ids::AgentExecutionId::new();
-        let context = PrePromptExpectedOutputContext { agent_execution_id: agent_execution_id.to_string(), stage_execution_id: "stage-exec-1".into(),
-            attempt_number: 1, session_generation_id: "session-1".into(), prompt_turn_id: "prompt-1".into(), discovery_generation_id: "discovery-1".into(), };
-        let mut metadata = PrePromptExpectedOutputMetadata::absent(&expected_output, &context);
-        metadata.baseline_status = ExpectedPathBaselineStatus::RegularContentCaptured; metadata.existed = true; metadata.file_type = "regular".into();
-        metadata.size_bytes = Some(42);
-        let fake = domain::discovery::FakeDiscoveryFilesystem::new().with_pre_prompt_metadata("proposal_review", metadata.clone());
-        let req = ExecutionRequest { stage_execution_id: Some("stage-exec-1".into()), agent_execution_id: Some(agent_execution_id),
-            model: Some("gpt-5.6".into()), effort: Some("high".into()), expected_outputs: vec![expected_output],
-            session_generation_id: Some("session-1".into()), chainworks_meta_root: Some("/tmp/run".into()),
-            ..codex_request("/tmp/run".into(), "write the output") }; assert_eq!(capture_pre_prompt_expected_outputs(&fake, &req, &context), vec![metadata]);
-    } #[test] fn output_envelope_extraction_caps_declared_payload_before_settlement() {
-        let expected_outputs = vec![expected_output_with_root("proposal_review", "/tmp/run/proposal_review.json", "Proposal review", 8, None)];
-        let artifacts = extract_output_envelopes(&format!("{OUTPUT_START_MARKER}proposal_review>>>1234567890abcdef{OUTPUT_END_MARKER}"), &expected_outputs);
-        assert_eq!(artifacts.len(), 1);
-        assert_eq!((artifacts[0].name.as_str(), artifacts[0].content.as_slice(), artifacts[0].source_kind), ("proposal_review", b"123456789".as_slice(), DiscoveredArtifactSourceKind::ProviderEnvelope));
+    } #[test] fn output_envelope_extraction_caps_payload_before_settlement() { let oversized = "x".repeat(DEFAULT_PROVIDER_ENVELOPE_MAX_BYTES + 7);
+        let artifacts = extract_output_envelopes(&format!("{OUTPUT_START_MARKER}proposal_review>>>{oversized}{OUTPUT_END_MARKER}"));
+        assert_eq!((artifacts.len(), artifacts[0].name.as_str(), artifacts[0].content.len(), artifacts[0].source_kind), (1, "proposal_review", DEFAULT_PROVIDER_ENVELOPE_MAX_BYTES + 1, DiscoveredArtifactSourceKind::ProviderEnvelope));
     } #[test] fn proposal_090_provider_authored_failure_envelope_is_not_extracted_as_output() {
-        let expected_outputs = vec![expected_output_with_root("implementation_progress", "/tmp/run/implementation/progress.md", "Implementation progress", 1024, Some("implementation_progress"))];
         for raw in [
             r#"{"code_writer_engine_failure_v1":{"provider":"junie","completion_boundary_subtype":"junie_progress_without_terminal_handoff","public_message":"provider-authored claim"}}"#,
             r#"{"CHAINWORKS_OUTPUT_V2":{"implementation_progress":"not authoritative"}}"#,
-        ] { assert!(extract_output_envelopes(raw, &expected_outputs).is_empty()); }} #[test] fn streamed_transcript_accumulation_is_capped_with_marker() {
+        ] { assert!(extract_output_envelopes(raw).is_empty()); }} #[test] fn streamed_transcript_accumulation_is_capped_with_marker() {
         let (mut transcript, mut truncated) = ("a".repeat(MAX_STREAMED_TRANSCRIPT_BYTES - 4), false);
         push_streamed_transcript_chunk(&mut transcript, "bbbbbbbb", &mut truncated);
         assert!(truncated && transcript.len() <= MAX_STREAMED_TRANSCRIPT_BYTES && transcript.ends_with(STREAMED_TRANSCRIPT_TRUNCATION_MARKER));
@@ -1823,20 +1675,20 @@ impl Drop for AcpTransportSession { fn drop(&mut self) { if !self.closed { self.
         let mut capture = CompletionTextCapture::default(); capture.push_streamed_update(&"p".repeat(COMPLETION_CAPTURE_RAW_BYTE_LIMIT + 512));
         capture.set_terminal_final_response("done\n<<<CHAINWORKS_OUTPUT:implementation_progress>>>{\"status\":\"done\"}<<<END_CHAINWORKS_OUTPUT>>>");
         let selected = capture.select_extraction_input();
-        let artifacts = extract_output_envelopes(selected.text.as_deref().unwrap(), &[expected_output("implementation_progress", "/tmp/run/implementation/progress.json", "Implementation progress")]);
+        let artifacts = extract_output_envelopes(selected.text.as_deref().unwrap());
         assert_eq!((selected.metadata.capture_source, selected.metadata.completion_text_truncated, selected.metadata.extraction_input_truncated, artifacts.len(), artifacts[0].name.as_str()), (Some(AcpCompletionCaptureSource::TerminalFinalResponse), false, false, 1, "implementation_progress"));
     } #[test] fn provider_session_store_final_response_is_used_before_streamed_tail() { let mut capture = CompletionTextCapture::default();
         capture.push_streamed_update("\n<<<CHAINWORKS_OUTPUT:tests_result>>>{\"status\":\"stale\",\"commands\":[]}<<<END_CHAINWORKS_OUTPUT>>>");
         capture.set_provider_session_store_final_response("\n<<<CHAINWORKS_OUTPUT:tests_result>>>{\"status\":\"passed\",\"commands\":[]}<<<END_CHAINWORKS_OUTPUT>>>");
         let selected = capture.select_extraction_input();
-        let artifacts = extract_output_envelopes(selected.text.as_deref().unwrap(), &[expected_output("tests_result", "/tmp/run/implementation/tests-result.json", "Tests result")]);
+        let artifacts = extract_output_envelopes(selected.text.as_deref().unwrap());
         assert_eq!((selected.metadata.capture_source, artifacts.len(), artifacts[0].name.as_str()), (Some(AcpCompletionCaptureSource::ProviderSessionStoreFinalResponse), 1, "tests_result"));
         assert!(std::str::from_utf8(&artifacts[0].content).expect("utf-8").contains("\"passed\"")); } #[test]
     fn proposal_088_completion_capture_streamed_tail_finds_output_after_large_prelude_without_terminal_text() {
         let mut capture = CompletionTextCapture::default(); capture.push_streamed_update(&"p".repeat(COMPLETION_CAPTURE_RAW_BYTE_LIMIT + 512));
         capture.push_streamed_update("\n<<<CHAINWORKS_OUTPUT:tests_result>>>{\"status\":\"passed\",\"commands\":[]}<<<END_CHAINWORKS_OUTPUT>>>");
         let selected = capture.select_extraction_input_with_capped_stream(Some(&"p".repeat(MAX_STREAMED_TRANSCRIPT_BYTES)), true);
-        let artifacts = extract_output_envelopes(selected.text.as_deref().unwrap(), &[expected_output("tests_result", "/tmp/run/implementation/tests-result.json", "Tests result")]);
+        let artifacts = extract_output_envelopes(selected.text.as_deref().unwrap());
         assert_eq!((selected.metadata.capture_source, selected.metadata.completion_text_truncated, selected.metadata.extraction_input_truncated, artifacts.len(), artifacts[0].name.as_str()), (Some(AcpCompletionCaptureSource::StreamedUpdateTail), true, true, 1, "tests_result"));
     } #[test] fn proposal_088_completion_capture_reports_truncated_extraction_input_metadata() { let mut capture = CompletionTextCapture::default();
         capture.set_terminal_final_response(&format!("{}tail", "x".repeat(COMPLETION_CAPTURE_RAW_BYTE_LIMIT + 128)));
@@ -1846,23 +1698,15 @@ impl Drop for AcpTransportSession { fn drop(&mut self) { if !self.closed { self.
     fn proposal_088_completion_capture_classifies_empty_terminal_final_response() { let mut capture = CompletionTextCapture::default();
         capture.set_terminal_final_response("   \n\t"); let selected = capture.select_extraction_input();
         assert_eq!((selected.text, selected.metadata.capture_status, selected.metadata.absence_reason), (None, AcpCompletionCaptureStatus::Absent, Some(AcpCompletionAbsenceReason::TerminalResponseWithoutText)));
-    } #[test] fn json_chainworks_output_extraction_matrix() { let output_path = "/tmp/run/implementation/progress.md";
-        let capped = extract_output_envelopes(&json!({"CHAINWORKS_OUTPUT": {output_path: "abcdef"}}).to_string(), &[expected_output_with_root("implementation_progress", output_path, "Implementation progress", 4, None)]);
-        assert_eq!((capped.len(), capped[0].name.as_str(), capped[0].content.as_slice(), capped[0].source_kind), (1, output_path, b"abcde".as_slice(), DiscoveredArtifactSourceKind::ChainworksOutput));
-        for (name, path, label, stream, expected) in [
-            ("tests_result", "/tmp/run/implementation/tests-result.json", "tests result", "done\n```json\n{\"CHAINWORKS_OUTPUT\":{\"tests_result\":{\"status\":\"passed\",\"commands\":[]}}}\n```\nthanks".to_string(), json!({"status": "passed", "commands": []})),
-            ("implementation_self_assessment", "/tmp/run/implementation/self-assessment.json", "implementation self assessment", json!("{\"CHAINWORKS_OUTPUT\":{\"implementation_self_assessment\":{\"status\":\"needs_code_fixes\",\"remaining_code_tasks\":[]}}}").to_string(), json!({"status": "needs_code_fixes", "remaining_code_tasks": []})),
-        ] { let artifacts = extract_output_envelopes(&stream, &[expected_output(name, path, label)]);
+    } #[test] fn json_chainworks_output_extraction_matrix() { let oversized = "x".repeat(DEFAULT_PROVIDER_ENVELOPE_MAX_BYTES + 7);
+        let capped = extract_output_envelopes(&json!({"CHAINWORKS_OUTPUT": {"implementation_progress": oversized}}).to_string());
+        assert_eq!((capped.len(), capped[0].name.as_str(), capped[0].content.len(), capped[0].source_kind), (1, "implementation_progress", DEFAULT_PROVIDER_ENVELOPE_MAX_BYTES + 1, DiscoveredArtifactSourceKind::ChainworksOutput));
+        for (name, stream, expected) in [
+            ("tests_result", "done\n```json\n{\"CHAINWORKS_OUTPUT\":{\"tests_result\":{\"status\":\"passed\",\"commands\":[]}}}\n```\nthanks".to_string(), json!({"status": "passed", "commands": []})),
+            ("implementation_self_assessment", json!("{\"CHAINWORKS_OUTPUT\":{\"implementation_self_assessment\":{\"status\":\"needs_code_fixes\",\"remaining_code_tasks\":[]}}}").to_string(), json!({"status": "needs_code_fixes", "remaining_code_tasks": []})),
+        ] { let artifacts = extract_output_envelopes(&stream);
             assert_eq!((artifacts.len(), artifacts[0].name.as_str(), artifacts[0].source_kind, serde_json::from_slice::<Value>(&artifacts[0].content).unwrap()), (1, name, DiscoveredArtifactSourceKind::ChainworksOutput, expected));
-        }} #[test] fn labeled_expected_output_json_fences_are_extracted_without_chainworks_envelope() { let expected_outputs = vec![
-            ExpectedOutputSpec { contract_id: Some("implementation_progress".into()), ..expected_output("implementation_progress", "/tmp/run/implementation/progress.json", "implementation progress") },
-            ExpectedOutputSpec { contract_id: Some("implementation_self_assessment_v2".into()), ..expected_output("implementation_self_assessment", "/tmp/run/implementation/self-assessment.json", "implementation self assessment") },
-            ExpectedOutputSpec { contract_id: Some("tests_result".into()), ..expected_output("tests_result", "/tmp/run/implementation/tests-result.json", "tests result") },
-        ];
-        let stream = "\nImplementation progress:\n```json\n{\"status\":\"in_progress\",\"summary\":\"continued P084\",\"completed_tasks\":[],\"remaining_tasks\":[\"swift readback\"]}\n```\n\nimplementation_self_assessment\n```json\n{\"status\":\"needs_code_fixes\",\"implementation_complete\":false,\"verification_green\":true,\"remaining_code_tasks\":[],\"handoff_tasks\":[],\"known_risks\":[],\"tests_run\":[],\"docs_impacted\":[]}\n```\n\nTests result:\n```json\n{\"status\":\"passed\",\"commands\":[\"./scripts/test-gate.sh proposal-084\"],\"failures\":[]}\n```\n";
-        let artifacts = extract_output_envelopes(stream, &expected_outputs);
-        for name in ["implementation_progress", "implementation_self_assessment", "tests_result"] { assert!(artifacts.iter().any(|a| a.name == name), "missing labeled output {name}: {artifacts:?}"); }
-    } #[tokio::test] async fn sec_high_001_path_check_rejects_symlinked_final_component() { let dir = tempfile::tempdir().unwrap();
+        }} #[tokio::test] async fn sec_high_001_path_check_rejects_symlinked_final_component() { let dir = tempfile::tempdir().unwrap();
         let canon = dir.path().canonicalize().unwrap(); let (real_file, symlink_path) = (canon.join("real_output.json"), canon.join("declared_output.json"));
         std::fs::write(&real_file, b"original").unwrap(); std::os::unix::fs::symlink(&real_file, &symlink_path).unwrap();
         assert!(!p079_path_parents_have_no_symlinks(symlink_path.to_str().unwrap()).await);

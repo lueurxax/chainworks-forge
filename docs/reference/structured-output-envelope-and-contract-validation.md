@@ -71,24 +71,11 @@ The transport layer extracts these blocks into named discovered artifacts. These
 
 #### Output Caps and Rejection
 
-Declared-output byte caps and aggregate caps now apply to both provider envelopes and `CHAINWORKS_OUTPUT` payloads. Over-cap outputs are rejected with explicit reasons (e.g., `oversized_rejection`), preventing parser-buffer exhaustion and unbounded storage growth.
+One output can have at most 10 MiB, in a provider envelope as well as in a `CHAINWORKS_OUTPUT` payload. A larger output is refused, so a reply cannot exhaust the parser buffer or the storage.
 
-#### Discovery Settlement Pipeline
+#### Output settlement
 
-The engine-owned discovery settlement pipeline replaces implicit artifact inference. Outputs are no longer guessed from basename heuristics alone. Instead, the pipeline uses:
-
-- typed `ExpectedOutputSpec`,
-- bounded pre-prompt metadata,
-- and explicit `OutputDiscoveryDecision` records.
-
-If the same canonical output name appears in both:
-
-- an extracted envelope, and
-- a bounded filesystem discovery,
-
-the envelope-owned discovery wins.
-
-Final-result `CHAINWORKS_OUTPUT` payloads and named block envelopes both outrank exact-path filesystem readback. Exact-path files remain compatibility evidence and diagnostic readback, not the primary instruction channel for write-enabled ACP agents.
+Only the outputs that the compiled task declares are accepted, each once. Their contents come from the reply of the agent or from `workflow_outputs.submit`; Forge does not read them from disk. See [agent output settlement](artifact-discovery-and-settlement-optimization.md).
 
 ### Junie structured-output canary proof
 
@@ -97,7 +84,7 @@ CLI strict JSON and `CHAINWORKS_OUTPUT` proof and an ACP `code_writer` handoff.
 The provider supplied `implementation_progress`,
 `implementation_self_assessment`, and `tests_result` in the final envelope.
 The control plane generated `changed_files_manifest` and settled all four
-declared outputs through its normal discovery-decision path.
+declared outputs through its normal settlement path.
 
 The [P090 fixture gate](test-gates.md#proposal-090p090) checks assistant-text
 completion extraction and provider-neutral settlement.

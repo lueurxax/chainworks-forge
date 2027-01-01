@@ -1419,32 +1419,21 @@ The gate needs only the local Rust toolchain. It runs the whole workspace test s
 
 ### `proposal-053|p053`
 
-Bounded ACP artifact discovery and startup latency gate.
+Agent output settlement gate.
 
 Scope:
 
-- historical Phase 0 cap-validation and Phase 1 security evidence artifacts (retained in Git history)
-- full Phase 0 cap-validation schema, including sampled execution IDs, readiness timing, envelope/aggregate cap selections, and discovery ownership
-- Phase 1 evidence pack:
-  - `manual-latency-spot-check.md`, including the manual reference-workspace measurement and observed `acp_pre_initialize_local_latency_ms`
-  - `operator-clarity-evidence.md`
-  - `phase-1-retrospective.md`
-- `control-plane` discovery logic (`crates/domain/src/discovery.rs`)
-- engine discovery settlement pipeline
-- `OutputDiscoveryDecision` and `agent_execution_discovery_diagnostics` persistence
-- pre-prompt metadata capture and digest-backed validation
-- bounded meta-root discovery (max 500 files, 10 MiB aggregate)
-- discovery filesystem operation-recorder coverage for bounded traversal and metadata reads
-- trait-backed `DiscoveryFilesystem` fake coverage for deterministic bounded-discovery filesystem tests
-- stale-vs-absent required-output settlement and GraphQL/MCP stale-count readback
-- legacy broad discovery opt-in policy
+- extraction of `CHAINWORKS_OUTPUT` from the reply of an agent and its size limit
+- a file that an agent writes is not reported as an output
+- output reuse policies in the workflow YAML
+- engine settlement of the returned outputs
+- decoding and persistence of `agent_execution_discovery_diagnostics`
 - GraphQL and MCP readback for discovery diagnostics
 
 Use when:
 
-- changing artifact discovery, inference, or settlement logic
-- changing ACP pre-prompt metadata capture
-- changing meta-root bounding or legacy discovery policy
+- changing output extraction or settlement
+- changing the discovery diagnostics record or its readback
 
 Host policy:
 
@@ -1460,11 +1449,7 @@ Command:
 Important:
 
 - `p053` is accepted as an alias
-- broad recursive discovery is disabled by default
-- discovery settlement is governed by the engine-owned pipeline, not provider-side heuristics
-- a `gate_only_internal` cap-validation artifact is sufficient for same-tree control-plane validation, but production exposure requires a refreshed production sampling/signoff artifact
-- the gate enforces the full declared Phase 0 cap-validation schema rather than a reduced subset
-- the Phase 1 evidence pack must exist in the stable evidence directory before release signoff
+- results come from the reply or the API and never from disk; see [agent output settlement](artifact-discovery-and-settlement-optimization.md)
 
 ### `proposal-057|p057`
 

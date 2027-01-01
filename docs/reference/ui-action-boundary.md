@@ -94,7 +94,6 @@ Examples:
 - `workflow_conflicts.resolve`,
 - `workflow_loop_budget.extend`,
 - `runs.retrofit_catalog_snapshot`,
-- `legacy_discovery_override_create`,
 - `steward.run_analysis`,
 - reset / compact / clone / recover operations when present.
 

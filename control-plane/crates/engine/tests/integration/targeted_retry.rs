@@ -157,20 +157,6 @@ async fn test_retry_stage_creates_missing_run_meta_root_before_new_attempt() {
 }
 
 #[tokio::test]
-async fn test_retry_stage_legacy_discovery_override_validation_failure_leaves_no_journal() {
-    let (pool, run_id, _) = tr_seed_stage_run(RunStatus::Running, None, "retry_stage", StageStatus::Failed, 1).await;
-    let error = tr_retry_err(&pool,
-        Command::RetryStage(RetryStageCmd { legacy_discovery_override_policy: Some(LegacyBroadDiscoveryPolicy::WorkflowOptIn),
-            ..retry_stage_command(run_id, "retry_stage".into()) }),
-        "invalid legacy discovery override retry should fail before journaling",).await;
-    assert!(error.contains("legacy_discovery_override_reason is required"), "unexpected retry validation error: {error}");
-    assert_eq!(tr_scalar_i64(&pool, "SELECT COUNT(*) FROM command_journal WHERE command_type = 'RetryStage'").await,
-        0,
-        "failed retry override validation must not leave a dangling command journal row");
-    assert_eq!(tr_scalar_i64(&pool, "SELECT COUNT(*) FROM legacy_discovery_overrides").await, 0);
-}
-
-#[tokio::test]
 async fn p082_retry_stage_rejects_stage_execution_uuid_stage_id_before_mutation() {
     let (pool, run_id, stage_execution_id) = tr_seed_stage_run(RunStatus::Running, None, "implementation", StageStatus::Failed, 2).await;
     let error = tr_retry_err(&pool,
@@ -195,23 +181,6 @@ async fn p082_retry_stage_rejects_stage_execution_uuid_agent_execution_id_before
     assert!(error.contains("received stage_execution_uuid"), "error must name the received identifier kind: {error}");
     assert!(error.contains("stage_id 'audit'"), "error must guide the operator to the logical stage_id: {error}");
     tr_assert_p082_r08_journal(&pool, run_id, "stage_execution_uuid", &valid_agent_execution_id.to_string()).await;
-}
-
-#[tokio::test]
-async fn test_override_legacy_discovery_policy_rolls_back_journal_on_duplicate_failure() {
-    let (pool, run_id, stage_exec_id) = tr_seed_stage_run(RunStatus::Running, None, "retry_stage", StageStatus::Pending, 2).await;
-    let handler = make_command_handler(pool.clone());
-    let cmd = OverrideLegacyDiscoveryPolicyCmd { run_id,
-        stage_id: "retry_stage".into(), target_stage_execution_id: stage_exec_id, target_attempt_number: 2,
-        legacy_discovery_override_policy: LegacyBroadDiscoveryPolicy::WorkflowOptIn, legacy_discovery_override_reason: "legacy workflow fallback".into(), };
-    fixture_command(&handler, Command::OverrideLegacyDiscoveryPolicy(cmd.clone())).await.unwrap();
-    let duplicate = tr_retry_err(&pool,
-        Command::OverrideLegacyDiscoveryPolicy(cmd), "duplicate legacy discovery override should fail",).await;
-    assert!(duplicate.contains("already exists"), "unexpected duplicate override error: {duplicate}");
-    assert_eq!(tr_scalar_i64(&pool, "SELECT COUNT(*) FROM command_journal WHERE command_type = 'OverrideLegacyDiscoveryPolicy'").await,
-        1,
-        "failed duplicate override must not leave a dangling command journal row");
-    assert_eq!(tr_scalar_i64(&pool, "SELECT COUNT(*) FROM legacy_discovery_overrides").await, 1);
 }
 
 #[tokio::test]

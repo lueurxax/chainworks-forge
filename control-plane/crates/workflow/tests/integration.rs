@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use workflow::catalog::{AgentEntry, RoutingMetadataYaml};
 use workflow::compiler;
-use workflow::plan::{ CompiledDynamicParallel, CompiledSystemTask, LegacyBroadDiscoveryPolicy, OutputReusePolicy, RunPlan, };
+use workflow::plan::{ CompiledDynamicParallel, CompiledSystemTask, OutputReusePolicy, RunPlan, };
 
 static TEMP_FIXTURE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -50,8 +50,6 @@ fn assert_canonical_status_targets(plan: &RunPlan, label: &str) {
 }
 
 fn reviewer_run_wf() -> String { start_wf("reviewer", "", "    run:\n      sequence:\n        - {agent: reviewer, task: write_review}\n",) }
-
-fn compile_legacy_discovery_res(top: &str) -> anyhow::Result<RunPlan> { compile_res(&start_wf("reviewer", top, ""), &reviewer_cat("codex_acp", "", "")) }
 
 fn write_temp_fixture(filename: &str, content: &str) -> String {
     let id = TEMP_FIXTURE_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -713,21 +711,28 @@ fn proposal_053_output_policies_reject_unknown_reuse_policy_values() {
 }
 
 #[test]
-fn proposal_053_legacy_broad_discovery_policy_defaults_disabled() {
-    assert_eq!(compile_legacy_discovery_res("").unwrap().legacy_broad_discovery_policy, LegacyBroadDiscoveryPolicy::Disabled);
+fn a_discovery_section_is_ignored_like_any_unknown_section() {
+    let (wf, cat) = (start_wf("reviewer", "discovery: {legacy_broad_discovery_policy: workflow_opt_in}\n", ""), reviewer_cat("codex_acp", "", ""));
+    let plan = compile_res(&wf, &cat).unwrap();
+    assert!(!plan.workflow_snapshot_json.contains("discovery"));
+    let mut frozen: serde_json::Value = serde_json::from_str(&plan.workflow_snapshot_json).unwrap();
+    frozen["discovery"] = serde_json::json!({"legacy_broad_discovery_policy": "workflow_opt_in"});
+    let frozen = frozen.to_string();
+    let read = compiler::compile_from_snapshot_json(&frozen, &plan.catalog_snapshot_json, "/unused/catalog.yaml").unwrap();
+    assert_eq!((read.initial_state, read.states.len(), read.workflow_snapshot_json), (plan.initial_state, plan.states.len(), frozen));
 }
 
+/// A continuation manifest stores the hash of its serialized plan and is checked again on every read.
 #[test]
-fn proposal_053_legacy_broad_discovery_policy_compiles_workflow_opt_in() {
-    assert_eq!(
-        compile_legacy_discovery_res("discovery:\n  legacy_broad_discovery_policy: workflow_opt_in\n").unwrap().legacy_broad_discovery_policy,
-        LegacyBroadDiscoveryPolicy::WorkflowOptIn);
-}
-
-#[test]
-fn proposal_053_legacy_broad_discovery_policy_rejects_unknown_values() {
-    let err = compile_legacy_discovery_res("discovery:\n  legacy_broad_discovery_policy: always\n").unwrap_err().to_string();
-    assert_has(&err, &["loading workflow definition"]);
+fn a_stored_plan_keeps_its_serialized_bytes() {
+    let plan = compile_res(&start_wf("reviewer", "", ""), &reviewer_cat("codex_acp", "", "")).unwrap();
+    let mut stored = serde_json::to_value(&plan).unwrap();
+    assert_eq!(stored["legacy_broad_discovery_policy"], "disabled");
+    for policy in ["disabled", "workflow_opt_in"] {
+        stored["legacy_broad_discovery_policy"] = policy.into();
+        let read: RunPlan = serde_json::from_value(stored.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&read).unwrap(), stored);
+    }
 }
 
 #[test]

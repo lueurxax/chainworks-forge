@@ -29,10 +29,9 @@ use domain::agent::{ AgentExecution, AgentExecutionRuntimeFacts, AgentExecutionR
 use domain::approval::{Approval, ApprovalDecision};
 use domain::artifact::Artifact;
 use domain::commands::{ ApprovalResolutionDecision, ApproveStageCmd, CallerContext, Command,
-    OverrideLegacyDiscoveryPolicyCmd, RejectStageCmd, ResolveApprovalCmd, ResolveWorkflowConflictTransitionCmd, RetrofitCatalogSnapshotCmd, RetryStageCmd,
+    RejectStageCmd, ResolveApprovalCmd, ResolveWorkflowConflictTransitionCmd, RetrofitCatalogSnapshotCmd, RetryStageCmd,
     RunStewardAnalysisCmd, StartRunCmd, WorkflowLoopBudgetExtensionCmd,
 };
-use domain::discovery::LegacyBroadDiscoveryPolicy;
 use domain::idea::Idea;
 use domain::ids::{AgentExecutionId, ApprovalId, IdeaId, RunId, StageExecutionId};
 use domain::recovery_matrix;
@@ -520,8 +519,7 @@ mod test_records;
 
 fn base_retry_stage_cmd(run_id: RunId, stage_id: String) -> domain::commands::RetryStageCmd {
     domain::commands::RetryStageCmd { run_id,
-        stage_id, consume_quota_budget_now: false, agent_execution_id: None, legacy_discovery_override_policy: None, legacy_discovery_override_reason: None,
-        operator_instruction: None, request_id: Some(uuid::Uuid::new_v4().to_string()), }
+        stage_id, consume_quota_budget_now: false, agent_execution_id: None, operator_instruction: None, request_id: Some(uuid::Uuid::new_v4().to_string()), }
 }
 
 fn base_start_run_cmd(idea_id: IdeaId,

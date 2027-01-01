@@ -380,8 +380,7 @@ async fn enrich_run_with_artifact_contracts(pool: &PgPool, run_id: RunId, gql: &
         gql.run_state_projection_json = Some(serde_json::to_string(&projection.run_state_json)?);
         let overrides = db::repos::artifact_contracts::list_overrides(pool, run_id).await?;
         gql.operator_overrides_json = Some(serde_json::to_string(&overrides)?); }
-    let legacy_overrides = db::repos::legacy_discovery_overrides::list_by_run(pool, run_id).await?;
-    gql.legacy_discovery_overrides_json = Some(serde_json::to_string(&legacy_overrides)?); gql.implementation_self_assessment_summary =
+    gql.implementation_self_assessment_summary =
         artifact_contracts::find_active_implementation_self_assessment_summary(pool, run_id) .await? .map(|stored| stored.summary.into()); let rollout_check =
         rollout_contract_checks::find_terminal_rollout_contract_check_for_run(pool, run_id.inner()) .await?;
     let live_readback = match engine::p114_rollout::readback(pool, run_id, "graphql").await? { Some(readback) => Some(readback),
@@ -1831,8 +1830,8 @@ async fn resolve_approval( ctx: &Context<'_>, approval_id: ID, rationale: Option
         let stage_execution_id_parsed: domain::ids::StageExecutionId = parse_id(&stage_execution_id)?;
         let stage = db::repos::command_journal::retry_target(pool, stage_execution_id_parsed).await?
             .ok_or_else(|| Error::new(format!("Stage execution {} not found", stage_execution_id.as_str())))?; let cmd = Command::RetryStage(RetryStageCmd {
-            run_id: stage.run_id, stage_id: stage.stage_id, consume_quota_budget_now: false, agent_execution_id: None, legacy_discovery_override_policy: None,
-            legacy_discovery_override_reason: None, operator_instruction: None, request_id: Some(request_id.clone()), });
+            run_id: stage.run_id, stage_id: stage.stage_id, consume_quota_budget_now: false, agent_execution_id: None,
+            operator_instruction: None, request_id: Some(request_id.clone()), });
         run_p083_command(&cmd_handler, cmd, caller, request_id, MutationName::StagesRetry, |res, journal_id, req_id| match res {
             engine::command_handler::CommandResult::StageRetryScheduled { stage_id, .. } => Some(GqlStagesRetryPayload::Success(GqlStagesRetrySuccess {
                     stage_execution_id: stage_execution_id.to_string(), stage_id, journal_id, request_id: req_id, })), _ => None, }).await }
@@ -2460,7 +2459,7 @@ fn runtime_event_id( run_id: &str, stage_id: &str, agent_id: &str, event_kind: &
     #[tokio::test] async fn graphql_mutation_root_exposes_only_approval_mutations() { let sdl = test_schema(&test_pool().await).sdl();
         for present in ["approveApproval(", "rejectApproval(", "approvalsResolve(", "enum ApprovalResolution"] {
             assert!(sdl.contains(present), "missing {present}"); }
-        for absent in ["startRun(", "approveStage(", "rejectStage(", "retryStage(", "overrideLegacyDiscoveryPolicy(", "cancelRun("] {
+        for absent in ["startRun(", "approveStage(", "rejectStage(", "retryStage(", "cancelRun("] {
             assert!(!sdl.contains(absent), "{absent} must not be present on GraphQL MutationRoot"); } }
     #[tokio::test] async fn p083_graphql_sdl_exposes_caller_request_id_scalar_and_identity_hold_query() { let sdl = test_schema(&test_pool().await).sdl();
         for frag in [ "scalar CallerRequestId", "type DenialPayload", "enum DenialReason", "union RunsCancelPayload = RunsCancelSuccess | DenialPayload",

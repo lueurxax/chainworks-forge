@@ -44,7 +44,7 @@ At the current baseline, the product includes:
 - P082 recovery/retry state-machine matrix readbacks for operator MCP/report/run-report/release diagnostic lanes, covering startup repair, retry rejection, stale ownership, side-effect holds, cancellation interleavings, late-output quarantine, and crash/replay proof gates,
 - observe-only auto-retry observation ledger with JSONL observations, canonical known-issue catalog, MCP readback, and rollup tooling,
 - P080 stale-execution reconciliation phase-scoped detection/readback in the Rust daemon: durable rollout-control seeding with a live-disable gate, a bounded running-execution classifier into `p080_readback_heartbeats_v1`, live-loop auto-repair for promoted `acp_startup_stale` and `scheduler_ownership_drift` stale candidates, diagnose-only readback/events for unpromoted stale candidates when `detection_only` is enabled, read-only GraphQL `p080Diagnostics` plus live polling `p080DiagnosticsUpdates` readback, and MCP `p080.diagnostics.get.v1` plus phase-gated `p080.reconcile.request.v1`/`p080.clear_permanent_hold.v1` surfaces. Operator MCP `repair_if_safe` can requeue `acp_startup_stale` in Phase 2+ and `scheduler_ownership_drift` in Phase 3+ using durable dedup fences and ownership-witness predicate hashes; helper reap, side-effect-adjacent repair, manual hold, and permanent-hold clear remain disabled in the current P080 closeout because their owning safety contracts are not present in mainline,
-- bounded artifact discovery and engine-owned settlement pipeline,
+- engine-owned settlement of the outputs that agents return,
 - provider toolchain cache mapping for isolated Xcode and Go build roots,
 - [headless Xcode runtime](xcode-headless-runtime.md): prepare-before-policy
   invocation bindings, closed MCP reads, journalled canonical gates, common
@@ -104,7 +104,7 @@ Use these reference docs as the current source of truth:
 | Persistence model | [domain-model.md](domain-model.md) |
 | YAML and catalog parsing | [yaml-dsl-parser.md](yaml-dsl-parser.md) |
 | Execution engine | [workflow-execution-engine.md](workflow-execution-engine.md) |
-| Artifact discovery and settlement | [artifact-discovery-and-settlement-optimization.md](artifact-discovery-and-settlement-optimization.md) |
+| Agent output settlement | [artifact-discovery-and-settlement-optimization.md](artifact-discovery-and-settlement-optimization.md) |
 | Frozen runtime and resume truth | [runtime-contract.md](runtime-contract.md) |
 | Skill resolution and runtime injection | [skill-resolution-and-runtime-integration.md](skill-resolution-and-runtime-integration.md) |
 | Per-agent MCP policy and runtime validation | [per-agent-mcp-policy-and-runtime-validation.md](per-agent-mcp-policy-and-runtime-validation.md) |

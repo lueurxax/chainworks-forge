@@ -236,8 +236,7 @@ async fn assert_trust_admission(cancel_during_check: bool, fail_open: bool) {
     let handler = CommandHandler::new(pool.clone(), events, queue.clone());
     handler.handle(
             Command::RetryStage(RetryStageCmd { run_id,
-                stage_id: "review".into(), consume_quota_budget_now: false, agent_execution_id: Some(execution.id), legacy_discovery_override_policy: None,
-                legacy_discovery_override_reason: None, operator_instruction: None, request_id: Some(uuid::Uuid::new_v4().to_string()), }),
+                stage_id: "review".into(), consume_quota_budget_now: false, agent_execution_id: Some(execution.id), operator_instruction: None, request_id: Some(uuid::Uuid::new_v4().to_string()), }),
             CallerContext::test_fixture(),
         ).await.expect("explicit stage retry after project trust");
     let attempts = stages::list_by_run(&pool, run_id).await.unwrap();

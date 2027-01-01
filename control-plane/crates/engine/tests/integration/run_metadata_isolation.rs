@@ -54,10 +54,9 @@ fn test_execution_request_carries_chainworks_meta_root() {
     let req = acp::ExecutionRequest { run_id: RunId::new(),
         stage_execution_id: None, stage_id: "test".into(), attempt_number: 1, agent_execution_id: None, agent_id: "test".into(), provider: "claude".into(),
         model: None, effort: None, workspace_root: "/tmp".into(), prompt: "test".into(), worktree_root: None, worktree_write_enabled: false,
-        worktree_strategy: None, expected_output_paths: vec![], expected_outputs: Vec::new(), keep_session_alive: false, reuse_existing_session: false,
+        worktree_strategy: None, keep_session_alive: false, reuse_existing_session: false,
         session_generation_id: None, provider_session_id: None, provider_runtime_home: None, mcp_servers: vec![],
-        chainworks_meta_root: Some(".chainworks/runs/test-run".into()), legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-        xcode_shim_injection_signal: false, requires_xcode_host_execution: false, owner_kind: "stage_execution".to_string(), owner_id: None,
+        chainworks_meta_root: Some(".chainworks/runs/test-run".into()), xcode_shim_injection_signal: false, requires_xcode_host_execution: false, owner_kind: "stage_execution".to_string(), owner_id: None,
         origin_stage_id: None, origin_stage_execution_id: None, mediation_record_id: None, toolchain_home: None, toolchain_go_scope_enabled: false,
         approved_metadata_root: None, p079_repair_canonical_paths: None, input_manifest: None, };
     assert_eq!(req.chainworks_meta_root.as_deref(),

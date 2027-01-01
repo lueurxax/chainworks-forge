@@ -283,10 +283,6 @@ pub(crate) async fn current_submission(pool: &PgPool,
 pub(crate) fn envelope(declared: &[DeclaredOutput], parts: &[acp::DiscoveredArtifact],) -> Result<BTreeMap<String, String>> {
     let mut outputs = BTreeMap::new();
     for part in parts {
-        ensure!(
-            part.source_kind != acp::DiscoveredArtifactSourceKind::ExactPath
-                && part.source_path.is_none(),
-            "file output received by Forge record transport");
         ensure!(declared.iter().any(|d| d.output_name == part.name || d.companion_output_name.as_ref() == Some(&part.name)),
             "undeclared Forge output {}",
             part.name);

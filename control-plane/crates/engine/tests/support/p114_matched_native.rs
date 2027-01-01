@@ -17,7 +17,7 @@ NotFound => { tokio::time::sleep (Duration::from_millis (25)).await } Err (error
 "external provider response outcome unknown")??; let response : Value = serde_json::from_slice (&body)?; ensure !(response ["outcome"] != "unknown",
 "external provider response outcome unknown"); if let Some (amendment) = response.get ("amendment") { BTreeMap::from ([("proposal_draft_amendment".into (),
 serde_json::to_string (amendment)?, )]) } else { BTreeMap::new () } } ; result.discovered_artifacts = values.into_iter ().map (| (name, body) | acp::
-DiscoveredArtifact { name, content : body.into_bytes (), source_path : None, source_kind : acp::DiscoveredArtifactSourceKind::ProviderEnvelope, } ).collect ()
+DiscoveredArtifact { name, content : body.into_bytes (), source_kind : acp::DiscoveredArtifactSourceKind::ProviderEnvelope, } ).collect ()
 ; crate::parity_control::write_atomic_json (&self.wire.join (format !("fixture-return-{sequence}.json")), &json !({ "engine_adapter_begin_utc" : started,
 "engine_adapter_return_utc" : chrono::Utc::now () } ), )?; Ok (result) } } async fn execute_arm (request : &Value, wire : &Path) -> Result < Value > { let
 setup = Instant::now (); let targeted = request ["targeted"].as_bool ().context ("missing targeted flag")?; let inputs : BTreeMap < String, String > =

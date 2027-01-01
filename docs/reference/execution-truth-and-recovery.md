@@ -273,7 +273,7 @@ artifact, and cost infrastructure as stage-owned executions.
 
 `escalation_ledger`, `escalation_execution_metadata`, and `escalation_events` are the durable chain-level companions to `agent_execution_runtime_facts`: tier advancements, chain exhaustion, and pause reasons are recorded there. Schema details live in [escalation-policies.md](escalation-policies.md).
 
-`agent_execution_discovery_diagnostics` is a related durable table that owns detailed discovery pipeline execution decisions (exact paths, provider envelopes, meta-root bounding). `agent_execution_runtime_facts` projects those decisions into scalar `output_settlement` truth but does not store the full payload.
+`agent_execution_discovery_diagnostics` is a related durable table with the detailed [discovery diagnostics](artifact-discovery-and-settlement-optimization.md#discovery-diagnostics) of an execution. `agent_execution_runtime_facts` holds the scalar `output_settlement` truth and not the full payload.
 Current `AgentFailureKind` values include:
 
 - `provider_quota`

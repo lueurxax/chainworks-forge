@@ -373,10 +373,7 @@ pub(crate) async fn record_author_coverage_tx(conn: &mut PgConnection, run_id: R
 fn delivered_worktree(request: &acp::ExecutionRequest) -> Option<&str> {
     request.worktree_root.as_deref().filter(|root| {
         !root.is_empty()
-            && (request.execution_root().ok() == Some(*root)
-                || request.prompt.contains(*root)
-                || request.expected_output_paths.iter().any(|path| std::path::Path::new(path).starts_with(root))
-                || request.expected_outputs.iter().any(|spec| std::path::Path::new(&spec.target_path).starts_with(root)))
+            && (request.execution_root().ok() == Some(*root) || request.prompt.contains(*root))
     })
 }
 

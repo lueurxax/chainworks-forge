@@ -340,6 +340,9 @@ fn validate_no_duplicates(entries: &[PrincipalEntry]) -> Result<(), AuthError> {
         if!ids.insert(&entry.id) { return Err(AuthError::TableLoadFailed(format!("duplicate principal id: {}", entry.id))); }
         if!tokens.insert(&entry.token) { return Err(AuthError::TableLoadFailed("duplicate token in principal table".into(),)); }} Ok(()) }
 // ── P072: v2 principal table validation ────────────────────────────────
+/// Tools that Forge no longer has. A stored table may still name them: that
+/// grants nothing and must not stop the daemon.
+const REMOVED_TOOLS: [&str; 1] = ["legacy_discovery_override_create"];
 /// Validate P072 schema_version 2 constraints on app-owned principals.
 fn validate_v2_principals(entries: &[PrincipalEntry]) -> Result<(), AuthError> { validate_no_duplicates(entries)?;
     let known_mutations = operator_full_mutations(); for entry in entries { if let Some(ref policies) = entry.surface_policies {
@@ -347,7 +350,7 @@ fn validate_v2_principals(entries: &[PrincipalEntry]) -> Result<(), AuthError> {
                         return Err(AuthError::TableLoadFailed(format!("unknown mutation '{}' in surface_policies for principal '{}'", mutation, entry.id))); }
                 }}
             // SEC-P081: validate MCP tool names for ALL principals with MCP surface policies.
-            if let Some(ref mcp) = policies.mcp { for tool in &mcp.allowed_tools { if capability_tool_id_for_name(tool).is_none() {
+            if let Some(ref mcp) = policies.mcp { for tool in &mcp.allowed_tools { if capability_tool_id_for_name(tool).is_none() && !REMOVED_TOOLS.contains(&tool.as_str()) {
                         return Err(AuthError::TableLoadFailed(format!("unknown MCP tool '{}' in surface_policies for principal '{}'", tool, entry.id))); }}}}
         if matches!(entry.id.as_str(), "default-operator" | "ui_operator") { let id = &entry.id;
             let policies = entry.surface_policies.as_ref().ok_or_else(|| {
@@ -496,7 +499,7 @@ pub fn is_tool_allowed(principal: &Principal, tool_name: &str) -> bool { let Som
                 && tool_allowed_for_class(class, *id) }).collect() }
 // boundary-no-op: consolidates identical capability list, class policy, and tool-name tables into one exhaustive declaration.
 macro_rules! tool_capability_table { ($($variant:ident => $class:ident [$($name:literal),* $(,)?],)+) => {
-        fn all_tool_capabilities() -> [CapabilityToolId; 76] { [$(CapabilityToolId::$variant), +] }
+        fn all_tool_capabilities() -> [CapabilityToolId; 75] { [$(CapabilityToolId::$variant), +] }
         fn tool_allowed_for_class(class: &PrincipalClass, id: CapabilityToolId) -> bool {
             match id { $(CapabilityToolId::$variant => tool_capability_table!(@class class, $class),) + }}
         fn capability_tool_id_for_name(name: &str) -> Option<CapabilityToolId> { match name { $($($name => Some(CapabilityToolId::$variant),) *) + _ => None,} }
@@ -519,7 +522,7 @@ macro_rules! tool_capability_table { ($($variant:ident => $class:ident [$($name:
     RunsResumeEscalationChain => op["runs.resume_escalation_chain"], ApprovalsList => op_obs["approvals.list"],
     ApprovalsResolve => op["approvals.resolve"], StagesRetry => op["stages.retry"],
     StagesConsumeProviderQuotaHold => op["stages.consume_provider_quota_hold"], WorkflowConflictsResolve => op["workflow_conflicts.resolve"],
-    WorkflowLoopBudgetExtend => op["workflow_loop_budget.extend"], LegacyDiscoveryOverrideCreate => op["legacy_discovery_override_create"],
+    WorkflowLoopBudgetExtend => op["workflow_loop_budget.extend"],
     ReportsGet => op["reports.get"], ArtifactsOverrideContract => op["artifacts.override_contract"],
     WorkflowOutputsSubmit => op["workflow_outputs.submit", "workflow_outputs.amend_draft.v1"], ReviewEvidenceRead => op_agent_obs["review_evidence.read.v1"],
     ReviewContextGet => op_agent_obs["review_history.list.v1", "review_context.get.v1"], ReviewSourceAccessConfigure => op["review_source_access.configure.v1"],
@@ -620,7 +623,7 @@ mod tests { use super::*; use domain::{CapabilityToolId, ResourceTemplateId as R
         assert_eq!(is_query_allowed_by_surface_policy(&legacy, "default-operator"), Some(true));
         assert_eq!(is_subscription_allowed_by_surface_policy(&legacy, "default-operator"), Some(true)); let fixture = PrincipalTable::test_fixture();
         for m in ["approveApproval", "rejectApproval"] { assert_eq!(is_mutation_allowed_by_surface_policy(&fixture, "test-operator", m), Some(true)); }
-        for m in ["startRun", "approveStage", "rejectStage", "retryStage", "overrideLegacyDiscoveryPolicy", "cancelRun"] {
+        for m in ["startRun", "approveStage", "rejectStage", "retryStage", "cancelRun"] {
             assert_eq!(is_mutation_allowed_by_surface_policy(&fixture, "test-operator", m), Some(false), "{m}"); }
         let fp = resolve_bearer("test-token-xxxxxxxxxxxxxxxxxxxxx", &fixture).unwrap();
         assert!(fp.tool_capabilities.is_empty() && fp.resource_capabilities.is_empty()); let t = PrincipalTable { entries: vec![
@@ -657,6 +660,10 @@ mod tests { use super::*; use domain::{CapabilityToolId, ResourceTemplateId as R
         assert!(validate_v2_principals(&e).unwrap_err().to_string().contains("must not allow MCP tools")); } #[test] fn v2_rejects_unknown_mcp_tool_name() {
         let e = vec![mk_entry("tok", "default-operator", C::Operator, sp_gql(true, true, approval_mutations(), Some(&["runs.lsit"])))];
         assert!(validate_v2_principals(&e).unwrap_err().to_string().contains("unknown MCP tool")); } #[test]
+    fn v2_keeps_loading_a_table_that_names_a_removed_tool_and_grants_nothing_for_it() {
+        let e = vec![mk_entry("tok", "default-operator", C::Operator, sp_gql(true, true, approval_mutations(), Some(&["runs.list", "legacy_discovery_override_create"])))];
+        validate_v2_principals(&e).unwrap(); let operator = Principal::from_entry(&e[0]);
+        assert!(is_tool_allowed(&operator, "runs.list") && !is_tool_allowed(&operator, "legacy_discovery_override_create")); } #[test]
     fn v2_accepts_workflow_loop_budget_extend_mcp_tool_name() {
         let e = vec![mk_entry("tok", "default-operator", C::Operator, sp_gql(true, true, approval_mutations(), Some(&["workflow_loop_budget.extend"])))];
         validate_v2_principals(&e).unwrap(); assert!(is_tool_allowed(&Principal::from_entry(&e[0]), "workflow_loop_budget.extend")); } #[test]

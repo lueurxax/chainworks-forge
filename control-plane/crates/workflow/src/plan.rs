@@ -47,6 +47,7 @@ pub struct RunPlan {
     pub workflow_family: Option<String>,
     pub risk_class: Option<String>,
     pub stack: Option<String>,
+    /// Nothing reads this value. Stored continuation manifests hash the serialized plan, so the key has to stay.
     #[serde(default)]
     pub legacy_broad_discovery_policy: LegacyBroadDiscoveryPolicy,
     pub workflow_snapshot_hash: String,

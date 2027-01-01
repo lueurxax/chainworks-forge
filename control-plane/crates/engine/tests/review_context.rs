@@ -119,7 +119,7 @@ result = ExecutionResult::from_durable_submission (req.agent_execution_id.contex
 state.writer_execution_ids.len () == 1; result.usage = Some (acp::UsageSnapshot { input_tokens : Some (if first { 51 } else { 23 } ), output_tokens : Some (if
 first { 13 } else { 7 } ), cached_input_tokens : Some (if first { 17 } else { 5 } ), .. Default::default () } ); if first && state.reject_first_writer {
 outputs.clear (); state.refinements.clear (); } } result.session_generation_id = req.session_generation_id; result.discovered_artifacts = outputs.into_iter ()
-.map (| (name, body) | acp::DiscoveredArtifact { name, content : body.into_bytes (), source_path : None, source_kind : acp::DiscoveredArtifactSourceKind::
+.map (| (name, body) | acp::DiscoveredArtifact { name, content : body.into_bytes (), source_kind : acp::DiscoveredArtifactSourceKind::
 ProviderEnvelope, } ).collect (); Ok (result) } } fn fixture_files (dir : &std::path::Path) -> Result < (String, String) > { let root = std
 ::path::Path::new (env !("CARGO_MANIFEST_DIR")).join ("../../.."); let mut workflow : serde_yaml::Value = serde_yaml::from_slice (&std::fs::read (root.join (
 "examples/workflows/full-mvp-live.yaml"))?)?; workflow ["workflow"] ["review_context_contract_version"] = "v1".into ();  workflow ["states"].as_mapping_mut ().unwrap ().retain (| name, _ | matches !(name.as_str (), Some (
@@ -255,8 +255,7 @@ sample ["duration_us"], sample ["finished_at_us"].as_i64 ().unwrap () - start); 
 "p95_us"]); return Ok (()); } if run.status == RunStatus::Completed { break; } if run.status == RunStatus::Blocked { if retry_usage && !retried && state.lock
 ().unwrap ().writer_execution_ids.len () == 1 { use domain::commands::{ CallerContext, Command, RetryStageCmd } ; let handler = engine::command_handler::
 CommandHandler::new (pool.clone (), engine::event_bus::new_bus (32), WorkQueue::new (pool.clone ())); handler.handle (Command::RetryStage (RetryStageCmd {
-run_id, stage_id : "state_5_proposal_refined".into (), consume_quota_budget_now : false, agent_execution_id : None, legacy_discovery_override_policy : None,
-legacy_discovery_override_reason : None, operator_instruction : None, request_id : Some (uuid::Uuid::new_v4 ().to_string ()), } ), CallerContext::test_fixture
+run_id, stage_id : "state_5_proposal_refined".into (), consume_quota_budget_now : false, agent_execution_id : None, operator_instruction : None, request_id : Some (uuid::Uuid::new_v4 ().to_string ()), } ), CallerContext::test_fixture
 ()).await?; retried = true; continue; } anyhow::bail !("blocked at {:?}: {:?}", run.current_state, stages::list_by_run (&pool, run_id).await?); }
 match Box::pin (executor.process_next_item ()).await { Ok (false) => { orchestrator.advance_run (run_id).await?; tokio::time::sleep (std::time::Duration::
 from_millis (25)).await; } Ok (true) => { } Err (error) => { if retry_usage && !retried && state.lock ().unwrap ().writer_execution_ids.len () == 1 { continue

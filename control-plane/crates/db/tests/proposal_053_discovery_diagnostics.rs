@@ -1,24 +1,16 @@
 #[path = "../../domain/test-support/records.rs"] mod test_records; #[path = "fixtures/workflow_records.rs"] mod workflow;
 use std::collections::BTreeMap;
 use chrono::Utc; use db::repos::{ agent_execution_discovery_diagnostics, agent_execution_runtime_facts, agent_executions,
-    command_journal, ideas, legacy_discovery_overrides, runs, stages, }; use domain::agent::{AgentExecution, AgentExecutionRuntimeFacts, AgentOutputSettlement};
+    ideas, runs, stages, }; use domain::agent::{AgentExecution, AgentExecutionRuntimeFacts, AgentOutputSettlement};
 use domain::discovery::{ AgentExecutionDiscoveryDiagnostics, BoundedMetaRootDiscovery, DiscoveryDiagnosticsV1,
-    LegacyBroadDiscoveryPolicy, LegacyDiscoveryOverrideInput, LegacyDiscoveryOverrideStatus,
     OutputDiscoveryDecision, OutputDiscoveryProvenance, OutputDiscoveryReason, OutputDiscoveryStatus, DISCOVERY_DIAGNOSTICS_V1_SCHEMA_VERSION, };
 use domain::idea::Idea; use domain::ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId}; use domain::run::Run;
-use domain::stage::{StageExecution, StageStatus};
 use db::test_postgres::registered_pool as test_pool;
 fn make_run(run_id: RunId, idea_id: IdeaId) -> Run { Run { artifact_root: "/tmp/artifacts".into(), current_state: Some("state_1".into()),
         ..workflow::running_run(run_id, idea_id, "wf", "Workflow", Utc::now()) } }
 async fn seed_run(pool: &sqlx::PgPool) -> RunId { let idea_id = IdeaId::new(); let run_id = RunId::new(); ideas::insert( pool, &Idea { body: "Body".into(),
             ..workflow::active_idea(idea_id, "Idea", Utc::now()) }, ) .await .unwrap(); runs::insert(pool, &make_run(run_id, idea_id)) .await .unwrap(); run_id
 }
-async fn seed_retry_stage( pool: &sqlx::PgPool, run_id: RunId, status: StageStatus, attempt_number: i64, ) -> StageExecutionId {
-    let id = StageExecutionId::new(); stages::insert( pool, &StageExecution { status, attempt_number, retry_reason: Some("operator_retry".into()),
-            ..workflow::running_stage(id, run_id, "state_1", "State 1", Utc::now()) }, ) .await .unwrap(); id }
-async fn record_override_journal( pool: &sqlx::PgPool, run_id: RunId, command: &str, source: &str, ) -> String {
-    let journal_id = uuid::Uuid::new_v4().to_string(); let run_id_str = run_id.to_string(); command_journal::record( pool, &journal_id, command, "{}",
-        Some(&run_id_str), Utc::now(), Some("mcp"), Some("operator-1"), Some("operator"), Some(source), None, None, None, None, ) .await .unwrap(); journal_id }
 async fn seed_execution(pool: &sqlx::PgPool) -> (RunId, AgentExecutionId) { let run_id = seed_run(pool).await; let stage_execution_id = StageExecutionId::new();
     let agent_execution_id = AgentExecutionId::new(); stages::insert( pool,
         &workflow::running_stage(stage_execution_id, run_id, "state_1", "State 1", Utc::now()), ) .await .unwrap(); agent_executions::insert( pool,
@@ -32,11 +24,6 @@ fn missing_decision(agent_execution_id: AgentExecutionId) -> OutputDiscoveryDeci
 fn stale_decision(agent_execution_id: AgentExecutionId) -> OutputDiscoveryDecision { OutputDiscoveryDecision { target_path: "proposal_review.json".into(),
         provenance: Some(OutputDiscoveryProvenance::ExactPath), canonical_path: Some("/tmp/artifacts/proposal_review.json".into()), size_bytes: Some(128),
         content_digest: Some("sha256:stale".into()), ..base_decision(agent_execution_id) } }
-fn legacy_override_input( run_id: RunId, target_stage_execution_id: StageExecutionId, approval_source: &str, journal_id: String,
-) -> LegacyDiscoveryOverrideInput { LegacyDiscoveryOverrideInput { run_id, stage_id: "state_1".into(), workflow_id: "wf".into(), target_stage_execution_id,
-        target_attempt_number: 2, actor_id: "operator-1".into(), reason: "legacy workflow lacks declared outputs".into(),
-        requested_policy: LegacyBroadDiscoveryPolicy::WorkflowOptIn, from_policy: LegacyBroadDiscoveryPolicy::Disabled, approval_source: approval_source.into(),
-        journal_id, } }
 fn accepted_decision(agent_execution_id: AgentExecutionId) -> OutputDiscoveryDecision { OutputDiscoveryDecision {
         output_name: "implementation_self_assessment".into(), reason: OutputDiscoveryReason::ExactPathNew,
         canonical_path: Some("/tmp/artifacts/implementation/self-assessment.json".into()), size_bytes: Some(128),
@@ -120,26 +107,3 @@ fn discovery_payload( agent_execution_id: AgentExecutionId, decisions: Vec<Outpu
         .unwrap(); assert!(missing_generation_readback.reconciliation_pending); assert!(missing_generation_readback.runtime_facts_present); assert_eq!(
         missing_generation_readback.matching_active_artifact_generation_count, 0 ); assert!(missing_generation_readback .reconciliation_warnings .iter()
         .any(|warning| warning.contains("active artifact generation truth"))); }
-#[tokio::test] async fn proposal_053_discovery_diagnostics_legacy_override_binds_and_consumes_pending_retry() { let pool = test_pool().await;
-    let run_id = seed_run(&pool).await; let stage_execution_id = seed_retry_stage(&pool, run_id, StageStatus::Pending, 2).await;
-    let journal_id = record_override_journal(&pool, run_id, "RetryStage", "stages.retry").await;
-    let mut tx = pool.begin().await.unwrap(); let created = legacy_discovery_overrides::create_for_pending_retry_tx( &mut tx,
-        &legacy_override_input(run_id, stage_execution_id, "stages.retry", journal_id.clone()), ) .await .unwrap();
-    assert_eq!(created.status, LegacyDiscoveryOverrideStatus::Pending);
-    let consumed = legacy_discovery_overrides::consume_pending_for_stage_tx( &mut tx, run_id, "state_1", stage_execution_id, 2, ) .await .unwrap() .unwrap();
-    assert_eq!(consumed.override_id, created.override_id); assert_eq!(consumed.status, LegacyDiscoveryOverrideStatus::Consumed); assert_eq!(
-        consumed.requested_policy, LegacyBroadDiscoveryPolicy::WorkflowOptIn ); tx.commit().await.unwrap();
-    let readback = legacy_discovery_overrides::list_by_run(&pool, run_id) .await .unwrap(); assert_eq!(readback.len(), 1);
-    assert_eq!(readback[0].status, LegacyDiscoveryOverrideStatus::Consumed); assert!(readback[0].consumed_at.is_some()); }
-#[tokio::test] async fn proposal_053_discovery_diagnostics_legacy_override_rejects_duplicate_and_started_retry_targets( ) { let pool = test_pool().await;
-    let run_id = seed_run(&pool).await; let pending_stage_execution_id = seed_retry_stage(&pool, run_id, StageStatus::Pending, 2).await;
-    let started_stage_execution_id = seed_retry_stage(&pool, run_id, StageStatus::Running, 3).await; let journal_id = record_override_journal( &pool, run_id,
-        "OverrideLegacyDiscoveryPolicy", "legacy_discovery_override_create", ) .await; let started_journal_id = record_override_journal( &pool, run_id,
-        "OverrideLegacyDiscoveryPolicy", "legacy_discovery_override_create", ) .await;
-    let mut tx = pool.begin().await.unwrap(); let input = legacy_override_input( run_id, pending_stage_execution_id, "legacy_discovery_override_create",
-        journal_id, ); legacy_discovery_overrides::create_for_pending_retry_tx(&mut tx, &input) .await .unwrap();
-    let duplicate_error = legacy_discovery_overrides::create_for_pending_retry_tx(&mut tx, &input) .await .unwrap_err() .to_string(); assert!(
-        duplicate_error.contains("already exists"), "unexpected duplicate error: {duplicate_error}" );
-    let started_error = legacy_discovery_overrides::create_for_pending_retry_tx( &mut tx, &LegacyDiscoveryOverrideInput {
-            target_stage_execution_id: started_stage_execution_id, target_attempt_number: 3, journal_id: started_journal_id, ..input }, ) .await .unwrap_err()
-    .to_string(); assert!( started_error.contains("pending retry attempt"), "unexpected started-target error: {started_error}" ); }

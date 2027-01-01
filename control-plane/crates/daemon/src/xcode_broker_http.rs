@@ -257,7 +257,6 @@ mod tests {
     };
     use axum::body::{to_bytes, Body};
     use axum::http::Request;
-    use domain::discovery::LegacyBroadDiscoveryPolicy;
     use domain::ids::RunId;
     use std::collections::{BTreeMap, BTreeSet};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -688,8 +687,7 @@ mod tests {
             agent_id: "xcode-agent".to_string(), provider: "claude".to_string(),
             model: None, effort: None, workspace_root: "/tmp/workspace".to_string(),
             prompt: "use xcode".to_string(), worktree_root: None, worktree_write_enabled: false,
-            worktree_strategy: None, provider_runtime_home: None, expected_output_paths: Vec::new(),
-            expected_outputs: Vec::new(), keep_session_alive: false,
+            worktree_strategy: None, provider_runtime_home: None, keep_session_alive: false,
             reuse_existing_session: false, session_generation_id: None,
             provider_session_id: None,
             mcp_servers: vec![AcpMcpServerPayload {
@@ -707,7 +705,6 @@ mod tests {
                 },
             }],
             chainworks_meta_root: None,
-            legacy_broad_discovery_policy: LegacyBroadDiscoveryPolicy::Disabled,
             xcode_shim_injection_signal: false, requires_xcode_host_execution: false,
             owner_kind: "stage_execution".to_string(), owner_id: None,
             origin_stage_id: None, origin_stage_execution_id: None,

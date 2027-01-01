@@ -79,7 +79,7 @@ summary : Value = serde_json::from_str (&archive_body ("revision_summary"))?; su
 .insert ("proposal_revision_summary".into (), summary.to_string ()); outputs.insert ("proposal_feedback_coverage".into (), coverage.to_string ()); } _ =>
 anyhow::bail !("unexpected archive task {task}"), } let mut result = ExecutionResult::from_durable_submission (req.agent_execution_id.context (
 "missing execution id")?, ); result.session_generation_id = req.session_generation_id; result.discovered_artifacts = outputs.into_iter ().map (| (name, body)
-| acp::DiscoveredArtifact { name, content : body.into_bytes (), source_path : None, source_kind : acp::DiscoveredArtifactSourceKind::ProviderEnvelope, } ).
+| acp::DiscoveredArtifact { name, content : body.into_bytes (), source_kind : acp::DiscoveredArtifactSourceKind::ProviderEnvelope, } ).
 collect (); Ok (result) } } async fn replay (decide : bool) -> Result < Value > { let FrozenRun { pool, run_id, _dir, .. } = frozen_run (true).await?;
 // The original proposal declares these repository evidence files. Recreate
 // that part of its workspace so the ordinary readiness validator can run.

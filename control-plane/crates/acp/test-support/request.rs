@@ -1,7 +1,6 @@
 //! Inert execution request fields shared by ACP test scenarios.
 //! Each caller supplies its identifiers, workspace, prompt and provider.
 use super::ExecutionRequest;
-use domain::discovery::LegacyBroadDiscoveryPolicy;
 use domain::ids::RunId;
 use uuid::Uuid;
 
@@ -22,8 +21,6 @@ pub(crate) fn execution_request() -> ExecutionRequest {
         worktree_root: None,
         worktree_write_enabled: false,
         worktree_strategy: None,
-        expected_output_paths: Vec::new(),
-        expected_outputs: Vec::new(),
         keep_session_alive: false,
         reuse_existing_session: false,
         session_generation_id: None,
@@ -32,7 +29,6 @@ pub(crate) fn execution_request() -> ExecutionRequest {
         mcp_servers: Vec::new(),
         chainworks_meta_root: None,
         approved_metadata_root: None,
-        legacy_broad_discovery_policy: LegacyBroadDiscoveryPolicy::Disabled,
         xcode_shim_injection_signal: false,
         requires_xcode_host_execution: false,
         owner_kind: String::new(),

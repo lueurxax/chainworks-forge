@@ -175,7 +175,6 @@ async fn p117_all_shipped_profiles_exchange_versioned_records_through_real_adapt
         ensure!(
             rejection.status == AgentStatus::Failed
                 && rejection.discovered_artifacts.is_empty()
-                && rejection.artifact_paths.is_empty()
                 && rejection
                     .transcript_text
                     .as_deref()
@@ -204,7 +203,6 @@ async fn p117_all_shipped_profiles_exchange_versioned_records_through_real_adapt
         let artifact = &result.discovered_artifacts[0];
         ensure!(
             artifact.name == "profile_probe"
-                && artifact.source_path.is_none()
                 && artifact.source_kind == DiscoveredArtifactSourceKind::ChainworksOutput
         );
         let observed: Value = serde_json::from_slice(&artifact.content)?;

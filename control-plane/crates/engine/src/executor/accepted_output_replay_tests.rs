@@ -206,7 +206,7 @@ async fn empty_task_closes_its_claim_before_terminal_sweep() -> Result<()> {
     let stage = f.stage.parse()?;
     let claim = f.claim_key(stage);
     let now = chrono::Utc::now();
-    let diag = discovery_diagnostics_for_execution_result(f.execution, &acp::ExecutionResult::from_durable_submission(f.execution), LegacyBroadDiscoveryPolicy::Disabled, "not_requested".into(), now);
+    let diag = discovery_diagnostics_for_execution_result(f.execution, &acp::ExecutionResult::from_durable_submission(f.execution), now);
     let item = f.item_row().await;
     let mut stale = item.clone();
     stale.attempt_count += 1;

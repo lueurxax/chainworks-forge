@@ -154,7 +154,7 @@ async fn seed_retry(db: &PgPool) -> Result<()> {
     let run: RunId = sqlx::query_scalar::<_, String>("SELECT run_id FROM stage_executions WHERE id=$1").bind(STAGE).fetch_one(db).await?.parse()?;
     let request = uuid::Uuid::new_v4().to_string();
     let command = RetryStageCmd {run_id:run, stage_id:"review".into(), consume_quota_budget_now:false,
-        legacy_discovery_override_policy:None, legacy_discovery_override_reason:None, agent_execution_id:None,
+        agent_execution_id:None,
         operator_instruction:None, request_id:Some(request.clone())};
     let hash = crate::session_store::authority::native::manual_retry::intent(&command)?; let source = uuid::Uuid::new_v4().to_string();
     let entry = uuid::Uuid::new_v4().to_string(); let at = Utc::now(); let mut tx = writer::begin_repository_transaction(db, "command.RetryStage").await?;
