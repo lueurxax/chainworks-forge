@@ -127,7 +127,7 @@ for the full authentication and capability filtering reference.
 
 Queries: `ideas`, `idea`, `runs`, `run`, `stages`, `approvals`, `artifacts`, `storageHealth`, `p080Diagnostics`.
 
-The [saved approval material](immutable-human-approval-presentations.md#reads) has its own reads: `humanFiles`, `humanFile`, `approvalHistory` and an authenticated HTTP download of one part. The app reads report rows through `reportMetadata` and the current run state through `runDiagnosticSummary`.
+The [saved approval material](immutable-human-approval-presentations.md#reads) has its own reads: `humanFiles`, `humanFile`, `approval`, `approvalHistory` and an authenticated HTTP download of one part. The app reads report rows through `reportMetadata` and the current run state through `runDiagnosticSummary`.
 
 **Storage Health Readback:**
 The `storageHealth` query exposes the current health state of the storage subsystem, including `DbWriter`, WAL, projections, evidence spool, and freshness details, aligning with the P087 proposal for local storage tiering and read-path liveness. Specifically, it now exposes identity-bearing `ProjectionFreshnessV1` data through additive GraphQL fields such as `projectionFreshness` and `projectionFreshnessBySource`.

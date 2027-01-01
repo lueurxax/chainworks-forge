@@ -1033,6 +1033,13 @@ enum P031RunDetailTab: String, CaseIterable, Identifiable {
 private enum P117RunSectionContent {
     case machineArtifacts([P031ArtifactViewerPresentation]?)
     case reports(P031ReportMetadataListPresentation)
+
+    var isFailedRead: Bool {
+        switch self {
+        case .machineArtifacts(let rows): rows == nil
+        case .reports(let result): result.errorDescription != nil
+        }
+    }
 }
 
 private struct P117TimelineArtifactSelection: Identifiable {
@@ -1164,6 +1171,7 @@ final class P031ThinReadDashboardModel: ObservableObject {
     private var presentsIndependentHumanFile = false
     private var openRunSection: P031RunDetailTab?
     private var runSectionRequest = 0
+    private var liveSectionRequest: Int?
     private var detailRequestEpoch: Int = 0
     private var subscriptionEpoch: Int = 0
     private var reconnectDetailTask: Task<Void, Never>?
@@ -1479,7 +1487,6 @@ final class P031ThinReadDashboardModel: ObservableObject {
         defer { isLoading = false }
 
         let requestedRunID = selectedRunID
-        let requestedSection = openRunSection
         let requestedSectionRead = runSectionRequest
         async let coreTask = fetchCoreReadback()
         async let daemonTask = loadDaemonLifecycleAction(daemonFreshness)
@@ -1501,8 +1508,9 @@ final class P031ThinReadDashboardModel: ObservableObject {
             await loadRunDetail(for: runID, expectedSelectionEpoch: epoch)
             if selectedRunID == runID, selectionEpoch == epoch {
                 startLiveSubscriptions(for: runID)
-                if runID == requestedRunID, runSectionRequest == requestedSectionRead {
-                    await refreshRunSection(requestedSection, runID: runID)
+                // Not when the operator has opened a section since. A live read does not count: the new feed has cancelled it.
+                if runID == requestedRunID, [requestedSectionRead, liveSectionRequest].contains(runSectionRequest) {
+                    await refreshRunSection(runID: runID)
                 }
             }
         } else {
@@ -1588,32 +1596,37 @@ final class P031ThinReadDashboardModel: ObservableObject {
         _ tab: P031RunDetailTab,
         runID: String,
         read: @Sendable (String) async -> Value,
-        content: (Value) -> P117RunSectionContent
+        content: (Value) -> P117RunSectionContent,
+        isLiveUpdate: Bool = false
     ) async -> Value? {
         guard !Task.isCancelled, selectedRunID == runID else { return nil }
         openRunSection = tab
         runSectionRequest += 1
         let request = runSectionRequest
-        runSectionContent = nil
+        if isLiveUpdate { liveSectionRequest = request } else { runSectionContent = nil }
         let result = await read(runID)
         guard !Task.isCancelled, runSectionRequest == request, selectedRunID == runID else { return nil }
-        runSectionContent = content(result)
+        let update = content(result)
+        // Nobody asked for a live update, so its failure takes nothing off the screen.
+        if isLiveUpdate, update.isFailedRead, runSectionContent != nil { return result }
+        runSectionContent = update
         return result
     }
 
-    private func refreshRunSection(_ tab: P031RunDetailTab?, runID: String) async {
-        switch tab {
-        case .stages: _ = await loadMachineArtifacts(runID, section: .stages)
-        case .timeline: _ = await loadMachineArtifacts(runID, section: .timeline)
-        case .reports: _ = await loadReportMetadata(runID)
+    private func refreshRunSection(runID: String, isLiveUpdate: Bool = false) async {
+        switch openRunSection {
+        case let tab? where tab == .stages || tab == .timeline:
+            _ = await loadRunSection(tab, runID: runID, read: loadMachineArtifactsAction, content: P117RunSectionContent.machineArtifacts, isLiveUpdate: isLiveUpdate)
+        case .reports:
+            _ = await loadRunSection(.reports, runID: runID, read: loadReportMetadataAction, content: P117RunSectionContent.reports, isLiveUpdate: isLiveUpdate)
         default: break
         }
     }
 
     func saveHumanFileComponent(
-        _ reference: P117HumanFileReference, _ component: P117HumanFileComponent, _ destination: URL
+        _ file: P117HumanFile, _ component: P117HumanFileComponent, _ destination: URL
     ) async throws {
-        try await saveHumanFileComponentAction(reference.versionID, component, destination)
+        try await saveHumanFileComponentAction(file.metadata.versionID, component, destination)
     }
 
     func loadArtifactPreview(artifactID: String) async -> P031ArtifactViewerPresentation? {
@@ -1876,6 +1889,8 @@ final class P031ThinReadDashboardModel: ObservableObject {
         }
         guard selectedRunStatusFeedEpoch == expectedFeedEpoch else { return }
         await loadRunDetail(for: runID, expectedSelectionEpoch: expectedSelectionEpoch, expectedFeedEpoch: expectedFeedEpoch)
+        guard selectionEpoch == expectedSelectionEpoch, selectedRunStatusFeedEpoch == expectedFeedEpoch else { return }
+        await refreshRunSection(runID: runID, isLiveUpdate: true)
     }
 
     private func refreshEscalationAttentionFromAllRuns(expectedFeedEpoch: UUID) async {

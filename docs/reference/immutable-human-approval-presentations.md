@@ -57,6 +57,7 @@ All reads below are for operators. A read of one run checks the caller's run sco
 | `humanFile(versionId)` | The exact `manifestUtf8`, its hash and the parts with download addresses. |
 | `/human-files/{version}/components/manifest` and `/human-files/{version}/components/{ordinal}` | Saved bytes with `private, no-store`. Token and source access are checked again for every chunk. |
 | `approvalHistory(runId)` | Decided approvals with comment and presented version. |
+| `approval(approvalId)` | One approval, pending or decided, with the fields above. `null` when it is unknown or outside the caller's access. |
 | `runDiagnosticSummary(runId)` | Run status, pending approvals and failed latest stage attempts at `formedAt`. |
 | `operatorPrincipalId`, `executionStoreId` | Who is asking and which store answers. |
 

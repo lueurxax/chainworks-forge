@@ -9,7 +9,7 @@ nonisolated struct P117ReadTrigger<Selection: Equatable & Sendable>: Equatable, 
 struct P117HumanFileViewer: View {
     let reference: P117HumanFileReference
     let load: @MainActor @Sendable (P117HumanFileReference) async -> P117HumanReadResult<P117HumanFile>
-    let save: @MainActor @Sendable (P117HumanFileReference, P117HumanFileComponent, URL) async throws -> Void
+    let save: @MainActor @Sendable (P117HumanFile, P117HumanFileComponent, URL) async throws -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var reader = P117SelectedRead<P117HumanFileReference, P117HumanReadResult<P117HumanFile>>()
@@ -123,6 +123,7 @@ struct P117HumanFileViewer: View {
 
     private func saveComponent(_ component: P117HumanFileComponent) async {
         defer { savingComponent = nil }
+        guard case .value(let file) = reader.result(for: reference) else { return }
         let panel = NSSavePanel()
         panel.nameFieldStringValue = component.title.replacingOccurrences(of: "/", with: "-")
         panel.canCreateDirectories = true
@@ -131,7 +132,7 @@ struct P117HumanFileViewer: View {
         }
         guard !Task.isCancelled, response == .OK, let url = panel.url else { return }
         do {
-            try await save(reference, component, url)
+            try await save(file, component, url)
         } catch {
             guard !Task.isCancelled else { return }
             saveError = (error as? P117HumanFileDownloadError)?.errorDescription ?? "Could not save this component."

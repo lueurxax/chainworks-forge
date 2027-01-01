@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import Chainworks_Forge
 
@@ -117,6 +118,9 @@ private final class P117ReadServer: P031GraphQLReadTransport, P031GraphQLSubscri
     private(set) var requests: [P031GraphQLReadRequest] = []
     var knownStageArtifactCount = 0
     var hasMachineOutput = false
+    var machineArtifactID = "machine-01"
+    var artifactsPause: P117WirePause?
+    var runsHomePause: P117WirePause?
     var visibleRunIDs: [String] = []
     var runDetailPauses: [String: P117WirePause] = [:]
     var humanFilePause: P117WirePause?
@@ -129,6 +133,9 @@ private final class P117ReadServer: P031GraphQLReadTransport, P031GraphQLSubscri
         let response: String
         switch request.operationName {
         case "P031RunsHome":
+            let pause = runsHomePause
+            runsHomePause = nil
+            await pause?.hold()
             response = """
             {"data":{"runs":[\(visibleRunIDs.map(Self.runFields).joined(separator: ","))]}}
             """
@@ -162,10 +169,13 @@ private final class P117ReadServer: P031GraphQLReadTransport, P031GraphQLSubscri
             }]}}
             """
         case "P031Artifacts" where query.contains("artifacts(runId: $runId)") && hasMachineOutput:
+            let pause = artifactsPause
+            artifactsPause = nil
+            await pause?.hold()
             let agentExecutionField = query.contains("sourceAgentExecutionId")
                 ? #", "sourceAgentExecutionId":"agent-exec-02""# : ""
             response = """
-            {"data":{"artifacts":[{"id":"machine-01","runId":"run-01","stageId":"diagnostics",
+            {"data":{"artifacts":[{"id":"\(machineArtifactID)","runId":"run-01","stageId":"diagnostics",
              "sourceStageExecutionId":"stage-exec-02","agentId":"codex",
              "name":"Machine output","contractId":"test","format":"json","freshnessState":"live",
              "payloadAvailabilityState":"metadata_only"\(agentExecutionField)}]}}
@@ -212,12 +222,30 @@ private final class P117ReadServer: P031GraphQLReadTransport, P031GraphQLSubscri
                   {"componentId":"1","title":"Captions","mimeType":"text/vtt","sha256":"captions-hash",
                    "byteLength":512,"streamUrl":"/human-files/approval-01/components/1"}]}}}
                 """
-            case .string("old-missing"), .string("known-hidden"):
+            case .string("saved-version-07"):
+                response = """
+                {"data":{"humanFile":{"versionId":"saved-version-07","title":"Implementation plan",
+                  "publishedAt":"2026-12-31T12:00:00Z","approvalId":"approval-saved","mimeType":"text/markdown",
+                  "sha256":"plan-hash","byteLength":4,"contentText":"Plan","components":[
+                  {"componentId":"0","title":"Plan","mimeType":"text/markdown","sha256":"plan-hash",
+                   "byteLength":4,"streamUrl":"/human-files/saved-version-07/components/0"}]}}}
+                """
+            case .string("old-missing"), .string("known-hidden"), .string("approval-saved"),
+                 .string("approval-preparing"), .string("approval-mismatched"):
                 response = #"{"data":{"humanFile":null}}"#
             case .string("version-forbidden"):
                 response = Self.denialEnvelope(field: "humanFile")
             default:
                 response = #"{"errors":[{"message":"material_unavailable"}]}"#
+            }
+        case "P117ApprovalMaterial" where query.contains("approval(approvalId: $approvalId)"):
+            switch request.variables["approvalId"] {
+            case .string("approval-saved"), .string("approval-mismatched"):
+                response = #"{"data":{"approval":{"humanFileVersionId":"saved-version-07"}}}"#
+            case .string("approval-preparing"):
+                response = #"{"data":{"approval":{"humanFileVersionId":null}}}"#
+            default:
+                response = #"{"data":{"approval":null}}"#
             }
         default:
             response = #"{"errors":[{"message":"Unexpected operator read"}]}"#
@@ -324,7 +352,9 @@ extension Proposal031ThinGraphQLReadBoundaryTests {
         #expect(await coordinator.loadHumanFile(.publication("known-hidden")) == .unavailable)
         #expect(await coordinator.loadHumanFile(.publication("version-failed")) == .failed)
         #expect(await coordinator.loadHumanFile(.publication("wrong-version")) == .failed)
-        #expect(server.requests.map(\.operationName) == Array(repeating: "P117HumanFile", count: 4))
+        // Only the approval link asks whether the approval names another version.
+        #expect(server.requests.map(\.operationName)
+            == ["P117HumanFile", "P117ApprovalMaterial", "P117HumanFile", "P117HumanFile", "P117HumanFile"])
     }
 
     @Test("A late response for one version cannot replace the version opened after it")
@@ -624,10 +654,40 @@ extension Proposal031ThinGraphQLReadBoundaryTests {
     }
 }
 
+/// A run-status feed that the test drives. Events go to the latest subscription. Every other feed ends at once.
+nonisolated private final class P117StatusFeed: P031GraphQLSubscriptionTransport, Sendable {
+    private let current = Mutex<AsyncThrowingStream<Data, Error>.Continuation?>(nil)
+
+    func subscribe(_ request: P031GraphQLReadRequest) -> AsyncThrowingStream<Data, Error> {
+        // The model subscribes from the main actor.
+        let isSelectedRun = MainActor.assumeIsolated {
+            request.operationName == "P031RunStatusChanged" && request.variables["runId"] == .string("run-01")
+        }
+        let feed = AsyncThrowingStream<Data, Error>.makeStream()
+        if isSelectedRun {
+            current.withLock { $0 = feed.continuation }
+        } else {
+            feed.continuation.finish(throwing: CancellationError())
+        }
+        return feed.stream
+    }
+
+    func runChanged() {
+        let event = Data(#"{"data":{"runStatusChanged":{"id":"run-01","status":"running","freshnessState":"live"}}}"#.utf8)
+        current.withLock { _ = $0?.yield(event) }
+    }
+
+    var isSubscribed: Bool { current.withLock { $0 != nil } }
+
+    func finish() { current.withLock { $0?.finish() } }
+}
+
 @MainActor
 private final class P117WirePause {
     private var arrived: CheckedContinuation<Void, Never>?
     private var released: CheckedContinuation<Void, Never>?
+
+    var isHeld: Bool { released != nil }
 
     func hold() async {
         await withCheckedContinuation { continuation in
@@ -646,4 +706,139 @@ private final class P117WirePause {
         released?.resume()
         released = nil
     }
+}
+
+extension Proposal031ThinGraphQLReadBoundaryTests {
+    @Test("An approval link opens material that was saved under its own version")
+    func testP117ApprovalLinkOpensSeparatelySavedVersion() async throws {
+        let server = P117ReadServer()
+        let coordinator = makeP117Coordinator(server)
+        let url = try #require(URL(string: "chainworks://approvals/approval-saved"))
+        let reference = try #require(P117HumanFileReference.approvalLink(url))
+        guard case .value(let file) = await coordinator.loadHumanFile(reference) else {
+            Issue.record("Expected the saved material of the approval")
+            return
+        }
+        #expect(file.metadata.versionID == "saved-version-07")
+        #expect(file.metadata.approvalID == "approval-saved")
+        #expect(server.requests.map(\.operationName) == ["P117HumanFile", "P117ApprovalMaterial", "P117HumanFile"])
+
+        // A part is downloaded from the version on screen, not from the approval's ID.
+        let saved = P117SavedVersions()
+        let model = P031ThinReadDashboardModel(
+            coordinator: coordinator, saveHumanFileComponentAction: { version, _, _ in await saved.add(version) }
+        )
+        let part = try #require(file.components.first)
+        try await model.saveHumanFileComponent(file, part, URL(fileURLWithPath: "/dev/null"))
+        #expect(await saved.versions == ["saved-version-07"])
+    }
+
+    @Test("An approval link never opens other or unfinished material")
+    func testP117ApprovalLinkRefusesOtherMaterial() async {
+        let server = P117ReadServer()
+        let coordinator = makeP117Coordinator(server)
+        #expect(await coordinator.loadHumanFile(.approval("approval-preparing")) == .unavailable)
+        #expect(await coordinator.loadHumanFile(.approval("old-missing")) == .unavailable)
+        #expect(await coordinator.loadHumanFile(.approval("approval-mismatched")) == .failed)
+        let before = server.requests.count
+        #expect(await coordinator.loadHumanFile(.publication("known-hidden")) == .unavailable)
+        #expect(server.requests.dropFirst(before).map(\.operationName) == ["P117HumanFile"])
+    }
+
+    @Test("A live run update refreshes the open artifact section and keeps the old rows until then",
+          arguments: [P031RunDetailTab.stages, .timeline])
+    func testP117LiveUpdateRefreshesOpenArtifactSection(section: P031RunDetailTab) async throws {
+        let (server, feed, model) = try await liveDashboard()
+        defer { feed.finish() }
+        _ = await model.loadMachineArtifacts("run-01", section: section)
+        #expect(model.machineArtifactsRead?.map(\.artifactID) == ["machine-01"])
+
+        // The daemon cannot answer this read. The last rows stay on screen.
+        server.hasMachineOutput = false
+        feed.runChanged()
+        try await waitUntil { self.artifactReads(server) == 2 }
+
+        server.hasMachineOutput = true
+        server.machineArtifactID = "machine-02"
+        let pause = P117WirePause()
+        server.artifactsPause = pause
+        feed.runChanged()
+        try await waitUntil { pause.isHeld }
+        #expect(model.machineArtifactsRead?.map(\.artifactID) == ["machine-01"])
+        pause.release()
+        try await waitUntil { model.machineArtifactsRead?.map(\.artifactID) == ["machine-02"] }
+    }
+
+    @Test("A live run update refreshes open reports and reads no closed section")
+    func testP117LiveUpdateRefreshesOnlyTheOpenSection() async throws {
+        let (server, feed, model) = try await liveDashboard()
+        defer { feed.finish() }
+        _ = await model.loadReportMetadata("run-01")
+        server.reportTitle = "Updated completion record"
+        feed.runChanged()
+        try await waitUntil { model.reportMetadataRead?.rows.map(\.title) == ["Updated completion record"] }
+        #expect(artifactReads(server) == 0)
+
+        model.clearRunSection()
+        let lazy = lazyOperations(server.requests)
+        let details = server.requests.filter { $0.operationName == "P031RunDetail" }.count
+        feed.runChanged()
+        feed.runChanged()
+        try await waitUntil { server.requests.filter { $0.operationName == "P031RunDetail" }.count >= details + 2 }
+        #expect(lazyOperations(server.requests) == lazy)
+    }
+
+    @Test("A manual refresh replaces a live section read that it interrupts")
+    func testP117ManualRefreshReplacesInterruptedLiveRead() async throws {
+        let (server, feed, model) = try await liveDashboard()
+        defer { feed.finish() }
+        _ = await model.loadMachineArtifacts("run-01", section: .timeline)
+
+        let core = P117WirePause()
+        server.runsHomePause = core
+        let refresh = Task { await model.refreshAll() }
+        await core.waitUntilHeld()
+        let liveRead = P117WirePause()
+        server.artifactsPause = liveRead
+        feed.runChanged()
+        try await waitUntil { liveRead.isHeld }
+
+        server.machineArtifactID = "machine-02"
+        core.release()
+        await refresh.value
+        liveRead.release()
+        #expect(model.machineArtifactsRead?.map(\.artifactID) == ["machine-02"])
+    }
+
+    private func liveDashboard() async throws -> (P117ReadServer, P117StatusFeed, P031ThinReadDashboardModel) {
+        let server = P117ReadServer()
+        server.visibleRunIDs = ["run-01"]
+        server.hasMachineOutput = true
+        let feed = P117StatusFeed()
+        let store = P031GraphQLWorkflowReadStore(readTransport: server, subscriptionTransport: feed)
+        let model = P031ThinReadDashboardModel(coordinator: P031ThinWorkflowScreenCoordinator(store: store))
+        await model.refreshAll()
+        // The model subscribes in a task of its own. An event sent before that would be lost.
+        try await waitUntil { feed.isSubscribed }
+        return (server, feed, model)
+    }
+
+    private func artifactReads(_ server: P117ReadServer) -> Int {
+        server.requests.filter { $0.operationName == "P031Artifacts" }.count
+    }
+
+    private func waitUntil(
+        sourceLocation: SourceLocation = #_sourceLocation, _ condition: () -> Bool
+    ) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while !condition() {
+            try #require(ContinuousClock.now < deadline, "The live update did not arrive", sourceLocation: sourceLocation)
+            await Task.yield()
+        }
+    }
+}
+
+private actor P117SavedVersions {
+    private(set) var versions: [String] = []
+    func add(_ version: String) { versions.append(version) }
 }

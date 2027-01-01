@@ -1214,6 +1214,8 @@ protocol P031WorkflowReadStore: Sendable {
   func fetchArtifactPayload(artifactID: String) async throws -> P031ArtifactReadModel
   func fetchTimelineRawDetail(handle: String) async throws -> P031TimelineRawDetailReadModel
   func fetchHumanFile(versionID: String) async throws -> P117HumanFile?
+  /// The saved version of one approval. `nil` while it has none to open.
+  func fetchApprovalMaterialVersion(approvalID: String) async throws -> String?
   func fetchReportMetadata(runID: String) async throws -> [P031ReportMetadataReadModel]
   func fetchDaemonStatus() async throws -> P031DaemonStatusReadModel
   nonisolated func subscribeToRunStatus(runID: String) throws -> AsyncThrowingStream<P031RunStatusChangedReadModel, Error>
@@ -1226,6 +1228,7 @@ extension P031WorkflowReadStore {
   func fetchHumanFile(versionID: String) async throws -> P117HumanFile? {
     throw P031GraphQLReadBoundaryError.missingData("P117HumanFile")
   }
+  func fetchApprovalMaterialVersion(approvalID: String) async throws -> String? { nil }
 }
 
 
@@ -1234,7 +1237,7 @@ enum P031RuntimeTimelineStreamItem: Sendable { case ready, event(P031RuntimeTime
 struct P031GraphQLDocumentSet: Equatable, Sendable {
   let ideas: String, runsHome: String, runDetail: String, stageDetail: String, stages: String
   let approvalInbox: String, artifacts: String, artifactPayload: String, timelineRawDetail: String
-  let humanFile: String
+  let humanFile: String, approvalMaterial: String
   let reportMetadata: String, daemonStatus: String, ideaTitle: String
   let runStatusChanged: String, runtimeStatusChanged: String, daemonStatusChanged: String
 }
@@ -1380,6 +1383,9 @@ enum P031GraphQLDocuments {
   nonisolated static let timelineRawDetail =
     "query P031TimelineRawDetail($handle: ID!) { timelineRawDetail(handle: $handle) { status rawDetail rawDetailBytes rawDetailDigest errorReason } }"
 
+  nonisolated static let approvalMaterial =
+    "query P117ApprovalMaterial($approvalId: ID!) { approval(approvalId: $approvalId) { humanFileVersionId } }"
+
   nonisolated static let humanFile = """
     query P117HumanFile($versionId: ID!) {
       humanFile(versionId: $versionId) {
@@ -1428,7 +1434,7 @@ enum P031GraphQLDocuments {
   nonisolated static let defaultSet = P031GraphQLDocumentSet(
     ideas: ideas, runsHome: runsHome, runDetail: runDetail, stageDetail: stageDetail, stages: stages,
     approvalInbox: approvalInbox, artifacts: artifacts, artifactPayload: artifactPayload,
-    timelineRawDetail: timelineRawDetail, humanFile: humanFile,
+    timelineRawDetail: timelineRawDetail, humanFile: humanFile, approvalMaterial: approvalMaterial,
     reportMetadata: reportMetadata, daemonStatus: daemonStatus,
     ideaTitle: ideaTitle, runStatusChanged: runStatusChanged, runtimeStatusChanged: runtimeStatusChanged,
     daemonStatusChanged: daemonStatusChanged
@@ -1502,6 +1508,12 @@ struct P031GraphQLWorkflowReadStore<ReadTransport: P031GraphQLReadTransport, Sub
   func fetchHumanFile(versionID: String) async throws -> P117HumanFile? {
     try await readClient.execute(HumanFilePayload.self, operationName: "P117HumanFile", document: documents.humanFile, variables: ["versionId": .string(versionID)]).humanFile
   }
+
+  func fetchApprovalMaterialVersion(approvalID: String) async throws -> String? {
+    try await readClient.executeOptionalField(ApprovalMaterial.self, field: "approval", operationName: "P117ApprovalMaterial", document: documents.approvalMaterial, variables: ["approvalId": .string(approvalID)])?.humanFileVersionId
+  }
+
+  private struct ApprovalMaterial: Decodable { let humanFileVersionId: String? }
 
   private struct HumanFilePayload: Decodable {
     let humanFile: P117HumanFile?
@@ -3083,10 +3095,14 @@ struct P031ThinWorkflowScreenCoordinator<Store: P031WorkflowReadStore>: Sendable
 
   nonisolated func loadHumanFile(_ reference: P117HumanFileReference) async -> P117HumanReadResult<P117HumanFile> {
     do {
-      guard let file = try await store.fetchHumanFile(versionID: reference.versionID) else {
-        return .unavailable
+      if let file = try await store.fetchHumanFile(versionID: reference.versionID) {
+        return file.metadata.versionID == reference.versionID ? .value(file) : .failed
       }
-      guard file.metadata.versionID == reference.versionID else { return .failed }
+      // Older material has the ID of its approval. Newer material has its own, which only the approval names.
+      guard case .approval(let approvalID) = reference,
+            let versionID = try await store.fetchApprovalMaterialVersion(approvalID: approvalID),
+            let file = try await store.fetchHumanFile(versionID: versionID) else { return .unavailable }
+      guard file.metadata.versionID == versionID, file.metadata.approvalID == approvalID else { return .failed }
       return .value(file)
     } catch {
       return .failure(for: error)

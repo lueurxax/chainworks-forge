@@ -278,6 +278,14 @@ async fn require_operator_class<'a>(ctx: &'a Context<'_>) -> Result<&'a auth::Pr
     if principal.class == auth::PrincipalClass::Operator { Ok(principal) } else { Err(Error::new("not_found")) }
 }
 
+/// What the boundary policy says about this caller deciding an approval.
+fn approval_boundary(ctx: &Context<'_>) -> Option<(auth::CallerClass, auth::boundary::PolicyDecision)> {
+    let caller_class = auth::derive_caller_class(ctx.data::<auth::Principal>().ok()?);
+    let policy = ctx.data::<Arc<auth::boundary::BoundaryPolicy>>().ok()?;
+    let decision = policy.evaluate(caller_class.as_str(), "graphql_mutation", None);
+    Some((caller_class, decision))
+}
+
 async fn require_observer_opt_in_read(ctx: &Context<'_>) -> Result<GraphqlReadAuthorization> { let principal = ctx .data::<auth::Principal>()
         .map_err(|_| Error::new("unauthorized"))?; let caller_class = auth::derive_caller_class(principal);
     record_p081_caller_class_diagnostics(principal, &caller_class, "graphql_query");
@@ -616,10 +624,7 @@ async fn p080_authorize_scope_and_gate<'a>(ctx: &'a Context<'_>, pool: &PgPool, 
         let pool = ctx.data::<PgPool>()?; let items = projections::list_pending_inbox_projection(pool).await?;
         // P081 Phase 4: compute BoundaryPolicy actionability for this caller once
         // and apply it to every approval in the list.
-        let boundary_decision: Option<(auth::CallerClass, auth::boundary::PolicyDecision)> = if let Ok(principal) = ctx.data::<auth::Principal>() {
-                if let Ok(policy) = ctx.data::<Arc<auth::boundary::BoundaryPolicy>>() { let caller_class = auth::derive_caller_class(principal);
-                    let decision = policy.evaluate(caller_class.as_str(), "graphql_mutation", None); Some((caller_class, decision)) } else { None } } else {
-                None };
+        let boundary_decision = approval_boundary(ctx);
 
         let mut visible = Vec::new();
         for row in items .into_iter() .filter(|row| run_id.as_ref().is_none_or( |run| row.run_id == run.as_str())) {
@@ -628,6 +633,21 @@ async fn p080_authorize_scope_and_gate<'a>(ctx: &'a Context<'_>, pool: &PgPool, 
             visible.extend(approval.visible(ctx).await?);
         }
         Ok(visible)
+    }
+
+    /// One gate, pending or decided. A link to an approval has only this ID.
+    /// An unknown gate and one outside the caller's access look the same.
+    async fn approval(&self, ctx: &Context<'_>, approval_id: ID) -> Result<Option<GqlApproval>> {
+        require_operator_read(ctx).await?;
+        let Ok(id) = approval_id.parse::<domain::ids::ApprovalId>() else { return Ok(None) };
+        let Some(row) = db::repos::command_journal::approval(ctx.data::<PgPool>()?, id).await? else {
+            return Ok(None);
+        };
+        let mut approval = GqlApproval::from(row);
+        if let Some((caller_class, decision)) = approval_boundary(ctx) {
+            approval = approval.with_boundary_actionability(caller_class.as_str(), &decision);
+        }
+        approval.visible(ctx).await
     }
 
     /// Decided gates of one run with the version each decision was made on.

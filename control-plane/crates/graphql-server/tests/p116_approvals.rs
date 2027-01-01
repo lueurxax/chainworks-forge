@@ -174,6 +174,57 @@ async fn p116_completed_run_history_identifies_the_decided_version_and_legacy_ga
     Ok(())
 }
 
+/// An approval link carries only the approval's ID. Its material has an ID of its own.
+#[tokio::test]
+async fn p116_one_approval_names_its_saved_version_in_the_callers_scope() -> Result<()> {
+    let pool = fixture().await?;
+    add_legacy_request(&pool).await?;
+    let first = ready(&pool).await?;
+    let schema = make_schema(pool.clone());
+    let query = |id: &str| {
+        format!("{{approval(approvalId:\"{id}\"){{id decision presentationContract presentationState requestVersion humanFileVersionId availableActions}}}}")
+    };
+    let by_approval = format!("{{humanFile(versionId:\"{APPROVAL}\"){{versionId}}}}");
+    assert!(read(&schema, &by_approval, principal()).await?["humanFile"].is_null());
+
+    let pending = read(&schema, &query(APPROVAL), principal()).await?["approval"].clone();
+    assert_eq!(pending["id"], APPROVAL);
+    assert_eq!(pending["humanFileVersionId"], json!(first.version_id));
+    assert_eq!(pending["availableActions"], json!(["approve", "reject"]));
+    let version = first.version_id.as_deref().unwrap();
+    let opened = format!("{{humanFile(versionId:\"{version}\"){{versionId approvalId}}}}");
+    assert_eq!(read(&schema, &opened, principal()).await?["humanFile"]["approvalId"], APPROVAL);
+
+    sqlx::query("UPDATE approval_presentation_requests SET state='preparing' WHERE approval_id=$1")
+        .bind(APPROVAL).execute(&pool).await?;
+    let preparing = read(&schema, &query(APPROVAL), principal()).await?["approval"].clone();
+    assert!(preparing["humanFileVersionId"].is_null(), "a version being replaced is not offered");
+    assert_eq!(preparing["availableActions"], json!([]));
+    sqlx::query("UPDATE approval_presentation_requests SET state='ready' WHERE approval_id=$1")
+        .bind(APPROVAL).execute(&pool).await?;
+
+    let decided = resolve(&schema, &mutation(0, APPROVAL, &new_key(), Some(&first)), principal()).await;
+    assert!(decided.errors.is_empty(), "{:?}", decided.errors);
+    let decided = read(&schema, &query(APPROVAL), principal()).await?["approval"].clone();
+    assert_eq!(decided["decision"], "granted");
+    assert_eq!(decided["humanFileVersionId"], json!(first.version_id));
+    assert_eq!(decided["availableActions"], json!([]));
+
+    let legacy = read(&schema, &query(LEGACY_APPROVAL), principal()).await?["approval"].clone();
+    assert_eq!(legacy["presentationContract"], "legacy");
+    assert!(legacy["humanFileVersionId"].is_null());
+    for (id, reader) in [
+        (APPROVAL, scoped(LEGACY_RUN)),
+        (OTHER.approval, principal()),
+        ("not-an-approval", principal()),
+    ] {
+        assert!(read(&schema, &query(id), reader).await?["approval"].is_null(), "{id}");
+    }
+    deny(&pool).await?;
+    assert!(read(&schema, &query(APPROVAL), principal()).await?["approval"].is_null());
+    Ok(())
+}
+
 #[tokio::test]
 async fn p116_graphql_unavailable_continuation_is_bounded_on_every_adapter() -> Result<()> {
     let pool = fixture().await?;
