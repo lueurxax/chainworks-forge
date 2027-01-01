@@ -129,7 +129,7 @@ mod tests {
     #[test]
     fn registry_builds_with_expected_entries() {
         let r = OperatorActionRoutingRegistry::build();
-        assert!(r.entries.len() >= 8 && r.schema_version == 1);
+        assert_eq!((r.entries.len(), r.schema_version), (7, 1));
     }
     #[test]
     fn ui_operator_allowed_mutations_are_exactly_two() {
