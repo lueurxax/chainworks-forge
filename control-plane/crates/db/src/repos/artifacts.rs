@@ -22,32 +22,6 @@ pub async fn insert_tx(tx: &mut Transaction<'_, Postgres>, artifact: &Artifact) 
     Ok(())
 }
 
-/// Publish the operator entry with a newly imported file. A subsequent
-/// stage can wait indefinitely, so it cannot own delivery of this index row.
-/// Leave existing invalidations intact for pin changes and older artifacts.
-pub async fn insert_declared_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    artifact: &Artifact,
-) -> Result<()> {
-    insert_tx(tx, artifact).await?;
-    let inserted = sqlx::query(
-        "INSERT INTO artifact_index
-            (artifact_id, run_id, stage_id, name, format, file_path, is_pinned, report_kind, created_at)
-         SELECT id, run_id, stage_id, name, format, file_path, is_pinned, report_kind, created_at
-           FROM artifacts WHERE id=$1 AND run_id=$2",
-    )
-    .bind(artifact.id.to_string())
-    .bind(artifact.run_id.to_string())
-    .execute(&mut **tx)
-    .await
-    .context("publish declared artifact index entry")?;
-    anyhow::ensure!(
-        inserted.rows_affected() == 1,
-        "declared artifact index missing"
-    );
-    Ok(())
-}
-
 pub async fn find_by_id(pool: &PgPool, id: ArtifactId) -> Result<Option<Artifact>> {
     let id_str = id.to_string();
     let row = sqlx::query(

@@ -36,9 +36,9 @@ def storage_driver():
 def install_archive_peer(lab):
     """Select the original synthetic ACP responder before daemon startup.
 
-    Historical controls exchange their scripted responses with the private
-    test operator. The P115 broker peer is API-only and cannot serve a file
-    plan. Never reconfigure an admitted scope or fall back on a broker error.
+    The archive and route trials exchange their scripted responses with the
+    private test operator, outside P115's source scope. Never reconfigure an
+    admitted scope or fall back on a broker error.
     """
     import shutil
     import sys
@@ -125,7 +125,7 @@ def writer_timings(lab, offset, *, epoch_zero):
     # The PostgreSQL owner correlates each begin, lock and commit by the
     # journal hash. Parse the entire physical log to detect accidental reuse.
     direct = storage_driver()._operator_timings(lab, epoch_zero)
-    # File-contract commands go through DbWriter, which runs them concurrently.
+    # A command that the owner does not record goes through DbWriter, which runs several at once.
     # Accept a lock only between the begin and commit of the write it names.
     with (lab.root / 'daemon.log').open('rb') as stream:
         queued = command_timings(stream, epoch_zero, postgres=True)

@@ -33,20 +33,18 @@ impl Fixture {async fn new() -> Result<Self> {let pg = crate::pg_fixture::server
         self.pg.close().await; Ok(())}}
 #[tokio::test] #[ignore = "isolated PostgreSQL"] async fn latest_linked_decision_uses_both_insertion_orders_without_local_connections() -> Result<()> {
     let f = Fixture::new().await?; let mut conn = f.db.acquire().await?;
-    let expected = approvals::decision_for_attempt(&mut conn, f.run, "review", None, false).await?; assert_eq!(expected.as_deref(), Some("granted"));
+    let expected = approvals::decision_for_attempt(&mut conn, f.run, "review", None).await?; assert_eq!(expected.as_deref(), Some("granted"));
     let mut held = vec![conn]; for _ in 1..f.db.options().get_max_connections() {held.push(f.db.acquire().await?);} let inputs =
         tokio::time::timeout(Duration::from_secs(3), read(&f.db, f.run, "review", true)).await??; assert_eq!(inputs, Some((0, expected)));
-    let lookup = |n, legacy| approvals::decision_for_stage(&f.db, f.run, "review", Some(id(n).parse().unwrap()), legacy,);
-    tokio::time::timeout(Duration::from_secs(3), async {assert_eq!(lookup(12,false).await?.as_deref(),Some("expired"));
-        assert_eq!(lookup(11,false).await?.as_deref(),Some("granted")); assert_eq!(lookup(13,false).await?,None);
-        // A newer, unlinked request overlaps both lifetimes. Neither can
-        // claim it, even when reading an old file-based workflow.
-        assert_eq!(lookup(12,true).await?.as_deref(),Some("expired")); assert_eq!(lookup(11,true).await?.as_deref(),Some("granted")); anyhow::Ok(())
+    let lookup = |n| approvals::decision_for_stage(&f.db, f.run, "review", Some(id(n).parse().unwrap()),);
+    tokio::time::timeout(Duration::from_secs(3), async {assert_eq!(lookup(12).await?.as_deref(),Some("expired"));
+        assert_eq!(lookup(11).await?.as_deref(),Some("granted")); assert_eq!(lookup(13).await?,None);
+        anyhow::Ok(())
     }).await.context("approval lookup used local projection")??; assert_eq!(read(&f.db, f.run, "review", false).await?, Some((0, None))); drop(held);
     f.finish().await}
 #[tokio::test] #[ignore = "isolated PostgreSQL"] async fn older_attempt_and_unlinked_requests_never_supply_a_missing_decision() -> Result<()> {
     let f = Fixture::new().await?; for state in ["waiting", "absent"] {let mut conn = f.db.acquire().await?; assert_eq!(
-            approvals::decision_for_attempt(&mut conn, f.run, state, None, false).await?, None);
+            approvals::decision_for_attempt(&mut conn, f.run, state, None).await?, None);
         assert_eq!(read(&f.db, f.run, state, true).await?, Some((0, None)));} f.finish().await}
 #[tokio::test] #[ignore = "isolated PostgreSQL"] async fn commit_checks_head_and_decision_including_pinned_absence_in_its_own_transaction() -> Result<()> {
     let f = Fixture::new().await?; let mut tx = f.pg.begin().await?; let grant = Some(Some("granted"));
@@ -68,10 +66,10 @@ impl Fixture {async fn new() -> Result<Self> {let pg = crate::pg_fixture::server
         let mut tx = f.pg.begin().await?; let changed = sqlx::query("UPDATE public.publication_guards SET facts=facts-$4::text
                   WHERE store_id=$1 AND relation=$2 AND identity=$3",
         ).bind(&f.store.id).bind(relation).bind(id(key)).bind(field).execute(&mut *tx).await?; assert_eq!(changed.rows_affected(), 1); assert!(
-            snapshot(&mut *tx, &f.store, f.run, "review", true, None, false).await.is_err(), "{relation}.{field}"); tx.rollback().await?;}
+            snapshot(&mut *tx, &f.store, f.run, "review", true, None).await.is_err(), "{relation}.{field}"); tx.rollback().await?;}
     let mut tx = f.pg.begin().await?; sqlx::query("UPDATE public.publication_guards SET facts=jsonb_set(facts,'{rowid}','1'::jsonb)
                  WHERE store_id=$1 AND relation='approvals' AND facts->>'stage_id'='review'",
-    ).bind(&f.store.id).execute(&mut *tx).await?; assert!(snapshot(&mut *tx, &f.store, f.run, "review", true, None, false).await.is_err());
+    ).bind(&f.store.id).execute(&mut *tx).await?; assert!(snapshot(&mut *tx, &f.store, f.run, "review", true, None).await.is_err());
     tx.rollback().await?; f.finish().await}
 #[tokio::test] #[ignore = "isolated PostgreSQL"] async fn quarantine_stale_frontier_and_wrong_snapshot_block_even_head_only_reads() -> Result<()> {
     let f = Fixture::new().await?; for statement in ["UPDATE public.execution_frontiers SET applied_seq=applied_seq+1 WHERE store_id=$1",
@@ -87,7 +85,7 @@ impl Fixture {async fn new() -> Result<Self> {let pg = crate::pg_fixture::server
         "INSERT INTO public.publication_guards(store_id,relation,identity,facts)
          VALUES($1,'review_source_quarantine','blocked','{}'::jsonb)",
     ] {let mut tx = f.pg.begin().await?; let changed = sqlx::query(sqlx::AssertSqlSafe(statement)).bind(&f.store.id).execute(&mut *tx).await?;
-        assert_eq!(changed.rows_affected(), 1); assert!(snapshot(&mut *tx, &f.store, f.run, "review", false, None, false).await.is_err(), "{statement}");
+        assert_eq!(changed.rows_affected(), 1); assert!(snapshot(&mut *tx, &f.store, f.run, "review", false, None).await.is_err(), "{statement}");
         tx.rollback().await?;} f.finish().await}
 #[tokio::test] #[ignore = "isolated PostgreSQL"] async fn control_rollback_and_owner_loss_never_allow_a_local_decision() -> Result<()> {
     let mut f = Fixture::new().await?; let mut tx = writer::begin_repository_transaction(&f.db, "command.ResolveApproval").await?;

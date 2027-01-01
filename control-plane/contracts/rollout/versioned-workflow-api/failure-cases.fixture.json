@@ -300,29 +300,29 @@
       }
     },
     {
-      "case_id": "rollback-preserves-frozen-modes-and-history",
+      "case_id": "rollback-preserves-accepted-history",
       "proposal_criteria": [
         "rollout",
         "rollback",
         "full_cutover"
       ],
       "hold_conditions": [
-        "historical_file_runs_active"
+        "file_transport_removed"
       ],
       "input": {
         "operator_stops_new_experimental_admissions": true,
         "active_snapshots": [
-          "files",
           "versioned_api"
         ],
+        "stored_old_file_run": true,
         "accepted_generations_and_human_publications_present": true
       },
       "expected": {
         "new_experimental_admissions": "closed",
-        "existing_modes_rewritten": false,
+        "existing_snapshots_rewritten": false,
+        "old_file_run_resumes": false,
         "accepted_versions_drafts_receipts_and_old_approval_links_retained": true,
-        "compatible_reads_preserved": true,
-        "full_cutover_while_file_exchange_run_active": "hold"
+        "compatible_reads_preserved": true
       }
     }
   ]

@@ -434,10 +434,12 @@ async fn review_context_enqueue_frontier_survives_claim_and_unrelated_publicatio
     let frontier = payload["p113_input_generation"].as_i64().unwrap();
     publish(&pool, run.id, stage.id, "sibling", BTreeMap::from([("sibling".into(), "New independent bytes".into())])).await;
     let execution = AgentExecutionId::new();
-    sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at) VALUES($1,$2,'proposal_writer','fixture','running',$3)")
+    sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at,owner_kind,owner_id) VALUES($1,$2,'proposal_writer','fixture','running',$3,'stage_execution',$2)")
         .bind(execution.to_string()).bind(stage.id.to_string()).bind(Utc::now().to_rfc3339()).execute(&pool).await.unwrap();
     sqlx::query("UPDATE work_items SET status='running',payload_json=(payload_json::jsonb||jsonb_build_object('p058_claimed',coalesce(payload_json::jsonb->'p058_claimed','{}'::jsonb)||jsonb_build_object('agent_execution_id',$1::text)))::text WHERE id=$2")
         .bind(execution.to_string()).bind(&item.id).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO artifact_source_generation_claims(run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at) VALUES($1,$2,$2,$3,$4,$5,$5)")
+        .bind(run.id.to_string()).bind(stage.id.to_string()).bind(execution.to_string()).bind(&item.id).bind(Utc::now().to_rfc3339()).execute(&pool).await.unwrap();
     assert_eq!(crate::workflow_records::pin(&pool, run.id, &item.id, execution).await.unwrap(), frontier);
     assert_eq!(crate::workflow_records::pin(&pool, run.id, &item.id, execution).await.unwrap(), frontier);
     let manifest: handoff::WriterHandoff = serde_json::from_value(payload["p113_review_context"].clone()).unwrap();
@@ -445,17 +447,14 @@ async fn review_context_enqueue_frontier_survives_claim_and_unrelated_publicatio
 }
 
 #[tokio::test]
-async fn review_context_lost_cursor_blocks_both_frozen_transports() {
-    for versioned in [false, true] {
-        let (pool, run, mut plan, stage, _) = fixture().await;
-        plan.versioned_outputs = versioned;
-        sqlx::query("DELETE FROM workflow_transition_cursors WHERE run_id=$1").bind(run.id.to_string()).execute(&pool).await.unwrap();
-        enqueue_writer(&pool, &run, &stage, &plan).await;
-        assert!(work_items::list_by_run(&pool, run.id).await.unwrap().is_empty());
-        let held = stages::find_by_id(&pool, stage.id).await.unwrap().unwrap();
-        assert_eq!(held.status, StageStatus::Blocked);
-        assert!(held.validation_failure_json.unwrap().contains("cursor missing"));
-    }
+async fn review_context_lost_cursor_blocks_the_writer() {
+    let (pool, run, plan, stage, _) = fixture().await;
+    sqlx::query("DELETE FROM workflow_transition_cursors WHERE run_id=$1").bind(run.id.to_string()).execute(&pool).await.unwrap();
+    enqueue_writer(&pool, &run, &stage, &plan).await;
+    assert!(work_items::list_by_run(&pool, run.id).await.unwrap().is_empty());
+    let held = stages::find_by_id(&pool, stage.id).await.unwrap().unwrap();
+    assert_eq!(held.status, StageStatus::Blocked);
+    assert!(held.validation_failure_json.unwrap().contains("cursor missing"));
 }
 
 #[tokio::test]
@@ -479,28 +478,24 @@ async fn review_context_qualified_source_links_accept_exact_identity_and_reject_
 }
 
 #[tokio::test]
-async fn review_context_split_same_attempt_substitution_holds_both_transports() {
-    for versioned in [false, true] {
-        let (pool, run, mut plan, stage, _) = fixture().await;
-        plan.versioned_outputs = versioned;
-        let (source_id, selected, _) = pin_split_transition(&pool, run.id, &stage, &plan, "original-split", "accepted", "Accepted exact reason").await;
-        select_cursor(&pool, run.id, SPLIT_STATE, &stage.stage_id, &selected).await;
-        let substituted = json!({"requires_split": true, "split_candidates": [{"candidate_id": "substituted", "reason": "Unaccepted changed reason"}]});
-        publish(&pool, run.id, source_id, "substituted-split", BTreeMap::from([("proposal_decomposition_plan".into(), substituted.to_string())])).await;
-        assert!(handoff::pin_writer_transition(&pool, run.id, SPLIT_STATE, &stage.stage_id, &selected, &plan).await.is_err());
-        enqueue_writer(&pool, &run, &stage, &plan).await;
-        assert!(work_items::list_by_run(&pool, run.id).await.unwrap().is_empty());
-        let held = stages::find_by_id(&pool, stage.id).await.unwrap().unwrap();
-        assert_eq!(held.status, StageStatus::Blocked);
-        assert!(held.validation_failure_json.unwrap().contains("changed after accepted transition"));
-    }
+async fn review_context_split_same_attempt_substitution_holds_the_writer() {
+    let (pool, run, plan, stage, _) = fixture().await;
+    let (source_id, selected, _) = pin_split_transition(&pool, run.id, &stage, &plan, "original-split", "accepted", "Accepted exact reason").await;
+    select_cursor(&pool, run.id, SPLIT_STATE, &stage.stage_id, &selected).await;
+    let substituted = json!({"requires_split": true, "split_candidates": [{"candidate_id": "substituted", "reason": "Unaccepted changed reason"}]});
+    publish(&pool, run.id, source_id, "substituted-split", BTreeMap::from([("proposal_decomposition_plan".into(), substituted.to_string())])).await;
+    assert!(handoff::pin_writer_transition(&pool, run.id, SPLIT_STATE, &stage.stage_id, &selected, &plan).await.is_err());
+    enqueue_writer(&pool, &run, &stage, &plan).await;
+    assert!(work_items::list_by_run(&pool, run.id).await.unwrap().is_empty());
+    let held = stages::find_by_id(&pool, stage.id).await.unwrap().unwrap();
+    assert_eq!(held.status, StageStatus::Blocked);
+    assert!(held.validation_failure_json.unwrap().contains("changed after accepted transition"));
 }
 
 #[tokio::test]
 async fn p117_unopted_stock_writer_receives_conditional_input_from_exact_transition() {
     let (pool, run, mut plan, stage, _) = fixture().await;
     plan.review_context_contract_version = None;
-    plan.versioned_outputs = true;
     let (source_id, selected, original) = pin_split_transition(&pool, run.id, &stage, &plan, "original-split", "accepted", "Accepted exact reason").await;
     select_cursor(&pool, run.id, SPLIT_STATE, &stage.stage_id, &selected).await;
     let substituted = json!({"requires_split": true, "split_candidates": [{"candidate_id": "substituted", "reason": "Unaccepted changed reason"}]});

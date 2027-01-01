@@ -45,7 +45,7 @@ fn reject_retired_provider(provider: &str) -> Result<()> { if let Ok(family) = P
         if !family.is_admitted_for_new_runs() { bail!("No adapter registered for provider '{}'", family.as_str()); }} Ok(()) }
 fn canonical_acp_provider(provider: &str) -> String { ProviderFamily::canonicalize_known_alias(provider).unwrap_or_else(|| provider.to_string()) }
 fn prepare_request_admission(req: &mut ExecutionRequest, canonicalize_provider: bool) -> Result<()> { ensure_request_xcode_admission_enabled(req)?;
-    req.execution_root()?; crate::input_context::bind_request_manifest(req)?;
+    req.execution_root()?; crate::input_context::validate_request(req)?;
     if canonicalize_provider { req.provider = canonical_acp_provider(&req.provider); } Ok(()) }
 fn read_rw<T: Clone>(lock: &RwLock<T>, label: &str) -> T { lock.read().unwrap_or_else(|_| panic!("{label} lock poisoned")).clone() }
 fn write_rw<T>(lock: &RwLock<T>, label: &str, value: T) { *lock.write().unwrap_or_else(|_| panic!("{label} lock poisoned")) = value; }

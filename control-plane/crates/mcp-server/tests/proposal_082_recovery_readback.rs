@@ -1,5 +1,7 @@
 //! P082: MCP operator readback lane proof.
 
+#[path = "../../db/tests/fixtures/contract_import.rs"]
+mod contract_import;
 #[path = "../../domain/test-support/records.rs"]
 mod test_records;
 
@@ -565,7 +567,7 @@ async fn sec_high_002_runs_get_redacts_sensitive_fields_for_non_operator() {
 #[tokio::test]
 async fn sec_high_001_reports_get_omits_canonical_artifact_contracts_for_non_operator() {
     let run = ReadbackRun::new().await;
-    artifact_contracts::upsert_generation_and_rebuild(
+    crate::contract_import::import(
         &run.pool,
         ActiveArtifactGenerationInput {
             run_id: run.id, artifact_id: ArtifactId::new(), contract_id: "prepush_review_v1".into(),

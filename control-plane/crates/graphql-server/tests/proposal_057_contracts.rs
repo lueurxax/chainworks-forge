@@ -8,6 +8,8 @@ use schema_fixture::make_schema;
 
 use domain::ids::RunId;
 
+#[path = "../../db/tests/fixtures/contract_import.rs"]
+mod contract_import;
 #[path = "../../../test-support/northbound/contracts.rs"]
 mod fixtures;
 use fixtures::test_pool;

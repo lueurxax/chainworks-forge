@@ -40,8 +40,6 @@ pub struct RunPlan {
     pub review_context_contract_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_obligation_schema_version: Option<u32>,
-    #[serde(default)]
-    pub versioned_outputs: bool,
     pub initial_state: String,
     pub states: HashMap<String, CompiledState>,
     pub variables: HashMap<String, serde_json::Value>,

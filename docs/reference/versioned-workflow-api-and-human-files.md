@@ -1,22 +1,24 @@
 # Versioned workflow API and human publications
 
-The Rust control plane owns accepted workflow-output versions. `Run.uses_versioned_outputs()` selects the transport from the saved workflow snapshot. New runs on both executable presets default to `versioned_api`. Old file snapshots retain their mode. An API error does not enable file fallback. [P117](../proposals/117-versioned-forge-api-without-intermediate-files.md) remains active until its separate end-to-end and load acceptance obligations are proven.
+The Rust control plane keeps every accepted workflow result as a version in PostgreSQL. This is the only way stages exchange data. A new run always records `workflow.execution.artifact_transport: versioned_api` in its saved snapshot, whether or not the workflow names it. [P117](../proposals/117-versioned-forge-api-without-intermediate-files.md) remains active until its separate end-to-end and load acceptance obligations are proven.
+
+Runs that kept their results in files cannot continue. Forge refuses a saved snapshot that names `files` or has no transport setting, a run that has workflow files but no snapshot, and the retired `proposal_file_control` setting. The error starts with `file_transport_removed`. Such a run stays readable, and the files it left on disk are not touched. An API error never switches a run to files.
 
 ## Admission and accepted versions
 
-Both executable presets bind the initial title and body through `input.idea`. [Proposal to Release](../../examples/workflows/workflow.yaml) and [full-mvp-live](../../examples/workflows/full-mvp-live.yaml) are tested as shipped. The historical `input.file` binding remains available on legacy file recovery. A newly authored versioned graph that includes this undeclared binding fails admission.
+Both executable presets bind the initial title and body through `input.idea`. [Proposal to Release](../../examples/workflows/workflow.yaml) and [full-mvp-live](../../examples/workflows/full-mvp-live.yaml) are tested as shipped. The `input.file` binding is retired: a workflow that names it fails admission.
 
 The compiler validates API input/output names, conditional inputs, transitions, post-approval tasks, dynamic selections and enabled failure escalation against frozen logical bindings and supported provider families. Errors identify the stage, binding and reason before provider dispatch. Engine-owned P077 records are recognized explicitly. Declaring a provider is not evidence that every installed profile has passed the full P117 execution matrix.
 
-The bounded Ollama adapter requires the targeted P114 proposal repair grant and the adapter's pinned model and permissions. A new ordinary author, reviewer, dynamic selection or escalation cannot acquire that grant by selecting an Ollama profile. Previously frozen file bindings remain readable.
+The bounded Ollama adapter requires the targeted P114 proposal repair grant and the adapter's pinned model and permissions. A new ordinary author, reviewer, dynamic selection or escalation cannot acquire that grant by selecting an Ollama profile.
 
-To pause new API admissions, start the daemon with `CHAINWORKS_P117_PAUSE_NEW_RUNS=1`. Every set value except `0` pauses new versioned runs. A new `StartRun` records `versioned_workflow_admission_paused` before provisioning. Existing requests keep their journal and frozen inputs. The pause does not rewrite either transport or turn a rejected API request into a file run. Unset the variable and restart the daemon to reopen admission.
+To pause new API admissions, start the daemon with `CHAINWORKS_P117_PAUSE_NEW_RUNS=1`. Every set value except `0` pauses new versioned runs. A new `StartRun` records `versioned_workflow_admission_paused` before provisioning. Existing requests keep their journal and frozen inputs. Unset the variable and restart the daemon to reopen admission.
 
-The independent P114 `atomic_v1` file control retains its frozen route. Operator readback identifies it as `p114_atomic_file_control`; it does not qualify as strict P117 API-only exchange. Ordinary conditional bindings without an implemented consumer are rejected at admission.
+Ordinary conditional bindings without an implemented consumer are rejected at admission.
 
 The supported conditional proposal writer is the sole ordinary task at phase zero, with no system or dynamic work in its destination stage. Its accepted inputs are pinned by the producing transition. Other placements are rejected before dispatch. With P113 enabled, the producing source must have one edge to that writer; the unopted exact-edge path remains supported.
 
-Older runs with no snapshot quartet compile their legacy file transport before API admission, even when the current YAML defaults to API. An incomplete or invalid snapshot quartet remains an integrity error. New file-mode approval requests persist their stage-execution relation; historical unlinked file decisions require an unambiguous stage lifetime. Both file and API gates read the decision for their current attempt.
+An incomplete or invalid snapshot quartet is an integrity error. Gates read the decision for their current attempt.
 
 Workflow outputs retain immutable generations, exact source identities, expected-base conflicts, atomic acceptance and idempotent replay. Agents use scoped `workflow_outputs` tools and `chainworks://runs/{run_id}/workflow-outputs/{generation}/{name}` resources. Private drafts, repair grants and native effect settlement keep their existing acceptance owners. [Retained drafts](retained-proposal-drafts-and-repair.md) · [Review source authorization](review-context.md#accepted-review-data)
 
@@ -82,7 +84,7 @@ The versioned native Connect path sends actual archive bytes only to a configure
 
 Verified build archives are installed in private run-owned storage under `Run.artifact_root` before build settlement. Forge synchronizes the bytes and directories before saving the settled result. These build products are retained with the run, so loss of process scratch between restart and the first upload does not remove a settled archive. An ambiguous external upload still requires verified reconciliation and cannot auto-repeat.
 
-The matched file control opts in by freezing `"sandbox_delivery":{"protocol":"verified_v1"}` in the delivery configuration. Its private receiver must acknowledge the actual bytes and operation key. Existing file snapshots without this option retain their historical behavior. Supervised native builds enforce a deadline, terminate the owned process group on cancellation and reap children before releasing execution capacity.
+The delivery configuration can freeze `"sandbox_delivery":{"protocol":"verified_v1"}`. The private receiver must then acknowledge the actual bytes and operation key. Supervised native builds enforce a deadline, terminate the owned process group on cancellation and reap children before releasing execution capacity.
 
 The run report, MCP and GraphQL expose the saved transport, accepted generation and its base even before a rollout check exists. GraphQL uses camelCase names. Artifact-level release receipt metadata uses that publication's exact producing tuple; later finalizer generations do not rewrite its attribution. A passing rollout declaration cannot establish runtime proof: P117 runtime readback reports `not_run` for an unattested behavioral gate, `hold` for full cutover and the missing proof identities. Local test reports do not silently become installed runtime attestations.
 

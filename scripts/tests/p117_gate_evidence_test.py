@@ -258,7 +258,7 @@ class GateEvidenceTests(unittest.TestCase):
                      'scripts/p117/default-api/stock_route.py']:
             self.assertIn(name, manifest)
 
-    def test_source_fence_distinguishes_generated_run_exports_and_auth_from_fixtures(self):
+    def test_source_fence_distinguishes_generated_auth_from_fixtures(self):
         import p117_evidence as evidence
         from unittest.mock import patch
 
@@ -267,7 +267,7 @@ class GateEvidenceTests(unittest.TestCase):
             # Keep the real pinned contract and replay inputs available to the public manifest.
             (root / 'docs').symlink_to(evidence.ROOT / 'docs', target_is_directory=True)
             paths = {key: root / getattr(evidence, key).relative_to(evidence.ROOT)
-                     for key in ('CONTRACT', 'PRIOR', 'STOCK', 'ARCHIVE_REG', 'HISTORY')}
+                     for key in ('CONTRACT', 'PRIOR', 'STOCK', 'ARCHIVE_REG', 'PRINCIPALS')}
             paths['ROOT'] = root
             def write(relative, data):
                 path = root / relative
@@ -277,18 +277,10 @@ class GateEvidenceTests(unittest.TestCase):
             for source in ('control-plane/Cargo.toml', 'control-plane/Cargo.lock',
                            'rust-toolchain.toml', 'ChainworksForgeInfo.plist'):
                 write(source, b'source')
-            run = 'control-plane/crates/engine/.chainworks/runs/9271cf68-b4ad-4314-9f06-048680a7a5a0'
-            mcp = run.replace('/engine/', '/mcp-server/')
-            generated = [f'{mcp}/state/run-state.json', f'{mcp}/artifacts/active-index.json',
-                         f'{run}/state/run-state.json', f'{run}/artifacts/active-index.json',
-                         f'{run}/state/run-state.json.tmp', f'{run}/artifacts/active-index.json.tmp',
-                         'control-plane/crates/daemon/principals.json']
+            generated = ['control-plane/crates/daemon/principals.json']
             fixtures = ['control-plane/crates/daemon/tests/fixtures/principals.json',
                         'control-plane/test-support/pg-test-support/src/lib.rs',
-                        f'{mcp}/state/schema.json',
-                        f'{run}/state/schema.json',
                         'control-plane/crates/engine/.chainworks/runs/example/state/run-state.json',
-                        f'{run.replace("/engine/", "/engine/tests/fixtures/")}/artifacts/active-index.json',
                         'control-plane/crates/engine/src/orchestrator.rs']
             for path in fixtures:
                 write(path, b'original')
@@ -304,17 +296,6 @@ class GateEvidenceTests(unittest.TestCase):
                 changed = evidence.source_manifest()
                 self.assertEqual({p for p in changed if after.get(p) != changed[p]}, set(fixtures))
                 self.assertNotEqual(evidence.manifest_digest(changed), evidence.manifest_digest(before))
-
-    def test_replay_transport_and_validation_bytes_are_registered(self):
-        import hashlib
-        from p117_evidence import ROOT, source_manifest
-
-        manifest = source_manifest()
-        for module in ('transport.py', 'validation.py'):
-            path = Path('scripts/p117/history/replay') / module
-            with self.subTest(module=module):
-                expected = hashlib.sha256((ROOT / path).read_bytes()).hexdigest()
-                self.assertEqual(manifest.get(path.as_posix()), expected)
 
     def test_native_verdict_uses_its_reported_final_source_sample(self):
         import json
@@ -360,17 +341,16 @@ class GateEvidenceTests(unittest.TestCase):
 
         # Run the archived run_arm's real finally and inherited Fixture.close.
         # Only the workflow work and the responding services are substituted.
-        def finish_arm(binary, mode, row, keep, release_fault=None):
+        def finish_arm(binary, row, keep, release_fault=None):
             self.assertFalse(keep)
             row.update(run_id='run', checks={'fixture_complete': True})
             try:
-                run_arm(binary, mode, row, keep)
+                run_arm(binary, row, keep)
             except EndFixtureWork:
                 pass
 
         def capture(lab, module, mode, arm):
-            if mode != 'files':
-                acceptance.capture_release_receipts(lab, module.version, arm['run_id'], arm)
+            acceptance.capture_release_receipts(lab, module.version, arm['run_id'], arm)
 
         @contextlib.contextmanager
         def receiver(storage):
@@ -435,8 +415,7 @@ class GateEvidenceTests(unittest.TestCase):
                     self.assertTrue(all('fixture_root' not in a for a in result['arms'].values()))
                 self.assertEqual(calls, expected_calls * 2)
                 self.assertEqual(arm['receiver_verified'], failed_read is None)
-                # The historical oracle accepted zero file-side requests. Even
-                # a successfully captured API receipt cannot satisfy that pair.
+                # The recovered arm reached no receiver. One captured receipt cannot satisfy the pair.
                 self.assertFalse(result['controlled_release_passed'])
 
     def test_release_requires_matched_parents_approval_commit_and_receiver_including_recovery(self):
@@ -444,7 +423,7 @@ class GateEvidenceTests(unittest.TestCase):
         import p117_acceptance as acceptance
 
         baseline = dict(base='base', receiver_parent='base', receiver_commit='commit', tree='tree',
-                        workflow_without_transport_sha256='wf', catalog_snapshot_sha256='catalog',
+                        workflow_snapshot_sha256='wf', catalog_snapshot_sha256='catalog',
                         logical_approvals=[('release', 'granted')], logical_hashes={'approved_proposal': 'sha'},
                         logical_parents={'approved_proposal': ['proposal_current']},
                         canonical_results={'release_result': {'files_changed': 1}},
@@ -454,9 +433,10 @@ class GateEvidenceTests(unittest.TestCase):
         arms = {name: copy.deepcopy(baseline) for name in acceptance.RELEASE_ARMS}
         self.assertTrue(all(acceptance.compare_release_arms(arms).values()))
         for mode, name, changed in (
-                ('files', 'independent_receiver_requests', 0), ('api', 'independent_receiver_requests', 2),
-                ('files', 'receiver_bytes_verified', False), ('api', 'receiver_commit', 'other'),
-                ('files', 'logical_parents', {}), ('api', 'logical_hashes', {'approved_proposal': 'other'}),
+                ('api', 'independent_receiver_requests', 0), ('api-recovery', 'independent_receiver_requests', 2),
+                ('api', 'receiver_bytes_verified', False), ('api-recovery', 'receiver_commit', 'other'),
+                ('api', 'workflow_snapshot_sha256', 'other'),
+                ('api', 'logical_parents', {}), ('api', 'logical_hashes', {'approved_proposal': 'other'}),
                 ('api-recovery', 'logical_approvals', []), ('api-recovery', 'checks', {'lost_reply': False}),
                 ('api-recovery', 'canonical_results', {'release_result': {'files_changed': 2}})):
             with self.subTest(mode=mode, name=name):
@@ -464,7 +444,7 @@ class GateEvidenceTests(unittest.TestCase):
                 trial[mode][name] = changed
                 self.assertFalse(all(acceptance.compare_release_arms(trial).values()))
 
-    def test_api_pair_is_judged_apart_from_the_file_control_and_poisoned_storage_fails(self):
+    def test_release_pair_rejects_poisoned_storage_and_a_missing_arm(self):
         import copy
         import p117_acceptance as acceptance
 
@@ -476,20 +456,18 @@ class GateEvidenceTests(unittest.TestCase):
                    independent_receiver_actions=1, independent_receiver_requests=1)
         arms = {name: copy.deepcopy(arm) for name in acceptance.RELEASE_ARMS}
         self.assertEqual(acceptance.failed_release_checks(acceptance.compare_release_arms(arms)), [])
-        # A disturbed file control still fails the release, never the independent API pair.
-        arms['files']['canonical_results'] = readback('degraded')
+        # Either arm can carry the fault.
+        arms['api']['canonical_results'] = readback('degraded')
         self.assertEqual(acceptance.failed_release_checks(acceptance.compare_release_arms(arms)),
                          ['equal_canonical_results', 'projections_not_poisoned'])
-        self.assertTrue(all(acceptance.compare_release_arms(arms, acceptance.API_RELEASE_ARMS).values()))
         # Equality alone would accept the same fault in every arm.
         for name in arms:
             arms[name]['canonical_results'] = readback('degraded')
-        for scope in (acceptance.RELEASE_ARMS, acceptance.API_RELEASE_ARMS):
-            self.assertEqual(acceptance.failed_release_checks(acceptance.compare_release_arms(arms, scope)),
-                             ['projections_not_poisoned'])
+        self.assertEqual(acceptance.failed_release_checks(acceptance.compare_release_arms(arms)),
+                         ['projections_not_poisoned'])
         del arms['api-recovery']
         with self.assertRaises(KeyError):
-            acceptance.compare_release_arms(arms, acceptance.API_RELEASE_ARMS)
+            acceptance.compare_release_arms(arms)
 
     def test_release_rehashes_actual_receiver_archive_and_rejects_replaced_bytes(self):
         import hashlib
@@ -514,24 +492,19 @@ class GateEvidenceTests(unittest.TestCase):
             path.write_bytes(b'X' * path.stat().st_size)
             self.assertFalse(acceptance.controlled_receiver_bytes(root, arm))
 
-    def test_file_window_waits_for_projection_and_preserves_a_failed_fixture(self):
+    def test_failed_window_preserves_its_accepted_versions(self):
         import json
         from unittest.mock import patch, Mock
         import p117_workload as workload
         import p117_postgres_window as window
 
         lab = Mock()
-        lab.read.side_effect = [[dict(accepted=2, indexed=1)], [dict(accepted=2, indexed=2)]]
-        with patch.object(window.time, 'sleep') as sleep:
-            window.wait_for_projection(lab, [('r', None)], 'files', 1)
-            sleep.assert_called_once_with(.1)
         with tempfile.TemporaryDirectory() as name:
             root = Path(name)
             candidate = root / 'candidate'
             candidate.write_bytes(b'local test candidate')
             output = root / 'window.json'
-            lab.read.side_effect = None
-            lab.read.return_value = [dict(artifact_id=1), dict(artifact_id=2)]
+            lab.read.return_value = [dict(generation=1), dict(generation=2)]
             lab.root = root
             driver = Mock()
             driver.TrialLab.return_value = lab
@@ -539,8 +512,8 @@ class GateEvidenceTests(unittest.TestCase):
                   patch.object(workload, 'isolated_postgres', return_value=nullcontext(('owned', 6543))),
                   patch.object(window, 'run_window', side_effect=ValueError('public receipt mismatch'))):
                 with self.assertRaisesRegex(ValueError, 'public receipt mismatch'):
-                    workload.run_window(candidate, workload.sha256(candidate), output, 1, 'F')
-                self.assertEqual(len(json.loads((root / 'window-fixture/artifact-index.json').read_text())), 2)
+                    workload.run_window(candidate, workload.sha256(candidate), output, 1)
+                self.assertEqual(len(json.loads((root / 'window-fixture/accepted-versions.json').read_text())), 2)
                 lab.observer.close.assert_called_once()
                 lab.close.assert_called_once()
 
@@ -548,23 +521,19 @@ class GateEvidenceTests(unittest.TestCase):
         from unittest.mock import Mock
         from p117_postgres_window import operator_plans
         targets = [{'approve': {'args': {'approval_id': 'a'}, 'stage': 's', 'run': 'r'}}]
-        for api in (False, True):
-            for prior in (None, 's', 'other'):
-                with self.subTest(api=api, prior=prior):
-                    lab, driver, db = Mock(), Mock(), Mock()
-                    lab.offline.return_value = nullcontext(db)
-                    db.execute.return_value.fetchone.side_effect = [(prior,), ('s',)]
-                    driver.postgres_operator_plans.return_value = (
-                        [dict(approval_id='a', stage_after=prior or 's')] if api else [])
-                    if prior == 'other':
-                        with self.assertRaisesRegex(ValueError, 'attempt'):
-                            operator_plans(driver, lab, 'source', targets)
-                        lab.start.assert_not_called()
-                    else:
+        bound = dict(approval_id='a', stage_after='s')
+        for links, valid in (([bound], True), ([dict(bound, stage_after='other')], False),
+                             ([dict(bound, approval_id='b')], False), ([bound, bound], False), ([], False)):
+            with self.subTest(links=links):
+                lab, driver = Mock(), Mock()
+                driver.postgres_operator_plans.return_value = links
+                if valid:
+                    operator_plans(driver, lab, 'source', targets)
+                    lab.start.assert_called_once()
+                else:
+                    with self.assertRaisesRegex(ValueError, 'attempt'):
                         operator_plans(driver, lab, 'source', targets)
-                        lab.start.assert_called_once()
-                    inserts = [c.args[1] for c in db.execute.call_args_list if c.args[0].startswith('INSERT')]
-                    self.assertEqual(inserts, [('a', 's')] if not api and prior is None else [])
+                    lab.start.assert_not_called()
 
     def test_archive_profiles_are_confined_to_known_fixture_roles(self):
         import json
@@ -637,43 +606,6 @@ class GateEvidenceTests(unittest.TestCase):
         original['continued_from_run_id'] = 'another-run'
         with self.assertRaisesRegex(ValueError, 'schema changed'):
             standalone_report(fixture)
-
-    def test_controlled_projection_uses_only_registered_owner_path(self):
-        from p117_acceptance import ARTIFACT_PATH_QUERY, controlled_file
-        from unittest.mock import Mock
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder).resolve()
-            source = root / '.chainworks/runs/r/state/run-state.json'
-            source.parent.mkdir(parents=True)
-            source.write_text('terminal projection')
-            lab = Mock(root=root, workspaces=[root])
-            registered = {'file_path': str(source)}
-            lab.read.return_value = [registered, registered]
-            self.assertEqual(controlled_file(lab, 'r', 'run_state'), 'terminal projection')
-            lab.read.assert_called_once_with(ARTIFACT_PATH_QUERY, ('r', 'run-state.json'))
-            for rows in ([], [registered, {'file_path': 'unrelated/run-state.json'}]):
-                lab.read.return_value = rows
-                with self.assertRaisesRegex(ValueError, 'unregistered or ambiguous'):
-                    controlled_file(lab, 'r', 'run_state')
-            lab.read.return_value = [registered]
-            target = root / 'different.json'
-            source.rename(target)
-            source.symlink_to(target)
-            with self.assertRaisesRegex(ValueError, 'unexpected terminal'):
-                controlled_file(lab, 'r', 'run_state')
-
-    def test_file_terminal_state_preserves_scope_and_requires_completion(self):
-        from p117_acceptance import file_final_outputs, file_terminal_state
-        from types import SimpleNamespace
-        module = SimpleNamespace(FINAL={'run_report': {'summary': 'done'}, 'run_state': {}})
-        self.assertEqual(file_final_outputs(module), {'run_report': {'summary': 'done'}})
-        self.assertIn('run_state', module.FINAL)
-        data = dict(run_id='r', current_state='end', status='completed')
-        self.assertEqual(file_terminal_state(data, 'r', 'end'),
-                         {'status': 'completed', 'next_stage': 'end'})
-        for bad in (dict(status='running'), dict(current_state='other'), dict(run_id='other')):
-            with self.assertRaisesRegex(ValueError, 'terminal file projection'):
-                file_terminal_state({**data, **bad}, 'r', 'end')
 
     def test_imported_db3_retry_requires_the_exact_startup_completion(self):
         from unittest.mock import Mock
@@ -776,7 +708,7 @@ class GateEvidenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             ws = Path(root) / 'workspaces'
             ws.mkdir()
-            control = ws / 'p070-r4-files-reject'
+            control = ws / 'p070-r4-other'
             control.mkdir()
             with patch.object(guard.subprocess, 'run', return_value=subprocess.CompletedProcess([], -9)):
                 command, evidence = guard.guard_repair(Path(root))
@@ -796,7 +728,7 @@ class GateEvidenceTests(unittest.TestCase):
             path = Path(name)
             trials = acceptance.schedule(path,path/'candidate',None)
             self.assertFalse(acceptance.archive_inputs(None)['available'])
-            self.assertEqual(len([t for t in trials if t['kind']=='load']),12)
+            self.assertEqual(len([t for t in trials if t['kind']=='load']),6)
             cuts = [t for t in trials if t['kind']=='reply-loss']
             self.assertEqual([t['case'] for t in cuts], ['p070-r14','p106-r5'])
             for cut in cuts:
@@ -806,8 +738,12 @@ class GateEvidenceTests(unittest.TestCase):
                                                if t['kind']=='clean' and t['case']==cut['case']])
             self.assertEqual({t['expected_live_agents'] for t in trials if t['kind']=='load'},{2,20})
             self.assertTrue(all(not t.get('requires_original_archives') for t in trials if t['kind'] in ('load','db3','verify-load')))
-            self.assertEqual({tuple(t['modes']) for t in trials if t['kind']=='crash'},{('files',),('api',)})
-            load, verifier, _ = workload.drivers()
+            self.assertEqual(sorted(t['name'] for t in trials), sorted([
+                'filesystem-calibration', 'release', 'loaded-restart', 'p070-r4-repair', 'verify-load-1', 'verify-load-10',
+                *(f'load-{tier}-{i}' for tier in (1,10) for i in (1,2,3)), *('stock-'+case for case in acceptance.CASES),
+                *(f'{case}-{cut}' for case in ('p070-r14','p106-r5') for cut in ('clean','crash','reply-loss'))]))
+            self.assertTrue(all('--modes' not in t.get('command',()) for t in trials))
+            verifier, _ = workload.drivers()
             expected, actual = verifier.expected_workload(workload.documents(),10)
             self.assertEqual(len(expected),80)
             self.assertGreater(actual['logical_bytes'],actual['unique_bytes'])
@@ -862,7 +798,7 @@ class GateEvidenceTests(unittest.TestCase):
                         stops.append(crash)
                         self.process.returncode = -9 if crash else 0
 
-                    def check_transport(self, rid, mode):
+                    def check_transport(self, rid):
                         return {'workflow_snapshot_hash': acceptance.sha256(stock.PRESET)}
 
                     def log_events(self):
@@ -960,25 +896,49 @@ class GateEvidenceTests(unittest.TestCase):
                         acceptance.check_archive(trial, report, acceptance.sha256(candidate), observed)
 
     def test_frozen_verifiers_reject_incomplete_and_wrong_candidate_archive_reports(self):
+        import copy
         import p117_acceptance as acceptance
         import json
         directory = acceptance.PRIOR / 'candidate-d7752e27b912'
         clean = json.loads((directory/'clean.json').read_text())
         trial = {'kind':'clean','case':'p070-r14'}
-        # The frozen input contains all four runs; isolate this case's matched pair.
+        # The frozen input contains all four runs under their archived labels; isolate this case.
         case = trial['case']
         clean['source'] = {case:clean['source'][case]}
-        clean['runs'] = {name:row for name,row in clean['runs'].items() if name.startswith(case+'-')}
+        clean['runs'] = {case+'-clean':clean['runs'][case+'-api-clean']}
         acceptance.check_archive(trial,clean,clean['binary_sha256'])
         with self.assertRaises(ValueError):
             acceptance.check_archive(trial,clean,'wrong')
-        clean['runs'].pop(next(iter(clean['runs'])))
-        with self.assertRaises(ValueError):
-            acceptance.check_archive(trial,clean,clean['binary_sha256'])
+
+        def author(run):
+            return next(e for e in run['final']['peer'] if e['type']=='begin' and e['stage']=='author')
+
+        def observer(run):
+            return next(e for e in run['final']['peer'] if e['type']=='begin' and e['stage']=='observe')
+        for change in (
+                lambda run: run['final']['records']['proposal_current'].update(sha256='0'*64),
+                lambda run: run['final']['records']['proposal_current'].update(exact_bytes=False),
+                lambda run: run['final']['records']['proposal_current'].update(generation=99),
+                lambda run: author(run)['versioned_inputs'][0].update(received_content_sha256='0'*64),
+                lambda run: author(run)['versioned_inputs'].pop(),
+                lambda run: observer(run)['versioned_inputs'][0].update(received_content_sha256='0'*64),
+                lambda run: author(run).update(file_outputs_declared=['proposal_current']),
+                lambda run: run['commands']['approve']['journal_rows'].append({'result_status':'completed'}),
+                lambda run: run['commands']['approve']['decisions'].append({'decision':'approved'}),
+                lambda run: run['commands']['approve']['redelivery']['result'].update(request_id='other'),
+                lambda run: run['final']['stages'].pop(),
+                lambda run: run['final'].update(effects_count=1)):
+            changed = copy.deepcopy(clean)
+            change(changed['runs'][case+'-clean'])
+            with self.assertRaises(ValueError):
+                acceptance.check_archive(trial,changed,clean['binary_sha256'])
+        for runs in ({}, {'p070-r14-crash':clean['runs'][case+'-clean']}, {**clean['runs'],'other':{}}):
+            with self.assertRaisesRegex(ValueError, 'archive run'):
+                acceptance.check_archive(trial,{**clean,'runs':runs},clean['binary_sha256'])
 
     def test_crash_requires_same_command_reply_at_each_restart(self):
         import p117_acceptance as acceptance
-        trial = dict(case='p070-r14', kind='crash', modes=['api'])
+        trial = dict(case='p070-r14', kind='crash')
         receipt = dict(agent_execution_id='A', status='staged', idempotency_key='A')
         cut = dict(exit=-9,old_pid=1,new_pid=2,staged_receipt=receipt,redelivery=dict(result=receipt))
         second = dict(exit=-9,old_pid=2,new_pid=3,before={'proof':'A'},after={'proof':'A'},redelivery=dict(result=receipt))
@@ -986,7 +946,7 @@ class GateEvidenceTests(unittest.TestCase):
                       all_three_bytes_match=True,one_author_generation=True,unchanged_after_redelivery=True)
         row = self.scoped_run()
         row.update(crash=cut,after_commit_restart=second,durable_recovery_checks=checks)
-        report = dict(binary_sha256='candidate',runs={'p070-r14-api-crash':row})
+        report = dict(binary_sha256='candidate',runs={'p070-r14-crash':row})
         acceptance.check_archive(trial,report,'candidate')
         for restart in (cut,second):
             for failed in [dict(error='refused'),dict(result=dict(receipt,idempotency_key='B'))]:

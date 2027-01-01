@@ -433,7 +433,7 @@ pub(crate) async fn dispatch_sources(pool: &sqlx::PgPool,
 ) -> Result<Vec<SourceReference>> {
     let stage = request.stage_execution_id.as_deref().context("input_context_review_stage_missing")?;
     let mut sources = BTreeMap::new();
-    if let Some(records) = request.input_manifest.as_ref().and_then(|manifest| manifest.workflow_records())
+    if let Some(records) = request.input_manifest.as_ref().map(|manifest| manifest.workflow_records())
     {
         for record in records {
             if !record.name.starts_with("retained_draft/") {
@@ -625,8 +625,9 @@ mod tests {
             .bind(&verified.sha256).fetch_one(&pool).await?;
         assert!(inline.is_none(), "regression must exercise an external >2048-byte proposal");
         // Make any attempted filesystem read fail deterministically after the
-        // pre-writer validation. SQLite metadata remains fully available.
-        let path = std::path::PathBuf::from(format!("{}.workflow-objects", db_path.display())).join(&verified.sha256);
+        // pre-writer validation. The database stays fully available.
+        let objects: String = sqlx::query_scalar("SELECT current_setting('chainworks.objects')").fetch_one(&pool).await?;
+        let path = std::path::PathBuf::from(objects).join(&verified.sha256);
         std::fs::rename(&path, dir.path().join("verified-proposal"))?;
         let op = db::writer::class_a_operation("workflow_outputs.commit", db::write_class::WriteLane::CriticalBarrier, "aggregate-index");
         let mut tx = db::writer::begin_registered_immediate_transaction(&pool, op, "test").await?;
@@ -649,6 +650,7 @@ mod tests {
 
     async fn revocation_case(case: &str) -> Result<()> {
         let pool = crate::pg_fixture::open("").await?;
+        db::writer::register_shared_writer(&pool, std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()))).await?;
         let (run, idea, stage, agent) = (RunId::new(), IdeaId::new(), StageExecutionId::new(), AgentExecutionId::new());
         sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES($1,'review','review','2026-12-09T00:00:00Z')")
             .bind(idea.to_string()).execute(&pool).await?;
@@ -797,6 +799,7 @@ mod tests {
     #[tokio::test]
     async fn review_context_first_accepted_backlog_readback_precedes_rereview() -> Result<()> {
         let pool = crate::pg_fixture::open("").await?;
+        db::writer::register_shared_writer(&pool, std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()))).await?;
         let (run, stage) = (RunId::new(), StageExecutionId::new());
         let stage_id = stage.to_string();
         seed_review_run(&pool, run, &stage_id, None).await?;

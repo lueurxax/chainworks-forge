@@ -49,42 +49,32 @@ pub async fn decision_for_stage(
     run: RunId,
     stage: &str,
     attempt: Option<domain::ids::StageExecutionId>,
-    legacy_files: bool,
 ) -> Result<Option<String>> {
     if let Some(store) = crate::session_store::operator_owner(pool).await? {
         return crate::session_store::transition_inputs::decision(
-            &store, run, stage, attempt, legacy_files,
+            &store, run, stage, attempt,
         ).await;
     }
-    decision_for_attempt(&mut *pool.acquire().await?, run, stage, attempt, legacy_files).await
+    decision_for_attempt(&mut *pool.acquire().await?, run, stage, attempt).await
 }
 
-/// Resolve the latest request for this gate against its exact attempt. Historical
-/// file requests without a link are usable only within one unambiguous stage lifetime.
+/// Resolve the latest request for this gate against its exact attempt.
 pub async fn decision_for_attempt(
     conn: &mut sqlx::PgConnection,
     run: RunId,
     stage: &str,
     attempt: Option<domain::ids::StageExecutionId>,
-    legacy_files: bool,
 ) -> Result<Option<String>> {
     Ok(sqlx::query_scalar(
         "WITH target AS (
-             SELECT id,started_at,completed_at FROM stage_executions
+             SELECT id FROM stage_executions
              WHERE run_id=$1 AND stage_id=$2 AND ($3::text IS NULL OR id=$3) ORDER BY rowid DESC LIMIT 1
          )
-         SELECT a.decision FROM target s JOIN approvals a ON a.run_id=$1 AND a.stage_id=$2
-         LEFT JOIN workflow_gate_approval_attempts g ON g.approval_id=a.id
-         WHERE g.stage_execution_id=s.id OR (
-             $4 AND g.approval_id IS NULL AND (s.started_at::timestamptz)<=(a.requested_at::timestamptz)
-             AND (s.completed_at IS NULL OR (a.requested_at::timestamptz)<=(s.completed_at::timestamptz))
-             AND NOT EXISTS (SELECT 1 FROM stage_executions other WHERE other.run_id=$1 AND other.stage_id=$2
-                 AND other.id<>s.id AND ((other.started_at::timestamptz) IS NULL
-                     OR ((other.started_at::timestamptz)<=(a.requested_at::timestamptz) AND (other.completed_at IS NULL
-                         OR (other.completed_at::timestamptz) IS NULL OR (other.completed_at::timestamptz)>=(a.requested_at::timestamptz)))))
-         ) ORDER BY a.rowid DESC LIMIT 1"
+         SELECT a.decision FROM target s JOIN workflow_gate_approval_attempts g ON g.stage_execution_id=s.id
+         JOIN approvals a ON a.id=g.approval_id AND a.run_id=$1 AND a.stage_id=$2
+         ORDER BY a.rowid DESC LIMIT 1"
     ).bind(run.to_string()).bind(stage).bind(attempt.map(|id| id.to_string()))
-        .bind(legacy_files).fetch_optional(conn).await?)
+        .fetch_optional(conn).await?)
 }
 
 async fn find_by_id_exec<'e>(

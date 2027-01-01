@@ -2,7 +2,6 @@
 import hashlib
 import json
 from pathlib import Path
-import re
 import shutil
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -11,7 +10,6 @@ PRIOR = ROOT / 'scripts/p117/history/native-cutover'
 STOCK = ROOT / 'scripts/p117/default-api'
 PEER = ROOT / 'scripts/review_storage_pg/peer.py'
 ARCHIVE_REG = PRIOR.parent / 'receipt-recovery/candidate-28e0660b08a6/registration.json'
-HISTORY = STOCK / 'load/summary.json'
 
 
 def sha256(path):
@@ -28,19 +26,8 @@ def rollout_fixture(name):
             / Path(name).relative_to('docs/evidence/rollout-contract'))
 
 
-# The engine exports run projections to the run UUID's meta-root using an
-# adjacent .tmp file and rename. The crate-local daemon principal store is mutable auth data.
-_RUN_EXPORT = re.compile(
-    r'control-plane/crates/(?:engine|mcp-server)/\.chainworks/runs/'
-    r'[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/'
-    r'(?:state/run-state\.json|artifacts/active-index\.json)(?:\.tmp)?'
-)
-
-
-def _generated_runtime_output(path):
-    relative = path.relative_to(ROOT).as_posix()
-    return (relative == 'control-plane/crates/daemon/principals.json'
-            or _RUN_EXPORT.fullmatch(relative) is not None)
+# The crate-local daemon principal store is mutable auth data.
+PRINCIPALS = ROOT / 'control-plane/crates/daemon/principals.json'
 
 
 def source_manifest():
@@ -50,7 +37,7 @@ def source_manifest():
                  'Chainworks Forge.xcodeproj', 'TestPlans', 'examples', 'scripts'):
         paths.update(p for p in (ROOT / tree).rglob('*') if p.is_file()
                      and not {'__pycache__','xcuserdata','.git','.DS_Store'}.intersection(p.parts)
-                     and p.suffix != '.pyc' and not _generated_runtime_output(p))
+                     and p.suffix != '.pyc' and p != PRINCIPALS)
     return {str(p.relative_to(ROOT)): sha256(p) for p in sorted(paths)}
 
 
@@ -80,7 +67,7 @@ def obligations():
         'E2': 'Original archive repair/quality comparison, complete matched route and stale competitor',
         'E3': 'Original archive matched crash windows, replay and complete route comparison',
         'E4': 'Complete stock route, receiver reconciliation, identity and second restart',
-        'DB1': 'Verified operator windows at both tiers, absolute and relative command latency and durable outcome',
+        'DB1': 'Verified operator windows at both tiers, absolute command latency and durable outcome',
         'DB2': 'WAL, pinned exact version and marked authorized search/queue catch-up during continued writes',
         'DB3': 'Matched loaded restart, replay, accepted versions, conflict and pinned receipt identity',
         'profile_matrix': 'All supported workflows and installed real adapter profiles',
@@ -94,12 +81,3 @@ def update_obligation(rows, key, status, observation):
     row['observations'].append(observation)
     if row['status'] != 'failed':
         row['status'] = status
-
-
-def relative_history():
-    measured = json.loads(HISTORY.read_text())
-    windows = [w['commands']['retry']['p99'] for w in measured['windows'] if w['mode']=='api']
-    ceiling = measured['file_ceiling_ms']['retry']['p99']
-    return {'source':str(HISTORY.relative_to(ROOT)), 'source_sha256':sha256(HISTORY),
-            'binary_sha256':measured['binary_sha256'],'api_max_retry_p99_ms':max(windows),
-            'file_ceiling_retry_p99_ms':ceiling,'status':'failed' if max(windows)>ceiling else 'passed'}

@@ -87,8 +87,7 @@ use serde::{Deserialize, Serialize};
     #[serde(default)] pub toolchain_home: Option<String>, #[serde(default)] pub toolchain_go_scope_enabled: bool,
     /// P079: Contract-repair canonical paths; grants only exact `fs.write` matches and denies all else.
     #[serde(default)] pub p079_repair_canonical_paths: Option<Vec<String>>, } fn default_owner_kind() -> String { "stage_execution".to_string() }
-fn default_attempt_number() -> u32 { 1 } impl ExecutionRequest { pub(crate) fn uses_workflow_records(&self) -> bool { self.input_manifest.as_ref()
-            .and_then(input_context::InputManifest::workflow_records).is_some() } pub fn execution_root(&self) -> Result<&str> {
+fn default_attempt_number() -> u32 { 1 } impl ExecutionRequest { pub(crate) fn uses_workflow_records(&self) -> bool { self.input_manifest.is_some() } pub fn execution_root(&self) -> Result<&str> {
         Ok(domain::execution_root::select_execution_root(&self.workspace_root, self.worktree_root.as_deref(), self.worktree_write_enabled,
             self.worktree_strategy.as_deref(),)?) } pub fn brokered_xcode_intents(&self) -> Vec<&BrokeredXcodeMcpIntent> { self.mcp_servers.iter()
             .filter_map(|server| match &server.transport { ResolvedMcpServerTransport::XcodeBrokerIntent { intent } if intent.provider_http_required => {

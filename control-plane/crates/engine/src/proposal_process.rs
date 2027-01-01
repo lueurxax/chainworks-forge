@@ -103,23 +103,7 @@ current_agent), ).await }
 /// its original author and any prior repair dispatches on that root.
 pub async fn allows_bound_retry_restore (pool : &PgPool, revision : &db::repos::workflow_outputs::drafts::DraftRevision, current_agent : &str, ) -> Result <
 bool > { prove_processes (pool, revision.basis.run_id, &revision.basis.source_agent_execution_id, None, Some (current_agent), ).await }
-/// Private file capture needs the exact current claim and the same process
-/// termination evidence as staged recovery.
-pub async fn allows_current_file_capture (pool : &PgPool, run : RunId, stage : &str, agent : &str, ) -> Result < bool > { let active : bool = sqlx::
-query_scalar ("SELECT EXISTS(SELECT 1
-            FROM workflow_proposal_provider_processes p
-            JOIN artifact_source_generation_claims c ON c.run_id=p.run_id
-              AND c.stage_execution_id=p.stage_execution_id AND c.agent_execution_id=p.agent_execution_id
-              AND c.source_work_item_id=p.source_work_item_id
-            JOIN work_items w ON w.id=c.source_work_item_id AND w.run_id=c.run_id
-            JOIN runs r ON r.id=c.run_id
-            WHERE p.run_id=$1 AND p.stage_execution_id=$2 AND p.agent_execution_id=$3
-              AND p.dispatch_key='primary' AND c.owner_kind='stage_execution' AND c.owner_id=c.stage_execution_id
-              AND c.claim_state='active' AND c.closed_at IS NULL
-              AND c.superseded_at IS NULL AND c.superseding_work_item_id IS NULL
-              AND c.superseded_by_agent_execution_id IS NULL
-              AND r.status='running' AND r.cancellation_requested_at IS NULL AND w.status='running')", ).bind (run.to_string ()).bind (stage).bind (agent).
-fetch_one (pool).await?; if !active { return Ok (false); } prove_processes (pool, run, agent, None, None).await } #[derive (Clone, Debug, PartialEq, Eq)]
+ #[derive (Clone, Debug, PartialEq, Eq)]
 struct ProcessIdentity { pid : i64, group : i64, uid : i64, start : String, } #[derive (sqlx::FromRow)] struct ProcessRecord { agent_execution_id : String,
 dispatch_key : String, process_kind : String, process_id : Option < i64 >, process_group_id : Option < i64 >, process_uid : Option < i64 >,
 process_start_identity : Option < String >, terminated_at : Option < String >, sandbox_lifetime : Option < String >, } async fn prove_processes (pool : &

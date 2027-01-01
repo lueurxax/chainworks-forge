@@ -1,5 +1,5 @@
 //! Manual gate creation on a claimed AdvanceRun. The stage guard, run,
-//! approval, binding, inbox membership and mandatory export share a commit.
+//! approval, binding, inbox membership and progress revision share a commit.
 use super::{progress, Run, Store};
 use anyhow::{ensure, Context, Result};
 use chrono::{DateTime, Utc};

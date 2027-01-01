@@ -172,32 +172,13 @@ pub fn write_pre_cleanup_publication(
 }
 
 pub async fn wal_checkpoint_before_readback(pool: &sqlx::PgPool) -> Result<()> {
-    use sqlx::Row;
-    let row = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
-        .fetch_one(pool)
-        .await
-        .context("wal_checkpoint(TRUNCATE) PRAGMA failed")?;
-    // Column 0: blocked (1 = could not checkpoint all pages due to active readers)
-    let blocked: i64 = row.try_get(0).unwrap_or(0);
-    if blocked != 0 {
-        // One retry with PASSIVE mode (caller should have closed read handles first).
-        let retry_row = sqlx::query("PRAGMA wal_checkpoint(PASSIVE)")
-            .fetch_one(pool)
-            .await
-            .context("wal_checkpoint(PASSIVE) fallback PRAGMA failed")?;
-        // PRAGMA wal_checkpoint result columns: 0=busy, 1=log (total frames), 2=checkpointed
-        let busy: i64 = retry_row.try_get(0).unwrap_or(1);
-        let log: i64 = retry_row.try_get(1).unwrap_or(1);
-        let checkpointed: i64 = retry_row.try_get(2).unwrap_or(0);
-        if busy != 0 || log != checkpointed {
-            return Err(anyhow::anyhow!(
-                "wal_checkpoint: busy={busy} log={log} checkpointed={checkpointed}; \
-                 {} WAL frames remain after PASSIVE retry; \
-                 readback aborted to prevent stale WAL state",
-                log.saturating_sub(checkpointed),
-            ));
-        }
-    }
+    sqlx::query(
+        "SELECT pg_current_wal_flush_lsn() WHERE NOT pg_is_in_recovery()
+        AND current_setting('synchronous_commit')='on'",
+    )
+    .fetch_one(pool)
+    .await
+    .context("durable_primary_required")?;
     Ok(())
 }
 

@@ -4,21 +4,18 @@ use acp::AcpRuntimeManager;
 use anyhow::{anyhow, Context, Result};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use db::repos::{
-    agent_execution_runtime_facts, agent_executions, approvals, artifact_contracts,
-    code_writer_completion_receipts, escalation, output_contract_repair as ocr_repo, projections,
+    agent_execution_runtime_facts, agent_executions, approvals, escalation, output_contract_repair as ocr_repo, projections,
     retry_payload_recovery_events, retry_stage_execution_authorities, runs, sessions, side_effects,
     stages, startup_repairs, work_items, workflow_conflicts,
 };
 use db::{work_item::{WorkItemKind, WorkItemStatus}, write_class::WriteLane, writer::class_a_operation};
 use domain::agent::{AgentExecutionRuntimeFacts, AgentFailureKind, AgentOutputSettlement, AgentStatus, OperatorActionHint};
 use domain::approval::ApprovalDecision;
-use domain::code_writer_completion::{CodeWriterCompletionOutputDecisionRecord, CodeWriterCompletionReceiptRecord, CodeWriterCompletionTextCaptureRecord};
 use domain::{escalation::EscalationEvent, provider::InvokeAgentCapacityConfig, retry_authority::{RetryAuthorityState, RetryPayloadRecoveryEvent}};
 use domain::{run::{Run, RunStatus}, session::{SessionEvent, SessionEventType, SessionGenerationStatus}, stage::{StageSettlementKind, StageStatus}};
-use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 
 use crate::{event_bus::EventSender, work_queue::WorkQueue};
 
@@ -142,9 +139,6 @@ fn p092_recovery_reason_code(stale_fields: &[&'static str]) -> &'static str {
     else if stale_fields.iter().any(|f| f.starts_with("source_")) { "retry_payload_source_provenance_ignored_for_target" }
     else { "valid_retry_invoke_completion_recovered" }
 }
-fn p088_startup_receipt_recovery_max_files() -> usize {
-    std::env::var("CHAINWORKS_P088_STARTUP_RECEIPT_RECOVERY_MAX_FILES").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(256)
-}
 fn terminal_human_pause_suppresses_targeted_retry(payload: &serde_json::Value) -> bool {
     payload.pointer("/targeted_retry/reason").and_then(serde_json::Value::as_str) != Some("operator_targeted_retry")
 }
@@ -249,16 +243,6 @@ pub struct RecoverySummary {
     pub oldest_recovered_queued_age_ms: Option<i64>,
     pub affected_run_count: i64,
     pub next_retry_or_backoff_time: Option<chrono::DateTime<Utc>>,
-}
-
-#[derive(Deserialize)]
-struct P088CompletionReceiptArtifact {
-    schema_version: String,
-    receipt: CodeWriterCompletionReceiptRecord,
-    #[serde(default)]
-    text_captures: Vec<CodeWriterCompletionTextCaptureRecord>,
-    #[serde(default)]
-    output_decisions: Vec<CodeWriterCompletionOutputDecisionRecord>,
 }
 
 pub async fn persist_failed_stage_recovery_snapshot(pool: &PgPool, stage_execution_id: domain::ids::StageExecutionId, failed_at: chrono::DateTime<Utc>) -> Result<String> {
@@ -438,8 +422,6 @@ impl RecoveryService {
     }
 
     pub async fn run_startup_repair(&self) -> Result<RecoverySummary> {
-        // Restore accepted native pointers before any startup AdvanceRun catchup.
-        crate::workflow_bundle::recover_runtime_exports(&self.pool).await?;
         let cancelled_terminal_invariant_repairs = self.repair_cancelled_run_terminal_invariants().await?;
         if cancelled_terminal_invariant_repairs > 0 { warn!(repaired = cancelled_terminal_invariant_repairs, "Startup recovery restored cancelled run terminal invariants"); }
         let active_runs = runs::list_recoverable(&self.pool).await?;
@@ -521,22 +503,6 @@ impl RecoveryService {
 
         for run in &active_runs {
             let mut repaired_run = false;
-            match self.recover_p088_completion_receipt_artifacts(run).await {
-                Ok(recovered_receipts) if recovered_receipts > 0 => {
-                    repaired_run = true;
-                    info!(run_id = %run.id, recovered_receipts = recovered_receipts, "Startup recovery reconciled P088 completion receipt artifacts");
-                }
-                Ok(_) => {}
-                Err(e) => warn!(run_id = %run.id, error = %e, "Failed to recover P088 completion receipt artifacts during startup"),
-            }
-            match self.recover_p090_output_settlement_rows(run).await {
-                Ok(recovered_rows) if recovered_rows > 0 => {
-                    repaired_run = true;
-                    info!(run_id = %run.id, recovered_rows = recovered_rows, "Startup recovery reconciled P090 output settlement rows");
-                }
-                Ok(_) => {}
-                Err(e) => warn!(run_id = %run.id, error = %e, "Failed to recover P090 output settlement rows during startup"),
-            }
             // Legacy body repair belongs to its durable independent worker;
             // neither a cold cache nor remote outage delays daemon readiness.
             if let Err(e) = db::review_storage::repair::enqueue_run(&self.pool, run.id).await {
@@ -777,55 +743,6 @@ impl RecoveryService {
             warn!(requeued = requeued, stale_cutoff = %stale_cutoff, "Startup recovery requeued stale ACP startup InvokeAgent work items");
         }
         Ok(requeued)
-    }
-
-    async fn recover_p088_completion_receipt_artifacts(&self, run: &Run) -> Result<usize> {
-        let max_files = p088_startup_receipt_recovery_max_files();
-        if max_files == 0 {
-            debug!(run_id = %run.id, "P088 startup completion receipt artifact recovery disabled by max-files=0");
-            return Ok(0);
-        }
-        let p088_root = Path::new(&run.artifact_root).join("evidence").join("p088");
-        if !p088_root.exists() { return Ok(0); }
-        let (mut recovered, mut inspected) = (0usize, 0usize);
-        for entry in std::fs::read_dir(&p088_root)? {
-            if inspected >= max_files {
-                warn!(run_id = %run.id, root = %p088_root.display(), inspected = inspected, max_files = max_files, "P088 startup completion receipt artifact recovery truncated to keep daemon startup bounded");
-                break;
-            }
-            let Ok(entry) = entry else { continue; };
-            inspected += 1;
-            let path = entry.path().join("code-writer-completion-receipt-v1.json");
-            if !path.exists() { continue; }
-            let raw = match std::fs::read_to_string(&path) {
-                Ok(raw) => raw,
-                Err(e) => { warn!(path = %path.display(), error = %e, "Failed to read P088 receipt artifact during startup recovery"); continue; }
-            };
-            let artifact: P088CompletionReceiptArtifact = match serde_json::from_str(&raw) {
-                Ok(artifact) => artifact,
-                Err(e) => { warn!(path = %path.display(), error = %e, "Failed to parse P088 receipt artifact during startup recovery"); continue; }
-            };
-            if artifact.schema_version != "code_writer_completion_receipt_v1" { continue; }
-            if artifact.receipt.run_id != run.id {
-                debug!(run_id = %run.id, artifact_run_id = %artifact.receipt.run_id, path = %path.display(), "Skipping P088 receipt artifact with mismatched run id");
-                continue;
-            }
-            if code_writer_completion_receipts::find_by_execution_id(&self.pool, artifact.receipt.agent_execution_id).await?.is_some() { continue; }
-            if agent_executions::find_by_id(&self.pool, artifact.receipt.agent_execution_id).await?.is_none() {
-                warn!(run_id = %run.id, agent_execution_id = %artifact.receipt.agent_execution_id, path = %path.display(), "Skipping orphan P088 receipt artifact without matching agent execution");
-                continue;
-            }
-            let mut receipt = artifact.receipt;
-            receipt.receipt_artifact_path = Some(path.to_string_lossy().into_owned());
-            receipt.failure_class = Some("completion_receipt_partial_write".to_string());
-            receipt.transcript_absence_reason = Some("storage_write_failed".to_string());
-            if let Err(e) = code_writer_completion_receipts::upsert(&self.pool, &receipt, &artifact.text_captures, &artifact.output_decisions).await {
-                warn!(run_id = %run.id, agent_execution_id = %receipt.agent_execution_id, path = %path.display(), error = %e, "Failed to persist recovered P088 receipt artifact");
-                continue;
-            }
-            recovered += 1;
-        }
-        Ok(recovered)
     }
 
     async fn recover_p092_retry_payload_candidates_for_run(&self, run: &Run, batch_limit: usize) -> Result<P092RecoverySummary> {
@@ -1176,58 +1093,6 @@ impl RecoveryService {
         Ok(repaired)
     }
 
-    async fn recover_p090_output_settlement_rows(&self, run: &Run) -> Result<usize> {
-        let mut recovered = 0usize;
-        for row in code_writer_completion_receipts::list_p090_recoverable_settlement_rows_by_run(&self.pool, run.id).await? {
-            match row.materialization_state.as_str() {
-                "staged" => {
-                    let canonical_sha = sha256_file_if_exists(&row.canonical_path)?;
-                    let staging_sha = row.staging_path.as_deref().map(sha256_file_if_exists).transpose()?.flatten();
-                    let expected_sha = row.candidate_digest.as_deref().or(staging_sha.as_deref()).map(str::to_string);
-                    if canonical_sha.is_some() && canonical_sha == expected_sha {
-                        self.commit_p090_recovered_row(&row, canonical_sha, Some(Utc::now())).await?;
-                    } else {
-                        let reason = if canonical_sha == row.canonical_before_sha256 { "startup_recovery_left_staged_output_unpromoted" } else { "startup_recovery_detected_unverifiable_canonical_change" };
-                        code_writer_completion_receipts::update_p090_settlement_row_recovery_state(&self.pool, &row.id, "failed", canonical_sha.as_deref(), None, Some(reason)).await?;
-                    }
-                    recovered += 1;
-                }
-                "committed" if row.canonical_after_sha256.is_none() => {
-                    let canonical_sha = sha256_file_if_exists(&row.canonical_path)?;
-                    self.commit_p090_recovered_row(&row, canonical_sha, row.committed_at.or(Some(Utc::now()))).await?;
-                    recovered += 1;
-                }
-                _ => {}
-            }
-        }
-        Ok(recovered)
-    }
-
-    async fn commit_p090_recovered_row(&self, row: &domain::code_writer_completion::CodeWriterOutputSettlementRow, canonical_sha: Option<String>, committed_at: Option<chrono::DateTime<Utc>>) -> Result<()> {
-        let mut recovered_row = row.clone();
-        recovered_row.materialization_state = "committed".to_string();
-        recovered_row.canonical_after_sha256 = canonical_sha.clone();
-        recovered_row.committed_at = committed_at;
-        code_writer_completion_receipts::update_p090_settlement_row_recovery_state(&self.pool, &row.id, "committed", canonical_sha.as_deref(), recovered_row.committed_at, None).await?;
-        self.publish_p090_recovered_active_artifact_generation(&recovered_row).await
-    }
-
-    async fn publish_p090_recovered_active_artifact_generation(&self, row: &domain::code_writer_completion::CodeWriterOutputSettlementRow) -> Result<()> {
-        if row.decision != "accepted" || row.materialization_state != "committed" || row.canonical_after_sha256.is_none() || !domain::artifact_contracts::known_contract_id(&row.contract_id) {
-            return Ok(());
-        }
-        let raw_status = extract_p090_recovered_contract_status(&row.canonical_path).unwrap_or_else(|| "unknown".to_string());
-        artifact_contracts::upsert_generation_and_rebuild(&self.pool, domain::artifact_contracts::ActiveArtifactGenerationInput {
-            run_id: row.run_id, artifact_id: domain::ids::ArtifactId::new(), contract_id: row.contract_id.clone(),
-            canonical_path: row.output_name.clone(), raw_path: row.canonical_path.clone(), raw_status,
-            generation_id: row.active_pointer_generation_id.clone().unwrap_or_else(|| row.id.clone()),
-            source_agent_execution_id: Some(row.agent_execution_id.to_string()), source_stage_execution_id: Some(row.stage_execution_id.to_string()),
-            source_session_generation_id: row.session_generation_id.clone(), source_work_item_id: None, supersedes_generation_id: None,
-            output_settlement: AgentOutputSettlement::ValidOutputsFromFailedExecution, partial: true,
-            warnings: vec!["P090 startup recovery published accepted staged repair settlement row".to_string()],
-        }).await
-    }
-
     async fn repair_run(&self, run: &Run) -> Result<usize> {
         let (run_stages, mut requeued, now) = (stages::list_by_run(&self.pool, run.id).await?, 0usize, Utc::now());
         for stage in run_stages.iter().filter(|s| s.status != StageStatus::Running) {
@@ -1514,17 +1379,6 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
         }
         Ok(reclaimed)
     }
-}
-
-fn sha256_file_if_exists(path: &str) -> Result<Option<String>> {
-    let path = Path::new(path);
-    if !path.exists() { return Ok(None); }
-    Ok(Some(format!("{:x}", Sha256::digest(std::fs::read(path)?))))
-}
-
-fn extract_p090_recovered_contract_status(path: &str) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-    value.get("implementation_status").or_else(|| value.get("status")).and_then(serde_json::Value::as_str).map(str::to_string)
 }
 
 /// P066 T14: Scan TOOLCHAIN_HOME at daemon startup and:

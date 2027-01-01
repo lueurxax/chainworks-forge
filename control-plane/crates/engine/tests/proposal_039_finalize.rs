@@ -47,34 +47,33 @@ read_manifest (&prepared).await.unwrap (); assert_eq !(continuations::find (&f.p
 !(db::metrics::get_counter ("run_continuation_preserved_bytes_total"), manifest.preserved_bytes); let metrics = db::metrics::p039_rollout_metric_values_json (
 ); assert_eq !(metrics ["run_continuation_phase_duration_ms"] ["preparing"] ["sample_count"], 1); assert !(metrics ["run_continuation_phase_duration_ms"] [
 "preparing"] ["p95"].as_u64 ().unwrap () >= 90_000); assert !(!metrics.to_string ().contains (&op.operation_id) && !metrics.to_string ().contains (f.owned.
-to_str ().unwrap ())); let failed = Fixture::new ().await; let plan = failed.plan ().await; let op = failed.reserve (&plan).await; let observer = Arc::new (
-FullDiskDuringInput { pool : failed.pool.clone (), operation : op.operation_id.clone (), chunks : AtomicUsize::new (0) } ); assert !(run_job_with_observer (&
+to_str ().unwrap ())); let failed = Fixture::new ().await; let plan = failed.plan ().await; let op = failed.reserve (&plan).await; let observer = Arc::new (FullDiskAtPublication (AtomicUsize::new (0))); assert !(run_job_with_observer (&
 failed, &op, plan, Some (observer)).await.is_err ()); assert_eq !(db::metrics::p039_rollout_metric_values_json (), metrics); } #[tokio::test] async
 fn complete_manifest_survives_restart_without_installing_rows_or_historical_authority () { let f = Fixture::new ().await; let op = f.prepare ().await;
 assert_eq !(op.phase, "prepared"); let m = read_verified_manifest (&op).await.unwrap (); assert_eq !((m.inputs.len (), m.input_provenance.len (), m.successor.
 id.to_string (), &m.successor.status, m.successor.current_state.as_deref ()), (2, 2, op.reserved_successor_run_id.clone (), &domain::run::RunStatus::Pending,
 Some ("state_4_proposal_reviewed"))); assert !(m.successor.delivery_preflight_json.is_none () && m.successor.review_routing_json.is_none () && m.plan [
 "entries"].as_array ().unwrap ().len () > 2); assert_eq !((&m.target_sha256, &m.capability_delta_sha256), (&canonical_digest (&m.target).unwrap (), &
-canonical_digest (&m.plan ["capability_delta"]).unwrap ())); let seed = p039_fixture::input_by_role (&m, EntryRole::ExecutionSeed); assert_eq !((seed.
-target_logical_name.as_str (), seed.target_relative_path.as_str (), fs::read (m.workspace.metadata_root.join (&seed.target_relative_path)).unwrap ()), (
-"proposal_current", "proposals/current/proposal.md", f.seed.clone ())); assert !(p039_fixture::input_by_role (&m, EntryRole::ReferenceOnly).
-target_relative_path.starts_with ("carry-forward/references/")); assert !(!m.workspace.metadata_root.join ("audit/proposal-vs-implementation.json").exists ()
-&& !m.workspace.metadata_root.join ("proposals/approved").exists ()); assert_eq !(fs::read (m.workspace.checkout_root.join ("product.txt")).unwrap (),
+canonical_digest (&m.plan ["capability_delta"]).unwrap ())); let seed = p039_fixture::input_by_role (&m, EntryRole::ExecutionSeed);
+let origin = m.input_provenance.iter ().find (| p | p.input_id == seed.input_id).unwrap (); let address = origin.source_root.join (&origin.
+source_relative_path); let accepted = db::repos::workflow_outputs::read_artifact_uri (&f.pool, f.input.source_run_id, address.to_str ().unwrap ()).await.
+unwrap (); assert_eq !((seed.target_logical_name.as_str (), seed.target_relative_path.as_str (), accepted.content.into_bytes ()), ("proposal_current",
+"proposals/current/proposal.md", f.seed.clone ())); assert !(p039_fixture::input_by_role (&m, EntryRole::ReferenceOnly).
+target_relative_path.starts_with ("carry-forward/references/")); assert_eq !(fs::read_dir (&m.
+workspace.metadata_root).unwrap ().count (), 0, "documents are carried by reference"); assert_eq !(fs::read (m.workspace.checkout_root.join ("product.txt")).unwrap (),
 b"dirty source\n"); assert_counts (&f.pool, &[("SELECT COUNT(*) FROM runs", 1), ("SELECT COUNT(*) FROM artifacts", 2), (
 "SELECT COUNT(*) FROM run_continuation_inputs", 0), ("SELECT COUNT(*) FROM approvals", 1)]).await; assert_eq !(read_verified_manifest (&op).await.unwrap ().
 plan_sha256, m.plan_sha256); } #[tokio::test] async fn unreserved_job_and_pure_constructor_create_no_files () { let f = Fixture::new ().await; let lane =
 PreparationLane::new (f.pool.clone ()); assert !(lane.try_submit (f.job (Uuid::new_v4 (), f.plan ().await)).unwrap ().wait ().await.is_err ()); lane.shutdown
 ().await.unwrap (); assert_eq !(fs::read_dir (&f.owned).unwrap ().count (), 0); } #[tokio::test] async
-fn selected_source_digest_change_is_held_without_manifest () { let f = Fixture::new ().await; let (plan, op) = (f.plan ().await, f.reserve (&f.plan ().await).
-await); fs::write (f.metadata.join ("proposals/current/proposal.md"), vec ![b'y'; f.seed.len ()]).unwrap (); let error = run_job_with_observer (&f, &op, plan,
+fn source_change_after_reservation_is_held_without_manifest () { let f = Fixture::new ().await; let (plan, op) = (f.plan ().await, f.reserve (&f.plan ().await).
+await); fs::write (f.root.join ("product.txt"), "changed source\n").unwrap (); let error = run_job_with_observer (&f, &op, plan,
 None).await.err ().expect ("source changed"); assert !(error.to_string ().contains ("source_changed"), "{error:#}"); let now = f.operation (&op.operation_id).
 await; assert_eq !(now.phase, "needs_reconciliation"); assert !(now.manifest_sha256.is_none ()); assert !(!f.owned.join (op.operation_id).join (
-"manifest.json").exists ()); } #[tokio::test] async fn restart_readback_rejects_manifest_input_and_checkout_tampering () { let f = Fixture::new ().await; let
+"manifest.json").exists ()); } #[tokio::test] async fn restart_readback_rejects_manifest_and_checkout_tampering () { let f = Fixture::new ().await; let
 op = f.prepare ().await; let m = read_verified_manifest (&op).await.unwrap (); let path = Path::new (op.manifest_ref.as_ref ().unwrap ()); let bytes = fs::
 read (path).unwrap (); fs::write (path, b"not json").unwrap (); assert !(read_verified_manifest (&op).await.err ().expect ("tampered manifest").to_string ().
-contains ("manifest digest")); fs::write (path, bytes).unwrap (); let input_path = m.workspace.metadata_root.join (&p039_fixture::input_by_role (&m, EntryRole
-::ExecutionSeed).target_relative_path); fs::write (&input_path, b"changed").unwrap (); assert !(read_verified_manifest (&op).await.is_err ()); fs::write (&
-input_path, &f.seed).unwrap (); assert !(read_verified_manifest (&op).await.is_ok ()); fs::write (m.workspace.checkout_root.join ("product.txt"), b"changed\n"
+contains ("manifest digest")); fs::write (path, bytes).unwrap ();  assert !(read_verified_manifest (&op).await.is_ok ()); fs::write (m.workspace.checkout_root.join ("product.txt"), b"changed\n"
 ).unwrap (); assert !(read_verified_manifest (&op).await.is_err ()); } #[tokio::test] async
 fn service_rejects_changed_missing_or_corrupt_successor_index_without_repair () { for mutation in ["staged_only", "rewritten_clean", "missing", "corrupt"] {
 let f = Fixture::new ().await.with_rollout_seed ().await; let (service, principal, _, _, op) = f.service_prepare ().await; let manifest =
@@ -91,82 +90,41 @@ held = f.operation (&op.operation_id).await; reconcile_call (&service, &principa
 operation (&op.operation_id).await; assert_eq !(held.phase, "needs_reconciliation"); assert !(held.successor_run_id.is_none () && held.holds_json.contains (
 "prepared_material_changed")); assert_eq !((fs::read (&index).ok (), fs::read (f.root.join (".git/index")).unwrap (), fs::read (manifest.workspace.
 checkout_root.join ("product.txt")).unwrap ()), (changed, source_index, product)); assert_counts (&f.pool, &[("SELECT COUNT(*) FROM runs", 1), (
-"SELECT COUNT(*) FROM work_items WHERE kind='advance_run'", 0)]).await; assert_source_guarded (&f, &op).await; } } struct AbortDuringInput { pool : PgPool,
-operation : String, chunks : AtomicUsize, } #[async_trait] impl PreparationObserver for AbortDuringInput { async fn before_effect (&self, label : &str) ->
-Result < () > { if label == "input:copy_chunk" { let intents : i64 = pg_test_support::scalar !(&self.pool,
-"SELECT COUNT(*) FROM run_continuation_steps WHERE operation_id=$1 AND step_key ~ '^selected_input_[0-9]*$' AND status='dispatching'", &self.operation);
-assert_eq !(intents, 1); if self.chunks.fetch_add (1, Ordering::SeqCst) == 1 { let op = continuations::find (&self.pool, &self.operation).await?.unwrap ();
-continuations::begin_abort (&self.pool, &self.operation, op.version).await?; } } Ok (()) } } #[tokio::test] async
-fn chunk_copy_observes_abort_before_next_write_or_publication () { let f = Fixture::new ().await; let (plan, op) = (f.plan ().await, f.reserve (&f.plan ().
-await).await); let observer = Arc::new (AbortDuringInput { pool : f.pool.clone (), operation : op.operation_id.clone (), chunks : AtomicUsize::new (0) } );
-let error = run_job_with_observer (&f, &op, plan, Some (observer.clone ())).await.unwrap_err (); assert !(error.to_string ().contains ("stale_worker"),
-"{error:#}"); assert_eq !(observer.chunks.load (Ordering::SeqCst), 2); let root = f.owned.join (&op.operation_id); assert !(!root.join (
-"metadata/proposals/current/proposal.md").exists () && !root.join ("manifest.json").exists ()); } struct ChangeAfterCopy { path : PathBuf, } struct
-FullDiskDuringInput { pool : PgPool, operation : String, chunks : AtomicUsize, } #[async_trait] impl PreparationObserver for FullDiskDuringInput { async
-fn before_effect (&self, label : &str) -> Result < () > { if label == "input:copy_chunk" { let seed : bool = pg_test_support::scalar !(&self.pool,
-"SELECT EXISTS(SELECT 1 FROM run_continuation_steps WHERE operation_id=$1 AND step_key ~ '^selected_input_[0-9]*$' AND status='dispatching' AND forge.field(intent_json,'$.source.role')='execution_seed')"
-, &self.operation); if seed && self.chunks.fetch_add (1, Ordering::SeqCst) == 1 { return Err (std::io::Error::from_raw_os_error (libc::ENOSPC).into ()); } }
-Ok (()) } } #[tokio::test] async fn enospc_after_first_real_chunk_retains_partial_evidence_without_publication_or_retry () { let f = Fixture::new ().await;
-let (plan, op) = (f.plan ().await, f.reserve (&f.plan ().await).await); let observer = Arc::new (FullDiskDuringInput { pool : f.pool.clone (), operation : op.
-operation_id.clone (), chunks : AtomicUsize::new (0) } ); let error = run_job_with_observer (&f, &op, plan, Some (observer.clone ())).await.unwrap_err ();
-assert !(error.chain ().any (| e | e.downcast_ref::< std::io::Error > ().is_some_and (| e | e.raw_os_error () == Some (libc::ENOSPC))), "{error:#}");
-assert_eq !(observer.chunks.load (Ordering::SeqCst), 2); let root = f.owned.join (&op.operation_id); let destination = root.join ("metadata/proposals/current"
-); assert !(!destination.join ("proposal.md").exists () && !root.join ("manifest.json").exists ()); let partial : Vec < _ > = fs::read_dir (&destination).
-unwrap ().map (| e | e.unwrap ().path ()).collect (); assert_eq !(partial.len (), 1); assert !(partial [0].file_name ().unwrap ().to_str ().unwrap ().
-starts_with (".pending-")); let retained = fs::read (&partial [0]).unwrap (); assert_eq !(retained.len (), 1024 * 1024); assert_eq !(&retained [..], &f.seed [
-.. 1024 * 1024]); assert_eq !(fs::read (f.metadata.join ("proposals/current/proposal.md")).unwrap (), f.seed); let held = f.operation (&op.operation_id).await
-; assert_eq !(held.phase, "needs_reconciliation"); assert !(!held.worker_claimed); assert !(held.manifest_ref.is_none ()); assert_source_guarded (&f, &op).
-await; assert_eq !(pg_test_support::scalar !(String; &f.pool,
-"SELECT status FROM run_continuation_steps WHERE operation_id=$1 AND step_key ~ '^selected_input_[0-9]*$' AND forge.field(intent_json,'$.source.role')='execution_seed'"
-, &op.operation_id), "unknown"); continuations::recover_preparations (&f.pool).await.unwrap (); assert !(continuations::claim_preparation_for (&f.pool, &op.
-operation_id).await.unwrap ().is_none ()); assert_eq !(fs::read (&partial [0]).unwrap (), retained); assert_eq !(prepare_attempt_count (&f.pool, &op.
-operation_id).await, 1); } struct FinalizerCrash { pool : PgPool, operation : String, label : &'static str, role : Option < &'static str >, hits : AtomicUsize
-, } #[async_trait] impl PreparationObserver for FinalizerCrash { async fn before_effect (&self, label : &str) -> Result < () > { if label != self.label {
-return Ok (()); } let intent : Option < (String, String) > = if let Some (role) = self.role { sqlx::query_as (
-"SELECT status,intent_json FROM run_continuation_steps WHERE operation_id=$1 AND step_key ~ '^selected_input_[0-9]*$' AND status='dispatching' AND forge.field(intent_json,'$.source.role')=$2"
-).bind (&self.operation).bind (role).fetch_optional (&self.pool).await? } else { sqlx::query_as (
-"SELECT status,intent_json FROM run_continuation_steps WHERE operation_id=$1 AND step_key='finalizer_metadata'").bind (&self.operation).fetch_optional (&self.
-pool).await? } ; let Some ((status, intent)) = intent else { return Ok (()); } ; assert_eq !(status, "dispatching", "journal must precede {label}"); assert !(
+"SELECT COUNT(*) FROM work_items WHERE kind='advance_run'", 0)]).await; assert_source_guarded (&f, &op).await; } } struct ChangeAfterCopy { path : PathBuf, } /// The preservation manifest comes first; the disk is full for the final one.
+struct FullDiskAtPublication (AtomicUsize); #[async_trait] impl PreparationObserver for FullDiskAtPublication { async fn before_effect (&self, label : &str) -> Result < () > { if label == "publish_ready:manifest.json" && self.0.fetch_add (1, Ordering::SeqCst) == 1 { return Err (std::io::Error::from_raw_os_error (libc::ENOSPC).into ()); } Ok (()) } } #[tokio::test] async fn enospc_before_publication_retains_partial_evidence_without_publication_or_retry () { let f = Fixture::new ().await; let (plan, op) = (f.plan
+().await, f.reserve (&f.plan ().await).await); let error = run_job_with_observer (&f, &op, plan, Some (Arc::new (FullDiskAtPublication (AtomicUsize::new (0))))).await.unwrap_err ();
+assert !(error.chain ().any (| e | e.downcast_ref::< std::io::Error > ().is_some_and (| e | e. raw_os_error () == Some (libc::ENOSPC))), "{error:#}"); let root
+= f.owned.join (&op.operation_id); assert !(!root.join ("manifest.json").exists ()); let partial : Vec < _ > = fs::read_dir (&root).unwrap ().map (| e | e.unwrap
+().path ()).filter (| p | p.file_name ().unwrap ().to_str ().unwrap ().starts_with ( ".pending-")).collect (); assert_eq !(partial.len (), 1); let retained = fs::read
+(&partial [0]).unwrap (); assert !(!retained.is_empty ()); let held = f. operation (&op.operation_id).await; assert_eq !(held.phase, "needs_reconciliation");
+assert !(!held.worker_claimed); assert !(held.manifest_ref.is_none ()); assert_source_guarded (&f, &op).await; assert_eq !(step_status (&f.pool, &op.operation_id,
+"finalizer_metadata").await, "unknown"); continuations:: recover_preparations (&f.pool).await.unwrap (); assert !(continuations::claim_preparation_for (&f.pool,
+&op.operation_id).await.unwrap ().is_none ()); assert_eq !(fs::read (&partial [0]).unwrap (), retained); assert_eq !(prepare_attempt_count (&f.pool, &op.operation_id).await,
+1); } struct FinalizerCrash { pool : PgPool, operation : String, label : &'static str, hits : AtomicUsize, } #[async_trait] impl PreparationObserver for FinalizerCrash { async fn before_effect (&self, label : &str) -> Result < () > { if label != self.label {
+return Ok (()); } let intent : Option < (String, String) > = sqlx::query_as (
+"SELECT status,intent_json FROM run_continuation_steps WHERE operation_id=$1 AND step_key='finalizer_metadata'").bind (&self.operation).fetch_optional (&self.pool).await?; let Some ((status, intent)) = intent else { return Ok (()); } ; assert_eq !(status, "dispatching", "journal must precede {label}"); assert !(
 serde_json::from_str::< Value > (&intent)?.is_object ()); self.hits.fetch_add (1, Ordering::SeqCst); continuations::recover_preparations (&self.pool).await?;
-Ok (()) } } #[tokio::test] async fn input_and_complete_manifest_checkpoints_hold_on_restart_without_recopying () { for (label, role) in [("input:published",
-Some ("execution_seed")), ("input:open", Some ("execution_seed")), ("input:create_pending", Some ("execution_seed")), ("input:copy_chunk", Some (
-"execution_seed")), ("input:publish_ready", Some ("execution_seed")), ("input:open", Some ("reference_only")), ("input:copy_chunk", Some ("reference_only")),
-("input:publish_ready", Some ("reference_only")), ("input:published", Some ("reference_only")), ("finalizer:manifest", None), ("publish:manifest.json", None),
-("publish_ready:manifest.json", None), ("published:manifest.json", None), ] { let f = Fixture::new ().await; let (plan, op) = (f.plan ().await, f.reserve (&f.
-plan ().await).await); let observer = Arc::new (FinalizerCrash { pool : f.pool.clone (), operation : op.operation_id.clone (), label, role, hits : AtomicUsize
-::new (0) } ); let result = run_job_with_observer (&f, &op, plan, Some (observer.clone ())).await; assert_eq !(observer.hits.load (Ordering::SeqCst), 1,
-"{label} {role:?}"); assert !(result.is_err (), "{label}"); let evidence = private_file_digests (&f.owned.join (&op.operation_id)); assert_eq !(fs::read (f.
-metadata.join ("proposals/current/proposal.md")).unwrap (), f.seed); f.pool.close ().await; let reopened = open_pool (&f._temp.path ().join ("fixture.db")).
+Ok (()) } } #[tokio::test] async fn complete_manifest_checkpoints_hold_on_restart_without_recopying () { for label in ["finalizer:manifest", "publish:manifest.json", "publish_ready:manifest.json", "published:manifest.json"] { let f = Fixture::new ().await; let (plan, op) = (f.plan ().await, f.reserve (&f.
+plan ().await).await); let observer = Arc::new (FinalizerCrash { pool : f.pool.clone (), operation : op.operation_id.clone (), label, hits : AtomicUsize
+::new (0) } ); let result = run_job_with_observer (&f, &op, plan, Some (observer.clone ())).await; assert_eq !(observer.hits.load (Ordering::SeqCst), 1, "{label}"); assert !(result.is_err (), "{label}"); let evidence = private_file_digests (&f.owned.join (&op.operation_id)); f.pool.close ().await; let reopened = open_pool (&f._temp.path ().join ("fixture.db")).
 await; let held = continuations::find (&reopened, &op.operation_id).await.unwrap ().unwrap (); assert_eq !(held.phase, "needs_reconciliation"); assert_eq !(
 held.generation, op.generation + 1); assert !(held.worker_claimed && held.manifest_ref.is_none ()); assert !(continuations::claim_preparation_for (&reopened,
 &op.operation_id).await.unwrap ().is_none ()); assert !(continuations::check_source_guard (&reopened, &op.source_run_id).await.is_err ()); assert_eq !(
 private_file_digests (&f.owned.join (&op.operation_id)), evidence); assert_eq !(prepare_attempt_count (&reopened, &op.operation_id).await, 1); assert_counts (
 &reopened, &[("SELECT COUNT(*) FROM runs", 1), ("SELECT COUNT(*) FROM run_continuation_inputs", 0)]).await; reopened.close ().await; } } #[async_trait] impl
 PreparationObserver for ChangeAfterCopy { async fn before_effect (&self, label : &str) -> Result < () > { if label == "finalizer:manifest" { fs::write (&self.
-path, b"changed after successful input copy")?; } Ok (()) } } #[tokio::test] async fn selected_source_is_rechecked_after_finalizer_wait () { let f = Fixture::
-new ().await; let (plan, op) = (f.plan ().await, f.reserve (&f.plan ().await).await); let observer = Arc::new (ChangeAfterCopy { path : f.metadata.join (
-"proposals/current/proposal.md") } ); let error = run_job_with_observer (&f, &op, plan, Some (observer)).await.err ().expect ("source changed after copy");
-assert !(error.to_string ().contains ("source_changed"), "{error:#}"); assert !(!f.owned.join (op.operation_id).join ("manifest.json").exists ()); } #[tokio::
-test] async fn selected_source_symlink_replacement_never_copies_external_bytes () { let f = Fixture::new ().await; let (plan, op) = (f.plan ().await, f.
-reserve (&f.plan ().await).await); let source = f.metadata.join ("proposals/current/proposal.md"); fs::remove_file (&source).unwrap (); std::os::unix::fs::
-symlink (f.root.join ("product.txt"), &source).unwrap (); assert !(run_job_with_observer (&f, &op, plan, None).await.is_err ()); assert !(!f.owned.join (op.
-operation_id).join ("manifest.json").exists ()); } #[tokio::test] async fn restart_readback_rejects_new_active_outputs_and_linked_input_or_manifest () { let f
+path, b"changed after successful copy")?; } Ok (()) } } #[tokio::test] async fn source_is_rechecked_after_finalizer_wait () { let f = Fixture::
+new ().await; let (plan, op) = (f.plan ().await, f.reserve (&f.plan ().await).await); let observer = Arc::new (ChangeAfterCopy { path : f.root.join ("product.txt") } ); let error = run_job_with_observer (&f, &op, plan, Some (observer)).await.err ().expect ("source changed after copy");
+assert !(error.to_string ().contains ("source_changed"), "{error:#}"); assert !(!f.owned.join (op.operation_id).join ("manifest.json").exists ()); } #[tokio::test] async fn restart_readback_rejects_new_active_outputs_and_linked_manifest () { let f
 = Fixture::new ().await; let op = f.prepare ().await; let m = read_verified_manifest (&op).await.unwrap (); let unexpected = m.workspace.metadata_root.join (
 "approved_proposal.md"); fs::write (&unexpected, "not approval authority").unwrap (); assert !(read_verified_manifest (&op).await.is_err ()); fs::remove_file
-(unexpected).unwrap (); let path = m.workspace.metadata_root.join (&p039_fixture::input_by_role (&m, EntryRole::ExecutionSeed).target_relative_path); fs::
-remove_file (&path).unwrap (); std::os::unix::fs::symlink (f.metadata.join ("proposals/current/proposal.md"), &path).unwrap (); assert !(
-read_verified_manifest (&op).await.is_err ()); fs::remove_file (&path).unwrap (); fs::write (&path, &f.seed).unwrap (); use std::os::unix::fs::PermissionsExt;
-fs::set_permissions (&path, fs::Permissions::from_mode (0o600)).unwrap (); assert !(read_verified_manifest (&op).await.is_ok ()); let manifest = Path::new (op
+(unexpected).unwrap ();  assert !(read_verified_manifest (&op).await.is_ok ()); let manifest = Path::new (op
 .manifest_ref.as_ref ().unwrap ()); let other = f.owned.join ("elsewhere.json"); fs::rename (manifest, &other).unwrap (); std::os::unix::fs::symlink (&other,
 manifest).unwrap (); assert !(read_verified_manifest (&op).await.is_err ()); } #[tokio::test] async
-fn immutable_manifest_allows_successor_work_but_preservation_and_references_stay_pinned () { let f = Fixture::new ().await; let op = f.prepare ().await; let m
-= read_manifest (&op).await.unwrap (); let seed = p039_fixture::input_by_role (&m, EntryRole::ExecutionSeed); fs::write (m.workspace.metadata_root.join (&seed
-.target_relative_path), b"Fresh reviewed revision").unwrap (); fs::write (m.workspace.checkout_root.join ("product.txt"),
-b"Legitimate successor implementation").unwrap (); fs::write (m.workspace.metadata_root.join ("fresh-review.json"), b"{}").unwrap (); fs::write (f.metadata.
-join ("proposals/current/proposal.md"), b"Source no longer active").unwrap (); assert !(read_manifest (&op).await.is_ok () && read_verified_manifest (&op).
-await.is_err ()); let path = m.workspace.metadata_root.join (&p039_fixture::input_by_role (&m, EntryRole::ReferenceOnly).target_relative_path); let bytes = fs
-::read (&path).unwrap (); fs::write (&path, b"Historical reference mutation").unwrap (); assert !(read_manifest (&op).await.is_err ()); fs::write (&path,
-bytes).unwrap (); assert !(read_manifest (&op).await.is_ok ()); fs::write (m.workspace.preservation_root.join ("workspace/product.txt"),
+fn immutable_manifest_allows_successor_work_but_preservation_stays_pinned () { let f = Fixture::new ().await; let op = f.prepare ().await; let m
+= read_manifest (&op).await.unwrap ();  fs::write (m.workspace.checkout_root.join ("product.txt"),
+b"Legitimate successor implementation").unwrap (); fs::write (m.workspace.metadata_root.join ("fresh-review.json"), b"{}").unwrap ();  assert !(read_manifest (&op).await.is_ok () && read_verified_manifest (&op).
+await.is_err ());  fs::write (m.workspace.preservation_root.join ("workspace/product.txt"),
 b"Preservation mutation").unwrap (); assert !(read_manifest (&op).await.is_err ()); } #[tokio::test] async
 fn successor_keeps_original_delivery_base_while_checkout_is_pinned_at_source_head () { let f = Fixture::new ().await; let original : String = pg_test_support
 ::scalar !(&f.pool, "SELECT base_revision FROM runs WHERE id=$1", f.input.source_run_id.to_string ()); git (&f.root, &["add", "product.txt"]); git_commit (&f.
@@ -190,7 +148,7 @@ operation_id).await; assert_eq !(active.phase, "activated"); let successor = Run
 "SELECT COUNT(*) FROM runs").await, 2); let seed = db::repos::run_continuation_inputs::execution_seed (&f.pool, successor, "proposal_current").await.unwrap ()
 .unwrap (); assert_eq !(seed.content_sha256, hex (&ContentDigest::of (&f.seed))); assert !(db::repos::run_continuation_inputs::execution_seed (&f.pool,
 successor, "audit_report").await.unwrap ().is_none ()); assert_eq !(db::repos::run_continuation_inputs::references (&f.pool, successor).await.unwrap ().len ()
-, 1); assert_counts (&f.pool, &[("SELECT COUNT(*) FROM artifacts", 2), ("SELECT COUNT(*) FROM approvals", 1), ("SELECT COUNT(*) FROM provider_sessions", 0)]).
+, 1); assert_counts (&f.pool, &[("SELECT COUNT(*) FROM artifacts", 3), ("SELECT COUNT(*) FROM approvals", 1), ("SELECT COUNT(*) FROM provider_sessions", 0)]).
 await; db::repos::runs::update_status (&f.pool, successor, domain::run::RunStatus::Running).await.unwrap (); db::repos::runs::update_current_state (&f.pool,
 successor, &manifest.target.profile.approval_state).await.unwrap (); let replay = service.call ("runs.continue_blocked", &principal, prepare_request).await.
 unwrap (); assert_eq !((&replay ["status"], &replay ["replay_of"]), (&json !("replayed"), &json !("accepted"))); for field in ["journal_id", "operation",

@@ -22,30 +22,32 @@ fn task(run: RunId) -> WorkItem {
 impl Fixture {
     async fn new() -> Result<Self> { Self::seeded(false, false).await }
 
-    async fn seeded(targeted: bool, export: bool) -> Result<Self> { Self::provision(targeted, export, false).await }
-
-    async fn provision(targeted: bool, export: bool, versioned: bool) -> Result<Self> {
+    async fn seeded(targeted: bool, expiring: bool) -> Result<Self> {
         let pg = crate::pg_fixture::server().await?; crate::review_storage::verify_backend(&pg).await?; let root = tempfile::tempdir()?;
         let url = root.path().join("control").display().to_string(); let db = connect(&url).await?;
         sqlx::raw_sql("INSERT INTO ideas(id,title,body,created_at) VALUES('51edc008-4770-4043-8852-3d30a9e33e20','title','test','2026-12-14T01:00:00Z');
           INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state,closeout_readiness_mode) VALUES('51edc008-4770-4043-8852-3d30a9e33e21','51edc008-4770-4043-8852-3d30a9e33e20','running','wf','wf','unused','unused','2026-12-14T01:00:00Z','review','enforcement');
           INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at,completed_at) VALUES('51edc008-4770-4043-8852-3d30a9e33e22','51edc008-4770-4043-8852-3d30a9e33e21','review','review','completed','2026-12-14T01:01:00Z','2026-12-14T01:02:00Z');").execute(&db).await?;
         if targeted { seed_retry(&db).await?; }
-        if export {
+        if expiring {
             sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at,completed_at)
                 SELECT '51edc008-4770-4043-8852-3d30a9e33e24',run_id,'next','next','completed',
                 '2026-12-14T01:03:00Z','2026-12-14T01:04:00Z' FROM stage_executions WHERE id=$1")
                 .bind(STAGE).execute(&db).await?;
-            sqlx::query("UPDATE runs SET chainworks_meta_root=$1").bind(root.path().display().to_string()).execute(&db).await?;
+            // Each of these overrides must be closed after its transition and before the next one.
+            for target in ["next", "last"] {
+                sqlx::query("INSERT INTO artifact_contract_overrides(override_id,run_id,contract_id,override_type,from_status,to_status,
+                    reason,owner,source_artifacts_json,expires_at_stage,journal_id,created_at,active)
+                    SELECT $1,run_id,'prepush_review_v1','temporary','blocked','pass','fixture','operator','[]',$1,'fixture',
+                    '2026-12-14T01:04:00Z',1 FROM stage_executions WHERE id=$2").bind(target).bind(STAGE).execute(&db).await?; }
         }
-        if versioned { let workflow = json!({"workflow":{"execution":{"artifact_transport":"versioned_api"}}}).to_string();
-            let catalog = json!({"agents":[]}).to_string();
-            sqlx::query(
-                "UPDATE runs SET workflow_snapshot_json=$1,workflow_snapshot_hash=$2,
-                catalog_snapshot_json=$3,catalog_snapshot_hash=$4,chainworks_meta_root=$5",
-            ).bind(&workflow).bind(crate::evidence_spool::sha256_hex(workflow.as_bytes())).bind(&catalog)
-            .bind(crate::evidence_spool::sha256_hex(catalog.as_bytes())).bind(root.path().display().to_string()).execute(&db).await?;
-        }
+        let workflow = json!({"workflow":{"execution":{"artifact_transport":"versioned_api"}}}).to_string();
+        let catalog = json!({"agents":[]}).to_string();
+        sqlx::query(
+            "UPDATE runs SET workflow_snapshot_json=$1,workflow_snapshot_hash=$2,
+            catalog_snapshot_json=$3,catalog_snapshot_hash=$4,chainworks_meta_root=$5",
+        ).bind(&workflow).bind(crate::evidence_spool::sha256_hex(workflow.as_bytes())).bind(&catalog)
+        .bind(crate::evidence_spool::sha256_hex(catalog.as_bytes())).bind(root.path().display().to_string()).execute(&db).await?;
         crate::pg_fixture::require_owner(&db, pg.clone()).await?; let id = get(&db).unwrap().id.clone();
         let run = runs::find_by_id(&db, "51edc008-4770-4043-8852-3d30a9e33e21".parse()?).await?.unwrap();
         crate::repos::projections::publish_run_progress(&db, run.id).await?; session_store::flush_execution(&db).await?; let mut item = task(run.id);
@@ -232,6 +234,10 @@ async fn substituted_writer_inputs_abort_transition_and_preserve_retry_authority
         Ok::<_,anyhow::Error>(()) })).await?;
     f.close().await }
 
+async fn expired(f: &Fixture, target: &str) -> Result<bool> {
+    Ok(crate::repos::artifact_contracts::list_overrides(&f.db, f.run.id).await?.iter()
+        .any(|o| o.expires_at_stage == target && !o.active && o.expired_at.is_some())) }
+
 async fn pending_export() -> Result<(Fixture, WorkItem, WorkItem)> {
     let mut f = Fixture::seeded(false, true).await?; let (parent, claim, permit) = f.claim().await?.into_parts(); let sibling = task(f.run.id);
     work_items::enqueue(&f.db, &sibling).await?;
@@ -247,7 +253,7 @@ async fn export_does_not_retry_a_superseded_cursor_or_damaged_content() -> Resul
     let mut body: Value = serde_json::from_str(&item.payload_json)?; body["cursor_sha256"] = json!(sha256_hex(b"superseded"));
     body["seal"] = json!(seal(&get(&f.db).unwrap(), &body)?); item.payload_json = serde_json::to_string(&body)?;
     let error = claim.owner.scope(before_advance(&f.db, &item, f.run.id)).await.unwrap_err(); assert_eq!(error.to_string(), "transition_effects_superseded");
-    assert!(!error.is::<PublicationPending>()); assert!(!f._root.path().join("artifacts/active-index.json").exists()); use crate::review_storage::StorageError;
+    assert!(!error.is::<PublicationPending>()); assert!(!expired(&f, "next").await?); use crate::review_storage::StorageError;
     for rejected in [StorageError::Missing, StorageError::Integrity] { assert!(!export_failure(rejected.into()).is::<PublicationPending>()); }
     let outage = anyhow::Error::new(StorageError::Unavailable).context("read_postgresql_transition");
     assert!(export_failure(outage).is::<PublicationPending>());
@@ -255,19 +261,15 @@ async fn export_does_not_retry_a_superseded_cursor_or_damaged_content() -> Resul
 
 #[tokio::test]
 #[ignore = "isolated PostgreSQL"]
-async fn export_io_failure_keeps_original_barrier_and_retries_after_restart() -> Result<()> {
-    let (mut f, child, sibling) = pending_export().await?; let state = f._root.path().join("state/run-state.json");
-    let index = f._root.path().join("artifacts/active-index.json"); std::fs::create_dir_all(&state)?; let (item, claim, permit) = f.claim().await?.into_parts();
-    assert_eq!(item.id, child.id); let error = claim.owner.scope(before_advance(&f.db, &item, f.run.id)).await.unwrap_err();
-    assert!(index.is_file(), "the first file must have been published"); assert!(error.is::<PublicationPending>(), "{error:#}");
-    assert!(error.chain().any(|e| e.is::<std::io::Error>())); drop(permit);
-    f.finish_advance(&claim, &item, work_items::AdvanceAttemptFinish::Retry(error.to_string())).await?; drop(claim); std::fs::remove_dir(&state)?;
-    f.reopen().await?; assert_eq!(f.progress_json().await?, f.initial_progress, "progress bypassed export"); f.set_scheduled(&item.id, "created_at").await?;
+async fn unfinished_override_expiry_keeps_its_barrier_and_retries_after_restart() -> Result<()> {
+    let (mut f, child, sibling) = pending_export().await?; let (item, claim, permit) = f.claim().await?.into_parts(); assert_eq!(item.id, child.id); drop(permit);
+    // The worker is lost before the override is closed.
+    f.finish_advance(&claim, &item, work_items::AdvanceAttemptFinish::Retry("transition_publication_pending".into())).await?; drop(claim);
+    f.reopen().await?; assert_eq!(f.progress_json().await?, f.initial_progress, "progress bypassed export"); assert!(!expired(&f, "next").await?);
+    f.set_scheduled(&item.id, "created_at").await?;
     let (retry, owner, permit) = f.claim().await?.into_parts(); assert_eq!(retry.id, item.id); assert_eq!(retry.payload_json, item.payload_json);
     assert_eq!(retry.attempt_count, item.attempt_count + 1); owner.owner.scope(before_advance(&f.db, &retry, f.run.id)).await?;
-    let projection = crate::repos::artifact_contracts::find_run_state_projection(&f.db, f.run.id).await?.unwrap();
-    for (path, expected) in [(index, projection.active_index_json), (state, projection.run_state_json)] {
-        assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(path)?)?, expected); }
+    assert!(expired(&f, "next").await?); assert!(!expired(&f, "last").await?, "an override of a later stage was closed too early");
     drop(permit); f.finish_advance(&owner, &retry, work_items::AdvanceAttemptFinish::Completed).await?;
     let (next, _claim, _permit) = f.claim().await?.into_parts(); assert_eq!(next.id, sibling.id);
     f.close().await }
@@ -501,7 +503,7 @@ async fn advance_stage_cannot_use_another_or_retired_retry_authority() -> Result
 #[ignore = "isolated PostgreSQL"]
 async fn versioned_checkpoint_closes_projection_with_claim_while_local_pool_is_unavailable() -> Result<()> {
     use crate::repos::{artifact_contracts, stages};
-    for manual in [false, true] { let mut f = Fixture::provision(false, false, true).await?;
+    for manual in [false, true] { let mut f = Fixture::new().await?;
         let (parent, claim, permit) = f.claim().await?.into_parts(); let (stage, approval) = f.new_manual_gate().await?; let held = f.acquire_conns(0).await?;
         let expected = if manual { "waiting_approval" } else { "completed" };
         tokio::time::timeout(Duration::from_secs(3), claim.owner.scope(with_parent(&parent,async { if manual { stages::insert(&f.db,&stage).await?;
@@ -542,7 +544,6 @@ async fn versioned_checkpoint_closes_projection_with_claim_while_local_pool_is_u
               .bind(&f.id).bind(f.run.id.to_string()).fetch_one(&f.pg).await?;
             assert_eq!(proof,(previous+1,previous+1,true)); let projection=artifact_contracts::find_run_state_projection(&f.db,f.run.id).await?.unwrap();
             assert_eq!(projection.run_state_json["status"],expected); assert_eq!(projection.run_state_json["active_index_owner"],"postgresql");
-            assert!(projection.exported_run_state_path.is_none());
             assert!(!crate::repos::projections::find_run_projection(&f.db,&f.run.id.to_string()).await?.unwrap().projection_lag);
             anyhow::Ok(()) }))).await??;
         drop(held); drop(permit); f.reopen_and_flush().await?;
@@ -561,7 +562,7 @@ async fn versioned_checkpoint_closes_projection_with_claim_while_local_pool_is_u
 #[tokio::test]
 #[ignore = "isolated PostgreSQL"]
 async fn startup_readback_uses_the_frozen_run_without_claiming_progress() -> Result<()> {
-    let mut f = Fixture::provision(false, false, true).await?; let run = f.run.id; let key = run.to_string(); let held = f.acquire_conns(0).await?;
+    let mut f = Fixture::new().await?; let run = f.run.id; let key = run.to_string(); let held = f.acquire_conns(0).await?;
     let progress = || async {
         sqlx::query_as::<_,(i64,i64)>("SELECT revision,applied_revision FROM public.run_progress WHERE store_id=$1 AND run_id=$2")
             .bind(&f.id).bind(&key).fetch_optional(&f.pg).await };
@@ -583,7 +584,7 @@ async fn startup_readback_uses_the_frozen_run_without_claiming_progress() -> Res
 #[tokio::test]
 #[ignore = "isolated PostgreSQL"]
 async fn ordinary_progress_materializes_and_acknowledges_only_its_revision() -> Result<()> {
-    let mut f = Fixture::provision(false, false, true).await?; let run = f.run.id; let key = run.to_string(); let owner = session_store::get(&f.db).unwrap();
+    let mut f = Fixture::new().await?; let run = f.run.id; let key = run.to_string(); let owner = session_store::get(&f.db).unwrap();
     let held = f.acquire_conns(0).await?;
     let before: i64 = sqlx::query_scalar("SELECT revision FROM public.run_progress WHERE store_id=$1 AND run_id=$2",)
     .bind(&f.id).bind(&key).fetch_one(&f.pg).await?;
@@ -618,7 +619,7 @@ async fn ordinary_progress_materializes_and_acknowledges_only_its_revision() -> 
 async fn p117_pg_gate_requires_approval_pin_after_proposal_publication() -> Result<()> {
     use crate::repos::{approvals, stages, workflow_outputs};
     use domain::approval::{Approval, ApprovalDecision};
-    let mut f = Fixture::provision(false, false, true).await?;
+    let mut f = Fixture::new().await?;
     let mut stage = next_attempt(&f).await?;
     stage.stage_type = Some("manual_gate".into());
     stages::insert(&f.db, &stage).await?;
@@ -665,7 +666,7 @@ async fn p117_pg_gate_requires_approval_pin_after_proposal_publication() -> Resu
 async fn manual_grant_commits_operator_receipts_and_wake_without_a_local_connection() -> Result<()>
 { use crate::repos::{command_idempotency, command_journal::ApprovalGrant, stages};
     use domain::commands::{ ApprovalResolutionDecision, CallerContext, Command, PrincipalClass, ResolveApprovalCmd, };
-    let mut f = Fixture::provision(false, false, true).await?; let (parent, claim, permit) = f.claim().await?.into_parts();
+    let mut f = Fixture::new().await?; let (parent, claim, permit) = f.claim().await?.into_parts();
     let (stage, approval) = f.new_manual_gate().await?; let writer = writer::shared_writer_for(&f.db).await.unwrap(); let held = f.acquire_conns(0).await?;
     claim.owner.scope(with_parent(&parent, async { stages::insert(&f.db, &stage).await?;
             assert!(stages::enter_claimed_gate(&f.db, &f.run, &stage, &approval).await?);
@@ -732,7 +733,7 @@ async fn manual_grant_commits_operator_receipts_and_wake_without_a_local_connect
 #[tokio::test]
 #[ignore = "isolated PostgreSQL"]
 async fn versioned_artifacts_keep_their_stage_and_pin_across_a_progress_commit() -> Result<()> {
-    use crate::repos::projections; let f = Fixture::provision(false, false, true).await?; let run = f.run.id; let key = run.to_string();
+    use crate::repos::projections; let f = Fixture::new().await?; let run = f.run.id; let key = run.to_string();
     let owner = session_store::get(&f.db).unwrap(); let stage = f.run.current_state.as_deref().context("missing state")?;
     let mut tx = writer::begin_repository_transaction(&f.db, "artifacts.insert").await?;
     for (generation, pinned) in [(1_i64,1_i64),(2,0)] {

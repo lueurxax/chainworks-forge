@@ -243,7 +243,7 @@ fn context_eval_plan(f: &ContextEvalPlan) -> RunPlan {
     for (state_id, owner_id) in &f.target_owners {
         states.insert(state_id.clone(), empty_state(state_id.clone(), state_id.clone(), default_agent(owner_id, "fixture"), true));
     }
-    RunPlan { review_context_contract_version: None, review_obligation_schema_version: None, versioned_outputs: false,
+    RunPlan { review_context_contract_version: None, review_obligation_schema_version: None,
         initial_state: f.state_id.clone(), states, variables: HashMap::new(), artifact_paths: HashMap::new(),
         workflow_family: Some(f.workflow_family.clone()), risk_class: None, stack: None, legacy_broad_discovery_policy: Default::default(),
         workflow_snapshot_hash: "1".repeat(64), catalog_snapshot_hash: "2".repeat(64), workflow_snapshot_json: "{}".into(), catalog_snapshot_json: "{}".into(),
@@ -496,8 +496,15 @@ fn pre_migration_v2_inline_snapshot_survives_external_bundle_migration() {
     assert_eq!(g.schema_version, "security_prepush_golden_prompts_v1");
     assert_eq!(f.catalog_snapshot["catalog_snapshot_format_version"], 2);
     for id in ["security_checker_core", "prepush_review_core"] { assert!(f.catalog_snapshot["chainworks_compiled"]["skill_bundles"].get(id).is_none()); }
-    let wf_json = serde_json::to_string(&f.workflow_snapshot).unwrap();
     let missing = "/tmp/chainworks-agent-context-missing-live-catalog/catalog.yaml";
+    let err = workflow::compiler::compile_from_snapshot_json(&serde_json::to_string(&f.workflow_snapshot).unwrap(), &serde_json::to_string(&f.catalog_snapshot).unwrap(), missing,)
+    .expect_err("a run that handed results over in files");
+    assert!(format!("{err:#}").contains(workflow::compiler::FILE_TRANSPORT_REMOVED));
+    let mut workflow = f.workflow_snapshot.clone();
+    workflow["workflow"]["execution"]["artifact_transport"] = json!("versioned_api");
+    // The old workflow also read the idea from a file; an API run has no such input.
+    workflow["states"]["state_1_idea_received"]["run"]["sequence"][0]["inputs"].as_array_mut().unwrap().retain(|name| name != "input.file");
+    let wf_json = workflow.to_string();
     let err = workflow::compiler::compile_from_snapshot_json(&wf_json, &serde_json::to_string(&f.catalog_snapshot).unwrap(), missing,)
     .expect_err("retired provider");
     assert!(format!("{err:#}").contains("unknown provider"));
@@ -1195,18 +1202,13 @@ fn persisted_snapshot_quartet_exhausts_all_presence_states_and_never_falls_back(
     let err = compile_run_plan_for_run(&malformed).unwrap_err().to_string();
     assert!(err.contains("snapshot") || err.contains("JSON") || err.contains("EOF"), "{err}");
 
-    // All-absent legacy paths stay mutable.
-    let (root, temp) = (repository_root(), tempfile::tempdir().unwrap());
-    let mutable_wf = temp.path().join("workflow.yaml");
-    let orig = std::fs::read_to_string(root.join("examples/workflows/full-mvp-live.yaml")).unwrap();
-    std::fs::write(&mutable_wf, &orig).unwrap();
+    // Live YAML paths without a snapshot belong to the removed file runs.
+    let root = repository_root();
     let mut p = run(&plan, &idea("Legacy mutable paths", "Compatibility proof"), "state_1_idea_received");
     clear_snapshots(&mut p);
-    p.workflow_yaml_path = Some(mutable_wf.to_string_lossy().into());
+    p.workflow_yaml_path = Some(root.join("examples/workflows/full-mvp-live.yaml").to_string_lossy().into());
     p.agent_catalog_yaml_path = Some(root.join("examples/agents/agents.yaml").to_string_lossy().into());
-    assert_eq!(compile_run_plan_for_run(&p).unwrap().unwrap().states["state_1_idea_received"].label, "Idea received");
-    std::fs::write(&mutable_wf, orig.replacen("label: Idea received", "label: Mutable idea received", 1)).unwrap();
-    assert_eq!(compile_run_plan_for_run(&p).unwrap().unwrap().states["state_1_idea_received"].label, "Mutable idea received");
+    assert!(compile_run_plan_for_run(&p).unwrap_err().to_string().contains(workflow::compiler::FILE_TRANSPORT_REMOVED));
 
     // Historical generic/custom tuples replay from authenticated snapshots.
     let temp = tempfile::tempdir_in(&root).unwrap();

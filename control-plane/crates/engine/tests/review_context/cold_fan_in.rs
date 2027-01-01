@@ -257,12 +257,7 @@ fn native(case: Case) -> Result<()> {
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?
-                .block_on(run_fixture_with_cold(
-                    "versioned_api",
-                    true,
-                    false,
-                    Some(case),
-                ))
+                .block_on(run_fixture_with_cold(true, false, Some(case)))
         })?
         .join()
         .expect("cold fan-in fixture panicked")

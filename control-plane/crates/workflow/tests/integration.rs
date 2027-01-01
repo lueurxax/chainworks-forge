@@ -151,6 +151,11 @@ fn reviewer_cat(prov: &str, top: &str, agent: &str) -> String {
     format!("backend_profiles:\n  review_profile:\n    provider: {prov}\n{top}agents:\n  - id: reviewer\n    backend_profile: review_profile\n{agent}")
 }
 
+/// The catalog section that declares the records tasks may exchange.
+fn artifacts(names: &[&str]) -> String {
+    names.iter().fold("artifacts:\n".to_string(), |all, n| all + &format!("  {n}: .chainworks/records/{n}\n"))
+}
+
 fn steward_wf(top: &str, stype: &str, state: &str) -> String {
     format!("workflow:\n  id: steward-workflow\n  family: mvp_live\n  risk_class: high\n  stack: swiftui\n{top}initial_state: start\nstates:\n  start:\n    label: Start\n    type: {stype}\n    owner: steward\n{state}")
 }
@@ -168,10 +173,9 @@ fn p060_cat(extra: &str) -> String {
 }
 
 #[test]
-fn p117_transport_is_frozen_and_legacy_snapshots_keep_the_file_contract() {
-    let wf_p = example_path("workflows/full-mvp-live.yaml");
-    let cat_p = example_path("agents/agents.yaml");
-    let mut def: serde_yaml::Value = serde_yaml::from_str(&fs::read_to_string(wf_p).unwrap()).unwrap();
+fn p117_transport_is_the_api_even_when_the_yaml_does_not_name_it() {
+    let transport = |plan: &RunPlan| serde_json::from_str::<serde_json::Value>(&plan.workflow_snapshot_json).unwrap()["workflow"]["execution"]["artifact_transport"].take();
+    let mut def: serde_yaml::Value = serde_yaml::from_str(&fs::read_to_string(example_path("workflows/full-mvp-live.yaml")).unwrap()).unwrap();
     let mut compile_t = |transport: Option<&str>| {
         let exec = def["workflow"]["execution"].as_mapping_mut().unwrap();
         let key = yaml_key("artifact_transport");
@@ -179,20 +183,17 @@ fn p117_transport_is_frozen_and_legacy_snapshots_keep_the_file_contract() {
             Some(v) => { exec.insert(key, yaml_key(v)); }
             None => { exec.remove(&key); }
         }
-        // Only the API can keep the material of an immutable approval.
-        if transport != Some("versioned_api") {
-            def["states"]["state_6_implementation_approval"].as_mapping_mut().unwrap().remove("presentation_contract");
-        }
         let p = write_temp_fixture("workflow.yaml", &serde_yaml::to_string(&def).unwrap());
-        compiler::compile(&p, &cat_p)
+        compiler::compile(&p, &example_path("agents/agents.yaml"))
     };
-    let api = compile_t(Some("versioned_api")).unwrap();
-    assert!(api.versioned_outputs);
-    for stock in [None, Some("files")] { assert!(!compile_t(stock).unwrap().versioned_outputs); }
-    assert_has(&compile_t(Some("misspelled")).unwrap_err().to_string(), &["artifact_transport"],);
-    let mut old = serde_json::to_value(api).unwrap();
-    old.as_object_mut().unwrap().remove("versioned_outputs");
-    assert!(!serde_json::from_value::<RunPlan> (old).unwrap().versioned_outputs);
+    for stock in [Some("versioned_api"), None] { assert_eq!(transport(&compile_t(stock).unwrap()), "versioned_api"); }
+    assert_has(&compile_t(Some("files")).unwrap_err().to_string(), &[compiler::FILE_TRANSPORT_REMOVED]);
+    let unknown = compile_t(Some("misspelled")).unwrap_err().to_string();
+    assert_has(&unknown, &["artifact_transport", "versioned_api"]);
+    assert!(!unknown.contains(compiler::FILE_TRANSPORT_REMOVED), "{unknown}");
+    // A workflow without `execution` records it as well.
+    let small = compile_ok(&reviewer_run_wf(), &reviewer_cat("codex_acp", "", ""));
+    assert_eq!(transport(&small), "versioned_api");
 }
 
 #[test]
@@ -663,7 +664,7 @@ fn test_output_contract_is_authoritative_and_carries_human_format() {
     let wf = start_wf("reviewer", "", "    run:\n      sequence:\n        - {agent: reviewer, task: write_review, outputs: [proposal_review_po]}\n");
     let cat = reviewer_cat(
         "codex_acp",
-        "contracts:\n  proposal_review_v1: {format: json, human_format: markdown, machine_format: json, validation_mode: strict_structured, raw_artifact_name: proposal_review_raw, normalized_artifact_name: proposal_review_normalized, required_fields: [agent_id, verdict]}\n  proposal_review_po: {format: text, human_format: prose, machine_format: yaml, validation_mode: lenient, raw_artifact_name: proposal_review_po_raw, normalized_artifact_name: proposal_review_po, required_fields: [wrong_field]}\n",
+        &format!("{}{}", artifacts(&["proposal_review_po"]), "contracts:\n  proposal_review_v1: {format: json, human_format: markdown, machine_format: json, validation_mode: strict_structured, raw_artifact_name: proposal_review_raw, normalized_artifact_name: proposal_review_normalized, required_fields: [agent_id, verdict]}\n  proposal_review_po: {format: text, human_format: prose, machine_format: yaml, validation_mode: lenient, raw_artifact_name: proposal_review_po_raw, normalized_artifact_name: proposal_review_po, required_fields: [wrong_field]}\n"),
         "    outputs: [proposal_review_po]\n    output_contract: proposal_review_v1\n",);
     let s = &compile_ok(&wf, &cat).states["start"].tasks[0].output_schemas["proposal_review_po"];
     assert_eq!((s.contract_id.as_str(), s.format.as_str()), ("proposal_review_v1", "json"));
@@ -689,7 +690,7 @@ fn proposal_061_catalog_unknown_provider_fails_validation() {
 
 fn p053_policy_res(entry: &str) -> anyhow::Result<RunPlan> {
     let st = format!("    run:\n      sequence:\n        - agent: reviewer\n          task: write_review\n          outputs: [proposal_review]\n          output_policies:\n            {entry}\n");
-    compile_res(&start_wf("reviewer", "", &st), &reviewer_cat("codex_acp", "", "    outputs: [proposal_review]\n"),)
+    compile_res(&start_wf("reviewer", "", &st), &reviewer_cat("codex_acp", &artifacts(&["proposal_review"]), "    outputs: [proposal_review]\n"),)
 }
 
 #[test]
@@ -733,7 +734,8 @@ fn proposal_053_legacy_broad_discovery_policy_rejects_unknown_values() {
 fn test_multi_output_agent_output_contract_only_binds_matching_output() {
     let wf = start_wf("writer", "", "    run:\n      sequence:\n        - {agent: writer, task: write_outputs, outputs: [implementation_progress, implementation_self_assessment, changed_files_manifest, tests_result]}\n");
     let cat = "backend_profiles:\n  writer_profile: {provider: codex_acp}\ncontracts:\n  implementation_self_assessment_v1: {format: json, validation_mode: strict_structured, required_fields: [seemingly_complete]}\n  implementation_self_assessment_v2: {format: json, validation_mode: strict_structured, required_fields: [implementation_complete]}\n  implementation_progress: {format: markdown, validation_mode: lenient, required_fields: []}\n  changed_files_manifest: {format: json, validation_mode: strict_structured, required_fields: [files]}\n  tests_result: {format: json, validation_mode: strict_structured, required_fields: [status]}\nagents:\n  - {id: writer, backend_profile: writer_profile, outputs: [implementation_progress, implementation_self_assessment, changed_files_manifest, tests_result], output_contract: implementation_self_assessment_v2}\n";
-    let schemas = &compile_ok(&wf, cat).states["start"].tasks[0].output_schemas;
+    let cat = format!("{cat}{}", artifacts(&["implementation_progress", "implementation_self_assessment", "changed_files_manifest", "tests_result"]));
+    let schemas = &compile_ok(&wf, &cat).states["start"].tasks[0].output_schemas;
     for (out, cid) in [
         ("implementation_self_assessment", "implementation_self_assessment_v2",),
         ("implementation_progress", "implementation_progress"),
@@ -746,7 +748,7 @@ fn test_contract_binding_matches_normalized_and_raw_artifacts_exactly() {
     let wf = start_wf("reviewer", "", "    run:\n      sequence:\n        - {agent: reviewer, task: write_review, outputs: [proposal_review_normalized, proposal_review_raw]}\n");
     let cat = reviewer_cat(
         "codex_acp",
-        "contracts:\n  proposal_review_v1: {format: json, human_format: markdown, machine_format: json, validation_mode: strict_structured, raw_artifact_name: proposal_review_raw, normalized_artifact_name: proposal_review_normalized, required_fields: [agent_id, verdict]}\n",
+        &format!("{}{}", artifacts(&["proposal_review_normalized", "proposal_review_raw"]), "contracts:\n  proposal_review_v1: {format: json, human_format: markdown, machine_format: json, validation_mode: strict_structured, raw_artifact_name: proposal_review_raw, normalized_artifact_name: proposal_review_normalized, required_fields: [agent_id, verdict]}\n"),
         "    outputs: [proposal_review_normalized, proposal_review_raw]\n",);
     let s = &compile_ok(&wf, &cat).states["start"].tasks[0].output_schemas;
     assert_eq!(s["proposal_review_normalized"].contract_id, "proposal_review_v1");
@@ -760,7 +762,7 @@ fn test_contract_binding_uses_versioned_and_stem_fallbacks() {
     let wf = start_wf("reviewer", "", "    run:\n      sequence:\n        - {agent: reviewer, task: write_review, outputs: [proposal_review, proposal_review_v2, proposal_review-v3]}\n");
     let cat = reviewer_cat(
         "codex_acp",
-        "contracts:\n  proposal_review_v1: {format: json, human_format: markdown, machine_format: json, validation_mode: strict_structured, required_fields: [agent_id, verdict]}\n",
+        &format!("{}{}", artifacts(&["proposal_review", "proposal_review_v2", "proposal_review-v3"]), "contracts:\n  proposal_review_v1: {format: json, human_format: markdown, machine_format: json, validation_mode: strict_structured, required_fields: [agent_id, verdict]}\n"),
         "    outputs: [proposal_review, proposal_review_v2]\n",);
     let s = &compile_ok(&wf, &cat).states["start"].tasks[0].output_schemas;
     for k in ["proposal_review", "proposal_review_v2", "proposal_review-v3",] { assert_eq!(s[k].contract_id, "proposal_review_v1"); }
@@ -798,7 +800,7 @@ fn p060_plan_contains_dynamic_candidate_bindings() {
 #[test]
 fn p060_dynamic_parallel_definition_compiles() {
     let run = "    run:\n      system_task: {task_type: proposal_review_router, executor_mode: system.routing}\n      dynamic_parallel: {selector_artifact: agent_selection_plan_v1, output_contract: proposal_review_v1, inputs: [proposal_current, idea_brief]}\n";
-    let cat = p060_cat("  - {id: reviewer, backend_profile: claude_opus, prompt: Review}\n");
+    let cat = p060_cat("  - {id: reviewer, backend_profile: claude_opus, prompt: Review}\n") + &artifacts(&["agent_selection_plan_v1", "proposal_current", "idea_brief"]);
     let plan = compile_ok(&p060_wf("test_dynamic_parallel", "Start", run), &cat);
     let s1 = &plan.states["s1"];
     let dp = s1.dynamic_parallel.as_ref().unwrap();
@@ -808,8 +810,9 @@ fn p060_dynamic_parallel_definition_compiles() {
 
 #[test]
 fn p060_selected_outputs_from_compiles_on_then_task() {
-    let run = "    run:\n      parallel:\n        - {agent: reviewer, task: review_security, outputs: [proposal_review_security]}\n        - {agent: reviewer, task: review_rust, outputs: [proposal_review_rust]}\n      then:\n        - {agent: aggregator, task: aggregate_reviews, inputs: [proposal_review_security, proposal_review_rust], outputs: [review_aggregate], selected_outputs_from: {source_plan: agent_selection_plan_v1, output_contract: proposal_review_v1}}\n";
-    let cat = p060_cat("  - {id: reviewer, backend_profile: claude_opus, prompt: Review}\n  - {id: aggregator, backend_profile: claude_opus, prompt: Aggregate}\n");
+    let run = "    run:\n      system_task: {task_type: proposal_review_router, executor_mode: system.routing}\n      dynamic_parallel: {selector_artifact: agent_selection_plan_v1, output_contract: proposal_review_v1, inputs: []}\n      parallel:\n        - {agent: reviewer, task: review_security, outputs: [proposal_review_security]}\n        - {agent: reviewer, task: review_rust, outputs: [proposal_review_rust]}\n      then:\n        - {agent: aggregator, task: aggregate_reviews, inputs: [proposal_review_security, proposal_review_rust], outputs: [review_aggregate], selected_outputs_from: {source_plan: agent_selection_plan_v1, output_contract: proposal_review_v1}}\n";
+    let cat = p060_cat("  - {id: reviewer, backend_profile: claude_opus, prompt: Review}\n  - {id: aggregator, backend_profile: claude_opus, prompt: Aggregate}\n")
+        + &artifacts(&["agent_selection_plan_v1", "proposal_review_security", "proposal_review_rust", "review_aggregate"]);
     let s1 = &compile_ok(&p060_wf("test_selected_outputs", "Route and Review", run), &cat,).states["s1"];
     let then_t: Vec<_> = s1.tasks.iter().filter(|t| t.phase > 0).collect();
     assert_eq!((then_t.len(), then_t[0].task_name.as_str()), (1, "aggregate_reviews"));

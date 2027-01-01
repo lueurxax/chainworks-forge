@@ -219,9 +219,7 @@ impl Fixture {
         let (pool, writer) = repository::open_pool(&db_path).await;
         let (source_run, idea) = (RunId::new(), Uuid::new_v4().to_string());
         let meta = source.join(format!(".chainworks/runs/{source_run}"));
-        let seed = b"Bounded offline headless admission proof\n";
-        let seed_path = meta.join("proposals/current/proposal.md");
-        repository::write_mk(&seed_path, seed);
+        fs::create_dir_all(&meta).unwrap();
         let cat = source.join("examples/agents/agents.yaml");
         let plan = workflow::compiler::compile_for_new_run_v1(
             source
@@ -248,19 +246,13 @@ impl Fixture {
             &head,
         )
         .await;
-        let seed_id = Uuid::new_v4();
-        repository::insert_artifact(
+        let seed = "Bounded offline headless admission proof\n";
+        let seed_id = repository::accept_records(
             &pool,
-            seed_id,
             source_run,
-            "historical",
-            "fixture",
-            "proposal_current",
-            "proposal_current",
-            &seed_path,
-            seed,
+            &[("proposal_current", "proposal_current", seed)],
         )
-        .await;
+        .await[0];
         let PreviewOutcome::Page { prepared, .. } = preview(
             &pool,
             repository::preview_input(

@@ -25,9 +25,6 @@ pub(crate) fn claude_sdk_debug_file_path(req: &ExecutionRequest) -> Option<PathB
 ///
 /// Protocol: `initialize` → `session/new` → `session/prompt` (streaming)
 ///   → `session/close` → graceful shutdown.
-///
-/// Artifact paths are discovered by diffing the workspace filesystem before
-/// and after the session.
 pub struct ClaudeAgentAdapter { binary_path: String, set_mode_after_session_new: bool, } impl ClaudeAgentAdapter {
     /// Create a new adapter, resolving the binary from `CHAINWORKS_CLAUDE_ACP_BINARY`
     /// or falling back to `claude-agent-acp` on PATH.

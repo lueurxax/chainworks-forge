@@ -56,7 +56,7 @@ class FileTrace(unittest.TestCase):
     def test_empty_layout_and_registered_paths_are_not_an_exchange(self):
         result = api().result()
         self.assertEqual((result['gaps'], result['findings'], result['all_processes_exited']), (0, [], True))
-        self.assertTrue(trace.expected('api', [dict(result, exit=0, unparsed=0)]))
+        self.assertTrue(trace.expected([dict(result, exit=0, unparsed=0)]))
 
     def test_every_way_to_exchange_a_file_is_caught(self):
         for kind in ('lookup', 'stat', 'open', 'create', 'write', 'rename', 'unlink', 'clone', 'access'):
@@ -66,7 +66,7 @@ class FileTrace(unittest.TestCase):
                 stream.add(kind, AGENT, path)
                 result = stream.result()
                 self.assertIn('intermediate workflow file', [f[0] for f in result['findings']], (kind, path))
-                self.assertFalse(trace.expected('api', [dict(result, exit=0, unparsed=0)]))
+                self.assertFalse(trace.expected([dict(result, exit=0, unparsed=0)]))
 
     def test_a_file_named_like_the_layout_or_a_listing_is_not_layout(self):
         stream = api()
@@ -113,13 +113,12 @@ class FileTrace(unittest.TestCase):
             stream.add('write', AGENT, ROOT + f'/workspaces/{workspace}/.chainworks/runs/x/proposal.md')
             stream.add('open', DAEMON, ROOT + f'/workspaces/{workspace}/.chainworks/runs/x/proposal.md')
             return dict(stream.result(), unparsed=0, exit=0)
-        control, leak = writes('p070-r4-files-reject'), writes('p070-r4-api-reject')
-        for mode, records, verdict in [
-                ('api', [good], True), ('api', [good, good], True), ('api', [], False), ('api', [control], False),
-                ('api', [dict(good, unparsed=1)], False), ('api', [good, leak], False),
-                ('files', [control], True), ('files', [good], False), ('files', [dict(control, gaps=1)], False),
-                ('mixed', [control], True), ('mixed', [good], False), ('mixed', [leak], False), ('mixed', [control, leak], False)]:
-            self.assertEqual(trace.expected(mode, records), verdict, (mode, len(records)))
+        leak = writes('p070-r4-reject')
+        for records, verdict in [
+                ([good], True), ([good, good], True), ([], False), ([leak], False), ([good, leak], False),
+                ([dict(good, unparsed=1)], False), ([dict(good, gaps=1)], False),
+                ([dict(good, all_processes_exited=False)], False)]:
+            self.assertEqual(trace.expected(records), verdict, len(records))
 
     def test_a_registered_path_still_cannot_carry_data_between_processes(self):
         for path in (ROOT + '/tmp/private-prompt-1.txt', ROOT + '/tmp/chainworks-test-app-support/execution/x/objects/a'):
@@ -132,7 +131,7 @@ class FileTrace(unittest.TestCase):
                 self.assertEqual(foreign, [] if 'prompt' in path else
                                  ['internal database, WAL and object store used by provider'])
                 self.assertTrue(record['read_after_write_by_another_process'])
-                self.assertFalse(trace.expected('api', [record]), (path, reads))
+                self.assertFalse(trace.expected([record]), (path, reads))
 
     def test_every_process_keeps_to_the_purposes_of_its_role(self):
         tool = 13
@@ -172,8 +171,8 @@ class FileTrace(unittest.TestCase):
 
     def test_readiness_judges_the_published_events_again(self):
         matrix = {'workflows': [preset(), preset('proposal_to_release')], 'opt_in_repair': {'model': study.PIN}}
-        schedule = [{'name': 'pair', 'kind': 'clean', 'modes': ['files', 'api'], 'obligations': ['E2']},
-                    {'name': 'kill', 'kind': 'crash', 'modes': ['api'], 'obligations': ['E3']},
+        schedule = [{'name': 'pair', 'kind': 'release', 'obligations': ['E4']},
+                    {'name': 'kill', 'kind': 'crash', 'obligations': ['E3']},
                     {'name': 'load', 'kind': 'load', 'obligations': ['DB1']}]
         reg = {'schedule': schedule, 'filesystem_protocol': observation.protocol()}
 
@@ -185,24 +184,24 @@ class FileTrace(unittest.TestCase):
 
         def forbidden():
             stream = api()
-            stream.add('open', AGENT, ROOT + '/workspaces/case-files-1/.chainworks/runs/x/idea.md')
+            stream.add('open', AGENT, ROOT + '/workspaces/case/.chainworks/runs/x/idea.md')
             stream.add('rename', AGENT, ROOT + '/tmp/handoff')
             return stream
 
         with tempfile.TemporaryDirectory() as name:
             folder = Path(name)
 
-            def publish(trial, mode, launches, **identity):
-                record = dict(trial=trial, mode=mode, launches=launches, **identity)
+            def publish(trial, arm, launches, **identity):
+                record = dict(trial=trial, arm=arm, launches=launches, **identity)
                 path = folder / f"{len(list(folder.iterdir()))}.xz"
                 with lzma.open(path, 'wt', encoding='utf-8') as stream:
                     json.dump(record, stream)
-                return dict(identity, trial=trial, mode=mode, file=path.name, sha256=ready.sha256(path),
+                return dict(identity, trial=trial, arm=arm, file=path.name, sha256=ready.sha256(path),
                             launches=trace.verdicts(record))
             killed = [launch(api(), -signal.SIGKILL), launch(api())]
             routes = {trial: f'run-{i}' for i, trial in enumerate(ready.route_trials(matrix))}
-            good = {'control': publish('negative-control', 'files', [launch(forbidden(), -signal.SIGKILL), launch(forbidden())]),
-                    'sessions': [publish('pair', 'files', [launch(forbidden())]), publish('pair', 'api', [launch(api())]),
+            good = {'control': publish('negative-control', 'control', [launch(forbidden(), -signal.SIGKILL), launch(forbidden())]),
+                    'sessions': [publish('pair', 'api', [launch(api())]), publish('pair', 'api-recovery', [launch(api())]),
                                  publish('kill', 'api', killed),
                                  *[publish(t, 'api', killed if t.endswith('/nominal') else [launch(api())], run_id=r)
                                    for t, r in routes.items()]]}
@@ -226,8 +225,8 @@ class FileTrace(unittest.TestCase):
                     ('unbound trace', swap(1, {**good['sessions'][1], 'sha256': '0' * 64}), receipts),
                     ('trace identity', swap(1, forged), receipts),
                     ('another run', good, {'receipts': receipts['receipts'][1:]}),
-                    ('negative controls', {**good, 'control': publish('negative-control', 'api', [launch(forbidden())])}, receipts),
-                    ('negative controls', {**good, 'control': publish('negative-control', 'mixed', [launch(api(), -signal.SIGKILL), launch(api())])}, receipts)]:
+                    ('negative controls', {**good, 'control': publish('negative-control', 'control', [launch(forbidden())])}, receipts),
+                    ('negative controls', {**good, 'control': publish('negative-control', 'control', [launch(api(), -signal.SIGKILL), launch(api())])}, receipts)]:
                 with self.assertRaisesRegex(ValueError, reason):
                     check(traces, supplement)
 
@@ -235,7 +234,7 @@ class FileTrace(unittest.TestCase):
                 return dict(one, rows=[r for r in one['rows'] if r[2] != 'unlink'])
             for reason, index, row in [
                     ('unobserved restart', nominal, lambda: publish(route['trial'], 'api', [launch(api())], run_id=route['run_id'])),
-                    ('unexpected file use', 1, lambda: publish('pair', 'api', [launch(forbidden())])),
+                    ('unexpected file use', 1, lambda: publish('pair', 'api-recovery', [launch(forbidden())])),
                     ('incomplete trace', 2, lambda: publish('kill', 'api', [without(one) for one in killed]))]:
                 with self.assertRaisesRegex(ValueError, reason):
                     check(swap(index, row()))

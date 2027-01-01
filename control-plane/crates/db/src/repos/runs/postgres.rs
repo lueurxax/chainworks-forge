@@ -119,7 +119,7 @@ pub(crate) async fn list_completed( owner: &Store, limit: i64, ) -> Result<Vec<R
         // Occupy the last command connection with a transaction.
         let mut readers = Vec::new(); for _ in 1..f.db.options().get_max_connections() { readers.push(f.db.acquire().await?); } let lock = f.db.begin().await?;
         tokio::time::timeout(Duration::from_secs(3), async { let active = runs::find_by_id(&f.db, f.run.id) .await? .context("active run")?;
-            assert!(active.uses_versioned_outputs()); assert_eq!(serde_json::to_value(active)?, expected);
+            assert_eq!(serde_json::to_value(active)?, expected);
             assert!(runs::find_by_id(&f.db, RunId::new()).await?.is_none()); assert_eq!( serde_json::to_value(runs::list_active(&f.db).await?)?,
                 serde_json::json!([expected]) ); assert_eq!( serde_json::to_value(runs::list_completed(&f.db, 0).await?)?, serde_json::json!([finished]) );
             assert_eq!( serde_json::to_value(runs::list_by_idea(&f.db, f.run.idea_id).await?)?, serde_json::json!([expected, finished]) );

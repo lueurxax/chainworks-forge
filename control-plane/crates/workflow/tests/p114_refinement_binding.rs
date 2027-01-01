@@ -94,9 +94,7 @@ fn targeted_stock_refinement_loses_direct_write_access_without_changing_initial_
     init_tasks.push(other);
 
     let plan = compile(&wf).unwrap();
-    assert!(
-        plan.versioned_outputs && plan.variables.get("p114_targeted_repair") == Some(&json!(true))
-    );
+    assert_eq!(plan.variables.get("p114_targeted_repair"), Some(&json!(true)));
     let ref_s = &plan.states["state_5_proposal_refined"];
     let t = &ref_s.tasks[0];
     assert_eq!(
@@ -123,25 +121,17 @@ fn targeted_stock_refinement_loses_direct_write_access_without_changing_initial_
 }
 
 #[test]
-fn targeted_refinement_requires_explicit_versioned_api_transport() {
-    for transport in [Some("files"), None] {
-        let mut wf = targeted_workflow();
-        let exec = wf["workflow"]["execution"].as_mapping_mut().unwrap();
-        let key = serde_yaml::Value::String("artifact_transport".into());
-        match transport {
-            Some(v) => {
-                exec.insert(key, v.into());
-            }
-            None => {
-                exec.remove(&key);
-            }
-        }
-        let err = compile(&wf).unwrap_err().to_string();
-        assert!(
-            err.contains("proposal_repair") && err.contains("versioned_api"),
-            "{err}"
-        );
-    }
+fn targeted_refinement_uses_the_api_transport_and_refuses_files() {
+    let mut wf = targeted_workflow();
+    wf["workflow"]["execution"]["artifact_transport"] = "files".into();
+    let err = compile(&wf).unwrap_err().to_string();
+    assert!(err.contains(compiler::FILE_TRANSPORT_REMOVED), "{err}");
+    let exec = wf["workflow"]["execution"].as_mapping_mut().unwrap();
+    exec.remove("artifact_transport").unwrap();
+    let plan = compile(&wf).unwrap();
+    let snap: Value = serde_json::from_str(&plan.workflow_snapshot_json).unwrap();
+    assert_eq!(snap["workflow"]["execution"]["artifact_transport"], "versioned_api");
+    assert_eq!(plan.variables.get("p114_targeted_repair"), Some(&json!(true)));
 }
 
 #[test]
@@ -227,38 +217,33 @@ fn legacy_snapshot_has_no_marker_and_keeps_writable_refinement_binding() {
 }
 
 #[test]
-fn p114_native_file_control_and_budget_bind_to_canonical_new_run_snapshot() {
+fn p114_default_budget_binds_to_canonical_new_run_snapshot() {
     let mut wf = targeted_workflow();
-    wf["workflow"]["execution"]["proposal_file_control"] = "atomic_v1".into();
     wf["variables"]["p114_repair_budget"] = 64.into();
     let plan = compile(&wf).unwrap();
     let snap: Value = serde_json::from_str(&plan.workflow_snapshot_json).unwrap();
     let def_budget = json!({"max_attempts_per_defect": 2, "max_total_attempts": 2});
     assert_eq!(
-        snap["workflow"]["execution"]["proposal_file_control"],
-        "atomic_v1"
-    );
-    assert_eq!(
         snap["workflow"]["execution"]["proposal_repair_budget"],
         def_budget
     );
-    assert_eq!(plan.variables["p114_proposal_file_control"], true);
     assert_eq!(plan.variables["p114_repair_budget"], def_budget);
 }
 
 #[test]
-fn p114_native_file_control_requires_targeted_versioned_authority() {
+fn p114_repair_budget_requires_targeted_mode_and_consistent_limits() {
+    let budget = |defect: u32, total: u32| {
+        let limits = json!({"max_attempts_per_defect": defect, "max_total_attempts": total});
+        serde_yaml::to_value(limits).unwrap()
+    };
     let mut wf = stock_workflow();
-    wf["workflow"]["execution"]["proposal_file_control"] = "atomic_v1".into();
-    assert!(compile(&wf).is_err());
+    wf["workflow"]["execution"]["proposal_repair_budget"] = budget(2, 4);
+    let err = compile(&wf).unwrap_err().to_string();
+    assert!(err.contains("require targeted_v1"), "{err}");
     let mut wf = targeted_workflow();
-    wf["workflow"]["execution"]["proposal_repair_budget"] =
-        serde_yaml::to_value(json!({"max_attempts_per_defect": 3, "max_total_attempts": 2}))
-            .unwrap();
+    wf["workflow"]["execution"]["proposal_repair_budget"] = budget(3, 2);
     assert!(compile(&wf).is_err());
-    wf["workflow"]["execution"]["proposal_repair_budget"] =
-        serde_yaml::to_value(json!({"max_attempts_per_defect": 2, "max_total_attempts": 4}))
-            .unwrap();
+    wf["workflow"]["execution"]["proposal_repair_budget"] = budget(2, 4);
     assert_eq!(
         compile(&wf).unwrap().variables["p114_repair_budget"]["max_total_attempts"],
         4

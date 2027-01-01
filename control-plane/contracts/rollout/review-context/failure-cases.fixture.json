@@ -72,7 +72,6 @@
         "required_source_access": false,
         "excerpt_already_cached": true,
         "delivery_modes": [
-          "files",
           "versioned_api"
         ],
         "repeat_on_retry_and_resume": true

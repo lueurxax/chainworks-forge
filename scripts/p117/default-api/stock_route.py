@@ -173,13 +173,13 @@ def main(args):
                 assert digest_file(Path(arguments["agent_catalog_yaml_path"])) == row["catalog_sha256"]
             return original_call(name, arguments)
         lab.client.call = exact_preset
-        response, ws = lab.spawn(args.case, yaml.safe_load(PRESET.read_bytes()), CATALOG.read_text(), {"mode": "api"},
+        response, ws = lab.spawn(args.case, yaml.safe_load(PRESET.read_bytes()), CATALOG.read_text(), {},
                                  get_body(lab, data["inputs"]["idea_brief"]).decode(), delivery=True)
         rid = response.get("id")
         if not rid:
             raise RuntimeError(f"runs.start preflight: {str(response)[:800]}")
         row["run_id"] = rid
-        row["frozen"] = lab.check_transport(rid, "api")
+        row["frozen"] = lab.check_transport(rid)
         remote = lab.root / "receiver.git"
         subprocess.run(["git", "init", "-q", "--bare", remote], check=True)
         subprocess.run(["git", "remote", "add", "origin", remote], cwd=ws, check=True)
@@ -235,7 +235,7 @@ def main(args):
                         proof["stopped"] = {"pid": old, "exit": lab.process.returncode}
                         lab.start()
                         proof["restart_pid"] = lab.process.pid
-                        proof["frozen_after_restart"] = lab.check_transport(rid, "api")
+                        proof["frozen_after_restart"] = lab.check_transport(rid)
                         assert proof["frozen_after_restart"]["workflow_snapshot_hash"] == row["frozen"]["workflow_snapshot_hash"]
                     proof["reply"] = lab.client.call("approvals.resolve", req)
             time.sleep(.18)

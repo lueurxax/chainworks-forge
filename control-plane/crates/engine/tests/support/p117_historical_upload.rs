@@ -266,7 +266,6 @@ async fn replay_december(change: Option<&str>) {
         run.agent_catalog_yaml_path.as_deref().unwrap(),
     )
     .unwrap();
-    assert!(plan.versioned_outputs);
     run.workflow_snapshot_json = Some(plan.workflow_snapshot_json);
     run.workflow_snapshot_hash = Some(plan.workflow_snapshot_hash);
     run.catalog_snapshot_json = Some(plan.catalog_snapshot_json);

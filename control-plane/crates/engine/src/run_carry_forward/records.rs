@@ -35,7 +35,7 @@ pub(super) async fn read(
     bytes: u64,
 ) -> Result<OutputVersion> {
     let address = address.to_str().context("unsafe_path: version address")?;
-    let version = crate::workflow_bundle::read_artifact_uri(pool, run, address)
+    let version = db::repos::workflow_outputs::read_artifact_uri(pool, run, address)
         .await
         .map_err(|error| {
             let unproven = error.is::<OutputError>()

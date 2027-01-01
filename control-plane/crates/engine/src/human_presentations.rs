@@ -276,9 +276,7 @@ pub(crate) async fn verify_dispatch_for_execution(
     declared: &[String],
     agent_execution_id: Option<&str>,
 ) -> Result<()> {
-    let prompt_manifest = acp::input_context::manifest_from_prompt(&request.prompt)?;
-    let manifest = request.input_manifest.as_ref().or(prompt_manifest.as_ref());
-    let records = manifest.and_then(acp::input_context::InputManifest::workflow_records);
+    let records = request.input_manifest.as_ref().map(acp::input_context::InputManifest::workflow_records);
     let selected: Vec<_> =
         records.unwrap_or_default().iter().filter(|record| record.name == APPROVED).collect();
     let source = DispatchSource {

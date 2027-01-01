@@ -12,15 +12,15 @@ async fn fixture() -> Result<(PgPool, Run, DateTime<Utc>)> {
     let now = Utc::now();
     let run_id = RunId::new();
     let idea = IdeaId::new();
-    let workflow = json!({"workflow":{"execution":{"proposal_repair":"targeted_v1"}}}).to_string();
+    let workflow = json!({"workflow":{"execution":{"artifact_transport":"versioned_api","proposal_repair":"targeted_v1"}}}).to_string();
     let catalog = "{}";
     sqlx::query("INSERT INTO ideas (id,title,body,created_at) VALUES ($1,'test','test',$2)")
         .bind(idea.to_string())
-        .bind(now)
+        .bind(now.to_rfc3339())
         .execute(&pool)
         .await?;
     sqlx::query("INSERT INTO runs (id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,workflow_snapshot_json,catalog_snapshot_json,workflow_snapshot_hash,catalog_snapshot_hash) VALUES ($1,$2,'running','wf','wf','x','x',$3,$4,$5,$6,$7)")
-        .bind(run_id.to_string()).bind(idea.to_string()).bind(now)
+        .bind(run_id.to_string()).bind(idea.to_string()).bind(now.to_rfc3339())
         .bind(&workflow).bind(catalog).bind(digest(&workflow)).bind(digest(catalog))
         .execute(&pool).await?;
     let run = db::repos::runs::find_by_id(&pool, run_id).await?.unwrap();
@@ -161,7 +161,7 @@ async fn disable_fences_new_runs_while_admitted_run_and_accepted_history_remain(
 
     let stage = StageExecutionId::new().to_string();
     sqlx::query("INSERT INTO stage_executions (id,run_id,stage_id,label,status,started_at) VALUES ($1,$2,'refine','Refine','running',$3)")
-        .bind(&stage).bind(run.id.to_string()).bind(now).execute(&pool).await?;
+        .bind(&stage).bind(run.id.to_string()).bind(now.to_rfc3339()).execute(&pool).await?;
     let versions =
         std::collections::BTreeMap::from([("proposal_current".into(), "accepted".into())]);
     let generation = db::repos::workflow_outputs::commit(

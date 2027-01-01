@@ -199,63 +199,27 @@ fn proposal_078_graphql_does_not_expose_effects_mutation() {
 
 #[tokio::test]
 async fn versioned_reconciliation_ignores_stale_files_and_returns_its_report_over_mcp() {
-    let tempdir = TempDir::new().unwrap();
-    let (pool, effect_id) = seed_effect(&tempdir, EffectKind::GitPush, None).await;
-    let artifact_root = tempdir.path().join("run-artifacts");
-    std::fs::write(artifact_root.join("git-push.json"), br#"{"commit_sha":"stale"}"#).unwrap();
-    set_versioned_api(&pool).await;
-    let result = tools::effects::handle_effects_reconcile(&pool, &json!({"effect_id": effect_id.to_string()}), &op_principal()).await.unwrap();
-    assert_eq!(result["readback_source"], "side_effects_ledger");
-    assert!(result["report_details"]["receipt"].is_null() && result["report_path"].is_null());
-    assert_eq!(std::fs::read_dir(artifact_root).unwrap().count(), 1);
-}
-
-#[tokio::test]
-async fn proposal_078_effects_reconcile_returns_file_backed_report_under_evidence_root() {
-    let tempdir = tempfile::tempdir().unwrap();
-    let evidence_root = tempdir.path().join("run-artifacts").join("effect-evidence");
-    std::fs::create_dir_all(&evidence_root).unwrap();
-    let receipt_path = evidence_root.join("git-push.json");
-    std::fs::write(&receipt_path, serde_json::to_vec_pretty(&json!({"status": "success", "remote": "origin", "commit": "abc123"})).unwrap()).unwrap();
-
-    let (pool, effect_id) = seed_effect(&tempdir, EffectKind::GitPush, Some(evidence_root.to_string_lossy().into_owned())).await;
-    let payload = tools::effects::handle_effects_reconcile(&pool, &json!({ "effect_id": effect_id.to_string() }), &op_principal()).await.unwrap();
-
-    assert_ne!(payload["readback_source"], "local_ledger");
-    let report_path = payload["report_path"].as_str().expect("report_path");
-    assert_eq!(payload["reconciliation_report_path"], report_path);
-    assert!(std::path::Path::new(report_path).is_file());
-    assert!(std::fs::canonicalize(report_path).unwrap().starts_with(std::fs::canonicalize(&evidence_root).unwrap()));
-    assert_eq!(payload["report_details"]["effect_kind"], "git_push");
-    assert_eq!(payload["report_details"]["matched_evidence_kind"], "git_push_receipt");
-    assert_eq!(payload["report_details"]["matched_path"], receipt_path.to_string_lossy().to_string());
-
-    let report: Value = serde_json::from_slice(&std::fs::read(report_path).unwrap()).unwrap();
-    assert_eq!(report["effect_kind"], "git_push");
-    assert_eq!(report["readback_source"], payload["readback_source"]);
-    assert_eq!(report["report_details"], payload["report_details"]);
-}
-
-#[tokio::test]
-async fn proposal_078_effects_reconcile_uses_effect_scoped_fallback_report_path() {
-    let tempdir = tempfile::tempdir().unwrap();
-    let artifact_root = tempdir.path().join("run-artifacts");
-    let release_dir = artifact_root.join("release");
-    std::fs::create_dir_all(&release_dir).unwrap();
-    let receipt_path = release_dir.join("connect-upload.json");
-    std::fs::write(&receipt_path, serde_json::to_vec_pretty(&json!({"status": "uploaded", "buildNumber": "42"})).unwrap()).unwrap();
-
-    let (pool, effect_id) = seed_effect(&tempdir, EffectKind::ConnectUpload, None).await;
-    let payload = tools::effects::handle_effects_reconcile(&pool, &json!({ "effect_id": effect_id.to_string() }), &op_principal()).await.unwrap();
-
-    assert_ne!(payload["readback_source"], "local_ledger");
-    let report_path = payload["report_path"].as_str().expect("report_path");
-    assert!(std::path::Path::new(report_path).is_file());
-    let expected_prefix = artifact_root.join("side-effects").join(effect_id.to_string()).join("reconciliation");
-    assert!(std::fs::canonicalize(report_path).unwrap().starts_with(std::fs::canonicalize(&expected_prefix).unwrap()));
-    assert_eq!(payload["report_details"]["effect_kind"], "connect_upload");
-    assert_eq!(payload["report_details"]["matched_evidence_kind"], "connect_upload_receipt");
-    assert_eq!(payload["report_details"]["matched_path"], receipt_path.to_string_lossy().to_string());
+    for (kind, file, own_root) in [
+        (EffectKind::GitPush, "git-push.json", false),
+        (EffectKind::GitPush, "effect-evidence/git-push.json", true),
+        (EffectKind::ConnectUpload, "release/connect-upload.json", false),
+    ] {
+        let tempdir = TempDir::new().unwrap();
+        let artifact_root = tempdir.path().join("run-artifacts");
+        let stale = artifact_root.join(file);
+        let folder = stale.parent().unwrap();
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(&stale, br#"{"status":"success","commit_sha":"stale"}"#).unwrap();
+        let (pool, effect_id) = seed_effect(&tempdir, kind.clone(), own_root.then(|| folder.to_string_lossy().into_owned())).await;
+        set_versioned_api(&pool).await;
+        let result = tools::effects::handle_effects_reconcile(&pool, &json!({"effect_id": effect_id.to_string()}), &op_principal()).await.unwrap();
+        assert_eq!(result["readback_source"], "side_effects_ledger", "{file}");
+        assert_eq!(result["report_details"]["effect_kind"], kind.to_string(), "{file}");
+        assert!(result["report_details"]["receipt"].is_null() && result["report_path"].is_null() && result["reconciliation_report_path"].is_null(), "{file}");
+        assert!(!result.to_string().contains("stale"), "{file}: {result}");
+        assert_eq!(std::fs::read_dir(folder).unwrap().count(), 1, "{file}: the report is not written to a file");
+        assert_eq!(std::fs::read_dir(&artifact_root).unwrap().count(), 1, "{file}");
+    }
 }
 
 #[tokio::test]
@@ -559,7 +523,6 @@ async fn seed_failed_versioned_gate(tempdir: &TempDir, kind: EffectKind) -> anyh
     let (pool, effect) = seed_native_effect(tempdir, kind).await?;
     let examples = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../examples");
     let plan = workflow::compiler::compile(&format!("{examples}/workflows/full-mvp-live.yaml"), &format!("{examples}/agents/agents.yaml"))?;
-    assert!(plan.versioned_outputs);
     sqlx::query("UPDATE runs SET status='blocked',current_state=$1,workflow_snapshot_json=$2,workflow_snapshot_hash=$3,catalog_snapshot_json=$4,catalog_snapshot_hash=$5")
         .bind(GATE).bind(plan.workflow_snapshot_json).bind(plan.workflow_snapshot_hash)
         .bind(plan.catalog_snapshot_json).bind(plan.catalog_snapshot_hash).execute(&pool).await?;

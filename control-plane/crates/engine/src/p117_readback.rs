@@ -17,28 +17,14 @@ pub(crate) async fn decorate(
         generation: accepted,
         base_generation: base,
     } = db::repos::runs::transport_snapshot(pool, run).await?;
-    let declaration = snapshot
-        .as_deref()
-        .map(serde_json::from_str::<Value>)
-        .transpose()?;
-    let transport = match declaration
-        .as_ref()
-        .and_then(|v| v.pointer("/workflow/execution"))
-    {
-        Some(execution) if execution["artifact_transport"] == "versioned_api" => {
-            if execution["proposal_file_control"] == "atomic_v1" {
-                "p114_atomic_file_control"
-            } else {
-                "versioned_api"
-            }
-        }
-        _ if p117_contract => "files",
-        _ => return Ok(()),
-    };
+    let declaration: Option<Value> = snapshot.as_deref().map(serde_json::from_str).transpose()?;
+    // A run without this setting kept its results in files. Its history stays readable.
+    let versioned = declaration.as_ref().and_then(|v| v.pointer("/workflow/execution/artifact_transport"))
+        .is_some_and(|transport| transport == "versioned_api");
+    if !versioned && !p117_contract { return Ok(()); }
     set_fields(
         readback,
         lane,
-        transport,
         base.unwrap_or(0),
         accepted.unwrap_or(0),
     )
@@ -57,12 +43,11 @@ pub async fn early(pool: &PgPool, run: RunId, lane: &str) -> Result<Option<Value
 pub(crate) fn set_fields(
     readback: &mut Value,
     lane: &str,
-    transport: &str,
     base: i64,
     accepted: i64,
 ) -> Result<()> {
     let fields = [
-        ("artifact_transport", "artifactTransport", json!(transport)),
+        ("artifact_transport", "artifactTransport", json!("versioned_api")),
         ("input_generation", "inputGeneration", json!(base)),
         ("accepted_generation", "acceptedGeneration", json!(accepted)),
         // Local gate reports are not authenticated runtime attestations. No

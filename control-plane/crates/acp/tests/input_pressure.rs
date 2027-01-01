@@ -1,4 +1,4 @@
-use acp::input_context::{validate_request, InputContextBuilder};
+use acp::input_context::{validate_request, InputManifest, WorkflowInput, MAX_SOURCE_BYTES};
 use acp::{AcpRuntimeManager, ExecutionRequest};
 
 fn request(prompt: String) -> ExecutionRequest {
@@ -8,11 +8,6 @@ fn request(prompt: String) -> ExecutionRequest {
         "model": null, "effort": null, "workspace_root": "/unused", "prompt": prompt
     }))
     .unwrap()
-}
-
-fn parse_manifest(prompt: &str) -> serde_json::Value {
-    let line = prompt.lines().next().unwrap().strip_prefix("CHAINWORKS_INPUT_MANIFEST_V1 ").unwrap();
-    serde_json::from_str(line).unwrap()
 }
 
 fn assert_err_contains<T: std::fmt::Debug>(res: anyhow::Result<T>, needle: &str) {
@@ -57,187 +52,71 @@ async fn p049_exact_boundary_is_admitted_without_truncation() {
     assert!(!error.to_string().contains("input_context_"), "{error:#}");
 }
 
-fn with_snapshot() -> (tempfile::TempDir, ExecutionRequest, std::path::PathBuf) {
-    let tmp = tempfile::tempdir().unwrap();
-    let (req, snapshot) = snapshot_request(&tmp);
-    (tmp, req, snapshot)
-}
-
-fn snapshot_request(tmp: &tempfile::TempDir) -> (ExecutionRequest, std::path::PathBuf) {
-    let mut req = request(String::new());
-    req.workspace_root = tmp.path().display().to_string();
-    let source = tmp.path().join("source.md");
-    std::fs::write(&source, "first fact\nlast required fact").unwrap();
-    let mut builder = InputContextBuilder::new(&req.workspace_root, req.run_id, 0);
-    builder.artifact_context("proposal", source.to_str().unwrap(), source.to_str().unwrap()).unwrap();
-    req.prompt = builder.finish("Keep system instructions and output contracts".into()).unwrap();
-    let manifest = parse_manifest(&req.prompt);
-    (req, manifest["artifacts"][0]["path"].as_str().unwrap().into())
-}
-
-#[test]
-fn p049_snapshot_survives_source_change_but_missing_snapshot_fails_closed() {
-    let (tmp, req, snapshot) = with_snapshot();
-    std::fs::write(tmp.path().join("source.md"), "replacement").unwrap();
-    validate_request(&req).unwrap();
-    assert_eq!(std::fs::read_to_string(&snapshot).unwrap(), "first fact\nlast required fact");
-    std::fs::remove_file(snapshot).unwrap();
-    let error = validate_request(&req).unwrap_err();
-    assert!(error.to_string().contains("input_context_snapshot_unreadable"));
-    assert!(!error.to_string().contains(tmp.path().to_str().unwrap()));
-}
-
-#[cfg(unix)]
-#[test]
-fn p049_same_size_tamper_and_writable_snapshot_fail_closed() {
-    use std::os::unix::fs::PermissionsExt;
-    let (_tmp, req, snapshot) = with_snapshot();
-    std::fs::set_permissions(&snapshot, std::fs::Permissions::from_mode(0o600)).unwrap();
-    assert_err_contains(validate_request(&req), "input_context_snapshot_not_sealed");
-    std::fs::write(&snapshot, "first fact\nlast REPLACED fact").unwrap();
-    std::fs::set_permissions(&snapshot, std::fs::Permissions::from_mode(0o400)).unwrap();
-    assert_err_contains(validate_request(&req), "input_context_snapshot_changed");
-}
-
-#[cfg(unix)]
-#[test]
-fn p049_snapshot_symlink_and_directory_escape_fail_closed() {
-    let (tmp, req, snapshot) = with_snapshot();
-    std::fs::remove_file(&snapshot).unwrap();
-    std::os::unix::fs::symlink(tmp.path().join("source.md"), &snapshot).unwrap();
-    assert_err_contains(validate_request(&req), "input_context_snapshot_unreadable");
-
-    let (other, linked) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    std::os::unix::fs::symlink(other.path(), linked.path().join(".chainworks")).unwrap();
-    let mut builder = InputContextBuilder::new(linked.path().to_str().unwrap(), req.run_id, 0);
-    assert_err_contains(
-        builder.artifact_context("proposal", tmp.path().join("source.md").to_str().unwrap(), "source"),
-        "input_context_snapshot_directory_unsafe",
-    );
-    assert_eq!(std::fs::read_dir(other.path()).unwrap().count(), 0);
-}
-
-#[test]
-fn p049_manifest_cannot_read_other_run_or_external_path() {
-    let tmp = tempfile::tempdir().unwrap();
-    let (mut req, _) = snapshot_request(&tmp);
-    req.run_id = domain::ids::RunId::new();
-    assert_err_contains(validate_request(&req), "input_context_run_mismatch");
-    let (mut req, snapshot) = snapshot_request(&tmp);
-    req.prompt = req.prompt.replace(snapshot.to_str().unwrap(), "/outside/snapshot.data");
-    assert_err_contains(validate_request(&req), "input_context_snapshot_outside_read_root");
-}
-
-#[test]
-fn p049_inline_budget_is_aggregate_and_never_truncates_utf8() {
-    let tmp = tempfile::tempdir().unwrap();
-    let req = request(String::new());
-    let source = tmp.path().join("source.md");
-    let text = "\u{00e9}".repeat(5000);
-    std::fs::write(&source, &text).unwrap();
-    let mut builder = InputContextBuilder::new(tmp.path().to_str().unwrap(), req.run_id, 24576);
-    let mut inline_count = 0;
-    for name in ["a", "b", "c", "d"] {
-        if let Some(inline) = builder.artifact_context(name, source.to_str().unwrap(), "source").unwrap() {
-            assert!(inline.contains(&text));
-            inline_count += 1;
-        }
-    }
-    assert_eq!(inline_count, 2);
-    let manifest = parse_manifest(&builder.finish("mandatory".into()).unwrap());
-    let artifacts = manifest["artifacts"].as_array().unwrap();
-    assert_eq!(artifacts.len(), 2);
-    for artifact in artifacts {
-        assert_eq!(std::fs::read_to_string(artifact["path"].as_str().unwrap()).unwrap(), text);
-    }
+fn record(name: &str, content: &str) -> WorkflowInput {
+    WorkflowInput { name: name.into(), generation: 1, sha256: "0".repeat(64), content: content.into() }
 }
 
 #[tokio::test]
-async fn p049_tampered_snapshot_is_rejected_before_adapter_lookup() {
-    let (_tmp, req, snapshot) = with_snapshot();
-    std::fs::remove_file(snapshot).unwrap();
-    assert_err_contains(empty_manager().execute(req).await, "input_context_snapshot_unreadable");
+async fn p049_records_of_another_run_are_rejected_before_adapter_lookup() {
+    let mut req = request("Keep system instructions and output contracts".into());
+    req.input_manifest = Some(InputManifest::from_workflow_records(domain::ids::RunId::new(), vec![record("proposal", "fact")]));
+    assert_err_contains(validate_request(&req), "workflow_record_transport_binding_changed");
+    assert_err_contains(empty_manager().execute(req).await, "workflow_record_transport_binding_changed");
 }
 
 #[test]
-fn p049_replaced_prompt_keeps_durable_input_binding() {
-    let (_tmp, mut req, snapshot) = with_snapshot();
-    acp::input_context::bind_request_manifest(&mut req).unwrap();
-    req.prompt = "Repair the output contract without changing the input".into();
-    let restored: ExecutionRequest = serde_json::from_str(&serde_json::to_string(&req).unwrap()).unwrap();
-    validate_request(&restored).unwrap();
-    std::fs::remove_file(snapshot).unwrap();
-    assert_err_contains(validate_request(&restored), "input_context_snapshot_unreadable");
-}
-
-#[test]
-fn p049_rendered_manifest_cannot_replace_a_bound_input() {
-    let (_tmp, mut req, _) = with_snapshot();
-    acp::input_context::bind_request_manifest(&mut req).unwrap();
-    req.prompt = req.prompt.replace("\"name\":\"proposal\"", "\"name\":\"different\"");
-    assert_err_contains(validate_request(&req), "input_context_manifest_binding_changed");
-}
-
-#[test]
-fn p049_worktree_strategy_matches_real_session_cwd() {
-    let (_tmp, mut req, _) = with_snapshot();
-    req.worktree_root = Some("/not_the_cwd".into());
-    req.worktree_strategy = Some("meta_only".into());
-    validate_request(&req).unwrap();
-    req.worktree_strategy = Some("dedicated".into());
-    assert_err_contains(validate_request(&req), "input_context_read_root_unavailable");
-}
-
-#[cfg(unix)]
-#[test]
-fn p049_writable_snapshot_directory_and_nonregular_source_fail_closed() {
-    use std::os::unix::fs::PermissionsExt;
-    let (tmp, req, snapshot) = with_snapshot();
-    std::fs::set_permissions(snapshot.parent().unwrap(), std::fs::Permissions::from_mode(0o777)).unwrap();
-    assert_err_contains(validate_request(&req), "input_context_snapshot_directory_unsafe");
-    let fifo = tmp.path().join("fifo");
-    let name = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
-    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
-    assert_err_contains(acp::input_context::read_source(&fifo), "input_context_source_not_regular");
+fn p049_record_limits_reject_the_whole_request() {
+    let mut req = request("mandatory".into());
+    let mut bind = |records| {
+        req.input_manifest = Some(InputManifest::from_workflow_records(req.run_id, records));
+        validate_request(&req)
+    };
+    bind(vec![record("proposal", "fact"); 128]).unwrap();
+    assert_err_contains(bind(vec![record("proposal", "fact"); 129]), "workflow_record_inputs_too_large");
+    let largest = "x".repeat(MAX_SOURCE_BYTES as usize);
+    bind(vec![record("proposal", &largest)]).unwrap();
+    assert_err_contains(bind(vec![record("proposal", &format!("{largest}x"))]), "workflow_record_inputs_too_large");
+    let mut above_total = vec![record("proposal", &largest); 4];
+    above_total.push(record("idea", "x"));
+    assert_err_contains(bind(above_total), "workflow_record_inputs_too_large");
 }
 
 #[cfg(unix)]
 #[tokio::test]
-async fn p049_real_acp_fixture_reads_every_snapshot_byte_from_session_cwd() {
+async fn p049_real_acp_fixture_receives_every_record_byte_in_the_prompt() {
     use std::os::unix::fs::PermissionsExt;
     use std::sync::Arc;
-    let (tmp, mut req, _) = with_snapshot();
-    let script = tmp.path().join("read_snapshot.py");
+    let tmp = tempfile::tempdir().unwrap();
+    let script = tmp.path().join("read_records.py");
     std::fs::write(
         &script,
         r#"#!/usr/bin/env python3
-import hashlib, json, os, sys
+import json, os, sys
 def receive(): return json.loads(sys.stdin.readline())
 def reply(message, result): print(json.dumps({'jsonrpc':'2.0','id':message['id'],'result':result}), flush=True)
 reply(receive(), {'protocolVersion':1})
 message = receive(); cwd = os.path.realpath(message['params']['cwd'])
-reply(message, {'sessionId':'input-snapshot-fixture'})
-message = receive(); prompt = message['params']['prompt'][0]['text']
-assert len(prompt.encode()) <= 65536
-manifest = json.loads(prompt.splitlines()[0].split(' ', 1)[1])
-readback = []
-for artifact in manifest['artifacts']:
-    assert os.path.commonpath([cwd, artifact['path']]) == os.path.realpath(cwd)
-    with open(artifact['path'], 'rb') as source: content = source.read()
-    assert len(content) == artifact['size_bytes'] and hashlib.sha256(content).hexdigest() == artifact['sha256']
-    readback.append(content.decode())
-with open(os.path.join(cwd, 'provider-readback.json'), 'w') as output: json.dump(readback, output)
+reply(message, {'sessionId':'input-record-fixture'})
+message = receive(); blocks = [block['text'] for block in message['params']['prompt']]
+with open(os.path.join(cwd, 'provider-readback.json'), 'w') as output:
+    json.dump({'prompt': blocks[0], 'records': [json.loads(text)['forge_workflow_input'] for text in blocks[1:]]}, output)
 reply(message, {'stopReason':'end_turn'}); sys.stdin.readline()
 "#,
     )
     .unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut req = request("Keep system instructions and output contracts".into());
+    req.workspace_root = tmp.path().display().to_string();
     req.provider = "claude".into();
+    // Records have their own limits, so they may exceed the cap of the prompt text.
+    let records = vec![record("proposal", "first fact\nlast required fact"), record("idea", &"\u{00e9}".repeat(40000))];
+    req.input_manifest = Some(InputManifest::from_workflow_records(req.run_id, records.clone()));
     let manager = AcpRuntimeManager::new_with_adapters(vec![Arc::new(
         acp::adapters::claude::ClaudeAgentAdapter::new_with_binary(script.to_str().unwrap()),
     )]);
     let result = manager.execute(req).await.unwrap();
     assert_eq!(result.status, domain::agent::AgentStatus::Completed);
-    let readback: Vec<String> = serde_json::from_slice(&std::fs::read(tmp.path().join("provider-readback.json")).unwrap()).unwrap();
-    assert_eq!(readback, vec!["first fact\nlast required fact"]);
+    let readback: serde_json::Value = serde_json::from_slice(&std::fs::read(tmp.path().join("provider-readback.json")).unwrap()).unwrap();
+    assert!(readback["prompt"].as_str().unwrap().contains("Keep system instructions and output contracts"));
+    assert_eq!(readback["records"], serde_json::to_value(records).unwrap());
 }

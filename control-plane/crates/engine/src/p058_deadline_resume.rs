@@ -237,8 +237,6 @@ async fn resume_escalation_tx(tx: &mut Transaction<'_, Postgres>,
                 "from_backend_profile_id": source_backend_profile_id, "from_provider": source_provider, "to_backend_profile_id": backend_profile_id,
                 "to_provider": provider, }}),);
 
-    crate::orchestrator::append_current_proposal_writer_backlog_context(&plan, &run, &ledger.agent_id, &mut retry_payload,)?;
-
     let previous_window = escalation::find_latest_deadline_window_by_ledger_tx(tx, &ledger.id).await?;
     let wall_clock_seconds = i64::try_from(policy.max_chain_wall_clock_seconds)
         .map_err(|_| anyhow!("P058_RESUME_WINDOW_INVALID: policy duration is too large"))?;

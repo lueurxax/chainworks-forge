@@ -933,10 +933,13 @@ pub fn compile_run_plan_for_run(run: &Run) -> Result<Option<workflow::plan::RunP
             let catalog_path = run.agent_catalog_yaml_path.as_deref().unwrap_or(".");
             Ok(Some(workflow::compiler::compile_from_snapshot_json(workflow_snapshot_json, catalog_snapshot_json, catalog_path,)?))
         }
-        None => match (run.workflow_yaml_path.as_deref(), run.agent_catalog_yaml_path.as_deref()) {
-            (Some(workflow_path), Some(catalog_path)) => Ok(Some(workflow::compiler::compile_legacy_file_run(workflow_path, catalog_path)?,)), _ => Ok(None), },
+        // A run with workflow files but no snapshot predates both the snapshots and the database results.
+        None => { anyhow::ensure!(run.workflow_yaml_path.is_none() || run.agent_catalog_yaml_path.is_none(), workflow::compiler::FILE_TRANSPORT_REMOVED); Ok(None) }
     }
 }
+
+/// A run of the removed file transport can never continue, unlike a run with a snapshot that is only broken.
+pub(crate) fn is_file_transport_refusal(error: &anyhow::Error) -> bool { format!("{error:#}").contains(workflow::compiler::FILE_TRANSPORT_REMOVED) }
 
 /// Compile a RunPlan exclusively from frozen snapshots stamped at run start.
 /// Returns `Ok(None)` when no frozen snapshots are available — does NOT fall back
@@ -1687,7 +1690,7 @@ impl CommandHandler {
                     }
                 };
                 let plan = admission.into_plan();
-                if self.versioned_admission_paused && plan.versioned_outputs {
+                if self.versioned_admission_paused {
                     let message = "versioned_workflow_admission_paused: new versioned_api runs are paused";
                     self.record_failed_command_transaction(journal, "command.StartRun", message).await?;
                     return Err(anyhow!(message));
@@ -1730,7 +1733,7 @@ impl CommandHandler {
                 // Protected admissions and targeted repair still freeze their
                 // own contracts before any workspace or work item can appear.
                 let execution: serde_json::Value = serde_json::from_str(&plan.workflow_snapshot_json)?;
-                let direct = db::session_store::installed(&self.pool) && caller.principal_class == PrincipalClass::Operator && plan.versioned_outputs
+                let direct = db::session_store::installed(&self.pool) && caller.principal_class == PrincipalClass::Operator
                     && !crate::review_context_handoff::enabled(&plan)
                     && execution["workflow"]["execution"]["proposal_repair"] != "targeted_v1";
                 let (mut reservation, idea) = if direct { (None, mission_idea) } else {
@@ -1882,7 +1885,7 @@ impl CommandHandler {
             Command::ApproveStage(c) => {
                 let p039 = crate::run_carry_forward::approval::resolution_evidence(&self.pool, c.run_id, &c.stage_id).await?;
                 let now = Utc::now();
-                let post_approval = self.inspect_post_approval_tasks(c.run_id, &c.stage_id).await;
+                let post_approval = self.inspect_post_approval_tasks(c.run_id, &c.stage_id).await?;
                 let tx_started = Instant::now();
                 let mut tx = self.begin_run_command_with_journal("command.ApproveStage", journal, c.run_id).await?;
                 let approval = match find_pending_stage_approval_tx(&mut tx, c.run_id, &c.stage_id, p039.as_ref()).await?
@@ -2186,6 +2189,10 @@ impl CommandHandler {
                     None => {
                         match retry_state_has_release_post_approval_tasks(&run, &old_stage.stage_id)
                         { Ok(has_release_post_approval_tasks) => has_release_post_approval_tasks,
+                            Err(error) if is_file_transport_refusal(&error) => {
+                                fail_journal_and_operator_tx(retry_tx, &journal.id, &error.to_string(), &caller.principal_id, retry_req_id_str, p083_retry_active_gen.context("missing retry lease generation")?, "file_transport_removed", "command.RetryStage", retry_tx_started).await?;
+                                return Err(error);
+                            }
                             Err(e) => {
                                 warn!(run_id = %c.run_id, stage_id = %old_stage.stage_id, error = %e,
                                     "RetryStage side-effect preflight could not inspect post_approval_tasks");
@@ -2206,7 +2213,7 @@ impl CommandHandler {
 
                 // A versioned run records every native release step, so its ledger decides.
                 // Heuristic guard: still catch release stages not yet wired to the ledger.
-                let refusal = if run.uses_versioned_outputs() && !has_unrecorded_side_effects(old_stage)
+                let refusal = if !has_unrecorded_side_effects(old_stage)
                 { versioned_release_retry_refusal(&mut retry_tx, old_stage).await? } else {
                     retry_requires_effect_reconciliation(old_stage, None, has_release_post_approval_tasks)
                     .then(|| requires_effect_reconciliation_error(old_stage))
@@ -2944,7 +2951,7 @@ impl CommandHandler {
                 let mut p083_active_gen = p083_generation;
 
                 let p039 = crate::run_carry_forward::approval::resolution_evidence(&self.pool, c.run_id, &c.stage_id).await?;
-                let post_approval = if decision == ApprovalDecision::Granted { self.inspect_post_approval_tasks(c.run_id, &c.stage_id).await } else {
+                let post_approval = if decision == ApprovalDecision::Granted { self.inspect_post_approval_tasks(c.run_id, &c.stage_id).await? } else {
                     PostApprovalInspection::default()
                 };
 
@@ -3065,7 +3072,6 @@ impl CommandHandler {
 
                 let mut stage_status_event = None;
                 let mut resumed_run = false;
-                let mut export_loopback_state = false;
                 let mut should_enqueue_advance = decision == ApprovalDecision::Granted;
 
                 if decision == ApprovalDecision::Granted {
@@ -3088,7 +3094,6 @@ impl CommandHandler {
                                 supersede_current_workflow_conflict_for_manual_release_rejection_tx(
                                     &mut tx, authoritative_run_id, &stage.stage_id, now, &journal.id,).await?;
                                 artifact_contracts::rebuild_run_state_projection_tx(&mut tx, authoritative_run_id).await?;
-                                export_loopback_state = true;
                             } else {
                                 resumed_run = runs::resume_settled_gate_tx(
                                     &mut tx,
@@ -3163,13 +3168,6 @@ impl CommandHandler {
                 if let Some((stage_execution_id, status)) = stage_status_event { self.emit_stage_status(authoritative_run_id, stage_execution_id, status); }
                 if resumed_run { self.emit_run_status(authoritative_run_id, RunStatus::Running); }
                 let _ = self.events.send(DomainEvent::ApprovalResolved {approval_id: approval.id, decision,});
-                if export_loopback_state {
-                    // The loopback and its AdvanceRun wake are durable. A failed
-                    // diagnostic file mirror cannot undo the committed decision.
-                    if let Err(error) = artifact_contracts::export_projection_files(&self.pool, authoritative_run_id).await
-                    { tracing::warn!(run_id = % authoritative_run_id, % error, "Failed to export manual release loopback state"); }
-                }
-
                 let result = match c.decision { ApprovalResolutionDecision::Approved => CommandResult::StageApproved { approval_id: approval.id },
                     ApprovalResolutionDecision::Rejected => CommandResult::StageRejected { approval_id: approval.id }, };
                 Ok(result)
@@ -3379,7 +3377,6 @@ impl CommandHandler {
         { return Err(anyhow!("Stage {} latest attempt is {} and cannot be retried yet", stage_id, old_stage.status)); }
         let now = Utc::now();
         let new_stage = build_retry_stage_execution(run_id, old_stage, &matching_stages, StageStatus::Pending, retry_reason.into(), now);
-        let next_attempt_number = new_stage.attempt_number;
         let retry_advance_work_item_id = new_stage.id.to_string();
         let retry_invoke_work_item_id = format!("p058-invoke:{}:0", new_stage.id);
         let retry_authority_id = format!("p091-retry-authority:{}", new_stage.id);
@@ -3516,12 +3513,10 @@ impl CommandHandler {
         };
         if retry_requires_effect_reconciliation(&old_stage, Some(&target_exec.agent_id), has_release_post_approval_tasks) {
             // The new attempt needs its own approval, which one agent cannot request.
-            let error = if run.uses_versioned_outputs() {
-                domain::side_effect::EffectRefusal::retry_whole_stage(format!(
-                    "requires_effect_reconciliation: agent {} belongs to release stage {}; retry the whole stage",
-                    target_exec.agent_id, old_stage.stage_id
-                )).into()
-            } else { requires_effect_reconciliation_error(&old_stage) };
+            let error: anyhow::Error = domain::side_effect::EffectRefusal::retry_whole_stage(format!(
+                "requires_effect_reconciliation: agent {} belongs to release stage {}; retry the whole stage",
+                target_exec.agent_id, old_stage.stage_id
+            )).into();
             self.record_retry_side_effect_rejection(journal, &error.to_string(), journal_id).await?;
             return Err(error);
         }
@@ -3609,9 +3604,6 @@ impl CommandHandler {
                 }
             }
 
-            if let Some(plan) = frozen_plan.as_ref() {
-                crate::orchestrator::append_current_proposal_writer_backlog_context(plan, &run, &target_exec.agent_id, &mut retry_payload)?;
-            }
         } else { return Err(anyhow!("Source InvokeAgent work item {} payload is not a JSON object", source_item.id)); }
 
         // Rehydrate before the retry transaction, including pressure introduced
@@ -3622,9 +3614,7 @@ impl CommandHandler {
             let idea = ideas::find_by_id(&self.pool, run.idea_id).await?.ok_or_else(|| anyhow!("input_context_retry_idea_missing"))?;
             crate::orchestrator::Orchestrator::new(self.pool.clone(), self.events.clone(), self.work_queue.clone())
             .rehydrate_targeted_retry_prompt(plan, &run, &idea, &old_stage, &mut retry_payload).await?;
-            let mut projected_payload = retry_payload.clone();
-            crate::orchestrator::append_current_proposal_writer_backlog_context(plan, &run, &target_exec.agent_id, &mut projected_payload)?;
-            let projected_bytes = crate::executor::validate_rehydrated_retry_prompt_budget(&projected_payload, validated_instruction, &retry_work_item_id,)?;
+            let projected_bytes = crate::executor::validate_rehydrated_retry_prompt_budget(&retry_payload, validated_instruction)?;
             retry_payload["p049_prompt_rehydration"]["projected_final_prompt_bytes"] = serde_json::json!(projected_bytes);
         }
 
@@ -3750,35 +3740,37 @@ impl CommandHandler {
 
     /// Prepare only immutable facts. Unsupported contexts retain the existing
     /// pre-transaction inspection and its false-on-error behavior.
-    async fn inspect_post_approval_tasks(&self, run_id: RunId, stage_id: &str) -> PostApprovalInspection {
+    async fn inspect_post_approval_tasks(&self, run_id: RunId, stage_id: &str) -> Result<PostApprovalInspection> {
         let run = match runs::find_by_id(&self.pool, run_id).await { Ok(Some(r)) => Arc::new(r),
-            _ => { warn!(run_id = %run_id, "check_has_post_approval_tasks: run not found"); return PostApprovalInspection::default(); }
+            _ => { warn!(run_id = %run_id, "check_has_post_approval_tasks: run not found"); return Ok(PostApprovalInspection::default()); }
         };
         let prepared = post_approval_preparation::prepare(Arc::clone(&run), stage_id).await;
-        let fallback = if prepared.is_none() { Self::has_post_approval_tasks_for_run(&run, stage_id) } else { false };
-        PostApprovalInspection { prepared, fallback }
+        let fallback = if prepared.is_none() { Self::has_post_approval_tasks_for_run(&run, stage_id)? } else { false };
+        Ok(PostApprovalInspection { prepared, fallback })
     }
 
-    async fn current_post_approval_tasks_tx(tx: &mut Transaction<'_, Postgres>, inspection: &PostApprovalInspection, run_id: RunId, stage_id: &str,) -> bool {
-        let Some(prepared) = inspection.prepared.as_ref() else { return inspection.fallback; };
+    async fn current_post_approval_tasks_tx(tx: &mut Transaction<'_, Postgres>, inspection: &PostApprovalInspection, run_id: RunId, stage_id: &str,) -> Result<bool> {
+        let Some(prepared) = inspection.prepared.as_ref() else { return Ok(inspection.fallback); };
         let run = match runs::find_by_id_tx(tx, run_id).await { Ok(Some(run)) => run,
-            _ => { warn!(run_id = %run_id, "check_has_post_approval_tasks: run not found"); return false; }
+            _ => { warn!(run_id = %run_id, "check_has_post_approval_tasks: run not found"); return Ok(false); }
         };
-        match prepared.facts_for(&run, stage_id) { Some(facts) => facts.any, None => Self::has_post_approval_tasks_for_run(&run, stage_id) }
+        match prepared.facts_for(&run, stage_id) { Some(facts) => Ok(facts.any), None => Self::has_post_approval_tasks_for_run(&run, stage_id) }
     }
 
     /// Preserve the canonical warning/false behavior for failures or a stale
     /// preparation. This function never downgrades an invalid frozen quartet.
-    fn has_post_approval_tasks_for_run(run: &Run, stage_id: &str) -> bool {
+    /// Only a file run is an error: no approval can move it forward.
+    fn has_post_approval_tasks_for_run(run: &Run, stage_id: &str) -> Result<bool> {
         let run_id = run.id;
-        let plan = match compile_run_plan_for_run(run) { Ok(Some(plan)) => plan, Ok(None) => return false,
-            Err(e) => { warn!(run_id = % run_id, stage_id = % stage_id, error = % e, "check_has_post_approval_tasks: failed to compile plan"); return false; }
+        let plan = match compile_run_plan_for_run(run) { Ok(Some(plan)) => plan, Ok(None) => return Ok(false),
+            Err(error) if is_file_transport_refusal(&error) => return Err(error),
+            Err(e) => { warn!(run_id = % run_id, stage_id = % stage_id, error = % e, "check_has_post_approval_tasks: failed to compile plan"); return Ok(false); }
         };
 
-        match plan.states.get(stage_id) {
+        Ok(match plan.states.get(stage_id) {
             Some(state) => !state.post_approval_tasks.is_empty(),
             None => { warn!(run_id = % run_id, stage_id = % stage_id, "check_has_post_approval_tasks: state not found in plan"); false }
-        }
+        })
     }
 
     // ── P083: lifecycle command handlers ────────────────────────────────
@@ -4254,6 +4246,11 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
                 &journal.id, &error.to_string(), "command.RetryRun", tx_started,).await?;
             return Err(error);
         }
+        if let Some(error) = compile_run_plan_for_run(&run).err().filter(is_file_transport_refusal) {
+            fail_lease_journal_and_commit_tx(tx, principal_id, &c.request_id, active_gen, "file_transport_removed",
+                &journal.id, &error.to_string(), "command.RetryRun", tx_started,).await?;
+            return Err(error);
+        }
 
         let work_item_id = uuid::Uuid::new_v4().to_string();
         work_items::enqueue_coupled(&mut tx,
@@ -4330,7 +4327,7 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
         if matches!(effect.effect_kind,
             domain::side_effect::EffectKind::GitPush
                 | domain::side_effect::EffectKind::ConnectUpload
-        ) && runs::find_by_id_tx(&mut tx, effect.run_id).await?.is_some_and(|run| run.uses_versioned_outputs())
+        )
         {
             let error: anyhow::Error = if effect.effect_kind == domain::side_effect::EffectKind::GitPush {
                     crate::release::git_recovery::GitReconciliationRequired.into()
@@ -4689,7 +4686,7 @@ async fn settle_granted_stage_after_approval_tx(tx: &mut Transaction<'_, Postgre
     if stage.stage_type.as_deref() == Some("manual_gate") {
         // P044 §3d: If post-approval tasks exist, set stage to Running
         // so the orchestrator can enqueue them. Otherwise settle as Completed.
-        let has_post_tasks = CommandHandler::current_post_approval_tasks_tx(tx, post_approval, run_id, &stage.stage_id).await;
+        let has_post_tasks = CommandHandler::current_post_approval_tasks_tx(tx, post_approval, run_id, &stage.stage_id).await?;
         if !has_post_tasks {
             stages::settle_tx(tx, stage.id, StageSettlementKind::Completed, now).await?;
             let resumed = runs::resume_settled_gate_tx(tx, run_id, stage.id, approval_id).await?;
@@ -5028,42 +5025,32 @@ reviewer_override:
     async fn p117_post_approval_absence_is_bound_to_both_verified_snapshots_and_stage() {
         let simple = "state_6_implementation_approval";
         let release = "state_11_manual_release";
-        for transport in ["files", "versioned_api"] {
-            let mut run = frozen_approval_run();
-            let mut source: serde_json::Value =
-                serde_json::from_str(run.workflow_snapshot_json.as_deref().unwrap()).unwrap();
-            source["workflow"]["execution"]["artifact_transport"] = transport.into();
-            if transport == "files" { source["states"][simple].as_object_mut().unwrap().remove("presentation_contract"); }
-            let body = source.to_string();
-            run.workflow_snapshot_hash = Some(db::evidence_spool::sha256_hex(body.as_bytes()));
-            run.workflow_snapshot_json = Some(body);
-            let plan = compile_run_plan_for_run(&run).unwrap().unwrap();
-            assert_eq!(plan.versioned_outputs, transport == "versioned_api");
-            assert!(plan.states[simple].post_approval_tasks.is_empty());
-            assert_eq!(plan.states[release].post_approval_tasks.len(), 2);
-            let prepare = |run: &Run| post_approval_preparation::prepare(std::sync::Arc::new(run.clone()), simple);
-            let current = prepare(&run).await.unwrap();
-            assert!(!current.facts_for(&run, simple).unwrap().any);
-            assert!(current.facts_for(&run, release).is_none());
-            assert!(retry_state_has_release_post_approval_tasks(&run, release).unwrap());
-            assert!(!retry_state_has_release_post_approval_tasks(&run, simple).unwrap());
-            let mut invalid = run.clone();
-            let broken = r#"{"catalog_snapshot_format_version":2}"#;
-            invalid.catalog_snapshot_json = Some(broken.to_string());
-            invalid.catalog_snapshot_hash = Some(db::evidence_spool::sha256_hex(broken.as_bytes()));
-            assert!(current.facts_for(&invalid, simple).is_none());
-            for _ in 0..2 {
-                assert!(prepare(&invalid).await.is_none());
-                assert!(compile_run_plan_for_run(&invalid).is_err());
-            }
-            for catalog in [false, true] {
-                let mut stale = run.clone();
-                let body = if catalog { &mut stale.catalog_snapshot_json } else { &mut stale.workflow_snapshot_json };
-                body.as_mut().unwrap().push(' ');
-                assert!(current.facts_for(&stale, simple).is_none());
-                assert!(prepare(&stale).await.is_none());
-                assert!(compile_run_plan_for_run(&stale).is_err());
-            }
+        let run = frozen_approval_run();
+        let plan = compile_run_plan_for_run(&run).unwrap().unwrap();
+        assert!(plan.states[simple].post_approval_tasks.is_empty());
+        assert_eq!(plan.states[release].post_approval_tasks.len(), 2);
+        let prepare = |run: &Run| post_approval_preparation::prepare(std::sync::Arc::new(run.clone()), simple);
+        let current = prepare(&run).await.unwrap();
+        assert!(!current.facts_for(&run, simple).unwrap().any);
+        assert!(current.facts_for(&run, release).is_none());
+        assert!(retry_state_has_release_post_approval_tasks(&run, release).unwrap());
+        assert!(!retry_state_has_release_post_approval_tasks(&run, simple).unwrap());
+        let mut invalid = run.clone();
+        let broken = r#"{"catalog_snapshot_format_version":2}"#;
+        invalid.catalog_snapshot_json = Some(broken.to_string());
+        invalid.catalog_snapshot_hash = Some(db::evidence_spool::sha256_hex(broken.as_bytes()));
+        assert!(current.facts_for(&invalid, simple).is_none());
+        for _ in 0..2 {
+            assert!(prepare(&invalid).await.is_none());
+            assert!(compile_run_plan_for_run(&invalid).is_err());
+        }
+        for catalog in [false, true] {
+            let mut stale = run.clone();
+            let body = if catalog { &mut stale.catalog_snapshot_json } else { &mut stale.workflow_snapshot_json };
+            body.as_mut().unwrap().push(' ');
+            assert!(current.facts_for(&stale, simple).is_none());
+            assert!(prepare(&stale).await.is_none());
+            assert!(compile_run_plan_for_run(&stale).is_err());
         }
     }
 
@@ -5078,15 +5065,41 @@ reviewer_override:
         run.workflow_snapshot_json = None;
         run.catalog_snapshot_json = None;
         assert!(prepared.facts_for(&run, simple).is_none());
-        assert!(compile_run_plan_for_run(&run).is_err());
         let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples");
         run.workflow_yaml_path = Some(examples.join("workflows/full-mvp-live.yaml").display().to_string());
         run.agent_catalog_yaml_path = Some(examples.join("agents/agents.yaml").display().to_string());
         for _ in 0..2 {
             assert!(post_approval_preparation::prepare(std::sync::Arc::new(run.clone()), simple).await.is_none());
-            assert!(!compile_run_plan_for_run(&run).unwrap().unwrap().versioned_outputs);
+            assert_file_transport_removed(compile_run_plan_for_run(&run));
         }
-        assert!(retry_state_has_release_post_approval_tasks(&run, "state_11_manual_release").unwrap());
+        assert_file_transport_removed(retry_state_has_release_post_approval_tasks(&run, "state_11_manual_release"));
+    }
+
+    fn assert_file_transport_removed<T: std::fmt::Debug>(result: Result<T>) {
+        let error = result.expect_err("a run that kept its results in files must be refused");
+        assert!(format!("{error:#}").contains(workflow::compiler::FILE_TRANSPORT_REMOVED), "{error:#}");
+    }
+
+    fn set_artifact_transport(run: &mut Run, transport: Option<&str>) {
+        let mut source: serde_json::Value = serde_json::from_str(run.workflow_snapshot_json.as_deref().unwrap()).unwrap();
+        let execution = source["workflow"]["execution"].as_object_mut().unwrap();
+        match transport { Some(value) => { execution.insert("artifact_transport".into(), value.into()); } None => { execution.remove("artifact_transport").unwrap(); } }
+        let body = source.to_string();
+        run.workflow_snapshot_hash = Some(db::evidence_spool::sha256_hex(body.as_bytes()));
+        run.workflow_snapshot_json = Some(body);
+    }
+
+    #[tokio::test]
+    async fn frozen_file_snapshots_are_refused_and_prepare_nothing() {
+        for transport in [None, Some("files")] {
+            let mut run = frozen_approval_run();
+            set_artifact_transport(&mut run, transport);
+            for _ in 0..2 {
+                assert!(post_approval_preparation::prepare(std::sync::Arc::new(run.clone()), "state_6_implementation_approval").await.is_none());
+                assert_file_transport_removed(compile_run_plan_for_run(&run));
+                assert_file_transport_removed(compile_run_plan_from_snapshot(&run));
+            }
+        }
     }
 
     #[test]

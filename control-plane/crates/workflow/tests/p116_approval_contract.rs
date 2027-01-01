@@ -27,19 +27,11 @@ impl Fixture {
         contract: Option<&str>,
         inputs: &[&str],
     ) -> anyhow::Result<workflow::plan::RunPlan> {
-        self.compile_with_transport("versioned_api", contract, inputs)
-    }
-    fn compile_with_transport(
-        &self,
-        transport: &str,
-        contract: Option<&str>,
-        inputs: &[&str],
-    ) -> anyhow::Result<workflow::plan::RunPlan> {
         let mut state = serde_json::json!({"label":"Proceed to implementation","type":"manual_gate","owner":"lead","approval":"required","inputs":inputs,"transitions":[{"to":"done","when":"approval.granted == true"}]});
         if let Some(value) = contract {
             state["presentation_contract"] = value.into();
         }
-        let wf = serde_json::json!({"workflow":{"id":"p116","family":"p116","execution":{"artifact_transport":transport}},"initial_state":"state_6_implementation_approval","states":{"state_6_implementation_approval":state,"done":{"label":"Done","type":"end","owner":"lead"}}});
+        let wf = serde_json::json!({"workflow":{"id":"p116","family":"p116","execution":{"artifact_transport":"versioned_api"}},"initial_state":"state_6_implementation_approval","states":{"state_6_implementation_approval":state,"done":{"label":"Done","type":"end","owner":"lead"}}});
         fs::write(self.0.join("workflow.yaml"), serde_yaml::to_string(&wf)?)?;
         fs::write(self.0.join("catalog.yaml"), CATALOG)?;
         compiler::compile(
@@ -107,37 +99,6 @@ fn unknown_presentation_contract_and_missing_required_inputs_are_rejected() {
     assert!(f
         .compile(Some("immutable_v1"), &["proposal_current"])
         .is_err());
-}
-
-/// Such a run is older than saved presentations. Its gate keeps the earlier
-/// contract even when the YAML at the same path has changed since.
-#[test]
-fn a_run_without_a_snapshot_still_loads_the_changed_workflow_by_path() {
-    let f = Fixture::new();
-    f.compile(Some("immutable_v1"), INPUTS).unwrap();
-    let path = |name: &str| f.0.join(name).to_str().unwrap().to_owned();
-    let plan = compiler::compile_legacy_file_run(&path("workflow.yaml"), &path("catalog.yaml")).unwrap();
-    assert!(!plan.versioned_outputs);
-    let contract = contract_from_snapshot(Some(&plan.workflow_snapshot_json), "state_6_implementation_approval").unwrap();
-    assert_eq!(contract, PresentationContract::Legacy);
-
-    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../examples");
-    let stock = compiler::compile_legacy_file_run(
-        &format!("{root}/workflows/full-mvp-live.yaml"),
-        &format!("{root}/agents/agents.yaml"),
-    );
-    assert!(!stock.unwrap().versioned_outputs);
-}
-
-#[test]
-fn a_file_workflow_cannot_declare_an_immutable_approval() {
-    let f = Fixture::new();
-    f.compile_with_transport("files", None, &[]).expect("a legacy file workflow stays valid");
-    let error = f
-        .compile_with_transport("files", Some("immutable_v1"), INPUTS)
-        .err()
-        .expect("saved approval material needs Forge records");
-    assert!(error.to_string().contains("versioned_api"), "{error:#}");
 }
 
 fn assert_invalid_inputs(inputs: &[&str]) {

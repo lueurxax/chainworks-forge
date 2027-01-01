@@ -50,13 +50,10 @@ async fn tr_seed_blocked_review(pool: &sqlx::PgPool,
 }
 
 async fn enqueue_completed_invoke(pool: &sqlx::PgPool, id: String, run_id: RunId, stage_id: &str, payload: serde_json::Value,) {
-    let now = Utc::now(); let mut history = db::writer::begin_repository_transaction(pool, "test.targeted_retry.completed_invoke").await.unwrap();
-    work_items::enqueue_tx(&mut history,
-        &db::work_item::WorkItem { id,
-            kind: WorkItemKind::InvokeAgent, payload_json: payload.to_string(), status: WorkItemStatus::Completed, run_id: Some(run_id),
-            stage_id: Some(stage_id.into()), created_at: now, scheduled_at: now, attempt_count: 1, last_error: None, },
-    ).await.unwrap();
-    history.commit().await.unwrap();
+    let now = Utc::now();
+    enqueue_history(pool, &db::work_item::WorkItem { id,
+        kind: WorkItemKind::InvokeAgent, payload_json: payload.to_string(), status: WorkItemStatus::Completed, run_id: Some(run_id),
+        stage_id: Some(stage_id.into()), created_at: now, scheduled_at: now, attempt_count: 1, last_error: None, }).await;
 }
 
 async fn pending_run_work_items(pool: &sqlx::PgPool, run_id: RunId,) -> Vec<db::work_item::WorkItem> {
@@ -317,17 +314,18 @@ async fn tr_seed_blocked_review_retry(pool: &sqlx::PgPool,
     stage_status: StageStatus, attempt: i64, failed_agent: &str, task_name: &str, task_index: u64, output_contract: Option<&str>,
 ) -> (RunId, StageExecutionId, AgentExecutionId, String) {
     let seeded = tr_seed_blocked_review(pool, stage_status, attempt, failed_agent, task_name, task_index, output_contract).await;
-    tr_retry_stage(pool, seeded.0, "state_9_implementation_reviewed").await;
+    fixture_command(&make_command_handler(pool.clone()), Command::RetryStage(RetryStageCmd { agent_execution_id: Some(seeded.2),
+        ..retry_stage_command(seeded.0, "state_9_implementation_reviewed".into()) }),).await.unwrap();
     seeded
 }
 
 #[tokio::test]
-async fn test_retry_stage_on_blocked_implementation_review_targets_single_failed_agent_by_default() {
+async fn test_retry_stage_on_blocked_implementation_review_targets_the_named_failed_agent() {
     let pool = test_pool().await;
     let (run_id, old_stage_exec_id, failed_auditor_id, source_work_item_id) = tr_seed_blocked_review_retry(&pool,
         StageStatus::Failed, 3, "proposal_implementation_auditor", "audit_implementation", 2, None,).await;
     assert_review_targeted_retry(&pool,
-        run_id, old_stage_exec_id, failed_auditor_id, &source_work_item_id, "implicit",).await;
+        run_id, old_stage_exec_id, failed_auditor_id, &source_work_item_id, "explicit",).await;
 }
 
 #[tokio::test]
@@ -392,7 +390,7 @@ async fn replay_targeted_retry(mut case: TargetedRetryCase) -> serde_json::Value
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
     let mut run = make_run(run_id, idea_id, RunStatus::Blocked);
     run.current_state = Some(case.stage_id.into());
-    let workflow_snapshot = case.workflow_snapshot.unwrap_or_else(|| {
+    let mut workflow_snapshot = case.workflow_snapshot.unwrap_or_else(|| {
         let agents = case.catalog_snapshot.as_object_mut().expect("fixture catalog object").entry("agents").or_insert_with(|| serde_json::json!([]))
             .as_array_mut().expect("fixture agent list");
         agents.push(serde_json::json!({ "id": "fixture_lead",
@@ -405,6 +403,7 @@ async fn replay_targeted_retry(mut case: TargetedRetryCase) -> serde_json::Value
             "initial_state": case.stage_id,
             "states": { (case.stage_id): {"label": "Targeted retry", "owner": "fixture_lead", "type": "end"} } })
     });
+    workflow_snapshot["workflow"]["execution"] = serde_json::json!({"artifact_transport": "versioned_api"});
     set_frozen_inputs(&mut run, workflow_snapshot.to_string(), case.catalog_snapshot.to_string());
     runs::insert(&pool, &run).await.unwrap();
     tr_insert_stage(&pool, stage_execution_id, run_id, case.stage_id, StageStatus::Failed, 1, None, None).await;
@@ -589,6 +588,7 @@ async fn test_advance_run_rebuilds_projection_after_blocking_run() {
     run.current_state = Some("state_4_proposal_reviewed".into());
     run.workflow_yaml_path = Some(test_workflow_yaml_path());
     run.agent_catalog_yaml_path = Some(test_agent_catalog_yaml_path());
+    complete_fixture_snapshot_quartet(&mut run);
     runs::insert(&pool, &run).await.unwrap();
     tr_insert_stage(&pool, stage_exec_id, run_id, "state_4_proposal_reviewed", StageStatus::Failed, 1, Some("Proposal reviewed"), None).await;
     db::repos::projections::rebuild_all_for_run(&pool, run_id).await.unwrap();

@@ -32,7 +32,6 @@ struct Fixture {
     run: Run,
     orchestrator: Orchestrator,
     handler: CommandHandler,
-    versioned: bool,
     seed: String,
 }
 
@@ -45,14 +44,13 @@ struct Source {
     delivery: String,
     seed: String,
     proposal: InputReference,
-    versioned: bool,
     /// Agents that finished their turn but can be reused.
     idle: std::collections::BTreeSet<String>,
                 }
 
 impl Source {
 
-    async fn new(transport: &str, target: &str) -> Self {
+    async fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
         let base = fs::canonicalize(temp.path()).unwrap();
         let (root, owned) = (base.join("repo"), base.join("operations"));
@@ -61,20 +59,10 @@ impl Source {
         let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
         repository::copy_tree(&repo.join("examples/agents"), &root.join("examples/agents"));
         fs::create_dir_all(root.join("examples/workflows")).unwrap();
-        // The source keeps the transport it was started with. It cannot
-        // follow the default of new runs.
-        let mut definition: serde_yaml::Value = serde_yaml::from_slice(
-            &fs::read(repo.join("examples/workflows/workflow.yaml")).unwrap(),
-        )
-        .unwrap();
-        definition["workflow"]["execution"]["artifact_transport"] = transport.into();
         let workflow = root.join("examples/workflows/current.yaml");
-        fs::write(&workflow, serde_yaml::to_string(&definition).unwrap()).unwrap();
+        fs::copy(repo.join("examples/workflows/workflow.yaml"), &workflow).unwrap();
         let cat = root.join("examples/agents/agents.yaml");
         let plan = workflow::compiler::compile_for_new_run_v1(workflow.to_str().unwrap(), cat.to_str().unwrap()).unwrap().into_plan();
-        let versioned = target == "versioned_api";
-        definition["workflow"]["execution"]["artifact_transport"] = target.into();
-        fs::write(&workflow, serde_yaml::to_string(&definition).unwrap()).unwrap();
         fs::write(root.join(".gitignore"), ".chainworks/\n").unwrap();
         fs::write(root.join("product.txt"), "base\n").unwrap();
         let contract_path = "control-plane/contracts/rollout/p039-rollout-contract.json";
@@ -93,21 +81,8 @@ impl Source {
         let seed = json!({"title":"Continue bounded implementation work", "rollout_contract_v1":contract}).to_string();
         let (delivery, head) = (repository::delivery_json("fixture", &root, &owned), repository::git_head(&root));
         repository::seed_blocked_run(&pool, &idea, run, &root, &root, &metadata, metadata.to_str().unwrap(), &plan, &cat, &delivery, &head).await;
-        let proposal = if transport == "versioned_api" {
-            let ids = accept_records(&pool, run, &[("proposal_current", "proposal_current", &seed), ("audit_report", "audit_report_v1", HISTORY)]).await;
-            ids[0]
-        } else {
-            let (path, id) = (metadata.join("proposals/current/proposal.md"), Uuid::new_v4());
-            repository::write_mk(&path, seed.as_bytes());
-        repository::insert_artifact(&pool, id, run, "historical", "fixture", "proposal_current", "proposal_current", &path, seed.as_bytes()).await;
-            if versioned {
-                let path = metadata.join("audit/proposal-vs-implementation.json");
-                repository::write_mk(&path, HISTORY.as_bytes());
-                repository::insert_artifact(&pool, Uuid::new_v4(), run, "historical", "fixture", "audit_report", "audit_report_v1", &path, HISTORY.as_bytes()).await;
-            }
-            id
-        };
-        Self { temp, pool, run, owned, delivery, seed, proposal: InputReference::Artifact { id: proposal }, versioned, idle: Default::default() }
+        let proposal = repository::accept_records(&pool, run, &[("proposal_current", "proposal_current", &seed), ("audit_report", "audit_report_v1", HISTORY)]).await[0];
+        Self { temp, pool, run, owned, delivery, seed, proposal: InputReference::Artifact { id: proposal }, idle: Default::default() }
     }
 
     async fn preview(&self) -> PreviewOutcome {
@@ -120,30 +95,6 @@ impl Source {
             held => panic!("{held:?}"),
         }
     }
-}
-
-/// Accept API outputs of a stopped run the way its earlier stages did.
-async fn accept_records(pool: &sqlx::PgPool, run: RunId, outputs: &[(&str, &str, &str)]) -> Vec<Uuid> {
-    let stage = StageExecutionId::new();
-    let now = Utc::now().to_rfc3339();
-    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,iteration,attempt_number,started_at) VALUES ($1,$2,$3,'Earlier work','running',0,1,$4)")
-        .bind(stage.to_string()).bind(run.to_string()).bind(REFINE).bind(&now).execute(pool).await.unwrap();
-        let stage_id = stage.to_string();
-    let bodies = outputs.iter().map(|(name, _, body)| (name.to_string(), body.to_string())).collect();
-    let schemas: serde_json::Map<_, _> = outputs.iter().map(|(name, contract, _)| (name.to_string(), json!([contract, "json"]))).collect();
-    let request = workflow_outputs::CommitOutputs {
-        run_id: run, stage_execution_id: &stage_id, agent_execution_id: None,
-        expected_generation: workflow_outputs::current_generation(pool, run).await.unwrap(),
-        idempotency_key: &stage_id, inputs: &[], outputs: &bodies,
-    };
-    let prepared = workflow_outputs::prepare(pool, &request).await.unwrap();
-    let mut tx = db::writer::begin_repository_transaction(pool, "workflow_outputs.commit").await.unwrap();
-    let generation = workflow_outputs::commit_prepared_tx(&mut tx, &prepared).await.unwrap();
-    workflow_outputs::native::index_artifacts(&mut tx, &run.to_string(), generation, &Value::Object(schemas)).await.unwrap();
-    tx.commit().await.unwrap();
-    pg_test_support::execute!(pool, "UPDATE stage_executions SET status='completed',completed_at=$2 WHERE id=$1", stage_id, now);
-    let listed = db::repos::artifacts::list_by_run(pool, run).await.unwrap();
-    outputs.iter().map(|(name, ..)| listed.iter().find(|a| a.name == *name).unwrap().id.0).collect()
 }
 
 struct PromptFixtureAdapter {
@@ -163,13 +114,11 @@ impl acp::adapters::AcpAdapter for PromptFixtureAdapter {
 
     fn prepare_launch_spec(&self, req: &acp::ExecutionRequest, _: &mut acp::adapters::LaunchResourceGuard) -> anyhow::Result<acp::adapters::AcpLaunchSpec> {
         anyhow::ensure!(
-            !req.expected_outputs.iter().any(|o| o.output_name == "approved_proposal")
-                && !req.expected_output_paths.iter().any(|p| Path::new(p).ends_with("proposals/approved/proposal.md")),
+            !req.expected_outputs.iter().any(|o| o.output_name == "approved_proposal"),
             "P039 engine snapshot must not be requested as a provider-written output"
         );
         Ok(acp::adapters::AcpLaunchSpec::new("/usr/bin/python3")
             .with_arg(self.script.to_string_lossy()).with_arg(self.marker.to_string_lossy())
-            .with_arg(serde_json::to_string(&req.expected_output_paths)?)
             .with_arg(if self.fail_session_new { "fail" } else { "ok" })
             .with_arg(self.replies.to_string()))
     }
@@ -240,8 +189,7 @@ impl Fixture {
         fs::write(&script, r#"import json, pathlib, sys, time, uuid
 session = str(uuid.uuid4())
 marker = pathlib.Path(sys.argv[1])
-outputs = json.loads(sys.argv[2])
-replies = json.loads(sys.argv[4])
+replies = json.loads(sys.argv[3])
 for line in sys.stdin:
     msg = json.loads(line)
     method = msg.get('method')
@@ -249,16 +197,12 @@ for line in sys.stdin:
     if method == 'initialize':
         result = {'protocolVersion': 1, 'agentCapabilities': {'mcpCapabilities': {'http': True}}}
     elif method == 'session/new':
-        if sys.argv[3] == 'fail':
+        if sys.argv[2] == 'fail':
             print(json.dumps({'jsonrpc': '2.0', 'id': msg['id'], 'error': {'code': -32603, 'message': 'fixture interrupted before prompt'}}), flush=True)
             break
         result = {'sessionId': session}
     elif method == 'session/prompt':
         marker.write_text(json.dumps(msg['params']['prompt']))
-        for output in outputs:
-            path = pathlib.Path(output)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text('tasks: []\n' if path.suffix == '.yaml' else 'Implement the freshly approved proposal\n')
         if replies:
             print(json.dumps({'jsonrpc': '2.0', 'method': 'session/update', 'params': {'sessionId': session, 'update': {
                 'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': json.dumps({'CHAINWORKS_OUTPUT': replies})}}}}), flush=True)
@@ -318,17 +262,12 @@ marker.with_name('left').write_text('')
     }
 
     async fn new() -> Self {
-        Self::activated(Source::new("files", "files").await).await
-    }
-
-    /// The source stopped under the file transport, its successor uses the API.
-    async fn versioned() -> Self {
-        Self::activated(Source::new("files", "versioned_api").await).await
+        Self::activated(Source::new().await).await
     }
 
     async fn activated(source: Source) -> Self {
         let prepared = source.prepared().await;
-        let Source { temp, pool, run, owned, seed, versioned, .. } = source;
+        let Source { temp, pool, run, owned, seed, .. } = source;
         let op = successor::prepare(&pool, run, prepared, owned, "approval-test", "fixture").await;
         assert_eq!(op.phase, "prepared", "{op:?}");
         let manifest = read_verified_manifest(&op).await.unwrap();
@@ -337,7 +276,7 @@ marker.with_name('left').write_text('')
             _temp: temp,
             orchestrator: Orchestrator::new(pool.clone(), events.clone(), WorkQueue::new(pool.clone())),
             handler: CommandHandler::new(pool.clone(), events, WorkQueue::new(pool.clone())),
-            pool, run, versioned, seed,
+            pool, run, seed,
         }
     }
 
@@ -348,10 +287,8 @@ marker.with_name('left').write_text('')
 
     async fn enter_open_gate(&self) -> domain::approval::Approval {
         self.orchestrator.advance_run(self.run.id).await.unwrap();
-        if self.versioned {
-            // A daemon restart delivers the checkpoint that admits direct grants.
-            db::session_store::reconcile_progress(&self.pool).await.unwrap();
-        }
+        // A daemon restart delivers the checkpoint that admits direct grants.
+        db::session_store::reconcile_progress(&self.pool).await.unwrap();
         approvals::list_by_run(&self.pool, self.run.id).await.unwrap().into_iter().find(|a| a.stage_id == GATE && a.decision == ApprovalDecision::Requested).unwrap()
     }
 
@@ -387,13 +324,14 @@ marker.with_name('left').write_text('')
     }
 
     /// Route the real reviewers, then settle their stage with an accepted verdict.
-    async fn finish_versioned_review(&self) {
+    async fn finish_review(&self) {
+        assert_eq!(self.current_state().await.as_deref(), Some(REVIEW));
         self.orchestrator.advance_run(self.run.id).await.unwrap();
         assert!(!self.queued().await.is_empty());
-        self.settle_versioned_review().await;
+        self.settle_review().await;
     }
 
-    async fn settle_versioned_review(&self) {
+    async fn settle_review(&self) {
         let stage = stages::list_by_run(&self.pool, self.run.id).await.unwrap().into_iter().filter(|s| s.stage_id == REVIEW).last().unwrap();
         pg_test_support::execute!(&self.pool, "UPDATE work_items SET status='completed',completed_at=$2 WHERE run_id=$1 AND status='pending'", self.run.id.to_string(), Utc::now().to_rfc3339());
         let summary = json!({"average_score":10,"aggregate_score":10,"min_individual_score":10,"blocker_count":0,"blocking_issues":[],"summary":"Fresh review passed","pass":true});
@@ -410,39 +348,20 @@ marker.with_name('left').write_text('')
         assert_eq!(self.current_state().await.as_deref(), Some(GATE));
     }
 
-    async fn finish_review(&self) {
-        assert_eq!(self.current_state().await.as_deref(), Some(REVIEW));
-        if self.versioned {
-            return self.finish_versioned_review().await;
-        }
-        // The real review dispatch has moved this activated run out of
-        // Pending before a provider can finish. Let the production evaluator
-        // choose and persist the transition from the completed review.
-        runs::update_status(&self.pool, self.run.id, domain::run::RunStatus::Running)
-            .await
-            .unwrap();
-        let stage = StageExecutionId::new();
-        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,iteration,attempt_number,started_at,completed_at) VALUES ($1,$2,$3,'Fresh review','completed',0,1,$4,$5)")
-            .bind(stage.to_string()).bind(self.run.id.to_string()).bind(REVIEW).bind(Utc::now().to_rfc3339()).bind(Utc::now().to_rfc3339()).execute(&self.pool).await.unwrap();
-        let path = Path::new(&self.run.artifact_root).join("reviews/proposal/summary.json");
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let bytes = serde_json::to_vec(&json!({"average_score":10,"aggregate_score":10,"min_individual_score":10,"blocker_count":0,"blocking_issues":[],"required_changes":[],"blocking_required_changes":[],"advisory_follow_ups":[],"recurring_themes":[],"summary":"Fresh review passed", "decision":"pass","pass":true})).unwrap();
-        self.output(stage, REVIEW, "proposal_review_summary", &path, &bytes).await;
+    /// The writer answers a rejected gate with a new version of the proposal.
+    async fn refine(&mut self) -> String {
         self.orchestrator.advance_run(self.run.id).await.unwrap();
-        assert_eq!(self.current_state().await.as_deref(), Some(GATE));
-    }
-
-    async fn output(&self, stage: StageExecutionId, logical_stage: &str, name: &str, path: &Path, bytes: &[u8]) {
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, bytes).unwrap();
-        let (agent, now) = (Uuid::new_v4(), Utc::now().to_rfc3339());
-        sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,status,provider,started_at,completed_at) VALUES ($1,$2,$2,'lead_orchestrator','completed','fixture',$3,$4)")
-            .bind(agent.to_string()).bind(stage.to_string()).bind(&now).bind(&now).execute(&self.pool).await.unwrap();
-        sqlx::query("INSERT INTO agent_execution_runtime_facts(agent_execution_id,output_settlement,valid_required_outputs,created_at,updated_at) VALUES ($1,'valid_outputs_from_completed_execution',1,$2,$3)")
-            .bind(agent.to_string()).bind(&now).bind(&now).execute(&self.pool).await.unwrap();
-        sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,size_bytes,provider,agent_execution_id,created_at) VALUES ($1,$2,$3,'lead_orchestrator',$4,$5,'json',$6,$7,$8,'fixture',$9,$10)")
-            .bind(Uuid::new_v4().to_string()).bind(self.run.id.to_string()).bind(logical_stage).bind(name).bind(name)
-            .bind(path.to_str().unwrap()).bind(ContentDigest::of(bytes).as_str().trim_start_matches("sha256:")).bind(bytes.len() as i64).bind(agent.to_string()).bind(now).execute(&self.pool).await.unwrap();
+        assert_eq!(self.current_state().await.as_deref(), Some(REFINE));
+        self.orchestrator.advance_run(self.run.id).await.unwrap();
+        let mut refined: Value = serde_json::from_str(&self.seed).unwrap();
+        refined["title"] = json!("Fresh refinement following rejection");
+        let refined = refined.to_string();
+        let backlog: Value = serde_json::from_str(&self.record("score_lift_backlog").await.unwrap().content).unwrap();
+        let coverage = json!({"proposal_revision_id":"2","source_review_pass_id":backlog["review_pass_id"],"backlog_items_addressed":[],"backlog_items_unresolved":[],"backlog_items_deferred":[],"backlog_items_disputed":[],"sections_changed":[],"factual_claims_added_or_corrected":[],"notes":[]});
+        let received = self.exchange(json!({"proposal_current":refined,"proposal_revision_summary":"Refined","proposal_feedback_coverage":coverage})).await;
+        assert_eq!(received.iter().find(|block| block["name"] == "proposal_current").unwrap()["content"], self.seed);
+        assert_eq!(self.record("proposal_current").await.unwrap().content, refined);
+        refined
     }
 
     async fn resolve(&self, approval: &domain::approval::Approval) -> anyhow::Result<engine::command_handler::Commanded> {
@@ -485,7 +404,7 @@ marker.with_name('left').write_text('')
         let seed = db::repos::run_continuation_inputs::execution_seed(&self.pool, run.id, "proposal_current").await.unwrap().unwrap();
         Source {
             owned: fs::canonicalize(self._temp.path()).unwrap().join("operations"),
-            temp: self._temp, pool: self.pool, run: run.id, seed: self.seed, versioned: self.versioned,
+            temp: self._temp, pool: self.pool, run: run.id, seed: self.seed,
             delivery: run.delivery_configuration_json.unwrap(),
             proposal: InputReference::CarriedInput { id: Uuid::parse_str(&seed.input_id).unwrap() },
             idle: Default::default(),
@@ -541,11 +460,12 @@ async fn ordinary_waiting_gate_repairs_atomic_creation_gap_after_restart() {
     assert_eq!((binding.stage_execution_id, binding.approval_id), (waiting.id.to_string(), approvals[0].id.to_string()));
     f.orchestrator.advance_run(f.run.id).await.unwrap();
     assert_eq!(approvals::list_by_run(&f.pool, f.run.id).await.unwrap().len(), 1);
+    db::session_store::reconcile_progress(&f.pool).await.unwrap();
     f.resolve(&approvals[0]).await.unwrap();
     f.orchestrator.advance_run(f.run.id).await.unwrap();
     f.orchestrator.advance_run(f.run.id).await.unwrap();
     assert!(f.binding().await.consumed_transition_id.is_some());
-    assert!(f.run_count("SELECT COUNT(*) FROM work_items WHERE run_id=$1 AND kind='invoke_agent'").await > 0);
+    assert!(!f.queued().await.is_empty());
 }
 
 #[tokio::test]
@@ -568,18 +488,10 @@ async fn ordinary_grant_transitions_and_first_dispatch_consumes_entry_once() {
     f.orchestrator.advance_run(f.run.id).await.unwrap();
     assert_eq!(f.current_state().await.as_deref(), Some(PREPARE));
     assert!(f.binding().await.consumed_transition_id.is_none());
-    let snapshot_path = Path::new(&f.run.artifact_root).join("proposals/approved/proposal.md");
     let before = f.planner_snapshot().await;
-    fs::create_dir_all(snapshot_path.parent().unwrap()).unwrap();
-    fs::write(&snapshot_path, b"unregistered approved proposal").unwrap();
-    assert!(f.orchestrator.advance_run(f.run.id).await.is_err());
-    assert_eq!(f.run_count("SELECT COUNT(*) FROM artifacts WHERE run_id=$1 AND name='approved_proposal'").await, 0);
-    assert_eq!(f.run_count("SELECT COUNT(*) FROM work_items WHERE run_id=$1 AND kind='invoke_agent'").await, 0);
-    fs::remove_file(&snapshot_path).unwrap();
+    let frozen = Box::pin(f.orchestrator.advance_run(f.run.id)).await;
     assert_eq!(before, f.planner_snapshot().await);
-    let retry = Box::pin(f.orchestrator.advance_run(f.run.id)).await;
-    assert_eq!(before, f.planner_snapshot().await);
-    retry.unwrap();
+    frozen.unwrap();
     assert!(f.binding().await.consumed_transition_id.is_some());
     assert!(engine::run_carry_forward::approval::consumed_entry_evidence(&f.pool, f.run.id).await.unwrap().is_some());
     let queued: i64 = pg_test_support::scalar!(
@@ -592,12 +504,11 @@ async fn ordinary_grant_transitions_and_first_dispatch_consumes_entry_once() {
     for (stage, task) in [(PREPARE, "another_task"), (REVIEW, "freeze_approved_proposal_and_prepare_worktree")] {
         assert!(!engine::run_carry_forward::approval::owns_preparation_snapshot(&f.pool, f.run.id, stage, task).await.unwrap());
     }
-    let approved_bytes = fs::read(&snapshot_path).unwrap();
-    let marker = Box::pin(f.execute_queued_preparation()).await;
-    assert!(marker.exists());
+    let approved = f.record("approved_proposal").await.unwrap().generation;
+    f.exchange(implementation_plan()).await;
     let started = f.binding().await;
     assert!(started.first_execution_id.is_some() && started.first_execution_started_at.is_some());
-    assert_eq!(fs::read(&snapshot_path).unwrap(), approved_bytes);
+    assert_eq!(f.record("approved_proposal").await.unwrap().generation, approved);
     f.write_product("legitimate implementation edit");
     f.restart().await;
     f.orchestrator.advance_run(f.run.id).await.unwrap();
@@ -606,23 +517,20 @@ async fn ordinary_grant_transitions_and_first_dispatch_consumes_entry_once() {
         1
     );
     assert_eq!(
-        f.run_count("SELECT COUNT(*) FROM artifacts WHERE run_id=$1 AND name='approved_proposal' AND provider='engine'").await,
+        f.run_count("SELECT COUNT(*) FROM artifacts WHERE run_id=$1 AND name='approved_proposal' AND provider='control_plane' AND agent_execution_id IS NULL").await,
         1
     );
     assert_eq!(f.binding().await.consumed_transition_id, started.consumed_transition_id);
 }
 
 #[tokio::test]
-async fn queued_but_unclaimed_preparation_rechecks_code_and_snapshot_identity_bytes() {
-    for change in ["code", "snapshot_bytes", "snapshot_identity"] {
+async fn queued_but_unclaimed_preparation_rechecks_code_and_snapshot_identity() {
+    for change in ["code", "snapshot_identity"] {
         let mut f = Fixture::new().await;
         f.grant_and_prepare().await;
         if change == "snapshot_identity" {
             let snapshot = f.binding().await.snapshot_artifact_id.unwrap();
             pg_test_support::execute!(&f.pool, "UPDATE artifacts SET is_pinned=0 WHERE id=$1", &snapshot);
-            pg_test_support::execute!(&f.pool, "INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,size_bytes,provider,is_pinned,created_at) SELECT $1,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,size_bytes,provider,1,created_at FROM artifacts WHERE id=$2", Uuid::new_v4().to_string(), snapshot);
-        } else if change == "snapshot_bytes" {
-            fs::write(Path::new(&f.run.artifact_root).join("proposals/approved/proposal.md"), "changed after enqueue, before claim").unwrap();
         } else { f.write_product("changed after enqueue, before claim"); }
         assert!(!Box::pin(f.execute_queued_preparation()).await.exists());
         assert!(f.binding().await.first_execution_started_at.is_none());
@@ -654,13 +562,18 @@ async fn prompt_sink_failure_does_not_turn_admission_into_started_authority() {
         "NEW.relation='run_continuation_approval_bindings' AND (NEW.facts->>'first_execution_started_at') IS DISTINCT FROM (OLD.facts->>'first_execution_started_at')",
         "RAISE EXCEPTION 'started evidence unavailable'",
     ).await.unwrap();
-    assert!(Box::pin(f.execute_queued_preparation()).await.exists());
+    f.exchange(implementation_plan()).await;
     let binding = f.binding().await;
     assert!(binding.first_execution_id.is_some() && binding.first_execution_started_at.is_none());
     probe.remove().await.unwrap();
     f.write_product("changed without durable PromptSent");
     f.restart().await;
-    assert!(Box::pin(f.orchestrator.advance_run(f.run.id)).await.is_err());
+    // Without the started evidence the run stops here; no writer is queued.
+    Box::pin(f.orchestrator.advance_run(f.run.id)).await.unwrap();
+    let run = runs::find_by_id(&f.pool, f.run.id).await.unwrap().unwrap();
+    assert_eq!((run.status, run.current_state.as_deref()), (domain::run::RunStatus::Blocked, Some(PREPARE)));
+    assert!(f.queued().await.is_empty());
+    assert!(engine::run_carry_forward::approval::consumed_entry_evidence(&f.pool, f.run.id).await.is_err());
     assert!(f.binding().await.first_execution_started_at.is_none());
 }
 
@@ -670,20 +583,20 @@ async fn failed_snapshot_publication_then_restart_does_not_spend_code_freshness(
     let approval = f.enter_gate().await;
     f.resolve(&approval).await.unwrap();
     f.orchestrator.advance_run(f.run.id).await.unwrap();
-    let snapshot = Path::new(&f.run.artifact_root).join("proposals/approved/proposal.md");
-    fs::create_dir_all(snapshot.parent().unwrap()).unwrap();
-    fs::write(&snapshot, b"unregistered snapshot blocks publication").unwrap();
-    assert!(Box::pin(f.orchestrator.advance_run(f.run.id))
-        .await
-        .is_err());
-    fs::remove_file(snapshot).unwrap();
+    let probe = db::test_postgres::WriteProbe::install(
+        &f.pool,
+        "workflow_output_versions",
+        "INSERT",
+        "NEW.name='approved_proposal'",
+        "RAISE EXCEPTION 'snapshot publication unavailable'",
+    ).await.unwrap();
+    assert!(Box::pin(f.orchestrator.advance_run(f.run.id)).await.is_err());
+    probe.remove().await.unwrap();
+    assert!(f.record("approved_proposal").await.is_none());
     f.write_product("unreviewed after failed publication");
     f.restart().await;
     assert!(f.orchestrator.advance_run(f.run.id).await.is_err());
-    assert_eq!(
-        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE run_id=$1 AND kind='invoke_agent'", f.run.id.to_string()),
-        0
-    );
+    assert!(f.queued().await.is_empty() && f.record("approved_proposal").await.is_none());
 }
 
 #[tokio::test]
@@ -714,16 +627,15 @@ async fn changed_code_after_transition_cannot_authorize_first_dispatch() {
 }
 
 #[tokio::test]
-async fn altered_seed_or_manifest_cannot_commit_an_ordinary_decision() {
+async fn replaced_proposal_or_altered_manifest_cannot_commit_an_ordinary_decision() {
     let f = Fixture::new().await;
     let approval = f.enter_gate().await;
-    let seed = Path::new(&f.run.artifact_root).join("proposals/current/proposal.md");
-    let original = fs::read(&seed).unwrap();
-    fs::write(&seed, "unreviewed replacement").unwrap();
+    let manifest = continuations::links(&f.pool, &f.run.id.to_string()).await.unwrap().incoming.unwrap().manifest_ref.unwrap();
+    let original = fs::read(&manifest).unwrap();
+    fs::write(&manifest, b"{}").unwrap();
     assert!(f.resolve(&approval).await.is_err());
-    fs::write(&seed, original).unwrap();
-    let op = continuations::links(&f.pool, &f.run.id.to_string()).await.unwrap().incoming.unwrap();
-    fs::write(op.manifest_ref.unwrap(), b"{}").unwrap();
+    fs::write(&manifest, original).unwrap();
+    repository::accept_records(&f.pool, f.run.id, &[("proposal_current", "proposal_current", "unreviewed replacement")]).await;
     assert!(f.resolve(&approval).await.is_err());
     assert_eq!(f.decision(approval.id).await, ApprovalDecision::Requested);
 }
@@ -744,20 +656,10 @@ async fn rejection_refinement_and_new_review_create_a_new_gate_binding() {
     let first = f.enter_gate().await;
     f.orchestrator.advance_run(f.run.id).await.unwrap();
     assert_eq!(f.current_state().await.as_deref(), Some(GATE));
-    assert_eq!(
-        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE run_id=$1 AND kind='invoke_agent'", f.run.id.to_string()),
-        0
-    );
+    assert!(f.queued().await.is_empty());
     let previous = f.binding().await;
     f.decide(&first, ApprovalResolutionDecision::Rejected).await.unwrap();
-    f.orchestrator.advance_run(f.run.id).await.unwrap();
-    assert_eq!(f.current_state().await.as_deref(), Some("state_5_proposal_refined"));
-    let refinement = StageExecutionId::new();
-    pg_test_support::execute!(&f.pool, "INSERT INTO stage_executions(id,run_id,stage_id,label,status,iteration,attempt_number,started_at,completed_at) VALUES ($1,$2,'state_5_proposal_refined','Refined','completed',0,1,$3,$4)", refinement.to_string(), f.run.id.to_string(), Utc::now().to_rfc3339(), Utc::now().to_rfc3339());
-    let proposal = Path::new(&f.run.artifact_root).join("proposals/current/proposal.md");
-    let mut content: Value = serde_json::from_slice(&fs::read(&proposal).unwrap()).unwrap();
-    content["title"] = json!("Fresh refinement following rejection");
-    f.output(refinement, "state_5_proposal_refined", "proposal_current", &proposal, &serde_json::to_vec(&content).unwrap()).await;
+    f.refine().await;
     f.orchestrator.advance_run(f.run.id).await.unwrap();
     f.finish_review().await;
     let probe = f.fail_binding_insert("later gate publication crash").await;
@@ -767,6 +669,7 @@ async fn rejection_refinement_and_new_review_create_a_new_gate_binding() {
     f.restart().await;
     Box::pin(f.orchestrator.advance_run(f.run.id)).await.unwrap();
     Box::pin(f.orchestrator.advance_run(f.run.id)).await.unwrap();
+    db::session_store::reconcile_progress(&f.pool).await.unwrap();
     let second = approvals::list_by_run(&f.pool, f.run.id).await.unwrap().into_iter().find(|a| a.decision == ApprovalDecision::Requested).unwrap();
     assert_eq!(pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM approvals WHERE run_id=$1 AND decision='requested'", f.run.id.to_string()), 1);
     let current = f.binding().await;
@@ -781,7 +684,7 @@ async fn rejection_refinement_and_new_review_create_a_new_gate_binding() {
 async fn successor_with_ordinary_fresh_grant_can_preview_a_linear_fork_from_its_seed() {
     let f = Fixture::new().await;
     f.grant_and_prepare().await;
-    assert!(f.run_count("SELECT COUNT(*) FROM work_items WHERE run_id=$1 AND kind='invoke_agent'").await > 0);
+    assert!(!f.queued().await.is_empty());
     let run = runs::find_by_id(&f.pool, f.run.id).await.unwrap().unwrap();
     assert_eq!(run.current_state.as_deref(), Some(PREPARE));
     let seed = db::repos::run_continuation_inputs::execution_seed(&f.pool, run.id, "proposal_current").await.unwrap().unwrap();
@@ -800,7 +703,7 @@ async fn successor_with_ordinary_fresh_grant_can_preview_a_linear_fork_from_its_
 }
 
 #[tokio::test]
-async fn rollout_preflight_rejects_external_forged_and_tampered_approval_snapshots() {
+async fn rollout_preflight_rejects_foreign_and_forged_approval_snapshots() {
     use engine::rollout_contract_preflight::{implementation_run_start_rollout_contract_preflight as preflight, RolloutContractPreflightAction};
     let f = Fixture::new().await;
     f.grant_and_prepare().await;
@@ -812,11 +715,15 @@ async fn rollout_preflight_rejects_external_forged_and_tampered_approval_snapsho
         "rollout check failures: {:?}",
         allowed.check.failure_reasons,
     );
-    let original = fs::read(&snapshot.file_path).unwrap();
     let external = f._temp.path().join("unrelated-proposal.json");
-    fs::write(&external, &original).unwrap();
+    fs::write(&external, &f.seed).unwrap();
+    for path in [external.to_str().unwrap(), &snapshot.file_path.replace(&run.id.to_string(), &RunId::new().to_string())] {
+        let mut forged = snapshot.clone();
+        forged.file_path = path.into();
+        assert!(preflight(&f.pool, &run, Some(&forged)).await.is_err());
+    }
     let mut forged = snapshot.clone();
-    forged.file_path = external.to_string_lossy().into_owned();
+    forged.checksum_sha256 = Some("0".repeat(64));
     assert!(preflight(&f.pool, &run, Some(&forged)).await.is_err());
     let mut changed_root = run.clone();
     changed_root.artifact_root = f._temp.path().to_string_lossy().into_owned();
@@ -825,18 +732,14 @@ async fn rollout_preflight_rejects_external_forged_and_tampered_approval_snapsho
     let old_gate = db::repos::artifacts::find_by_id(&f.pool, snapshot.id).await.unwrap().unwrap();
     assert!(preflight(&f.pool, &run, Some(&old_gate)).await.is_err());
     pg_test_support::execute!(&f.pool, "UPDATE artifacts SET stage_id=$1 WHERE id=$2", PREPARE, snapshot.id.to_string());
-    fs::write(&snapshot.file_path, b"tampered snapshot").unwrap();
-    assert!(preflight(&f.pool, &run, Some(&snapshot)).await.is_err());
-    fs::remove_file(&snapshot.file_path).unwrap();
-    std::os::unix::fs::symlink(&external, &snapshot.file_path).unwrap();
-    assert!(preflight(&f.pool, &run, Some(&snapshot)).await.is_err());
+    preflight(&f.pool, &run, Some(&snapshot)).await.unwrap();
 }
 
 /// The API has no intermediate files, so the carried proposal becomes the
 /// successor's first accepted record before its fresh review is routed.
 #[tokio::test]
 async fn versioned_successor_routes_a_fresh_review_of_the_carried_proposal() {
-    let mut f = Fixture::versioned().await;
+    let mut f = Fixture::new().await;
     f.orchestrator.advance_run(f.run.id).await.unwrap();
     let carried = f.record("proposal_current").await.expect("the carried proposal must be an accepted record");
     assert_eq!((carried.content.as_str(), carried.stage_id.as_str(), &carried.agent_execution_id), (f.seed.as_str(), REVIEW, &None));
@@ -847,7 +750,7 @@ async fn versioned_successor_routes_a_fresh_review_of_the_carried_proposal() {
     assert_eq!(indexed[0].checksum_sha256.as_deref(), Some(carried.sha256.as_str()));
     let run = runs::find_by_id(&f.pool, f.run.id).await.unwrap().unwrap();
     let plan = workflow::compiler::compile_from_snapshot_json(run.workflow_snapshot_json.as_deref().unwrap(), run.catalog_snapshot_json.as_deref().unwrap(), run.agent_catalog_yaml_path.as_deref().unwrap()).unwrap();
-    assert!(matches!(engine::run_carry_forward::inputs::output_for_predicate(&f.pool, &run, &plan, "proposal_current").await.unwrap(), engine::run_carry_forward::inputs::OutputResolution::Missing), "a carried proposal is not a fresh output");
+    assert!(matches!(engine::run_carry_forward::inputs::output_for_predicate(&f.pool, &run, "proposal_current").await.unwrap(), engine::run_carry_forward::inputs::OutputResolution::Missing), "a carried proposal is not a fresh output");
     let reviewers = f.queued().await;
     assert!(!reviewers.is_empty() && reviewers.iter().all(|r| r["task_name"].as_str().unwrap().starts_with("dynamic_review_")));
     assert!(approvals::list_by_run(&f.pool, f.run.id).await.unwrap().is_empty());
@@ -858,18 +761,18 @@ async fn versioned_successor_routes_a_fresh_review_of_the_carried_proposal() {
 }
 
 #[tokio::test]
-async fn versioned_successor_never_accepts_an_altered_carried_proposal() {
-    let f = Fixture::versioned().await;
-    let seed = Path::new(&f.run.artifact_root).join("proposals/current/proposal.md");
-    fs::write(&seed, "unreviewed replacement").unwrap();
+async fn versioned_successor_accepts_nothing_under_an_altered_manifest() {
+    let f = Fixture::new().await;
+    let manifest = continuations::links(&f.pool, &f.run.id.to_string()).await.unwrap().incoming.unwrap().manifest_ref.unwrap();
+    fs::write(&manifest, b"{}").unwrap();
     let error = f.orchestrator.advance_run(f.run.id).await.unwrap_err();
-    assert!(format!("{error:#}").contains("artifact_provenance_invalid"), "{error:#}");
+    assert!(format!("{error:#}").contains("manifest digest"), "{error:#}");
     assert!(f.record("proposal_current").await.is_none() && f.queued().await.is_empty());
 }
 
 #[tokio::test]
 async fn versioned_reviewer_receives_the_carried_proposal_and_labelled_history() {
-    let mut f = Fixture::versioned().await;
+    let mut f = Fixture::new().await;
     let (output, received, prompt) = f.first_review().await;
     let named = |name: &str| received.iter().find(|block| block["name"] == name).cloned();
     assert_eq!(named("proposal_current").unwrap()["content"], f.seed);
@@ -885,7 +788,7 @@ async fn versioned_reviewer_receives_the_carried_proposal_and_labelled_history()
 /// may work in the directory, and the files of the session are not removed.
 #[tokio::test]
 async fn versioned_reviewer_has_left_when_its_work_is_settled() {
-    let mut f = Fixture::versioned().await;
+    let mut f = Fixture::new().await;
     let (output, review) = f.queue_one_reviewer(false).await;
     fs::write(f._temp.path().join("leaves_slowly"), "").unwrap();
     let (marker, _acp) = Box::pin(f.execute_open(false, json!({&output: review}))).await;
@@ -895,7 +798,7 @@ async fn versioned_reviewer_has_left_when_its_work_is_settled() {
 
 #[tokio::test]
 async fn versioned_grant_freezes_the_carried_proposal_and_starts_implementation() {
-    let mut f = Fixture::versioned().await;
+    let mut f = Fixture::new().await;
     let approval = f.enter_gate().await;
     let evidence: domain::run_carry_forward::ApprovalEvidenceV1 = serde_json::from_str(&f.binding().await.evidence_json).unwrap();
     assert_eq!(evidence.proposal_sha256, ContentDigest::of(f.seed.as_bytes()));
@@ -920,21 +823,11 @@ async fn versioned_grant_freezes_the_carried_proposal_and_starts_implementation(
 
 #[tokio::test]
 async fn versioned_rejection_binds_the_next_gate_to_the_refined_proposal() {
-    let mut f = Fixture::versioned().await;
+    let mut f = Fixture::new().await;
     let first = f.enter_gate().await;
     let previous = f.binding().await;
     f.decide(&first, ApprovalResolutionDecision::Rejected).await.unwrap();
-    f.orchestrator.advance_run(f.run.id).await.unwrap();
-    assert_eq!(f.current_state().await.as_deref(), Some(REFINE));
-    f.orchestrator.advance_run(f.run.id).await.unwrap();
-    let mut refined: Value = serde_json::from_str(&f.seed).unwrap();
-    refined["title"] = json!("Fresh refinement following rejection");
-    let refined = refined.to_string();
-    let backlog: Value = serde_json::from_str(&f.record("score_lift_backlog").await.unwrap().content).unwrap();
-    let coverage = json!({"proposal_revision_id":"2","source_review_pass_id":backlog["review_pass_id"],"backlog_items_addressed":[],"backlog_items_unresolved":[],"backlog_items_deferred":[],"backlog_items_disputed":[],"sections_changed":[],"factual_claims_added_or_corrected":[],"notes":[]});
-    let received = f.exchange(json!({"proposal_current":refined,"proposal_revision_summary":"Refined","proposal_feedback_coverage":coverage})).await;
-    assert_eq!(received.iter().find(|block| block["name"] == "proposal_current").unwrap()["content"], f.seed);
-    assert_eq!(f.record("proposal_current").await.unwrap().content, refined);
+    let refined = f.refine().await;
     f.orchestrator.advance_run(f.run.id).await.unwrap();
     let second = f.enter_gate().await;
     let current = f.binding().await;
@@ -959,7 +852,7 @@ async fn versioned_rejection_binds_the_next_gate_to_the_refined_proposal() {
 #[tokio::test]
 async fn versioned_grant_is_void_once_the_reviewed_code_changes() {
     for changed in ["before the decision", "before the transition", "before the dispatch", "before the claim"] {
-        let mut f = Fixture::versioned().await;
+        let mut f = Fixture::new().await;
         let approval = f.enter_gate().await;
         if changed == "before the decision" {
             f.write_product(changed);
@@ -993,12 +886,12 @@ async fn versioned_grant_is_void_once_the_reviewed_code_changes() {
 /// its continuation refers to those versions and writes no document to a file.
 #[tokio::test]
 async fn versioned_source_is_continued_from_its_accepted_records() {
-    let mut f = Fixture::activated(Source::new("versioned_api", "versioned_api").await).await;
+    let mut f = Fixture::new().await;
     assert_eq!(files_under(Path::new(&f.run.artifact_root)), Vec::<PathBuf>::new());
     let (_, received, _) = f.first_review().await;
     assert_eq!(received.iter().find(|block| block["name"] == "proposal_current").unwrap()["content"], f.seed);
     assert_eq!(carried_history(&received), [("audit_report".to_owned(), HISTORY.to_owned())].into());
-    f.settle_versioned_review().await;
+    f.settle_review().await;
     let approval = f.enter_open_gate().await;
     f.resolve(&approval).await.unwrap();
     f.orchestrator.advance_run(f.run.id).await.unwrap();
@@ -1007,24 +900,14 @@ async fn versioned_source_is_continued_from_its_accepted_records() {
     assert_eq!(f.queued().await.len(), 1);
 }
 
-#[tokio::test]
-async fn versioned_successor_of_a_file_run_is_continued_with_its_own_findings() {
-    Box::pin(continue_with_own_findings("files")).await;
-}
-
-#[tokio::test]
-async fn versioned_successor_of_an_api_run_is_continued_with_its_own_findings() {
-    Box::pin(continue_with_own_findings("versioned_api")).await;
-}
-
 const PLAN: &str = "Implement the approved proposal.";
 const BACKLOG: &str = "schema_version: implementation_backlog_v1\nproposal_revision_id: '1'\nstatus: ready\nbacklog_items:\n- {id: I1, title: Finish, owner_class: code, description: Finish it, state: open}\n";
 
 /// A continuation that has reached its implementation, and its review output.
-async fn implementing(origin: &str) -> (Fixture, String) {
-    let mut f = Fixture::activated(Source::new(origin, "versioned_api").await).await;
+async fn implementing() -> (Fixture, String) {
+    let mut f = Fixture::new().await;
     let (review, ..) = f.first_review().await;
-    f.settle_versioned_review().await;
+    f.settle_review().await;
     let approval = f.enter_open_gate().await;
     f.resolve(&approval).await.unwrap();
     f.orchestrator.advance_run(f.run.id).await.unwrap();
@@ -1036,12 +919,13 @@ fn implementation_plan() -> Value {
     json!({"implementation_plan":PLAN,"implementation_backlog":BACKLOG,"run_state":"{}"})
 }
 
-async fn continue_with_own_findings(origin: &str) {
-    let (mut f, review) = Box::pin(implementing(origin)).await;
+#[tokio::test]
+async fn versioned_successor_is_continued_with_its_own_findings() {
+    let (mut f, review) = Box::pin(implementing()).await;
     f.exchange(implementation_plan()).await;
     // The code writer needs the Xcode broker, so its verdict is accepted here.
     let assessment = json!({"implementation_complete":false,"verification_green":false,"remaining_code_tasks":["finish"],"handoff_tasks":[],"known_risks":[],"tests_run":[],"docs_impacted":[]}).to_string();
-    accept_records(&f.pool, f.run.id, &[("implementation_self_assessment", "implementation_self_assessment_v2", &assessment)]).await;
+    repository::accept_records(&f.pool, f.run.id, &[("implementation_self_assessment", "implementation_self_assessment_v2", &assessment)]).await;
     let mut expected = std::collections::BTreeMap::from([
         ("audit_report".to_owned(), HISTORY.to_owned()), ("implementation_plan".into(), PLAN.into()), ("implementation_backlog".into(), BACKLOG.into()),
     ]);
@@ -1053,7 +937,7 @@ async fn continue_with_own_findings(origin: &str) {
     let (_, received, _) = next.first_review().await;
     assert_eq!(received.iter().find(|block| block["name"] == "proposal_current").unwrap()["content"], seed);
     assert_eq!(carried_history(&received), expected);
-    next.settle_versioned_review().await;
+    next.settle_review().await;
     next.enter_open_gate().await;
     let evidence: domain::run_carry_forward::ApprovalEvidenceV1 = serde_json::from_str(&next.binding().await.evidence_json).unwrap();
     assert_eq!(evidence.proposal_sha256, ContentDigest::of(seed.as_bytes()));
@@ -1063,7 +947,7 @@ async fn continue_with_own_findings(origin: &str) {
 /// but a reuse or the end of the daemon would close it.
 #[tokio::test]
 async fn versioned_source_releases_its_idle_agent_when_it_is_continued() {
-    let (mut f, _) = Box::pin(implementing("versioned_api")).await;
+    let (mut f, _) = Box::pin(implementing()).await;
     let (_, acp) = Box::pin(f.execute_open(false, implementation_plan())).await;
     let mut source = f.blocked().await;
     let idle = acp.idle_provider_sessions().await;
@@ -1080,7 +964,7 @@ async fn versioned_source_releases_its_idle_agent_when_it_is_continued() {
 
 #[tokio::test]
 async fn versioned_source_is_held_unless_each_document_is_its_own_accepted_version() {
-    let source = Source::new("versioned_api", "versioned_api").await;
+    let source = Source::new().await;
     let audit = db::repos::artifacts::list_by_run(&source.pool, source.run).await.unwrap().into_iter().find(|a| a.name == "audit_report").unwrap();
     let list_as = async |name: &str, path: &str, sha: &str| pg_test_support::execute!(&source.pool, "UPDATE artifacts SET name=$2,file_path=$3,checksum_sha256=$4 WHERE id=$1", audit.id.to_string(), name, path, sha);
     let (name, path, sha) = (audit.name.as_str(), audit.file_path.as_str(), audit.checksum_sha256.as_deref().unwrap());
@@ -1101,7 +985,7 @@ async fn versioned_source_is_held_unless_each_document_is_its_own_accepted_versi
 
 #[tokio::test]
 async fn versioned_source_is_continued_through_the_operator_commands() {
-    let source = Source::new("versioned_api", "versioned_api").await;
+    let source = Source::new().await;
     let config = ServiceConfig { enabled: true, owned_parent: source.owned.clone() };
     let service = CarryForwardService::new(source.pool.clone(), config);
     let run = Box::pin(continue_by_commands(&source, &service)).await;
@@ -1151,8 +1035,14 @@ async fn continue_by_commands(source: &Source, service: &CarryForwardService) ->
 
 #[tokio::test]
 async fn versioned_source_is_not_continued_by_a_file_workflow() {
-    let PreviewOutcome::Held { holds } = Source::new("versioned_api", "files").await.preview().await else { panic!("records have no files to install") };
-    assert_eq!(holds[0].code, preview_types::HoldCode::TargetPolicyIncompatible);
+    let source = Source::new().await;
+    source.prepared().await;
+    let path = source.owned.with_file_name("repo").join("examples/workflows/current.yaml");
+    let mut target: serde_yaml::Value = serde_yaml::from_slice(&fs::read(&path).unwrap()).unwrap();
+    target["workflow"]["execution"]["artifact_transport"] = "files".into();
+    fs::write(&path, serde_yaml::to_string(&target).unwrap()).unwrap();
+    let PreviewOutcome::Held { holds } = source.preview().await else { panic!("files are no transport any more") };
+    assert_eq!(holds[0].code, preview_types::HoldCode::TargetProfileInvalid);
 }
 
 fn files_under(root: &Path) -> Vec<PathBuf> {

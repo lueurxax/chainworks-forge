@@ -222,7 +222,6 @@ async fn owner_reads_and_cancel_survive_local_pool_starvation_but_not_owner_loss
         assert_eq!(sessions::list_generations_for_lineage(&f.pool, "line").await?.len(), 1);
         assert_eq!(sessions::next_generation_number(&f.pool, "line").await?, 2);
         assert_eq!(sessions::count_generation_events(&f.pool, "gen", SessionEventType::Created).await?, 1);
-        assert_eq!(sessions::count_generation_events_for_agent_execution(&f.pool, "gen", SessionEventType::Created, "other").await?, 0);
         assert!(sessions::list_live_session_generation_ids(&f.pool).await?.contains("gen"));
         Ok::<_, anyhow::Error>(())
     }).await.context("session reads need a local connection")??;

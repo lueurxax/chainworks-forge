@@ -10,9 +10,8 @@ receipts or results of E1–E4 and DB1–DB3.
   the future native gate, including full-cutover hold conditions.
 
 A valid declaration yields `pass/release` for implementation planning. The fixture
-keeps `p117_full_cutover_status=hold` and the behavioral gate `not_run`. The shipped
-`full-mvp-live` default remains `versioned_api`; existing runs retain their frozen
-transport. Closing a proof gate does not rewrite either setting.
+keeps `p117_full_cutover_status=hold` and the behavioral gate `not_run`. Every new
+run uses `versioned_api`. A run that kept its results in files is not resumed.
 
 Run the existing static validator from the repository root:
 
@@ -30,11 +29,11 @@ remains a declaration and a set of design expectations, not runtime evidence.
 Full cutover additionally requires the proposal's E1–E4 and DB1–DB3 trials with
 the complete supported workflow/profile matrix and real provider adapters. File
 observation must include descendants, arbitrary temporary names and restarts;
-external delivery must be independently confirmed. A missing proof, active legacy
-file-exchange run or failed relative latency comparison keeps full cutover on hold.
+external delivery must be independently confirmed. A missing proof or a failed
+latency limit keeps full cutover on hold.
 
 Runtime holds apply to the affected operation: an unreadable required version
 pauses its dependent step, an authorization denial reveals no protected material,
 and an unknown external effect awaits reconciliation. Rollback closes new
-experimental admissions while preserving accepted data and frozen active modes.
+admissions while preserving accepted data and active runs.
 P115 storage/search and P116 approval-presentation acceptance retain their owners.

@@ -14,7 +14,7 @@ fn state<'a>( plan: &'a RunPlan, run: &Run, store: &Store, claim: &PreparedAdvan
                 .and_then(|next| plan.states.get(next)).is_some_and(super::continuation::terminal)), "initial_task_requires_preparation" ); Ok(state) }
 /// This subset has no dynamic selector, handoff, workspace preparation,
 /// system action, derived artifact contract or deferred second phase.
-pub fn independent_tasks(plan: &RunPlan, state: &CompiledState) -> bool { plan.versioned_outputs && plan.review_context_contract_version.is_none()
+pub fn independent_tasks(plan: &RunPlan, state: &CompiledState) -> bool { plan.review_context_contract_version.is_none()
         && matches!(plan.mission_context_version.as_deref(),None|Some("agent_mission_context_v1")) && plan.escalation_policies.is_empty()
         && plan.dynamic_candidate_bindings.is_empty() && !state.owner.worktree_write_enabled && state.owner.worktree_strategy.is_none()
         && !state.is_manual_gate && state.dynamic_parallel.is_none() && state.loop_config.is_none() && state.system_task.is_none()

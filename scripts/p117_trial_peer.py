@@ -53,8 +53,8 @@ def race(peer, args, diagnostic, retained):
 
 
 def repair_prompt(peer, original, req, session, cwd):
-    # The file arm and initial response remain the archived control. For
-    # the API correction a marker alone never selects the new answer.
+    # The initial response remains the archived one. For the correction
+    # a marker alone never selects the new answer.
     parts = req['params']['prompt']
     prompt = '\n'.join(part.get('text','') for part in parts if isinstance(part,dict))
     field = re.search(r'^Forge record binding: (.+)$', prompt, re.M)
@@ -62,7 +62,7 @@ def repair_prompt(peer, original, req, session, cwd):
     if binding.get('stage_id') != 'author':
         return original(req, session, cwd)
     diagnostic = binding.get('retry_diagnostic')
-    label = 'p070-r4-api-reject'
+    label = 'p070-r4-reject'
     if not diagnostic:
         if (peer.ROOT / ('correct-' + label)).exists():
             raise ValueError('missing retained draft diagnostic')
@@ -112,7 +112,7 @@ def repair_prompt(peer, original, req, session, cwd):
         raise ValueError('correction receipt changed')
     peer.event('finish', dict(label=label, stage='author', task=binding['task_name'], run_id=binding['run_id'],
                stage_execution_id=binding['stage_execution_id'], agent_execution_id=binding['agent_execution_id'],
-               mode='api',hashes=spec['outputs'], written_files=[], written_file_readback={}))
+               hashes=spec['outputs']))
     return {'stopReason':'end_turn','sessionId':session}
 
 

@@ -13,13 +13,7 @@ async fn enqueue_cancel_invoke_item(pool: &sqlx::PgPool, id: &str, run_id: RunId
     let item = db::work_item::WorkItem { id: id.into(), kind: db::work_item::WorkItemKind::InvokeAgent,
         payload_json: payload.to_string(), status, run_id: Some(run_id), stage_id: Some(stage_id.into()), created_at: now, scheduled_at: now,
         attempt_count, last_error: None, };
-    if item.status == db::work_item::WorkItemStatus::Pending && item.attempt_count == 0 {
-        work_items::enqueue(pool, &item).await.expect("insert invoke work item");
-    } else {
-        let mut history = db::writer::begin_repository_transaction(pool, "test.run_cancellation.historical_invoke").await.expect("begin historical invoke tx");
-        work_items::enqueue_tx(&mut history, &item).await.expect("insert historical invoke work item");
-        history.commit().await.expect("commit historical invoke tx");
-    }
+    enqueue_history(pool, &item).await;
 }
 
 async fn seed_cancel_idea_and_run(pool: &sqlx::PgPool, status: RunStatus) -> (IdeaId, RunId) {
@@ -42,52 +36,46 @@ async fn rc_wait_cancelled(pool: &sqlx::PgPool, run_id: RunId, attempts: usize) 
     panic!("run should finalize to cancelled");
 }
 
-fn rc_prepare_output_workspace(rel_output: &str, body: &[u8]) -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
-    let temp = tempfile::tempdir().expect("tempdir"); let (workspace_root, artifact_root) = (temp.path().join("workspace"), temp.path().join("artifacts"));
-    std::fs::create_dir_all(&workspace_root).expect("workspace root");
-    std::fs::create_dir_all(&artifact_root).expect("artifact root");
-    let output_path = artifact_root.join(rel_output);
-    std::fs::create_dir_all(output_path.parent().expect("output parent")).expect("output parent dir");
-    std::fs::write(&output_path, body).expect("write declared output");
-    (temp, workspace_root, artifact_root, output_path)
+/// Holds the provider's answer until the test lets it through.
+struct HeldReplyAdapter { reply: ReplyAdapter, entered: Arc<tokio::sync::Notify>, release: Arc<tokio::sync::Notify>, }
+
+#[async_trait::async_trait]
+impl acp::adapters::AcpAdapter for HeldReplyAdapter {
+    fn provider_name(&self) -> &str { "claude" }
+
+    async fn execute(&self, req: acp::ExecutionRequest) -> anyhow::Result<acp::ExecutionResult> {
+        self.entered.notify_one(); self.release.notified().await;
+        self.reply.execute(req).await
+    }
 }
 
-fn rc_declared_captured(output_path: &std::path::Path, output_name: &str, contract_id: &str,
-    required_fields: &[&str], output_bytes: Vec<u8>,
-) -> (engine::contracts::DeclaredOutput, engine::contracts::CapturedOutput) {
-    let declared = engine::contracts::DeclaredOutput { output_name: output_name.into(),
-        target_path: output_path.to_string_lossy().into_owned(),
-        schema: Some(workflow::plan::OutputSchema { contract_id: contract_id.into(), format: "json".into(), human_format: None,
-            machine_format: Some("json".into()), validation_mode: Some("strict_structured".into()), normalized_artifact_name: None, raw_artifact_name: None,
-            required_fields: required_fields.iter().map(|s| (*s).into()).collect(), }),
-        reuse_policy: None, companion_output_name: None, companion_path: None, };
-    let captured = engine::contracts::CapturedOutput { declared: declared.clone(), machine_bytes: Some(output_bytes), companion_bytes: None };
-    (declared, captured)
+/// An invocation whose provider turn is running and answers only after `answer`.
+struct HeldTurn { run_id: RunId, stage_execution_id: StageExecutionId, agent_execution_id: AgentExecutionId, work_item_id: String,
+    work_queue: WorkQueue, release: Arc<tokio::sync::Notify>, turn: tokio::task::JoinHandle<anyhow::Result<bool>>, _workspace: tempfile::TempDir, }
+
+impl HeldTurn {
+    async fn start(pool: &sqlx::PgPool, output: ApiOutput<'_>, body: &'static [u8]) -> Self {
+        let workspace = tempfile::tempdir().unwrap();
+        let (run_id, stage_execution_id, work_item_id) = seed_api_invocation(pool, &workspace.path().to_string_lossy(), ("state_impl", "worker"), Some(output),
+            serde_json::json!({"session_reuse_scope": null}),).await;
+        let name: &'static str = Box::leak(output.0.to_string().into_boxed_str());
+        let (entered, release) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
+        let adapter = HeldReplyAdapter { reply: ReplyAdapter { status: AgentStatus::Completed, transcript: "held answer", output: (name, body) },
+            entered: entered.clone(), release: release.clone(), };
+        let (work_queue, executor) = executor_and_queue(pool, Arc::new(acp::AcpRuntimeManager::new_with_adapters(vec![Arc::new(adapter) as Arc<dyn acp::adapters::AcpAdapter>])));
+        let turn = tokio::spawn(async move { Box::pin(executor.process_next_item()).await });
+        tokio::time::timeout(std::time::Duration::from_secs(20), entered.notified()).await.expect("the provider turn starts");
+        let agent_execution_id = agent_executions::find_by_stage(pool, stage_execution_id).await.unwrap().pop().unwrap().id;
+        Self { run_id, stage_execution_id, agent_execution_id, work_item_id, work_queue, release, turn, _workspace: workspace }
+    }
+
+    async fn answer(&mut self) -> anyhow::Result<bool> { self.release.notify_one(); (&mut self.turn).await.unwrap() }
 }
 
 fn rc_claim_key(run_id: RunId, stage_execution_id: StageExecutionId, agent_execution_id: AgentExecutionId, source_work_item_id: &str) -> domain::artifact_contracts::ArtifactSourceGenerationClaimKey {
     domain::artifact_contracts::ArtifactSourceGenerationClaimKey { run_id, owner_kind: domain::mediation::OwnerKind::StageExecution,
         owner_id: stage_execution_id.to_string(), stage_execution_id: Some(stage_execution_id),
         agent_execution_id, source_work_item_id: source_work_item_id.into(), }
-}
-
-fn rc_executor(pool: &sqlx::PgPool) -> (BackgroundExecutor, WorkQueue) {
-    let (events, work_queue, orchestrator) = runtime_parts(pool);
-    let executor = BackgroundExecutor::new(pool.clone(), work_queue.clone(), orchestrator, Arc::new(acp::AcpRuntimeManager::new_with_adapters(vec![])), events);
-    (executor, work_queue)
-}
-
-async fn rc_seed_impl_run(pool: &sqlx::PgPool, workspace_root: &std::path::Path, artifact_root: &std::path::Path) -> (RunId, StageExecutionId) {
-    let (idea_id, run_id, stage_execution_id) = new_stage_ids();
-    ideas::insert(pool, &make_idea(idea_id)).await.expect("insert idea");
-    let mut run = make_run(run_id, idea_id, RunStatus::Running);
-    run.workspace_root = workspace_root.to_string_lossy().into_owned();
-    run.artifact_root = artifact_root.to_string_lossy().into_owned();
-    runs::insert(pool, &run).await.expect("insert run");
-    let mut stage = make_stage(stage_execution_id, run_id, StageStatus::Running);
-    stage.stage_id = "state_impl".into();
-    stages::insert(pool, &stage).await.expect("insert stage");
-    (run_id, stage_execution_id)
 }
 
 async fn rc_settlement_entries(pool: &sqlx::PgPool, run_id: RunId) -> (Run, serde_json::Value) {
@@ -189,18 +177,15 @@ async fn test_cancel_run_eventually_finalizes_to_cancelled() {
 #[tokio::test]
 async fn test_cancel_run_finalize_closes_live_session_via_runtime_manager() {
     let pool = test_pool().await; let tmp = tempfile::tempdir().unwrap(); let workspace = tmp.path().canonicalize().unwrap();
-    let workspace_root = workspace.to_string_lossy().into_owned(); let meta_root = workspace.join(".chainworks");
-    std::fs::create_dir(&meta_root).unwrap();
+    let workspace_root = workspace.to_string_lossy().into_owned();
     let acp = acp_session::runtime(&workspace.join("acp_cancel_fixture.py"),
-        r#"from pathlib import Path
-
-msg = recv()
+        r#"msg = recv()
 reply(msg, {"protocolVersion": 1})
 msg = recv()
 session_id = "cancel-engine-session"
 reply(msg, {"sessionId": session_id})
 msg = recv()
-(Path(__file__).parent / ".chainworks/prime.json").write_text('{"status":"ready"}')
+send({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","message":{"content":[{"type":"text","text":"<<<CHAINWORKS_OUTPUT:prime>>>{\"status\":\"ready\"}<<<END_CHAINWORKS_OUTPUT>>>"}]}}}})
 finish_prompt(msg, session_id)
 msg = recv()
 if msg.get("method") != "session/close":
@@ -208,21 +193,12 @@ if msg.get("method") != "session/close":
 sys.exit(0)
 "#,
     );
-    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    runs::insert(&pool, &Run { id: run_id, workflow_id: "wf-cancel".into(), workflow_title: "Cancel Workflow".into(),
-        workspace_root: workspace_root.clone(), artifact_root: workspace_root, chainworks_meta_root: Some(meta_root.to_string_lossy().into_owned()),
-        ..crate::test_records::test_run(idea_id) }).await.unwrap();
-    stages::insert(&pool, &make_stage(stage_exec_id, run_id, StageStatus::Running)).await.unwrap();
+    let (run_id, stage_exec_id, _) = seed_api_invocation(&pool, &workspace_root, ("stage_test", "reuse-agent"), Some(("prime", "prime_v1", &["status"])),
+        serde_json::json!({"session_reuse_scope": "same_agent_family_within_run", "session_family_id": "proposal-loop"}),).await;
     let (events, work_queue, orchestrator) = runtime_parts(&pool);
     let executor = BackgroundExecutor::new(pool.clone(), work_queue.clone(), orchestrator, acp.clone(), events.clone());
-    work_queue.enqueue(db::work_item::WorkItemKind::InvokeAgent, Some(run_id), Some("stage_test".into()),
-        serde_json::json!({ "run_id": run_id.to_string(), "stage_id": "stage_test", "stage_execution_id": stage_exec_id.to_string(),
-            "agent_id": "reuse-agent", "provider": "claude", "prompt": "prime session",
-            "declared_outputs": acp_session::output_contract(&meta_root, "prime", "status"),
-            "session_reuse_scope": "same_agent_family_within_run", "session_family_id": "proposal-loop", }),
-    ).await.unwrap();
     assert!(process_due_item(&executor).await.unwrap());
+    assert_eq!(accepted_record(&pool, run_id, "prime").await, Some(serde_json::json!({"status": "ready"})));
     let lineage = sessions::find_lineage_by_run_and_key(&pool, &run_id.to_string(), "proposal-loop").await.unwrap().expect("lineage should exist after priming session");
     let generation = sessions::find_active_generation(&pool, &lineage.id).await.unwrap().expect("active generation should exist after priming session");
     agent_executions::insert(&pool, &AgentExecution { agent_id: "reuse-agent".into(), owner_execution_lineage_id: Some(stage_exec_id.to_string()),
@@ -318,132 +294,53 @@ async fn p082_r14_begin_settlement_persists_startup_repair_summary() {
 }
 
 #[tokio::test]
-async fn p082_r17_cancelled_late_output_import_path_quarantines_without_active_mutation() {
-    use domain::agent::ArtifactSourceClaimState;
-    use domain::artifact_contracts::{ActiveArtifactGenerationInput, ArtifactSourceGenerationClaim};
-    let pool = test_pool().await; let output_bytes = br#"{"status":"PASS","summary":"late cancelled output"}"#.to_vec();
-    let (_temp, workspace_root, artifact_root, output_path) = rc_prepare_output_workspace("review/prepush.json", &output_bytes); let now = Utc::now();
-    let (run_id, stage_execution_id) = rc_seed_impl_run(&pool, &workspace_root, &artifact_root).await;
-    runs::mark_cancelling(&pool, run_id, now).await.expect("mark run cancelling");
-    let agent_execution_id = AgentExecutionId::new();
-    sqlx::query(
-        r#"INSERT INTO session_lineages
-           (id, run_id, agent_id, lineage_id, session_reuse_scope, session_family_id, active_generation_id, created_at, closed_at)
-           VALUES ('session-r17', $1, 'worker', 'session-r17', 'run', NULL, 'generation-cancelled', $2, NULL)"#,
-    ).bind(run_id.to_string()).bind(now.to_rfc3339()).execute(&pool).await.expect("insert R17 session lineage");
-    sqlx::query(
-        r#"INSERT INTO session_generations
-           (id, lineage_id, generation, invocation_owner_key, provider_session_id, binding_fingerprint,
-            rehydrated_from_checkpoint_artifact_id, working_directory, workspace_mode, runtime_provider, runtime_model, status, created_at)
-           VALUES ('generation-cancelled', 'session-r17', 1, $1, 'provider-r17', 'binding-r17', NULL, $2, 'read_write', 'claude', 'opus', 'active', $3)"#,
-    ).bind(format!("{run_id}:state_impl:worker")).bind(workspace_root.to_string_lossy().to_string()).bind(now.to_rfc3339()).execute(&pool).await.expect("insert R17 session generation");
-    let mut agent_execution = make_agent_execution(stage_execution_id, AgentStatus::Cancelled);
-    agent_execution.id = agent_execution_id;
-    agent_execution.agent_id = "worker".into();
-    agent_execution.provider = "claude".into();
-    agent_execution.completed_at = Some(now);
-    agent_execution.session_lineage_id = Some("session-r17".into());
-    agent_execution.session_generation_id = Some("generation-cancelled".into());
-    agent_execution.owner_kind = Some("stage_execution".into());
-    agent_execution.owner_id = Some(stage_execution_id.to_string());
-    agent_executions::insert(&pool, &agent_execution).await.expect("insert cancelled agent execution");
-    let work_item_id = "p082-r17-cancelled-late-output-import";
-    enqueue_cancel_invoke_item(&pool, work_item_id, run_id, "state_impl", db::work_item::WorkItemStatus::Running, 1,
-        serde_json::json!({ "run_id": run_id.to_string(), "stage_id": "state_impl", "stage_execution_id": stage_execution_id.to_string(), "agent_id": "worker" }),
-        now,
-    ).await;
-    let claim_key = rc_claim_key(run_id, stage_execution_id, agent_execution_id, work_item_id);
-    artifact_contracts::insert_source_generation_claim(&pool, ArtifactSourceGenerationClaim {
-        key: claim_key.clone(), current_session_generation_id: Some("generation-cancelled".into()), claim_state: ArtifactSourceClaimState::Closed,
-        superseding_work_item_id: Some("p082-r17-active-replacement".into()), superseded_by_agent_execution_id: Some(AgentExecutionId::new().to_string()),
-        supersession_journal_id: Some("p082-r17-supersession".into()), superseded_at: Some(now), closed_at: Some(now), created_at: now, updated_at: now,
-    }).await.expect("insert closed source claim");
-    let active_generation_id = "p082-r17-active-generation";
-    artifact_contracts::upsert_generation_and_rebuild(&pool, ActiveArtifactGenerationInput {
-        run_id, artifact_id: ArtifactId::new(), contract_id: "prepush_review_v1".into(),
-        canonical_path: "prepush_review".into(), raw_path: "review/active-prepush.json".into(),
-        raw_status: "PASS".into(), generation_id: active_generation_id.into(), source_stage_execution_id: Some(stage_execution_id.to_string()),
-        source_session_generation_id: Some("generation-active".into()), source_work_item_id: Some("p082-r17-active-work".into()),
-        output_settlement: AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-        ..crate::test_records::artifact_generation()
-    }).await.expect("insert active contract generation");
-    let before_proj = artifact_contracts::find_run_state_projection(&pool, run_id).await.expect("active projection before late output").expect("active projection exists before late output");
-    let active_run_state_before = before_proj.run_state_json.pointer("/active_artifacts/prepush_review_v1").cloned().expect("run-state active contract before late output");
-    let active_index_before = before_proj.active_index_json.pointer("/contracts/prepush_review_v1").cloned().expect("active-index contract before late output");
-    let (declared, captured) = rc_declared_captured(&output_path, "prepush_review", "prepush_review_v1", &["status"], output_bytes);
-    let (executor, _work_queue) = rc_executor(&pool);
-    executor.p082_import_declared_contract_outputs_for_regression(&[declared], &[captured], &workspace_root.to_string_lossy(), run_id, "state_impl",
-        "worker", "claude", None, stage_execution_id, agent_execution_id, work_item_id, &claim_key, Some("generation-cancelled"), AgentStatus::Cancelled, now,
-    ).await.expect("import cancelled late output through executor path");
-    let facts = agent_execution_runtime_facts::find_by_execution_id(&pool, agent_execution_id).await.expect("runtime facts query").expect("runtime facts");
-    let source_status: String = sqlx::query_scalar("SELECT status FROM work_items WHERE id = $1").bind(work_item_id).fetch_one(&pool).await.expect("source work item status");
-    let session_status: String = sqlx::query_scalar("SELECT status FROM session_generations WHERE id = $1").bind("generation-cancelled").fetch_one(&pool).await.expect("R17 session generation status");
-    let closed_event_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM session_events WHERE generation_id = $1 AND event_type = 'closed' AND forge.field(details_json, '$.agent_execution_id') = $2",
-    ).bind("generation-cancelled").bind(agent_execution_id.to_string()).fetch_one(&pool).await.expect("R17 session event count");
-    let active_after: Option<String> = sqlx::query_scalar("SELECT generation_id FROM active_artifact_contracts WHERE run_id = $1 AND contract_id = $2")
-        .bind(run_id.to_string()).bind("prepush_review_v1").fetch_optional(&pool).await.expect("active contract query");
-    assert_eq!(
-        (facts.output_settlement, facts.ignored_late_output_count, facts.valid_required_outputs,
-            source_status.as_str(), session_status.as_str(), closed_event_count, active_after.as_deref(),),
-        (AgentOutputSettlement::IgnoredLateOutputs, 1, false, "failed", "closed", 1, Some(active_generation_id)),
-        "P082-R17 must settle cancelled provider output as ignored late output without replacing active truth");
-    let after_proj = artifact_contracts::find_run_state_projection(&pool, run_id).await.expect("active projection after late output").expect("active projection exists after late output");
-    assert_eq!((after_proj.run_state_json.pointer("/active_artifacts/prepush_review_v1"), after_proj.active_index_json.pointer("/contracts/prepush_review_v1")),
-        (Some(&active_run_state_before), Some(&active_index_before)),
-        "P082-R17 late output must leave active projections unchanged");
-    let ignored_generation: Option<(String, i64)> = sqlx::query_as(
-        "SELECT output_settlement, source_generation_verified FROM artifact_contract_generations WHERE run_id = $1 AND contract_id = $2 AND source_agent_execution_id = $3 ORDER BY created_at DESC LIMIT 1",
-    ).bind(run_id.to_string()).bind("prepush_review_v1").bind(agent_execution_id.to_string()).fetch_optional(&pool).await.expect("ignored generation query");
-    assert!(ignored_generation.as_ref().is_some_and(|(s, v)| s == "ignored_late_outputs" && *v == 0), "P082-R17 ignored late output must persist as an unverified ignored artifact generation");
-    let readbacks = rc_readbacks(&pool, run_id).await;
-    let r17 = readbacks.iter().find(|row| row.get("scenario_id").and_then(|v| v.as_str()) == Some("P082-R17")).expect("P082-R17 readback");
+async fn p082_r17_cancelled_late_output_is_refused_without_active_mutation() {
+    let pool = test_pool().await;
+    let mut held = HeldTurn::start(&pool, PREPUSH_REPORT, br#"{"status":"PASS","summary":"late cancelled output"}"#).await; let run_id = held.run_id;
+    let mut earlier = make_stage(StageExecutionId::new(), run_id, StageStatus::Completed);
+    earlier.stage_id = "state_prepush".into();
+    stages::insert(&pool, &earlier).await.unwrap();
+    let accepted = serde_json::json!({"status": "PASS", "summary": "accepted before the cancellation"});
+    accept_contract_record(&pool, run_id, earlier.id, (PREPUSH_REPORT.0, PREPUSH_REPORT.1), &accepted.to_string()).await;
+    let active = async || {
+        let projection = artifact_contracts::find_run_state_projection(&pool, run_id).await.unwrap().expect("active projection");
+        let generation: String = sqlx::query_scalar("SELECT generation_id FROM active_artifact_contracts WHERE run_id = $1 AND contract_id = $2")
+            .bind(run_id.to_string()).bind(PREPUSH_REPORT.1).fetch_one(&pool).await.unwrap();
+        (generation, projection.run_state_json.pointer("/active_artifacts/prepush_review_v1").cloned().expect("run-state active contract"),
+            projection.active_index_json.pointer("/contracts/prepush_review_v1").cloned().expect("active-index contract"),
+            accepted_record(&pool, run_id, PREPUSH_REPORT.0).await, db::repos::workflow_outputs::current_generation(&pool, run_id).await.unwrap(),
+            artifacts::list_by_run(&pool, run_id).await.unwrap().len()) };
+    let before = active().await;
+    assert_eq!(before.3, Some(accepted));
+    fixture_command(&make_command_handler(pool.clone()), cancel_run_cmd(run_id)).await.unwrap();
+    let answer = held.answer().await;
+    assert!(answer.is_ok(), "a refused late answer is not a provider failure: {answer:?}");
+    assert_eq!(active().await, before, "P082-R17 late output must not replace active truth or add a record");
+    assert_eq!(rc_wait_cancelled(&pool, run_id, 50).await.status, RunStatus::Cancelled);
+    let items = work_items::list_by_run(&pool, run_id).await.unwrap();
     let side_effect_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM side_effects WHERE run_id = $1").bind(run_id.to_string()).fetch_one(&pool).await.expect("side effect count");
     assert_eq!(
-        (r17.get("recovery_reason_code").and_then(|v| v.as_str()),
-            r17.pointer("/recovery_late_output_settlement/active_projection_changed").and_then(|v| v.as_bool()),
-            r17.pointer("/recovery_late_output_settlement/cancelled_provider_session").and_then(|v| v.as_bool()),
-            r17.pointer("/recovery_late_output_settlement/source_work_item_terminal_status").and_then(|v| v.as_str()),
+        (stored_agent_execution(&pool, held.agent_execution_id).await.status, items.iter().find(|item| item.id == held.work_item_id).unwrap().status.clone(),
+            items.iter().filter(|item| item.kind == WorkItemKind::InvokeAgent).count(), items.iter().any(|item| item.kind == WorkItemKind::AdvanceRun && item.status == WorkItemStatus::Pending),
+            agent_execution_runtime_facts::find_by_execution_id(&pool, held.agent_execution_id).await.unwrap().is_some_and(|facts| facts.valid_required_outputs),
             retry_stage_execution_authorities::list_by_run(&pool, run_id).await.expect("retry authorities").is_empty(), side_effect_count,),
-        (Some(domain::recovery_matrix::REASON_CANCELLED_PROVIDER_LATE_OUTPUT_IGNORED), Some(false), Some(true), Some("failed"), true, 0),
-        "P082-R17 readback must prove quarantine without retry authority or side effects");
+        (AgentStatus::Cancelled, WorkItemStatus::Cancelled, 1, false, false, true, 0),
+        "P082-R17 must settle the cancelled turn without valid outputs, retry authority or side effects");
 }
 
 #[tokio::test]
 async fn p082_successful_import_then_complete_accepts_closed_claim_and_enqueues_advance() { assert_successful_import_respects_host_fence(false).await; }
 
 #[tokio::test]
-async fn host_interruption_import_transaction_rejects_completed_result() { assert_successful_import_respects_host_fence(true).await; }
+async fn host_interruption_rejects_completed_result_before_acceptance() { assert_successful_import_respects_host_fence(true).await; }
 
 async fn assert_successful_import_respects_host_fence(host_fenced: bool) {
     use domain::agent::ArtifactSourceClaimState;
-    use domain::artifact_contracts::ArtifactSourceGenerationClaim;
     let pool = test_pool().await;
-    let output_bytes = br#"{"implementation_complete":true,"verification_green":true,"remaining_code_tasks":[],"handoff_tasks":[],"known_risks":[],"tests_run":["focused regression"],"docs_impacted":[]}"#.to_vec();
-    let (_temp, workspace_root, artifact_root, output_path) = rc_prepare_output_workspace("implementation/self-assessment.json", &output_bytes);
-    let now = Utc::now(); let (run_id, stage_execution_id) = rc_seed_impl_run(&pool, &workspace_root, &artifact_root).await;
-    let agent_execution_id = AgentExecutionId::new(); let mut agent_execution = make_agent_execution(stage_execution_id, AgentStatus::Running);
-    agent_execution.id = agent_execution_id;
-    agent_execution.agent_id = "code_writer".into();
-    agent_execution.provider = "codex".into();
-    agent_executions::insert(&pool, &agent_execution).await.expect("insert running agent execution");
-    let work_item_id = "p082-successful-import-complete";
-    enqueue_cancel_invoke_item(&pool, work_item_id, run_id, "state_impl", db::work_item::WorkItemStatus::Running, 1,
-        serde_json::json!({ "run_id": run_id.to_string(), "stage_id": "state_impl", "stage_execution_id": stage_execution_id.to_string(),
-            "agent_id": "code_writer", "p058_claimed": { "agent_execution_id": agent_execution_id.to_string(), "session_generation_id": "generation-success" }
-        }),
-        now,
-    ).await;
-    let claim_key = rc_claim_key(run_id, stage_execution_id, agent_execution_id, work_item_id);
-    artifact_contracts::insert_source_generation_claim(&pool, ArtifactSourceGenerationClaim {
-        key: claim_key.clone(), current_session_generation_id: Some("generation-success".into()),
-        claim_state: ArtifactSourceClaimState::Active, superseding_work_item_id: None, superseded_by_agent_execution_id: None, supersession_journal_id: None,
-        superseded_at: None, closed_at: None, created_at: now, updated_at: now,
-    }).await.expect("insert active source claim");
-    let (declared, captured) = rc_declared_captured(&output_path, "implementation_self_assessment", "implementation_self_assessment_v2",
-        &["implementation_complete", "verification_green", "remaining_code_tasks", "handoff_tasks", "known_risks", "tests_run", "docs_impacted"], output_bytes,
-    );
-    let (executor, work_queue) = rc_executor(&pool);
+    let mut held = HeldTurn::start(&pool, SELF_ASSESSMENT, br#"{"implementation_complete":true,"verification_green":true,"remaining_code_tasks":[],"handoff_tasks":[],"known_risks":[],"tests_run":["focused regression"],"docs_impacted":[]}"#).await;
+    let (now, run_id, stage_execution_id, agent_execution_id) = (Utc::now(), held.run_id, held.stage_execution_id, held.agent_execution_id);
+    let work_item_id = held.work_item_id.clone();
+    let claim_key = rc_claim_key(run_id, stage_execution_id, agent_execution_id, &work_item_id);
     if host_fenced {
         scheduler::insert_host_interruption_epoch(&pool, &scheduler::HostInterruptionEpoch {
             id: "import-fence".into(), kind: "system_sleep".into(), started_at: now, ended_at: Some(now),
@@ -451,42 +348,38 @@ async fn assert_successful_import_respects_host_fence(host_fenced: bool) {
         scheduler::insert_host_interruption_affected_execution(&pool, &scheduler::HostInterruptionAffectedExecution {
             epoch_id: "import-fence".into(), agent_execution_id: agent_execution_id.to_string(),
             run_id: Some(run_id.to_string()), stage_execution_id: stage_execution_id.to_string(),
-            provider_family: Some("codex".into()), action: "requeue".into(), previous_status: "running".into(),
+            provider_family: Some("claude".into()), action: "requeue".into(), previous_status: "running".into(),
             settlement_status: "cleanup_pending".into(), cleanup_status: "pending".into(),
             quota_budget_effect: "not_consumed".into(), retry_enqueued_at: None, created_at: now, }).await.unwrap();
     }
-    let imported = executor.p082_import_declared_contract_outputs_for_regression(
-        &[declared], &[captured], &workspace_root.to_string_lossy(), run_id, "state_impl",
-        "code_writer", "codex", None, stage_execution_id, agent_execution_id, work_item_id, &claim_key, Some("generation-success"), AgentStatus::Completed, now,
-    ).await;
+    let answered = held.answer().await;
     if host_fenced {
-        assert!(imported.is_err(), "the import transaction must reject a host-fenced result");
+        assert!(answered.is_ok(), "the interrupted turn is requeued, not failed: {answered:?}");
         assert_eq!(
             (artifact_contracts::load_source_generation_claim(&pool, &claim_key).await.unwrap().unwrap().claim_state,
                 stored_agent_execution(&pool, agent_execution_id).await.status,
                 pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM artifact_contract_generations WHERE run_id = $1", run_id.to_string()),
                 sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM artifacts WHERE run_id = $1").bind(run_id.to_string()).fetch_one(&pool).await.unwrap(),
-                agent_execution_runtime_facts::find_by_execution_id(&pool, agent_execution_id).await.unwrap().is_none(),
-                work_items::list_by_run(&pool, run_id).await.unwrap().len(),),
-            (ArtifactSourceClaimState::Active, AgentStatus::Running, 0, 0, true, 1));
+                agent_execution_runtime_facts::find_by_execution_id(&pool, agent_execution_id).await.unwrap().is_some_and(|facts| facts.valid_required_outputs),
+                work_items::list_by_run(&pool, run_id).await.unwrap().len(), accepted_record(&pool, run_id, SELF_ASSESSMENT.0).await,),
+            (ArtifactSourceClaimState::Active, AgentStatus::Running, 0, 0, false, 1, None));
         return;
     }
-    imported.expect("import successful declared output through executor path");
+    assert!(answered.expect("accept the declared output"));
     assert_eq!(stored_agent_execution(&pool, agent_execution_id).await.status, AgentStatus::Completed, "accepted output and terminal execution must commit together before host can claim it");
     let facts = agent_execution_runtime_facts::find_by_execution_id(&pool, agent_execution_id).await.expect("runtime facts query").expect("runtime facts");
     let claim = artifact_contracts::load_source_generation_claim(&pool, &claim_key).await.expect("load source claim").expect("source claim");
     assert_eq!((facts.output_settlement, facts.valid_required_outputs, claim.claim_state),
         (AgentOutputSettlement::ValidOutputsFromCompletedExecution, true, ArtifactSourceClaimState::Closed));
-    let later_host = engine::host_interruption::HostInterruptionService::new(pool.clone(), work_queue.clone())
+    let later_host = engine::host_interruption::HostInterruptionService::new(pool.clone(), held.work_queue.clone())
         .record_and_requeue(engine::host_interruption::HostInterruptionEvent {
             kind: engine::host_interruption::HostInterruptionKind::SystemSleep, started_at: now, ended_at: Some(Utc::now()),
             monotonic_gap_ms: None, wall_clock_gap_ms: None, details_json: None, }).await.unwrap();
     assert_eq!(later_host.affected_executions, 0, "committed import wins before host capture");
-    work_queue.complete(work_item_id).await.expect("closed same-owner source claim with valid runtime facts completes");
     let agent_status: String = sqlx::query_scalar("SELECT status FROM agent_executions WHERE id = $1").bind(agent_execution_id.to_string()).fetch_one(&pool).await.expect("agent status");
     let advance = work_items::find_by_id(&pool, &format!("advance-after-invoke:{work_item_id}")).await.expect("post-invoke advance query").expect("post-invoke AdvanceRun");
     assert_eq!(
-        (work_items::find_by_id(&pool, work_item_id).await.expect("work item query").expect("work item").status, agent_status, advance.kind, advance.status,),
+        (work_items::find_by_id(&pool, &work_item_id).await.expect("work item query").expect("work item").status, agent_status, advance.kind, advance.status,),
         (db::work_item::WorkItemStatus::Completed, AgentStatus::Completed.to_string(), db::work_item::WorkItemKind::AdvanceRun, db::work_item::WorkItemStatus::Pending)
     );
 }

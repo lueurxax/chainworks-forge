@@ -209,7 +209,7 @@ pub async fn authorize_artifact(
         principal_id: principal.id.clone(),
     };
     let legacy_seed = if matches!(provenance, SourceProvenance::LegacyArtifact { .. }) {
-        // An unversioned file, including native release JSON, has no immutable
+        // An output recorded before the versioned workflow has no immutable
         // producer proof to establish independence from the run's shared Idea.
         let idea = review_source_access::ideas::legacy_artifact_idea(pool, run_id, &principal.id, |origin| {
             auth::review_context::require_run(principal, origin).is_ok()

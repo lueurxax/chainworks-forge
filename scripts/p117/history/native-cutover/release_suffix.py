@@ -13,7 +13,7 @@ import uuid
 from pathlib import Path
 
 import yaml
-from common import Lab, REPO, digest_file, outcome, resources, version, write
+from common import Lab, REPO, digest_file, outcome, resources, version, versioned_workflow, write
 
 GATE = 'state_11_manual_release'
 END = 'state_12_workflow_complete'
@@ -63,39 +63,18 @@ def provider():
         elif method == 'session/prompt':
             blocks = req['params']['prompt']
             prompt = blocks[0]['text']
-            binding = re.search(r'^Forge record binding: (.+)$', prompt, re.M)
-            grant = json.loads(binding[1]) if binding else {}
-            files = dict(re.findall(r'^- `([^`]+)`(?: companion)? -> `([^`]+)`', prompt, re.M))
-            task = grant.get('task_name') or re.search(r'^## Task: (.+)$', prompt, re.M)[1].strip()
+            grant = json.loads(re.search(r'^Forge record binding: (.+)$', prompt, re.M)[1])
+            task = grant['task_name']
             answers = {'supply_controlled_release_inputs':SEEDS, 'initial_implementation':SETUP_TEST,
                        'finalize_run_and_produce_receipts':FINAL}
             payload = {name:body(value) for name,value in answers[task].items()}
-            if grant:
-                assert set(payload)==set(grant['outputs']), (task, list(payload), grant['outputs'])
-                inputs = [json.loads(b['text'])['forge_workflow_input'] for b in blocks[1:]]
-                evidence = {d['name']:{'generation':d['generation'],'sha256':d['sha256']} for d in inputs}
-            else:
-                evidence = {}
-                # The legacy collector requires a new file generation. Reformat the
-                # native receipt without changing any field or external evidence.
-                if 'delivery_receipt' in files:
-                    dest = Path(files['delivery_receipt']).resolve()
-                    assert dest.is_relative_to(root)
-                    native = dest.read_text()
-                    payload['delivery_receipt'] = json.dumps(json.loads(native),indent=2,sort_keys=True)+'\n'
-                    assert payload['delivery_receipt'] != native
-                assert set(payload).issubset(files), (task,list(payload),list(files))
-                for name, data in payload.items():
-                    dest = Path(files[name]).resolve()
-                    assert dest.is_relative_to(root)
-                    dest.parent.mkdir(parents=True,exist_ok=True)
-                    dest.write_text(data)
-            report = {'task':task,'mode':'api' if grant else 'files', 'declared_names':grant.get('outputs',sorted(files)),
-                      'output_hashes':{n:digest(v) for n,v in payload.items()},'inputs':evidence}
+            assert set(payload)==set(grant['outputs']), (task, list(payload), grant['outputs'])
+            inputs = [json.loads(b['text'])['forge_workflow_input'] for b in blocks[1:]]
+            report = {'task':task,'declared_names':grant['outputs'],'output_hashes':{n:digest(v) for n,v in payload.items()},
+                      'inputs':{d['name']:{'generation':d['generation'],'sha256':d['sha256']} for d in inputs}}
             write(root/'fixture-events'/f'{time.monotonic_ns()}.json',report)
-            value = {'stopReason':'end_turn','sessionId':session}
-            if grant:
-                value['content'] = [{'type':'text','text':json.dumps({'CHAINWORKS_OUTPUT':payload})}]
+            value = {'stopReason':'end_turn','sessionId':session,
+                     'content':[{'type':'text','text':json.dumps({'CHAINWORKS_OUTPUT':payload})}]}
         print(json.dumps({'jsonrpc':'2.0','id':req['id'],'result':value}),flush=True)
         if method == 'session/close':
             return
@@ -103,7 +82,7 @@ def provider():
 def run_git(cwd,*args):
     return subprocess.check_output(['git',*args],cwd=cwd,text=True,stderr=subprocess.STDOUT).strip()
 
-def run_arm(binary, mode, row, keep, release_fault=None):
+def run_arm(binary, row, keep, release_fault=None):
     lab = Lab(binary)
     row['fixture_root'] = str(lab.root)
     wrapper = lab.root/'controlled-daemon'
@@ -116,8 +95,7 @@ def run_arm(binary, mode, row, keep, release_fault=None):
     lab.provider.write_text('#!/bin/sh\nexec '+shlex.join([sys.executable,'-B',str(HERE),'--peer'])+' "$@"\n')
     try:
         lab.start()
-        wf=yaml.safe_load(SOURCE.read_text())
-        wf['workflow']['execution']['artifact_transport']='versioned_api' if mode=='api' else 'files'
+        wf=versioned_workflow(yaml.safe_load(SOURCE.read_text()))
         states=wf['states']
         wf['initial_state']=SEED
         wf['states']={**states, SEED:{'owner':'code_writer','label':'Controlled fixture preconditions','run':{'sequence':[
@@ -133,13 +111,12 @@ def run_arm(binary, mode, row, keep, release_fault=None):
         os.environ['GIT_AUTHOR_DATE']=os.environ['GIT_COMMITTER_DATE']='2026-01-02T00:00:00Z'
         catalog=yaml.safe_load((REPO/'examples/agents/agents.yaml').read_text())
         # The synthetic precondition executes a one-line test report without an Xcode host.
-        # The shipped Git, Connect and finalizer profiles are preserved in both arms.
+        # The shipped Git, Connect and finalizer profiles are preserved.
         catalog['backend_profiles']['claude_builder_high']['mcp']=[]
         setup_writer=next(agent for agent in catalog['agents'] if agent['id']=='code_writer')
         setup_writer.update(requires_xcode_host_execution=False, required_tools=[], permission_profile='ORCH',
                             output_contract='tests_result')
-        result, ws=lab.spawn('controlled-release',wf,json.dumps(catalog),
-                            {'mode':mode},PROPOSAL,delivery=True)
+        result, ws=lab.spawn('controlled-release',wf,json.dumps(catalog),{},PROPOSAL,delivery=True)
         if not result.get('id'):
             raise RuntimeError(f"release fixture preflight: {result}")
         rid=result['id']
@@ -198,43 +175,32 @@ def run_arm(binary, mode, row, keep, release_fault=None):
         names=['approved_proposal','git_push_receipt','delivery_receipt','run_report','run_state']
         finalizer=next(e for e in row['peer'] if e['task']=='finalize_run_and_produce_receipts')
         row['provider_final_outputs']={name:finalizer['output_hashes'][name] for name in FINAL}
-        if mode=='api':
-            issued={n:version(lab.client,rid,'latest',n) for n in names}
-            records={n:d['content'] for n,d in issued.items()}
-            before=finalizer['inputs']['delivery_receipt']
-            after={'generation':issued['delivery_receipt']['generation'],'sha256':issued['delivery_receipt']['sha256']}
-            row['receipt_at_finalizer']=before
-            row['receipt_at_completion']=after
-            assert before==after
-            row['finalizer_approved_sha256']=finalizer['inputs']['approved_proposal']['sha256']
-            assert row['finalizer_approved_sha256']==digest(PROPOSAL)
-        else:
-            records={}
-            for name in names:
-                paths=lab.read('SELECT file_path FROM artifacts WHERE run_id=? AND name=? ORDER BY rowid DESC',(rid,name))
-                path=(ws/paths[0]['file_path']).resolve()
-                assert path.is_relative_to(lab.root)
-                records[name]=path.read_text()
-            projection=json.loads(records['run_state'])
-            row['file_run_state_projection']={k:projection.get(k) for k in ('schema_version','run_id','current_state','status')}
+        issued={n:version(lab.client,rid,'latest',n) for n in names}
+        records={n:d['content'] for n,d in issued.items()}
+        before=finalizer['inputs']['delivery_receipt']
+        after={'generation':issued['delivery_receipt']['generation'],'sha256':issued['delivery_receipt']['sha256']}
+        row['receipt_at_finalizer']=before
+        row['receipt_at_completion']=after
+        assert before==after
+        row['finalizer_approved_sha256']=finalizer['inputs']['approved_proposal']['sha256']
+        assert row['finalizer_approved_sha256']==digest(PROPOSAL)
         receipt=json.loads(records['delivery_receipt'])
         push=json.loads(records['git_push_receipt'])
         received=run_git(remote,'rev-parse','refs/heads/'+row['branch'])
-        if mode=='api':
-            eff=lab.read("SELECT id FROM side_effects WHERE run_id=? AND effect_kind='git_push' AND status='settled'",(rid,))
-            assert len(eff)==1
-            reports_before=list(lab.root.rglob('reconciliation-report.json'))
-            recon=lab.client.call('effects.reconcile',{'effect_id':eff[0]['id']})
-            rc=recon['report_details']['receipt']
-            resolved=resources(lab.client,rc['resource'])
-            row['git_push_reconciliation']={'effect_id':eff[0]['id'],'source':recon['readback_source'],'receipt':rc,
-                'resource_sha256':resolved['sha256'],'resource_commit':json.loads(resolved['content'])['commit_sha'],
-                'report_path':recon['report_path'],'reconciliation_report_count':len(list(lab.root.rglob('reconciliation-report.json')))}
-            assert recon['readback_source']=='verified_workflow_receipt' and rc['effect_id']==eff[0]['id']
-            assert rc['generation']==resolved['generation']==issued['git_push_receipt']['generation']
-            assert resolved['sha256']==rc['sha256']==digest(resolved['content'])==issued['git_push_receipt']['sha256']
-            assert row['git_push_reconciliation']['resource_commit']==received
-            assert not reports_before and not row['git_push_reconciliation']['reconciliation_report_count'] and recon['report_path'] is None
+        eff=lab.read("SELECT id FROM side_effects WHERE run_id=? AND effect_kind='git_push' AND status='settled'",(rid,))
+        assert len(eff)==1
+        reports_before=list(lab.root.rglob('reconciliation-report.json'))
+        recon=lab.client.call('effects.reconcile',{'effect_id':eff[0]['id']})
+        rc=recon['report_details']['receipt']
+        resolved=resources(lab.client,rc['resource'])
+        row['git_push_reconciliation']={'effect_id':eff[0]['id'],'source':recon['readback_source'],'receipt':rc,
+            'resource_sha256':resolved['sha256'],'resource_commit':json.loads(resolved['content'])['commit_sha'],
+            'report_path':recon['report_path'],'reconciliation_report_count':len(list(lab.root.rglob('reconciliation-report.json')))}
+        assert recon['readback_source']=='verified_workflow_receipt' and rc['effect_id']==eff[0]['id']
+        assert rc['generation']==resolved['generation']==issued['git_push_receipt']['generation']
+        assert resolved['sha256']==rc['sha256']==digest(resolved['content'])==issued['git_push_receipt']['sha256']
+        assert row['git_push_reconciliation']['resource_commit']==received
+        assert not reports_before and not row['git_push_reconciliation']['reconciliation_report_count'] and recon['report_path'] is None
         raw_commit=subprocess.check_output(['git','-C',str(remote),'cat-file','commit',received])
         received_hash=hashlib.sha1(f'commit {len(raw_commit)}\0'.encode()+raw_commit).hexdigest()
         row.update(receiver_commit=received,receiver_parent=run_git(remote,'rev-parse',received+'^'),
@@ -255,8 +221,7 @@ def run_arm(binary, mode, row, keep, release_fault=None):
             'complete_stage':any(s['stage_id']==END and s['status']=='completed' for s in row['outcome']['stages']),
             'fixture_provider_final_outputs':all(row['provider_final_outputs'][n]==digest(body(v)) for n,v in FINAL.items()),
             'final_report_matches_provider':row['output_hashes']['run_report']==row['provider_final_outputs']['run_report'],
-            'state_readback':row['output_hashes']['run_state']==row['provider_final_outputs']['run_state'] if mode=='api'
-                else projection['run_id']==rid and projection['current_state']==END}
+            'state_readback':row['output_hashes']['run_state']==row['provider_final_outputs']['run_state']}
         assert all(row['checks'].values()),row['checks']
     finally:
         lab.stop()
@@ -270,29 +235,15 @@ if __name__=='__main__':
     else:
         p=argparse.ArgumentParser(description=__doc__)
         p.add_argument('--binary',type=Path,required=True); p.add_argument('--out',type=Path,required=True)
-        p.add_argument('--arm',choices=['files','api'],action='append'); p.add_argument('--keep-private',action='store_true')
+        p.add_argument('--keep-private',action='store_true')
         a=p.parse_args(); binary=a.binary.resolve()
+        row={}
         report={'scope':'Shipped manual release and finalizer with synthetic release inputs; independent of P070/P106 archive replay.',
                 'binary_sha256':digest_file(binary),'workflow_sha256':digest_file(SOURCE),'scenario_sha256':digest_file(HERE),
-                'receiver':'local bare Git post-receive; Connect is the existing local sandbox adapter','arms':{}}
-        for mode in a.arm or ['files','api']:
-            row=report['arms'][mode]={}
-            try:
-                run_arm(binary,mode,row,a.keep_private)
-            except Exception as e:
-                row['error']=f'{type(e).__name__}: {e}'
-            write(a.out,report)
-        if len(report['arms'])==2 and all('checks' in r for r in report['arms'].values()):
-            f,n=report['arms']['files'],report['arms']['api']
-            report['comparison']={'equal_base':f['base']==n['base'],'equal_receiver_parent':f['receiver_parent']==n['receiver_parent'],
-                'equal_raw_commit_header':f['raw_receiver_commit'].split('\n\n',1)[0]==n['raw_receiver_commit'].split('\n\n',1)[0],
-                'equal_target_tree':f['tree']==n['tree'],
-                'equal_reports':f['output_hashes']['run_report']==n['output_hashes']['run_report'],
-                'equal_provider_final_outputs':f['provider_final_outputs']==n['provider_final_outputs'],
-                'equal_target_sha':f['receiver_commit']==n['receiver_commit'],
-                'target_sha_basis':'Each native git commit includes its unique run ID in the commit message.'}
-            failures=[k for k,v in report['comparison'].items() if k.startswith('equal_') and k!='equal_target_sha' and not v]
-            if failures:
-                report['comparison_error']=failures
-            write(a.out,report)
-        sys.exit('comparison_error' in report or any('error' in r for r in report['arms'].values()))
+                'receiver':'local bare Git post-receive; Connect is the existing local sandbox adapter','run':row}
+        try:
+            run_arm(binary,row,a.keep_private)
+        except Exception as e:
+            row['error']=f'{type(e).__name__}: {e}'
+        write(a.out,report)
+        sys.exit('error' in row)

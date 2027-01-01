@@ -103,9 +103,6 @@ pub struct InputProvenanceV1 {
 }
 
 impl InputProvenanceV1 {
-    pub(super) fn is_record(&self) -> bool {
-        records::is_record(&self.source_root)
-    }
     pub(super) fn source_path(&self) -> PathBuf {
         self.source_root.join(&self.source_relative_path)
     }
@@ -246,18 +243,8 @@ async fn verify(m: &ManifestV1, op: &Continuation, deadline: Deadline, context: 
         let (digest, _) = read_file(&root, root_path, name, false, deadline, context).await?;
         ensure!(digest == file.sha256, "prepared_material_changed: file digest {name}");
     }
-    let meta = SafeRoot::open(&workspace.metadata_root)?;
-    let mut meta_paths = BTreeSet::new();
-    for (input, provenance) in m.inputs.iter().zip(&m.input_provenance) {
-        if provenance.is_record() || !verify_successor && input.role == EntryRole::ExecutionSeed { continue; }
-        let path = &input.target_relative_path;
-        meta_paths.insert(path.clone());
-        let info = meta.inspect(path)?.context("prepared_material_changed: missing selected input")?;
-        ensure!(info.size == provenance.bytes && info.mode & 0o777 == provenance.installed_mode, "prepared_material_changed: selected input metadata");
-        let (digest, _) = read_file(&meta, &workspace.metadata_root, path, false, deadline, context,).await?;
-        ensure!(digest == input.content_sha256, "prepared_material_changed: selected input digest");
-    }
-    if verify_successor { verify_tree(&workspace.metadata_root, &meta_paths, false, deadline, context,).await?; }
+    // Carried documents stay in the store. The successor's folder starts empty.
+    if verify_successor { verify_tree(&workspace.metadata_root, &BTreeSet::new(), false, deadline, context,).await?; }
     let entries = m.plan["entries"].as_array().context("prepared_material_changed: entries")?;
     let mut expected_paths = BTreeSet::new();
     for entry in entries {
@@ -386,13 +373,8 @@ fn validate_bindings(m: &ManifestV1, op: &Continuation) -> Result<()> {
                 && i.source_schema == p.source_contract
                 && p.ancestor_manifest_sha256.len() <= 32
                 && p.bytes <= MAX_FILE
-                && if p.is_record() {
-                    m.target.plan.versioned_outputs
-                        && p.source_root == records::root(p.original_run_id)
-                        && p.installed_mode == records::MODE
-                } else {
-                    p.installed_mode == 0o600
-                }
+                && p.source_root == records::root(p.original_run_id)
+                && p.installed_mode == records::MODE
                 && ["artifact", "carried_input"].contains(&i.source_kind.as_str()),
             "artifact_provenance_invalid: input binding");
         match i.role {
@@ -443,19 +425,7 @@ async fn verify_sources(m: &ManifestV1, deadline: Deadline, context: Option<&Pre
     let workspace = WorkspacePlanner::preview_with_deadline(&m.workspace.source_root, options, deadline).await?;
     guard(deadline, context).await?;
     ensure!(*workspace.digest() == m.workspace.source_witness_sha256, "source_changed: workspace witness");
-    let expected: (u64, u64) = serde_json::from_value(m.plan["source_witness"]["directory_identities"]["metadata"].clone(),)?;
     // A version cannot change. Activation rechecks the witness of its index row.
-    for p in m.input_provenance.iter().filter(|p| !p.is_record()) {
-        guard(deadline, context).await?;
-        let root = SafeRoot::open(&p.source_root)?;
-        let directory = root.file.metadata()?;
-        ensure!((directory.dev(), directory.ino()) == expected, "source_changed: selected input root");
-        let info = root.inspect(&p.source_relative_path)?.context("source_changed: missing selected input")?;
-        ensure!(info.size == p.bytes && info.mode == p.source_mode, "source_changed: selected input metadata");
-        let (digest, _) = read_file(&root, &p.source_root, &p.source_relative_path, false, deadline, context,).await
-        .context("source_changed: selected input read")?;
-        ensure!(digest == p.content_sha256, "source_changed: selected input digest");
-    }
     guard(deadline, context).await
 }
 

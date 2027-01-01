@@ -5,8 +5,7 @@ use super::*; use anyhow::ensure; use std::time::Instant; struct ExperimentAdapt
 BTreeMap < String, String >, calls : AtomicUsize, } #[async_trait::async_trait] impl acp::adapters::AcpAdapter for ExperimentAdapter { fn provider_name (&self
 ) -> &str { "fixture" } fn is_in_process_fixture (&self) -> bool { true } async fn execute (&self, request : ExecutionRequest) -> Result < ExecutionResult > {
 let sequence = self.calls.fetch_add (1, Ordering::SeqCst); let execution = request.agent_execution_id.context ("missing execution")?; let mut result =
-ExecutionResult::from_durable_submission (execution); let started = chrono::Utc::now (); let records = request.input_manifest.as_ref ().and_then (| manifest |
-manifest.workflow_records ()).context ("missing pinned request records")?; let inputs_seen : BTreeMap < _, _ > = records.iter ().filter (| record | !record.
+ExecutionResult::from_durable_submission (execution); let started = chrono::Utc::now (); let records = request.input_manifest.as_ref ().context ("missing pinned request records")?.workflow_records (); let inputs_seen : BTreeMap < _, _ > = records.iter ().filter (| record | !record.
 name.starts_with ("retained_draft/")).map (| record | (record.name.clone (), record.sha256.clone ())).collect (); ensure !(inputs_seen == self.input_sha256,
 "native provider readset differs from frozen source"); let values = if sequence == 0 { self.seed.clone () } else { ensure !(sequence <= 2 && request.prompt.
 contains ("AMENDMENT_RESPONSE_TEMPLATE\n"), "unexpected or over-budget provider retry"); let send = self.wire.join (format !("send-{sequence}.json")); ensure

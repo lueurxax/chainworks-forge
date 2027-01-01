@@ -1741,12 +1741,6 @@ async fn quarantine_advance_work_item_tx(tx: &mut Transaction<'_, Postgres>, id:
     ).bind(WorkItemStatus::Failed.to_string()).bind(Utc::now().to_rfc3339()).bind(error_code).bind(id).bind(WorkItemKind::AdvanceRun.to_string())
     .bind(WorkItemStatus::Pending.to_string()).bind(WorkItemStatus::Running.to_string()).execute(&mut **tx).await
     .context("quarantine malformed targeted AdvanceRun payload")?; Ok(result.rows_affected()) }
-pub async fn fail_tx(tx: &mut Transaction<'_, Postgres>, id: &str, error: &str, now: DateTime<Utc>,) -> Result<()> {
-    let status = WorkItemStatus::Failed.to_string(); sqlx::query( r#"UPDATE work_items
-           SET status = $1, failed_at = $2, last_error = $3
-           WHERE id = $4 AND status IN ($5, $6)"#,
-    ).bind(status).bind(now.to_rfc3339()).bind(error).bind(id).bind(WorkItemStatus::Pending.to_string()).bind(WorkItemStatus::Running.to_string())
-    .execute(&mut **tx).await.context("fail work item")?; Ok(()) }
 pub async fn requeue_running_after_transient_persistence_contention(pool: &PgPool, id: &str, now: DateTime<Utc>, error: &str,
 ) -> Result<bool> { requeue_attempt_after_transient_persistence_contention(pool, id, now, error, None).await }
 pub async fn requeue_attempt_after_transient_persistence_contention(pool: &PgPool,
@@ -2283,14 +2277,12 @@ async fn advance_mutation_allowed_tx(tx: &mut Transaction<'_,Postgres>, id:&str)
     let attempt:Option<i64>=sqlx::query_scalar("SELECT attempt_count FROM work_items WHERE id=$1").bind(id).fetch_optional(&mut **tx).await?;
     let store=crate::writer::owner::connection_store(&mut **tx).await?;
     Ok(attempt.is_none_or(|attempt|crate::writer::owner::may_mutate(store.as_deref(),id,attempt))) }
-pub enum AdvanceAttemptFinish { Completed, Failed(String), Retry(String), DeferFileExport, }
+pub enum AdvanceAttemptFinish { Completed, Failed(String), Retry(String), }
 impl AdvanceAttemptFinish { pub(crate) fn fields(self, attempt: i64) -> (&'static str, &'static str, Option<String>, Option<String>) { match self {
             AdvanceAttemptFinish::Completed => ("work_items.complete", "completed", None, None),
             AdvanceAttemptFinish::Failed(error) => ("work_items.fail", "failed", Some(error), None), AdvanceAttemptFinish::Retry(error) => {
                 let delay = (1_i64 << attempt.clamp(0, 6)).min(60); ("work_items.requeue_transient_persistence_contention",
-                    "pending", Some(error), Some((Utc::now() + chrono::Duration::seconds(delay)).to_rfc3339()),) }
-            AdvanceAttemptFinish::DeferFileExport => ("p114.file_export_defer",
-                "pending", Some("p114_file_export_pending".to_owned()), Some((Utc::now() + chrono::Duration::seconds(1)).to_rfc3339()),), } } }
+                    "pending", Some(error), Some((Utc::now() + chrono::Duration::seconds(delay)).to_rfc3339()),) } } } }
 /// Only this exact claimed attempt may settle native coordination bookkeeping.
 pub async fn finish_advance_attempt(pool: &PgPool, id: &str, attempt: i64, finish: AdvanceAttemptFinish,) -> Result<bool> {
     let (operation, status, error, scheduled) = finish.fields(attempt);

@@ -54,7 +54,7 @@ async fn routing_attempt(
     stage: &StageExecution,
 ) -> Result<StageExecution> {
     let mut routed = stage.clone();
-    while plan.versioned_outputs && !crate::review_context_handoff::enabled(plan) {
+    while !crate::review_context_handoff::enabled(plan) {
         let source: Option<String> = sqlx::query_scalar(
             "SELECT s.id FROM retry_stage_execution_authorities a
              JOIN stage_executions t ON t.id=a.target_stage_execution_id AND t.run_id=a.run_id
@@ -218,7 +218,7 @@ pub(super) async fn collect_inputs(
     let frontier = previous
         .as_ref()
         .map_or(head, |record| record.base_generation);
-    let snapshot = crate::workflow_records::ReadSnapshot::at(pool, stage.run_id, frontier).await?;
+    let snapshot = crate::workflow_records::ReadSnapshot::at(stage.run_id, frontier);
     let routed = routing_attempt(pool, run_plan, stage).await?;
     let (plan, selection_generation) = selection_at(pool, &routed, &from.source_plan, frontier)
         .await?

@@ -116,46 +116,6 @@ impl ConnectPublishService {
         Ok(bundle)
     }
 
-    pub async fn upload_archive(
-        &self,
-        git_push_receipt: &GitPushReceipt,
-        bundle: &ReleaseBundleManifest,
-        delivery_config: &DeliveryConfiguration,
-    ) -> Result<ConnectUploadReceipt> {
-        if git_push_receipt.status != "success" {
-            bail!(PublishError::MissingGitPushReceipt);
-        }
-        let release_target_id = delivery_config
-            .release_target_id
-            .as_deref()
-            .ok_or_else(|| anyhow::anyhow!(PublishError::MissingReleaseTarget))?;
-        let release_mode = delivery_config
-            .release_mode
-            .as_deref()
-            .ok_or_else(|| anyhow::anyhow!(PublishError::MissingReleaseMode))?;
-        if !matches!(release_mode, "sandbox" | "staging") {
-            bail!(PublishError::InvalidReleaseMode(release_mode.to_string()));
-        }
-        let receipt = ConnectUploadReceipt {
-            artifact_id: uuid::Uuid::new_v4().to_string(),
-            destination: format!("{release_mode}://{release_target_id}"),
-            release_target_id: release_target_id.to_string(),
-            release_mode: release_mode.to_string(),
-            status: if bundle.archive_path.is_some() {
-                "success".to_string()
-            } else {
-                "archive_missing".to_string()
-            },
-            failure_reason: if bundle.archive_path.is_none() {
-                Some("Archive output missing after build_archive".to_string())
-            } else {
-                None
-            },
-            timestamp: Utc::now(),
-        };
-        Ok(receipt)
-    }
-
     pub fn validate_verified_target(config: &DeliveryConfiguration) -> Result<()> {
         super::connect_receiver::endpoint(config).map(|_| ())
     }
@@ -190,41 +150,6 @@ impl ConnectPublishService {
         })
     }
 
-    /// Versioned executions require a receiver-backed receipt. A local archive
-    /// path alone is never evidence that an external upload occurred.
-    pub async fn upload_archive_verified(
-        &self,
-        git_push_receipt: &GitPushReceipt,
-        bundle: &ReleaseBundleManifest,
-        delivery_config: &DeliveryConfiguration,
-        idempotency_key: &str,
-    ) -> Result<ConnectUploadReceipt> {
-        if git_push_receipt.status != "success" {
-            bail!(PublishError::MissingGitPushReceipt);
-        }
-        super::connect_receiver::upload(bundle, delivery_config, idempotency_key).await
-    }
-
-    pub async fn build_and_distribute(
-        &self,
-        worktree_root: &str,
-        git_push_receipt: &GitPushReceipt,
-        release_manifest: &ReleaseManifest,
-        delivery_config: &DeliveryConfiguration,
-    ) -> Result<(ReleaseBundleManifest, ConnectUploadReceipt)> {
-        let bundle = self
-            .build_archive(
-                worktree_root,
-                git_push_receipt,
-                release_manifest,
-                delivery_config,
-            )
-            .await?;
-        let receipt = self
-            .upload_archive(git_push_receipt, &bundle, delivery_config)
-            .await?;
-        Ok((bundle, receipt))
-    }
 }
 
 fn sanitize_release_warning(raw: &str) -> String {

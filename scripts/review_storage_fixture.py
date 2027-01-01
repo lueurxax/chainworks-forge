@@ -120,9 +120,6 @@ class Fixture:
     def stop(self, *, crash=False):
         if self.process is None or self.process.poll() is not None:
             return
-        if not crash:
-            for path in self.workspaces:
-                (path / "load.enabled").unlink(missing_ok=True)
         # Only the process group created for this synthetic instance is addressed.
         os.killpg(self.process.pid, signal.SIGKILL if crash else signal.SIGTERM)
         try:
@@ -271,8 +268,6 @@ class Lab(Fixture):
                 raise ValueError(f'project fixture changed: {relative}')
             path.parent.mkdir(parents=True,exist_ok=True)
             path.write_bytes(payload)
-        if fixture.get('old_load_control'):
-            (ws/'load.enabled').touch()
         config = ws / 'examples' / 'agents'
         config.mkdir(parents=True)
         catsrc = REPO / 'examples' / 'agents'
@@ -308,7 +303,7 @@ class Lab(Fixture):
                 'target_branch': 'fixture/p117', 'release_target_id': 'private-receiver', 'release_mode': 'sandbox'})
         response = self.client.call('runs.start', args)
         if response.get('id'):
-            self.check_transport(response['id'], fixture.get('mode', 'files'))
+            self.check_transport(response['id'])
         return response, ws
 
     def log_events(self):
@@ -318,13 +313,8 @@ class Lab(Fixture):
         return [read(path) for path in sorted(self.events.glob('*.json'))]
 
 
-def frozen_mode(workflow, mode):
-    config = workflow['workflow']
-    if mode == 'api' or 'artifact_transport' in (config.get('execution') or {}):
-        config.setdefault('execution', {})['artifact_transport'] = {'api': 'versioned_api', 'files': 'files'}[mode]
-    if mode == 'files':  # only the API can keep the material of an immutable approval
-        for state in workflow['states'].values():
-            state.pop('presentation_contract', None)
+def versioned_workflow(workflow):
+    workflow['workflow'].setdefault('execution', {})['artifact_transport'] = 'versioned_api'
     return workflow
 
 

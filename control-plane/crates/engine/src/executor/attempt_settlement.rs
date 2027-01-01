@@ -118,10 +118,6 @@ impl BackgroundExecutor {
                 "Retained interrupted source invocation for startup reconciliation");
             return;
         }
-        if error.is::<ReleaseOwnershipLost>() {
-            warn!(item_id, %error, "Leaving release work for its current owner or recovery");
-            return;
-        }
         if error.is::<record_release::AwaitingNativeReceipt>() {
             warn!(item_id, "Leaving ambiguous native release with its original execution for operator verification");
             return;

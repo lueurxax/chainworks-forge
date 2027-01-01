@@ -54,7 +54,7 @@ pub(crate) fn run_plan_delivery_preflight(
     plan: &workflow::plan::RunPlan,
 ) -> DeliveryPreflightResult {
     let mut result = run_delivery_preflight(config);
-    if plan.versioned_outputs && plan_uses_connect(plan) {
+    if plan_uses_connect(plan) {
         let check = crate::release::ConnectPublishService::validate_verified_target(config);
         result.passed &= check.is_ok();
         result.checks.push(PreflightCheck {

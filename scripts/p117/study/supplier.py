@@ -24,26 +24,17 @@ for line in sys.stdin:
     elif method=="session/prompt":
         chunks=[c.get("text","") for c in params["prompt"]]
         text="\n".join(chunks)
-        desc=re.search(r"^Forge record binding: (.+)$",text,re.M)
-        paths=dict(re.findall(r'^- `([^`]+)`(?: companion)? -> `([^`]+)`',text,re.M))
-        binding=json.loads(desc[1]) if desc else {}
-        requested=sorted(binding.get("outputs",paths))
+        binding=json.loads(re.search(r"^Forge record binding: (.+)$",text,re.M)[1])
+        requested=sorted(binding["outputs"])
         home=Path(__file__).resolve().parent
         with socket.socket(socket.AF_UNIX) as channel:
             channel.settimeout(20)
             channel.connect(str(home/"responses.sock"))
-            channel.sendall((json.dumps(dict(mode="api" if desc else "files",names=requested,paths={} if desc else paths))+"\n").encode())
+            channel.sendall((json.dumps(dict(names=requested))+"\n").encode())
             payload=json.loads(channel.makefile("rb").readline(3*1024*1024))
         assert sorted(payload)==requested
-        if desc:
-            send({"method":"session/update","params":{"sessionId":session,"update":{
-                "sessionUpdate":"agent_message_chunk","content":{"type":"text","text":json.dumps({"CHAINWORKS_OUTPUT":payload},ensure_ascii=False)}}}})
-        else:
-            for key,body in payload.items():
-                dest=Path(paths[key])
-                assert dest.is_absolute() and dest.resolve().is_relative_to((home/"workspaces").resolve())
-                dest.parent.mkdir(parents=True,exist_ok=True)
-                dest.write_bytes(body.encode())
+        send({"method":"session/update","params":{"sessionId":session,"update":{
+            "sessionUpdate":"agent_message_chunk","content":{"type":"text","text":json.dumps({"CHAINWORKS_OUTPUT":payload},ensure_ascii=False)}}}})
         result={"sessionId":session,"stopReason":"end_turn"}
     else:
         result={}

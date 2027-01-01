@@ -1,6 +1,6 @@
 //! A versioned workflow with verified artifact metadata can publish its
-//! complete readback alongside the gate. A file export, contract, advisory,
-//! closeout or linked implementation result still needs the enriched path.
+//! complete readback alongside the gate. A contract, advisory, closeout or
+//! linked implementation result still needs the enriched path.
 use super::{gate::Boundary, Store};
 use anyhow::{ensure, Context, Result};
 use chrono::Utc;
@@ -100,12 +100,12 @@ async fn prepare(
     let active = json!({
         "schema_version":"active-artifact-index.v1","run_id":key,"generated_at":at,
         "owner":"postgresql","contracts":{},"invalid_required_artifacts":[],
-        "advisory_artifacts":[],"operator_overrides":[],"warnings":[],"exported_path":null
+        "advisory_artifacts":[],"operator_overrides":[],"warnings":[]
     });
     let state = json!({
         "schema_version":"run-state-projection.v1","run_id":key,"status":status,"current_state":state,
         "active_index_owner":"postgresql","active_artifacts":{},"invalid_required_artifacts":[],
-        "advisory_artifacts":[],"operator_overrides":[],"warnings":[],"exported_path":null
+        "advisory_artifacts":[],"operator_overrides":[],"warnings":[]
     });
     let projection = json!({
         "run_id":key,"active_index_json":active.to_string(),"run_state_json":state.to_string(),

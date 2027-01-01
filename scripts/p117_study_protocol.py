@@ -1,4 +1,4 @@
-"""Protocol v2 for the P117 editor. Reuse the archived editor, budgets and scoring."""
+"""Protocol v3 for the P117 editor. Reuse the archived editor, budgets and scoring."""
 import collections
 import copy
 from functools import partial
@@ -9,7 +9,7 @@ from unittest.mock import patch
 CATEGORIES = ('backlog_items_addressed', 'backlog_items_unresolved',
               'backlog_items_deferred', 'backlog_items_disputed')
 WAIT = CATEGORIES[1:3]
-VERSION = 'p117_bounded_editor_v2'
+VERSION = 'p117_bounded_editor_v3'
 PIN = 'muse-glimmer-1.5:30b-nvfp4@sha256:4cf00de1d52460d18f0db1f3af41f2be666c46e95aa6b8f0120d923f9a6b63ab'
 
 

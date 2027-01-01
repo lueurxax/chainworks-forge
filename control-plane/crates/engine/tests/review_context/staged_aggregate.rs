@@ -61,8 +61,8 @@ impl AcpAdapter for InterruptedAggregate {
         let inputs = req
             .input_manifest
             .as_ref()
-            .and_then(|m| m.workflow_records())
             .unwrap()
+            .workflow_records()
             .iter()
             .map(|r| r.name.clone())
             .collect::<Vec<_>>();
@@ -110,7 +110,7 @@ async fn review_context_restart_accepts_original_staged_aggregate_under_its_froz
         run_id,
         database_url,
         _dir,
-    } = frozen_run("versioned_api", false).await?;
+    } = frozen_run(false).await?;
     let run = runs::find_by_id(&pool, run_id).await?.unwrap();
     let mut snapshot: Value = serde_json::from_str(run.workflow_snapshot_json.as_deref().unwrap())?;
     snapshot["workflow"]

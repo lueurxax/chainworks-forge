@@ -214,7 +214,7 @@ if __name__ == "__main__":
     result = {"binary_sha256": digest_file(args.binary), "workflow_sha256": digest_file(SOURCE),
               "scenario_sha256": digest_file(Path(__file__)), "started_at": utc()}
     try:
-        run_arm(args.binary.resolve(), "api", result, True, exercise)
+        run_arm(args.binary.resolve(), result, True, exercise)
     except Exception as error:
         result["error"] = f"{type(error).__name__}: {error}"
     result["finished_at"] = utc()

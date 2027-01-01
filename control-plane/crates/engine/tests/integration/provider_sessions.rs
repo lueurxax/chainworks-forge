@@ -1,22 +1,3 @@
-#[cfg(unix)]
-struct PsNamedFixtureAdapter(&'static str, acp::adapters::claude::ClaudeAgentAdapter);
-
-#[cfg(unix)]
-#[async_trait::async_trait]
-impl acp::adapters::AcpAdapter for PsNamedFixtureAdapter {
-    fn provider_name(&self) -> &str { self.0 }
-    fn prepare_launch_spec(&self, req: &acp::ExecutionRequest, guard: &mut acp::adapters::LaunchResourceGuard) -> anyhow::Result<acp::adapters::AcpLaunchSpec> {
-        self.1.prepare_launch_spec(req, guard) }
-    fn prepare_session_new_spec(&self, req: &acp::ExecutionRequest) -> anyhow::Result<acp::adapters::AcpSessionNewSpec> { self.1.prepare_session_new_spec(req) }
-}
-
-#[cfg(unix)]
-fn ps_named_acp_manager(provider_name: &'static str, script: &std::path::Path) -> Arc<acp::AcpRuntimeManager> {
-    Arc::new(acp::AcpRuntimeManager::new_with_adapters(vec![Arc::new(PsNamedFixtureAdapter(provider_name,
-        acp::adapters::claude::ClaudeAgentAdapter::new_with_binary(script.to_str().unwrap()),
-    ))]))
-}
-
 fn ps_restore_codex_config(previous: Option<String>) {
     if let Some(prev) = previous { std::env::set_var("CHAINWORKS_CODEX_CONFIG_PATH", prev); } else { std::env::remove_var("CHAINWORKS_CODEX_CONFIG_PATH"); }
 }
@@ -25,6 +6,7 @@ async fn ps_enqueue_invoke(work_queue: &WorkQueue, run_id: RunId, stage_id: &str
     agent_id: &str, provider: &str, extra: serde_json::Value,
 ) {
     let mut payload = serde_json::json!({ "run_id": run_id.to_string(), "stage_id": stage_id,
+        "task_name": stage_id, "task_inputs": [], "task_outputs": [], "declared_outputs": [],
         "stage_execution_id": stage_exec_id.to_string(), "agent_id": agent_id, "provider": provider, });
     if let (Some(dst), Some(src)) = (payload.as_object_mut(), extra.as_object()) { for (k, v) in src { dst.insert(k.clone(), v.clone()); } }
     work_queue.enqueue(WorkItemKind::InvokeAgent, Some(run_id), Some(stage_id.into()), payload).await.unwrap();
@@ -34,6 +16,8 @@ async fn ps_insert_stage(pool: &sqlx::PgPool, stage_exec_id: StageExecutionId, r
     let mut stage = make_stage(stage_exec_id, run_id, StageStatus::Running);
     stage.stage_id = stage_id.into();
     stages::insert(pool, &stage).await.unwrap();
+    // The queue hands out work of the run's current stage only.
+    pg_test_support::execute!(pool, "UPDATE runs SET current_state = $1 WHERE id = $2", stage_id, run_id.to_string());
 }
 
 async fn ps_seed_run_stage(pool: &sqlx::PgPool, workspace_root: &str, artifact_root: &str, stage_id: &str) -> (IdeaId, RunId, StageExecutionId) {
@@ -49,12 +33,11 @@ async fn ps_seed_run_stage(pool: &sqlx::PgPool, workspace_root: &str, artifact_r
 
 #[allow(clippy::too_many_arguments)]
 async fn ps_seed_named_run(pool: &sqlx::PgPool, idea_id: IdeaId, run_id: RunId, workflow_id: String, workflow_title: &str,
-    workspace_root: &str, meta_root: Option<&std::path::Path>, started_at: Option<chrono::DateTime<Utc>>,
+    workspace_root: &str, started_at: Option<chrono::DateTime<Utc>>,
 ) {
     ideas::insert(pool, &make_idea(idea_id)).await.unwrap();
     let mut run = Run { id: run_id, workflow_id, workflow_title: workflow_title.into(),
         workspace_root: workspace_root.to_owned(), artifact_root: workspace_root.to_owned(),
-        chainworks_meta_root: meta_root.map(|p| p.to_string_lossy().into_owned()),
         ..crate::test_records::test_run(idea_id) };
     if let Some(ts) = started_at { run.started_at = ts; }
     runs::insert(pool, &run).await.unwrap();
@@ -68,15 +51,6 @@ async fn ps_session_gen_for_key(pool: &sqlx::PgPool, run_id: RunId, lineage_key:
 
 async fn ps_insert_lineage_and_gen(pool: &sqlx::PgPool, lineage: &domain::session::SessionLineage, generation: &domain::session::SessionGeneration,) {
     sessions::insert_lineage(pool, lineage).await.unwrap(); sessions::insert_generation(pool, generation).await.unwrap();
-}
-
-#[cfg(unix)]
-async fn ps_repair_and_lease(pool: &sqlx::PgPool,
-    agent_execution_id: &str, event_expect: &str, lease_expect: &str,
-) -> (domain::output_contract_repair::OutputContractRepairEventRow, domain::output_contract_repair::OutputContractRepairLeaseRow) {
-    let event = db::repos::output_contract_repair::get_repair_event_by_agent_execution_id(pool, agent_execution_id).await.unwrap().expect(event_expect);
-    let lease = db::repos::output_contract_repair::get_lease_by_key(pool, event.lease_id.as_deref().unwrap()).await.unwrap().expect(lease_expect);
-    (event, lease)
 }
 
 #[tokio::test]
@@ -93,9 +67,9 @@ async fn mcp_resolution_persistence_tests() {
         "session_reuse_scope": serde_json::Value::Null, "backend_profile_id": "codex_with_missing_mcp",
         "requested_mcp_server_ids": ["missing-extension"]
     })).await;
-    let processed = executor.process_next_item().await.unwrap();
+    let error = process_due_item(&executor).await.expect_err("a blocked MCP resolution fails its invocation");
     ps_restore_codex_config(previous_registry);
-    assert!(processed, "expected queued InvokeAgent work item to process");
+    assert_eq!(error.to_string(), "mcp_resolution_blocked");
     let executions = agent_executions::find_by_stage(&pool, stage_exec_id).await.unwrap();
     let execution = executions.first().expect("agent execution should persist");
     let observation: serde_json::Value = serde_json::from_str(execution.actual_mcp_observation_json.as_deref().unwrap()).unwrap();
@@ -195,43 +169,21 @@ async fn test_reset_session_marks_generation_reset_and_next_policy_is_fresh_afte
 #[tokio::test]
 async fn test_invoke_agent_end_to_end_with_fixture_binary() {
     let pool = test_pool().await; let tmp = tempfile::tempdir().unwrap(); let workspace_root = tmp.path().to_string_lossy().into_owned();
-    let acp = acp_session::runtime(&tmp.path().join("acp_fixture.py"),
-        r#"import os
-msg = recv()
-if msg is None: sys.exit(1)
-reply(msg, {"protocolVersion": 1})
-msg = recv()
-if msg is None: sys.exit(1)
-cwd = msg.get("params",{}).get("cwd","/tmp")
-session_id = "e2e-fixture-session"
-reply(msg, {"sessionId": session_id})
-msg = recv()
-if msg is None: sys.exit(1)
-with open(os.path.join(cwd, "report.json"), "w") as f:
-    f.write('{"summary":"ok"}\n')
-send({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":"Done."}}})
-finish_prompt(msg, session_id)
-try:
-    recv()
-except Exception:
-    pass
-sys.exit(0)
-"#,
-    );
-    let (run_id, stage_exec_id) = seed_workspace_stage(&pool, &workspace_root, ("wf-e2e", "E2E Test Workflow"), ("build_stage", "Build Stage")).await;
-    let (work_queue, executor) = executor_and_queue(&pool, acp);
-    ps_enqueue_invoke(&work_queue, run_id, "build_stage", stage_exec_id, "fixture-agent", "claude", serde_json::json!({
-        "session_reuse_scope": serde_json::Value::Null, "legacy_broad_discovery_policy": "workflow_opt_in",
-    })).await;
+    let acp = envelope_fixture_runtime(tmp.path(), "acp_fixture.py", "e2e-fixture-session", "report");
+    let (run_id, stage_exec_id, _) = seed_api_invocation(&pool, &workspace_root, ("build_stage", "fixture-agent"), Some(("report", "report_v1", &["summary"])),
+        serde_json::json!({ "session_reuse_scope": serde_json::Value::Null }),).await;
+    let (_work_queue, executor) = executor_and_queue(&pool, acp);
     assert!(process_due_item(&executor).await.unwrap(), "process_next_item must return true when a work item is available");
+    // The accepted output queues its own continuation, and that settles the stage.
+    assert!(process_due_item(&executor).await.unwrap(), "the accepted output must queue a continuation");
     assert_eq!(stored_stage(&pool, stage_exec_id).await.status, StageStatus::Completed, "stage must be Completed after successful ACP session");
     let persisted = db::repos::artifacts::list_by_run(&pool, run_id).await.unwrap();
-    assert_eq!(persisted.len(), 1, "exactly one artifact must be persisted (report.json created by the fixture)");
+    assert_eq!(persisted.len(), 1, "exactly one artifact must be persisted (the report the fixture returned)");
     let art = &persisted[0]; let stage_rows = projections::list_stages_projection(&pool, &run_id.to_string()).await.unwrap();
     let stage_proj = stage_rows.iter().find(|s| s.stage_id == "build_stage").expect("build_stage must appear in stage projection after rebuild");
     assert_eq!(
-        (art.file_path.ends_with("report.json"), art.format.to_string().as_str(), art.contract_id.as_str(), stage_proj.status.as_str(), stage_proj.has_artifacts),
-        (true, "json", "claude.output", StageStatus::Completed.to_string().as_str(), true));
+        (art.file_path == format!("chainworks://runs/{run_id}/workflow-outputs/1/report"), art.format.to_string().as_str(), art.contract_id.as_str(), stage_proj.status.as_str(), stage_proj.has_artifacts),
+        (true, "json", "report_v1", StageStatus::Completed.to_string().as_str(), true));
 }
 
 #[tokio::test]
@@ -256,20 +208,14 @@ async fn test_invoke_agent_reuses_live_session_generation_end_to_end() {
     let tmp = tempfile::tempdir().unwrap(); let pool = file_backed_test_pool(&tmp.path().join("reuse.sqlite")).await;
     let workspace_root = tmp.path().to_string_lossy().into_owned();
     let acp = acp_session::runtime(&tmp.path().join("acp_reuse_fixture.py"),
-        r#"import os
-msg = recv()
+        r#"msg = recv()
 reply(msg, {"protocolVersion": 1})
 msg = recv()
-cwd = msg.get("params",{}).get("cwd","/tmp")
 session_id = "reuse-engine-session"
 reply(msg, {"sessionId": session_id})
-msg = recv()
-with open(os.path.join(cwd, "first.json"), "w") as f:
-    f.write('{"turn": 1}\n')
+msg = require("session/prompt")
 finish_prompt(msg, session_id)
-msg = recv()
-with open(os.path.join(cwd, "second.json"), "w") as f:
-    f.write('{"turn": 2}\n')
+msg = require("session/prompt")
 finish_prompt(msg, session_id)
 msg = recv()
 if msg.get("method") != "session/close":
@@ -278,173 +224,27 @@ sys.exit(0)
 "#,
     );
     let (idea_id, run_id, stage_one_id) = new_stage_ids(); let stage_two_id = StageExecutionId::new();
-    ps_seed_named_run(&pool, idea_id, run_id, "wf-reuse".into(), "Reuse Workflow", &workspace_root, None, None).await;
+    ps_seed_named_run(&pool, idea_id, run_id, "wf-reuse".into(), "Reuse Workflow", &workspace_root, None).await;
+    freeze_empty_output_fixture_tasks(&pool, run_id, &[("reuse_stage_1", "reuse-agent"), ("reuse_stage_2", "reuse-agent")]).await;
     ps_insert_stage(&pool, stage_one_id, run_id, "reuse_stage_1").await;
-    ps_insert_stage(&pool, stage_two_id, run_id, "reuse_stage_2").await;
     let (work_queue, executor) = executor_and_queue(&pool, acp.clone());
-    let payload = serde_json::json!({ "prompt": "reuse turn", "legacy_broad_discovery_policy": "workflow_opt_in",
+    let payload = serde_json::json!({ "prompt": "reuse turn",
         "session_reuse_scope": "same_agent_family_within_run", "session_family_id": "proposal-loop", });
     ps_enqueue_invoke(&work_queue, run_id, "reuse_stage_1", stage_one_id, "reuse-agent", "claude", payload.clone()).await;
     assert!(process_due_item(&executor).await.unwrap());
     let (lineage, generation) = ps_session_gen_for_key(&pool, run_id, "proposal-loop").await;
     assert_eq!((generation.turn_count, generation.provider_session_id.as_deref()), (1, Some("reuse-engine-session")));
+    ps_insert_stage(&pool, stage_two_id, run_id, "reuse_stage_2").await;
     ps_enqueue_invoke(&work_queue, run_id, "reuse_stage_2", stage_two_id, "reuse-agent", "claude", payload).await;
     for _ in 0..8 {
-        if artifacts::list_by_run(&pool, run_id).await.unwrap().iter().any(|a| a.file_path.ends_with("second.json")) { break; }
-        assert!(executor.process_next_item().await.unwrap(), "executor should process queued coordination or invoke work before second turn artifact appears");
+        if !agent_executions::find_by_stage(&pool, stage_two_id).await.unwrap().is_empty() { break; }
+        assert!(process_due_item(&executor).await.unwrap(), "executor should process queued coordination or invoke work before the second turn");
     }
-    assert_eq!(sessions::find_active_generation(&pool, &lineage.id).await.unwrap().expect("active generation should still exist after second turn").id, generation.id);
-    let daemon_artifacts = artifacts::list_by_run(&pool, run_id).await.unwrap();
-    for expected in ["first.json", "second.json"] {
-        assert!(daemon_artifacts.iter().any(|a| a.file_path.ends_with(expected)), "{expected} artifact missing: {:?}", daemon_artifacts.iter().map(|a| a.file_path.clone()).collect::<Vec<_>>());
-    }
+    let second_turn = agent_executions::find_by_stage(&pool, stage_two_id).await.unwrap().pop().expect("the second turn runs");
+    let active = sessions::find_active_generation(&pool, &lineage.id).await.unwrap().expect("active generation should still exist after second turn");
+    assert_eq!((active.id.as_str(), active.turn_count, second_turn.status, second_turn.session_generation_id.as_deref()),
+        (generation.id.as_str(), 2, AgentStatus::Completed, Some(generation.id.as_str())));
     acp.close_session(&generation.id).await.unwrap();
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn advisory_output_repair_records_skip_without_second_provider_prompt() {
-    for (provider, family) in [("claude", "claude"), ("codex", "codex"), ("antigravity_acp", "antigravity")] {
-        assert_advisory_output_repair("lead_orchestrator", false, provider, family).await;
-    }
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn advisory_completion_repair_preserves_prompt_artifacts_and_attempted_receipt() {
-    for (provider, family) in [("claude", "claude"), ("codex", "codex"), ("antigravity_acp", "antigravity")] {
-        assert_advisory_output_repair("code_writer", true, provider, family).await;
-    }
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn fixture_output_repair_records_retirement_without_second_prompt() {
-    for provider in ["fixture", "test", "mock"] { assert_advisory_output_repair("lead_orchestrator", false, provider, "fixture").await; }
-}
-
-#[cfg(unix)]
-async fn assert_advisory_output_repair(agent_id: &str, operator_retry: bool, provider: &'static str, family: &'static str) {
-    let tmp = tempfile::tempdir().unwrap(); let pool = file_backed_test_pool(&tmp.path().join("advisory-repair.sqlite")).await;
-    let script = tmp.path().join("advisory_repair.py");
-    acp_session::write_script(&script,
-        r#"import os
-msg = recv_strict()
-reply(msg, {"protocolVersion":1})
-msg = recv_strict()
-cwd = msg.get("params",{}).get("cwd")
-session_id = "advisory-session"
-reply(msg, {"sessionId":session_id})
-msg = recv_strict()
-with open(os.path.join(cwd,"prompt-count.txt"),"w") as f:
-    f.write("1")
-send({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","message":{"content":[{"type":"text","text":"Required output is missing."}]}}}})
-finish_prompt(msg, session_id)
-msg = recv()
-if msg and msg.get("method") == "session/prompt":
-    with open(os.path.join(cwd,"prompt-count.txt"),"w") as f:
-        f.write("2")
-    sys.exit(3)
-"#,
-    );
-    let acp = ps_named_acp_manager(if family == "fixture" { provider } else { family }, &script); let ws = tmp.path().to_string_lossy();
-    let (_idea_id, run_id, stage_id) = ps_seed_run_stage(&pool, &ws, &ws, "advisory_repair").await;
-    let output_path = tmp.path().join(".chainworks/summary.json"); let (queue, executor) = executor_and_queue(&pool, acp);
-    ps_enqueue_invoke(&queue, run_id, "advisory_repair", stage_id, agent_id, provider, serde_json::json!({
-        "prompt": "Produce summary", "session_reuse_scope": "same_agent_family_within_run",
-        "session_family_id": "advisory-repair", "caller_principal_id": "test_operator",
-        "p088": { "operator_retry_completion_recovery": operator_retry, "preserved_historical_evidence_packet_path": "evidence/previous-attempt.json" },
-        "declared_outputs": [{ "output_name": "implementation_review_summary", "target_path": output_path,
-            "schema": { "contract_id": "implementation_review_summary_v1", "format": "json", "machine_format": "json", "validation_mode": "strict_structured", "required_fields": ["status", "open_blockers", "must_fix", "recommended_next_step"] }
-        }]
-    })).await;
-    assert!(process_due_item(&executor).await.is_err(), "missing output must retain its failed queue outcome");
-    assert_eq!(std::fs::read_to_string(tmp.path().join("prompt-count.txt")).unwrap(), "1"); assert!(!output_path.exists());
-    let executions = agent_executions::find_by_stage(&pool, stage_id).await.unwrap();
-    assert_eq!((executions.len(), executions[0].status.clone()), (1, AgentStatus::Failed));
-    let (event, lease) = ps_repair_and_lease(&pool, &executions[0].id.to_string(), "repair event", "repair lease").await;
-    let generation_id = executions[0].session_generation_id.as_deref().unwrap();
-    let started: i64 = pg_test_support::scalar!(&pool, "SELECT COUNT(*) FROM session_events WHERE generation_id=$1 AND event_type='output_contract_repair_started'", generation_id);
-    assert_eq!(
-        (event.status.as_str(), event.provider_family.as_str(), event.recommended_next_action.as_str(),
-            event.final_output_settlement, event.repair_budget_consumed, lease.lease_state, lease.settled_result.as_deref(),
-            sessions::find_generation_by_id(&pool, generation_id).await.unwrap().unwrap().turn_count, started,),
-        ("skipped", family, "manual_investigation", None, false, domain::output_contract_repair::LeaseState::Settled, Some("skipped_ineligible"), 1, 1));
-    if operator_retry {
-        let r = code_writer_completion_receipts::find_by_execution_id(&pool, executions[0].id).await.unwrap().unwrap().receipt;
-        let evidence = tmp.path().join("evidence/p088").join(executions[0].id.to_string());
-        assert_eq!(
-            (r.completion_turn_attempted, r.completion_repair_turn_count, r.generic_repair_turn_count,
-                r.completion_text_capture_count, r.completion_repair_runtime_receipt_id, r.completion_repair_raw_text_artifact_path,
-                r.repair_materialization_mode.as_deref(), evidence.join("code_writer_completion_repair-1-prompt-redacted.txt").is_file(),
-                evidence.join("code_writer_completion_repair-1-expected-output-contracts.json").is_file(),),
-            (true, 1, 0, 1, None, None, Some("staged_per_output"), true, true));
-    }
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn p111_antigravity_invalid_output_preserves_family_and_skips_repair() { check_output_contract_repair("antigravity_acp", "antigravity").await; }
-
-#[cfg(unix)]
-async fn check_output_contract_repair(provider: &str, adapter_family: &'static str) {
-    assert_eq!(adapter_family, "antigravity");
-    let tmp = tempfile::tempdir().unwrap(); let pool = file_backed_test_pool(&tmp.path().join("contract-repair.sqlite")).await;
-    let workspace_root = tmp.path().to_string_lossy().into_owned(); let output_path = tmp.path().join(".chainworks/review/implementation-summary.json");
-    std::fs::create_dir_all(output_path.parent().unwrap()).unwrap();
-    let script = tmp.path().join("acp_contract_repair_fixture.py");
-    acp_session::write_script(&script,
-        &r#"msg = recv_strict()
-reply(msg, {"protocolVersion": 1})
-msg = recv_strict()
-session_id = "contract-repair-session"
-reply(msg, {"sessionId": session_id})
-msg = recv_strict()
-send({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","message":{"content":[{"type":"text","text":__FIRST_OUTPUT__}]}}}})
-finish_prompt(msg, session_id)
-msg = recv()
-if msg is None or msg.get("method") == "session/close":
-    sys.exit(0)
-with open("repair-prompt-sent", "w") as marker:
-    marker.write("repair")
-prompt_text = msg.get("params",{}).get("prompt",[{}])[0].get("text","")
-if "Output Contract Repair" not in prompt_text:
-    sys.exit(2)
-payload = {"status":"code_complete","open_blockers":0,"must_fix":[],"recommended_next_step":"continue"}
-send({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","message":{"content":[{"type":"text","text":"<<<CHAINWORKS_OUTPUT:implementation_review_summary>>>" + json.dumps(payload) + "<<<END_CHAINWORKS_OUTPUT>>>"}]}}}})
-finish_prompt(msg, session_id)
-msg = recv_strict()
-if msg and msg.get("method") == "session/close":
-    sys.exit(0)
-sys.exit(0)
-"#.replace("__FIRST_OUTPUT__", &serde_json::to_string("<<<CHAINWORKS_OUTPUT:implementation_review_summary>>>{}<<<END_CHAINWORKS_OUTPUT>>>").unwrap()),
-    );
-    let acp = ps_named_acp_manager(adapter_family, &script);
-    let (_idea_id, run_id, stage_exec_id) = ps_seed_run_stage(&pool, &workspace_root, &workspace_root, "contract_repair_stage").await;
-    let (work_queue, executor) = executor_and_queue(&pool, acp.clone());
-    ps_enqueue_invoke(&work_queue, run_id, "contract_repair_stage", stage_exec_id, "lead_orchestrator", provider, serde_json::json!({
-        "prompt": "aggregate implementation reviews", "legacy_broad_discovery_policy": "workflow_opt_in",
-        "session_reuse_scope": "same_agent_family_within_run", "session_family_id": "contract-repair", "caller_principal_id": "test_operator",
-        "declared_outputs": [{ "output_name": "implementation_review_summary", "target_path": output_path.to_string_lossy(),
-            "schema": { "contract_id": "implementation_review_summary_v1", "format": "json", "machine_format": "json", "validation_mode": "strict_structured", "required_fields": ["status", "open_blockers", "must_fix", "recommended_next_step"] }
-        }]
-    })).await;
-    assert!(process_due_item(&executor).await.unwrap());
-    let executions = agent_executions::find_by_stage(&pool, stage_exec_id).await.unwrap();
-    assert_eq!(executions.len(), 1);
-    assert_ne!(executions[0].status, AgentStatus::Completed);
-    let (repair, lease) = ps_repair_and_lease(&pool, &executions[0].id.to_string(), "invalid Antigravity output must leave repair evidence", "repair evidence must retain a linked lease").await;
-    // boundary-no-op: retain existing settlement evidence semantics;
-    // this fixture changes no caller authorization or repair eligibility.
-    assert_eq!(
-        (repair.run_id.as_str(), repair.agent_execution_id.as_str(), repair.provider_family.as_str(),
-            repair.adapter_family.as_str(), repair.status.as_str(), repair.repair_budget_consumed, repair.fallback_budget_consumed,
-            lease.repair_event_id.as_str(), lease.lease_state, lease.settled_result.as_deref(),
-            tmp.path().join("repair-prompt-sent").exists(), output_path.exists(),),
-        (run_id.to_string().as_str(), executions[0].id.to_string().as_str(), "antigravity",
-            "antigravity", "skipped", false, false,
-            repair.repair_attempt_id.as_str(), domain::output_contract_repair::LeaseState::Settled, Some("skipped_ineligible"), false, false,));
-    acp.close_session(&repair.session_generation_id).await.unwrap();
 }
 
 #[cfg(unix)]
@@ -465,15 +265,16 @@ struct BudgetTurn { run_id: RunId, stage_exec_id: StageExecutionId, stage_id: &'
 
 #[cfg(unix)]
 impl BudgetTurn {
-    async fn invoke(pool: &sqlx::PgPool, workspace_root: &str, meta_root: &std::path::Path, acp: Arc<acp::AcpRuntimeManager>,
+    async fn invoke(pool: &sqlx::PgPool, workspace_root: &str, acp: Arc<acp::AcpRuntimeManager>,
         (output, workflow_title): (&str, &str), stage_id: &'static str, prompt: &'static str,
     ) -> Self {
         let (idea_id, run_id, stage_exec_id) = new_stage_ids();
-        ps_seed_named_run(pool, idea_id, run_id, format!("wf-{output}"), workflow_title, workspace_root, Some(meta_root), None).await;
+        ps_seed_named_run(pool, idea_id, run_id, format!("wf-{output}"), workflow_title, workspace_root, None).await;
+        freeze_empty_output_fixture_tasks(pool, run_id, &[(stage_id, "budget-agent")]).await;
         ps_insert_stage(pool, stage_exec_id, run_id, stage_id).await;
         let (work_queue, executor) = executor_and_queue(pool, acp);
         ps_enqueue_invoke(&work_queue, run_id, stage_id, stage_exec_id, "budget-agent", "claude", serde_json::json!({
-            "prompt": prompt, "declared_outputs": acp_session::output_contract(meta_root, output, "turn"),
+            "prompt": prompt,
             "session_reuse_scope": "same_agent_family_within_run", "session_family_id": "proposal-loop",
         })).await;
         assert!(process_due_item(&executor).await.unwrap());
@@ -501,19 +302,13 @@ async fn ps_run_budget_usage_turn(db_name: &str, script_name: &str, session_id: 
 ) -> (tempfile::TempDir, sqlx::PgPool, String, Arc<acp::AcpRuntimeManager>, BudgetTurn) {
     let tmp = tempfile::tempdir().unwrap(); let pool = file_backed_test_pool(&tmp.path().join(db_name)).await;
     let workspace = tmp.path().canonicalize().unwrap(); let workspace_root = workspace.to_string_lossy().into_owned();
-    let meta_root = workspace.join(".chainworks");
-    std::fs::create_dir(&meta_root).unwrap();
     let script_src = format!(
-        r#"import os
-msg = recv()
+        r#"msg = recv()
 reply(msg, {{"protocolVersion": 1}})
 msg = recv()
-cwd = msg.get("params",{{}}).get("cwd","/tmp")
 session_id = "{session_id}"
 reply(msg, {{"sessionId": session_id}})
 msg = recv()
-with open(os.path.join(cwd, ".chainworks", "{output}.json"), "w") as f:
-    f.write('{{"turn": 1}}\n')
 send({{"jsonrpc":"2.0","method":"session/update","params":{{"update":{{"kind":"usage","usage":{usage_json}}}}}}})
 finish_prompt(msg, session_id)
 msg = recv()
@@ -521,7 +316,7 @@ sys.exit(0)
 "#
     );
     let acp = acp_session::runtime(&tmp.path().join(script_name), &script_src);
-    let turn = BudgetTurn::invoke(&pool, &workspace_root, &meta_root, acp.clone(), (output, workflow_title), stage_id, prompt).await;
+    let turn = BudgetTurn::invoke(&pool, &workspace_root, acp.clone(), (output, workflow_title), stage_id, prompt).await;
     (tmp, pool, workspace_root, acp, turn)
 }
 
@@ -586,16 +381,12 @@ async fn test_invoke_agent_missing_live_handle_falls_back_to_fresh_generation() 
     let tmp = tempfile::tempdir().unwrap(); let pool = file_backed_test_pool(&tmp.path().join("missing-live-handle.sqlite")).await;
     let workspace_root = tmp.path().to_string_lossy().into_owned();
     let acp = acp_session::runtime(&tmp.path().join("acp_missing_live_handle_fixture.py"),
-        r#"import os
-msg = recv()
+        r#"msg = recv()
 reply(msg, {"protocolVersion": 1})
 msg = recv()
-cwd = msg.get("params",{}).get("cwd","/tmp")
 session_id = "fresh-session-after-missing-live-handle"
 reply(msg, {"sessionId": session_id})
 msg = recv()
-with open(os.path.join(cwd, "fresh.json"), "w") as f:
-    f.write('{"fresh": true}\n')
 finish_prompt(msg, session_id)
 msg = recv()
 sys.exit(0)
@@ -603,7 +394,8 @@ sys.exit(0)
     );
     let (idea_id, run_id, stage_exec_id) = new_stage_ids(); let now = Utc::now();
     let fingerprint = read_only_claude_fingerprint("reuse-agent", "fallback after missing live handle", &workspace_root);
-    ps_seed_named_run(&pool, idea_id, run_id, "wf-reuse".into(), "Reuse Workflow", &workspace_root, None, Some(now)).await;
+    ps_seed_named_run(&pool, idea_id, run_id, "wf-reuse".into(), "Reuse Workflow", &workspace_root, Some(now)).await;
+    freeze_empty_output_fixture_tasks(&pool, run_id, &[("reuse_stage", "reuse-agent")]).await;
     ps_insert_stage(&pool, stage_exec_id, run_id, "reuse_stage").await;
     let lineage = domain::session::SessionLineage { id: "lineage-1".into(), agent_id: "reuse-agent".into(), session_family_id: Some("proposal-loop".into()),
         active_generation_id: Some("generation-1".into()), created_at: now, closed_at: None, ..crate::test_records::test_lineage(run_id.to_string()) };
@@ -616,7 +408,7 @@ sys.exit(0)
     ps_insert_lineage_and_gen(&pool, &lineage, &generation).await;
     let (work_queue, executor) = executor_and_queue(&pool, acp);
     ps_enqueue_invoke(&work_queue, run_id, "reuse_stage", stage_exec_id, "reuse-agent", "claude", serde_json::json!({
-        "prompt": "fallback after missing live handle", "legacy_broad_discovery_policy": "workflow_opt_in",
+        "prompt": "fallback after missing live handle",
         "session_reuse_scope": "same_agent_family_within_run", "session_family_id": "proposal-loop",
     })).await;
     assert!(process_due_item(&executor).await.unwrap());
@@ -624,8 +416,8 @@ sys.exit(0)
     assert_ne!(active_generation.id, "generation-1");
     let executions = agent_executions::find_by_stage(&pool, stage_exec_id).await.unwrap();
     let execution = executions.iter().find(|e| e.agent_id == "reuse-agent").expect("agent execution should exist");
-    assert_eq!(execution.session_reuse_disposition.as_deref(), Some("fresh_after_transport_error"));
-    assert!(artifacts::list_by_run(&pool, run_id).await.unwrap().iter().any(|a| a.file_path.ends_with("fresh.json")), "fresh artifact missing after missing-live-handle fallback");
+    assert_eq!((execution.session_reuse_disposition.as_deref(), execution.status.clone(), active_generation.turn_count, active_generation.provider_session_id.as_deref()),
+        (Some("fresh_after_transport_error"), AgentStatus::Completed, 1, Some("fresh-session-after-missing-live-handle")), "the fallback turn must run in the fresh session");
 }
 
 #[cfg(unix)]
@@ -633,19 +425,15 @@ sys.exit(0)
 async fn test_invoke_agent_rehydrates_from_checkpointed_generation_and_persists_checkpoint_artifact() {
     let pool = test_pool().await; let tempdir = tempfile::tempdir().unwrap(); let workspace_root = tempdir.path().display().to_string();
     let acp = acp_session::runtime(&tempdir.path().join("acp_checkpoint_resume_fixture.py"),
-        r#"import os
-msg = recv()
+        r#"msg = recv()
 if msg is None: sys.exit(1)
 reply(msg, {"protocolVersion": 1})
 msg = recv()
 if msg is None: sys.exit(1)
-cwd = msg.get("params",{}).get("cwd","/tmp")
 session_id = "checkpoint-resume-session"
 reply(msg, {"sessionId": session_id})
 msg = recv()
 if msg is None: sys.exit(1)
-with open(os.path.join(cwd, "resume.json"), "w") as f:
-    f.write('{"ok":true,"mode":"resume"}\n')
 send({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":"Resumed."}}})
 finish_prompt(msg, session_id)
 try:
@@ -657,7 +445,8 @@ sys.exit(0)
     );
     let (idea_id, run_id, stage_exec_id) = new_stage_ids(); let now = Utc::now(); let checkpoint_artifact_id = domain::ids::ArtifactId::new().to_string();
     let fingerprint = read_only_claude_fingerprint("resume-agent", "resume from checkpoint", &workspace_root);
-    ps_seed_named_run(&pool, idea_id, run_id, "wf-resume".into(), "Resume Workflow", &workspace_root, None, Some(now)).await;
+    ps_seed_named_run(&pool, idea_id, run_id, "wf-resume".into(), "Resume Workflow", &workspace_root, Some(now)).await;
+    freeze_empty_output_fixture_tasks(&pool, run_id, &[("resume_stage", "resume-agent")]).await;
     ps_insert_stage(&pool, stage_exec_id, run_id, "resume_stage").await;
     let lineage = domain::session::SessionLineage {
         id: "lineage-resume".into(), agent_id: "resume-agent".into(), session_family_id: Some("proposal-loop".into()),

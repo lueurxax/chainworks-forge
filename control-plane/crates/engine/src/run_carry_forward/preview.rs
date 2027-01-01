@@ -1,9 +1,7 @@
 //! Read-only P039 evidence. A PreparedPlan is not a reservation or execution grant.
 
-mod generations;
 mod historical;
 mod legacy;
-mod provenance;
 mod selection;
 mod target_verification;
 mod tombstones;
@@ -330,12 +328,7 @@ async fn build(pool: &PgPool, input: PreviewInput,
     let source_plan = legacy::compile_source(&source)?;
     let (stage_id, cursor) = legacy::validate_frontier(pool, &source, &source_plan, &observation).await?;
     let (target, target_summary) = compile_target(&input.target, &source, &roots, deadline)?;
-    let inputs = selection::resolve(pool, &source, &source_plan, &roots, &input.selection, deadline,).await?;
-    // A file workflow hands its agents paths, and a version has none.
-    ensure!(
-        target.plan.versioned_outputs || !inputs.iter().any(CanonicalSourceInput::is_record),
-        "target_policy_incompatible: API documents require an API workflow"
-    );
+    let inputs = selection::resolve(pool, &source, &source_plan, &input.selection, deadline,).await?;
     let options = PreviewOptions { limits: InventoryLimits::default(), exclusions: input.selection.excluded_workspace_paths.clone(), };
     let workspace = WorkspacePlanner::preview_with_deadline(&roots.checkout, options.clone(), deadline).await?;
     let repository_git = super::git::text(&roots.repository, &["rev-parse", "--path-format=absolute", "--git-common-dir"], deadline,).await?;
@@ -360,7 +353,6 @@ async fn build(pool: &PgPool, input: PreviewInput,
         + workspace.unstaged.len() as u64;
     ensure!(preserved <= InventoryLimits::default().max_total_bytes, "continuation_budget_exceeded: preservation");
     // Re-observe all content, target definitions and DB semantics before publishing any page.
-    selection::verify_inputs(&inputs, deadline)?;
     let workspace_after = WorkspacePlanner::preview_with_deadline(&roots.checkout, options, deadline).await?;
     ensure!(workspace.digest() == workspace_after.digest(), "source_changed: workspace");
     let (_, target_after) = compile_target(&input.target, &source, &roots, deadline)?;
@@ -390,7 +382,7 @@ async fn build(pool: &PgPool, input: PreviewInput,
     Ok(prepared)
 }
 
-struct Roots { repository: PathBuf, checkout: PathBuf, metadata: PathBuf, held: Vec<(PathBuf, SafeRoot)>, identities: BTreeMap<String, (u64, u64)>, }
+struct Roots { repository: PathBuf, checkout: PathBuf, held: Vec<(PathBuf, SafeRoot)>, identities: BTreeMap<String, (u64, u64)>, }
 
 impl Roots {
     fn derive(source: &Run) -> anyhow::Result<Self> {
@@ -414,7 +406,7 @@ impl Roots {
             identities.insert(name.into(), (info.dev(), info.ino()));
             held.push((path.clone(), root));
         }
-        Ok(Self { repository, checkout, metadata, held, identities, })
+        Ok(Self { repository, checkout, held, identities, })
     }
     fn verify(&self) -> anyhow::Result<()> {
         for (path, root) in &self.held { root.verify_path(path)?; }

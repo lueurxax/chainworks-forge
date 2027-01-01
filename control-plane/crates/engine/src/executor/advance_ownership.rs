@@ -35,10 +35,6 @@ pub(super) struct AdvanceRuntime { claims: AdvanceClaims,
 pub(super) struct ProcessingItem { pub item: WorkItem, pub advance: Option<Arc<AdvanceTask>>, }
 pub(super) enum RuntimeClaim { Advances, Other(WorkItem), }
 
-#[derive(Debug, thiserror::Error)]
-#[error("p114_file_export_pending")]
-pub(super) struct FileExportPending;
-
 pub(super) struct AdvanceTask { run_id: Option<RunId>,
     owner: WriteOwner, abort: tokio::task::AbortHandle, join: tokio::sync::Mutex<(Option<tokio::task::JoinHandle<Result<()>>>, Option<Result<(), String>>,)>,
 }
@@ -347,7 +343,6 @@ fn classify_attempt(outcome: &Result<()>,) -> (&'static str, Option<work_items::
     use work_items::AdvanceAttemptFinish as Finish;
     match outcome {
         Ok(()) => ("ok", Some(Finish::Completed)), Err(error) if is_work_item_requeued(error) => ("owned_requeue", None),
-        Err(error) if error.is::<FileExportPending>() => { ("file_export_pending", Some(Finish::DeferFileExport)) }
         // A transition may already have committed its child and progress.
         // Keep the original claim key for reconciliation before any republish.
         Err(error) if error.is::<db::session_store::transition::PublicationPending>() => {

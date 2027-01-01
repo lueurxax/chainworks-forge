@@ -1,8 +1,7 @@
 use domain::{ ids::RunId, run_carry_forward::{ ContentDigest, EntryRole } , } ; use engine::run_carry_forward::{ preview::{ preview, InputReference,
 PreviewInput, PreviewOutcome, PreviewSelection, PreviewTarget, } , read_manifest, } ; use serde_json::{ json, Value } ; use sqlx::PgPool; use std::{
 collections::BTreeMap, fs } ; use uuid::Uuid; #[allow (dead_code)] mod p039_fixture; use p039_fixture::{ hex, private_file_digests, Fixture } ; const PREPARE
-: &str = "state_7_implementation_started"; const HUMAN_SCHEMA : &str = "blocker_boundary_human_decision_v1"; const HUMAN_BYTES : &[u8] =
-br#"{"schema_version":"blocker_boundary_human_decision_v1","decision_label":"followup_proposal","notes":"Preserve the unresolved human boundary"}"#; async
+: &str = "state_7_implementation_started"; const HUMAN_SCHEMA : &str = "blocker_boundary_human_decision_v1"; const HUMAN_TEXT : &str = r#"{"schema_version":"blocker_boundary_human_decision_v1","decision_label":"followup_proposal","notes":"Preserve the unresolved human boundary"}"#; async
 fn witness (pool : &PgPool, run : RunId) -> ContentDigest { let mut connection = pool.acquire ().await.unwrap (); db::repos::run_continuation_witness::observe
 (&mut connection, run, None).await.unwrap () } async fn database_rows (pool : &PgPool) -> BTreeMap < String, Vec < String >> { fn ident (name : &str) ->
 String { format !("\"{}\"", name.replace ('"', "\"\"")) } let tables : Vec < String > = sqlx::query_scalar (
@@ -43,9 +42,7 @@ f.input.source_run_id).await, denied_witness); assert_eq !(private_file_digests 
 unwrap (), before_index); assert_eq !(fs::read_dir (&f.owned).unwrap ().count (), 0); let retained = db::repos::runs::find_by_id (&f.pool, f.input.
 source_run_id).await.unwrap ().unwrap (); assert_eq !(serde_json::from_str::< Value > (retained.catalog_snapshot_json.as_deref ().unwrap ()).unwrap (),
 historical); } #[tokio::test] async fn structured_carried_reference_reopens_against_original_catalog_after_current_declaration_removal () { let mut f =
-Fixture::new ().await.with_rollout_seed ().await; let path = "quality-gate/blocker-boundary-human-decision.json"; fs::create_dir_all (f.metadata.join (
-"quality-gate")).unwrap (); fs::write (f.metadata.join (path), HUMAN_BYTES).unwrap (); let original = Uuid::new_v4 (); f.artifact (original,
-"blocker_boundary_human_decision", HUMAN_SCHEMA, path, HUMAN_BYTES, ).await; let original_run = db::repos::runs::find_by_id (&f.pool, f.input.source_run_id).
+Fixture::new ().await.with_rollout_seed ().await; let original = f.accept ("blocker_boundary_human_decision", HUMAN_SCHEMA, HUMAN_TEXT).await; let original_run = db::repos::runs::find_by_id (&f.pool, f.input.source_run_id).
 await.unwrap ().unwrap (); let (service, principal, _, _, op) = f.service_prepare ().await; let manifest = read_manifest (&op).await.unwrap (); let activated
 = service.call ("runs.continuation_activate", &principal, json !({ "operation_id" : op.operation_id, "expected_version" : op.version,
 "expected_manifest_sha256" : ContentDigest::from_sha256_hex (op.manifest_sha256.as_deref ().unwrap ()).unwrap (), "caller_request_id" : Uuid::new_v4 () } )).
@@ -74,10 +71,10 @@ before_owned) = (witness (&f.pool, successor).await, private_file_digests (&f.ro
 .. } = preview (&f.pool, input).await.unwrap () else { panic !("structured carried reopen held") } ; let reference = prepared.inputs ().iter ().find (| i | i.
 original_artifact_id == original).unwrap (); assert_eq !(reference.reference, InputReference::CarriedInput { id : installed.input_id.parse ().unwrap () } );
 assert_eq !((reference.original_run_id, reference.immediate_source_run_id, reference.role, reference.mandatory), (f.input.source_run_id, successor, EntryRole
-::ReferenceOnly, true)); assert_eq !(reference.source_contract, HUMAN_SCHEMA); assert_eq !(reference.sha256, ContentDigest::of (HUMAN_BYTES)); assert_eq !(
+::ReferenceOnly, true)); assert_eq !(reference.source_contract, HUMAN_SCHEMA); assert_eq !(reference.sha256, ContentDigest::of (HUMAN_TEXT.as_bytes ())); assert_eq !(
 reference.sha256, before.inputs ().iter ().find (| i | i.original_artifact_id == original).unwrap ().sha256); assert_eq !((&reference.
-historical_approval_relation ["authority"], &reference.historical_approval_relation ["fresh_review_required"]), (&json !("none"), &json !(true))); assert_eq !
-(fs::read (reference.source_path ()).unwrap (), HUMAN_BYTES); let target : Value = serde_json::from_str (&prepared.target ().plan.catalog_snapshot_json).
+historical_approval_relation ["authority"], &reference.historical_approval_relation ["fresh_review_required"]), (&json !("none"), &json !(true))); assert_eq !(db::repos::
+workflow_outputs::read_artifact_uri (&f.pool, reference.original_run_id, reference.source_path ().to_str ().unwrap ()).await.unwrap ().content, HUMAN_TEXT); let target : Value = serde_json::from_str (&prepared.target ().plan.catalog_snapshot_json).
 unwrap (); assert !(target ["contracts"].get (HUMAN_SCHEMA).is_none ()); let retained = db::repos::runs::find_by_id (&f.pool, f.input.source_run_id).await.
 unwrap ().unwrap (); assert_eq !((&retained.catalog_snapshot_json, &retained.catalog_snapshot_hash), (&original_run.catalog_snapshot_json, &original_run.
 catalog_snapshot_hash)); let frozen : Value = serde_json::from_str (retained.catalog_snapshot_json.as_deref ().unwrap ()).unwrap (); assert_eq !(frozen [

@@ -251,7 +251,7 @@ impl Fixture {
             Arc::new(Holds(self.pool.clone())),
         ).unwrap();
         let authority = FixtureJournalAuthority::open(&self._dir.path().canonicalize().unwrap().join("authority"),
-            &self._dir.path().join("db.sqlite"),
+            &self._dir.path().join("db.sqlite.postgresql/identity"),
         ).unwrap();
         acp::xcode_headless_runtime::HeadlessRuntime::new_fixture(self.controller.clone(), coordinator, Arc::new(Trust), authority)
     }

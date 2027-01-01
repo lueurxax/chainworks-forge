@@ -1,5 +1,5 @@
-//! A transition without overrides and without a file export can advance
-//! directly from its confirmed owner state. Active overrides still require
+//! A transition without overrides can advance directly from its confirmed
+//! owner state. Active overrides still require
 //! the expiry journal and rebuilding the affected contract projections.
 use crate::{
     review_storage::bounded,
@@ -13,41 +13,31 @@ pub(super) async fn for_stage(
     pool: &PgPool,
     run: RunId,
     stage: &str,
-) -> Result<(Vec<String>, bool)> {
+) -> Result<Vec<String>> {
     let Some(store) = session_store::get(pool) else {
         ensure!(
             !session_store::bound(pool).await?,
             "override_owner_required"
         );
-        let ids = sqlx::query_scalar(
+        return Ok(sqlx::query_scalar(
             "SELECT override_id FROM artifact_contract_overrides
             WHERE run_id=$1 AND expires_at_stage=$2 AND active=1 ORDER BY created_at ASC",
         )
         .bind(run.to_string())
         .bind(stage)
         .fetch_all(pool)
-        .await?;
-        let export = if ids.is_empty() {
-            sqlx::query_scalar("SELECT chainworks_meta_root IS NOT NULL AND COALESCE(
-                forge.field(CASE WHEN forge.valid_json(workflow_snapshot_json) THEN workflow_snapshot_json END,'$.workflow.execution.artifact_transport'), '') != 'versioned_api'
-                FROM runs WHERE id=$1")
-            .bind(run.to_string()).fetch_one(pool).await?
-        } else {
-            false
-        };
-        return Ok((ids, export));
+        .await?);
     };
     let _admission = session_store::publication_read(pool)
         .await
         .ok_or(crate::review_storage::StorageError::Unavailable)?;
     native::require_confirmed(&store)?;
     let frontier = store.execution_confirmed();
-    let result=bounded(sqlx::query_as(
+    let result=bounded(sqlx::query_scalar(
         r#"SELECT ARRAY(SELECT o.identity FROM public.publication_guards o
                   WHERE o.store_id=s.store_id AND o.relation='control_artifact_contract_overrides'
                     AND o.facts->>'run_id'=$3 AND o.facts->>'expires_at_stage'=$4 AND o.facts->>'active'='1'
-                  ORDER BY (o.facts->>'created_at') COLLATE "C",o.identity),
-                 r.facts->>'chainworks_meta_root' IS NOT NULL AND p.facts->>'versioned_api'='0'
+                  ORDER BY (o.facts->>'created_at') COLLATE "C",o.identity)
            FROM public.session_stores s JOIN public.execution_frontiers f USING(store_id)
            JOIN public.publication_guards r ON r.store_id=s.store_id AND r.relation='control_runs'
              AND r.identity=$3 AND r.facts->>'id'=r.identity

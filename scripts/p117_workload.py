@@ -16,49 +16,50 @@ from p117_evidence import PEER, PRIOR, sha256, verify_candidate
 from p117_load_trace import attach_trace, require, verify_trace, writer_timings
 from p117_load_search import search_protocol, search_trial, verify_search
 
-ORDERS = {1: ('FA','AF','FA'), 10: ('AF','FA','AF')}
+TIERS = (1, 10)
+REPETITIONS = 3
 WAVES = 4
 COMMANDS = 20
 
 
 def protocol():
-    return {'version':'p117_load_postgresql_v7', 'build_profile':'release, as embedded by scripts/embed-control-plane-daemon.sh',
-            'preparation':'both transports require completed startup read projections for all imported targets and the paused run before provider release', 'orders':ORDERS, 'waves':WAVES, 'commands_per_kind':COMMANDS,
+    return {'version':'p117_load_postgresql_v8', 'build_profile':'release, as embedded by scripts/embed-control-plane-daemon.sh',
+            'preparation':'completed startup read projections for all imported targets and the paused run before provider release',
+            'tiers':TIERS, 'repetitions':REPETITIONS, 'waves':WAVES, 'commands_per_kind':COMMANDS,
             'db1':{'start_ms':1000, 'alternating_command_interval_ms':120, 'reader_release_ms':4000,
                    'outcome':'first committed journal and bound domain state, 25ms monotonic polling',
                    'queue':'durable advance_run scheduled_at to started_at plus DbWriter queue/lock trace',
-                   'comparison':'per kind per tier each API window nearest-rank p95 and p99 <= max corresponding file percentile; p95 < 2000 ms'},
+                   'criteria':'per kind in each of three windows per tier, nearest-rank p95 < 2000 ms with no error, timeout, busy or unverified command; '
+                              'every registered publication accepted exactly once; p99 reported without a limit'},
             'db2':search_protocol(),
             'db3':'wait for imported startup jobs and retry command eligibility before first send, two arms with eight publications, four committed unread and four commands interlocked by native control_runs row locks, replay all eight, race one key against changed bytes'}
 
 
 def documents():
     # Four reproducible UTF-8 histories. The original sampler chooses the same
-    # 4/32 KiB windows and intentional repeats for both transports.
+    # 4/32 KiB windows and intentional repeats in every window.
     return [b''.join(hashlib.sha256(f'p117-load-v1/{doc}/{line}'.encode()).hexdigest().encode() + b'\n'
                      for line in range(1024)) for doc in range(4)]
 
 
 def drivers():
     sys.path.insert(0,str(PRIOR))
-    import common  # imports the legacy db/measure driver; restore native-cutover lookup order
+    import common  # puts the shared db helpers first; restore native-cutover lookup order
     sys.path.insert(0,str(PRIOR))
-    import load
     import verify_load
     import summarize
-    return load, verify_load, summarize
+    return verify_load, summarize
 
 
 FAILURE_READS = {
-    'artifact-index.json': """SELECT a.run_id,a.stage_id,a.name,a.agent_execution_id,
-        ai.artifact_id IS NOT NULL AS indexed FROM artifacts a
-        LEFT JOIN artifact_index ai ON ai.run_id=a.run_id AND ai.artifact_id=a.id
-        WHERE a.name IN ('history_alpha','history_beta') LIMIT 1000""",
+    'accepted-versions.json': """SELECT v.run_id,g.stage_execution_id,g.agent_execution_id,v.generation,v.name,v.sha256
+        FROM workflow_output_versions v JOIN workflow_output_generations g USING(run_id,generation)
+        WHERE v.name IN ('history_alpha','history_beta') ORDER BY v.run_id,v.generation LIMIT 1000""",
     'unfinished-work.json': """SELECT id,kind,status,run_id,stage_id,attempt_count,started_at,last_error
         FROM work_items WHERE status<>'completed' ORDER BY created_at LIMIT 200"""}
 
 
-def run_window(binary, digest, outfile, tier, arm):
+def run_window(binary, digest, outfile, tier):
     from p117_postgres_window import run_window as collect
     from p117_load_trace import storage_driver
     verify_candidate(binary, digest)
@@ -66,10 +67,9 @@ def run_window(binary, digest, outfile, tier, arm):
     evidence = outfile.with_name(outfile.stem + '-fixture')
     evidence.mkdir(mode=0o700)
     with isolated_postgres(evidence) as (_, port):
-        lab = driver.TrialLab(binary, port, archive_peer=arm == 'F')
+        lab = driver.TrialLab(binary, port)
         try:
-            collect(lab, {'A': 'api', 'F': 'files'}[arm], tier, WAVES, COMMANDS, outfile,
-                    documents(), driver)
+            collect(lab, tier, WAVES, COMMANDS, outfile, documents(), driver)
         except Exception:
             # The cause can be minutes older than the failure. Keep the whole log.
             log = lab.root / 'daemon.log'
@@ -99,7 +99,7 @@ def run_window(binary, digest, outfile, tier, arm):
 
 
 def verify_windows(binary_hash, directory, tier, candidate=None):
-    _, verifier, summary = drivers()
+    verifier, summary = drivers()
     if not __debug__:
         raise ValueError('native workload oracles require Python assertions enabled')
     search_path = directory/'marked-search.json'
@@ -110,29 +110,26 @@ def verify_windows(binary_hash, directory, tier, candidate=None):
         (directory/'marked-search-verification.json').write_text(json.dumps(search,indent=2)+'\n')
     expected, workload = verifier.expected_workload(documents(),tier)
     observations = {}
-    for repetition, order in enumerate(ORDERS[tier],1):
-        for arm in order:
-            path = directory / f'load-{repetition}-{arm}.json'
-            raw = json.loads(path.read_text())
-            if (raw.get('storage') != 'postgresql' or raw.get('wal_basis') != 'current_insert_lsn_minus_redo_lsn'
-                    or raw['binary_sha256'] != binary_hash or raw['mode'] != {'A':'api','F':'files'}[arm]
-                    or raw['tier'] != tier or raw['waves'] != WAVES):
-                raise ValueError(f'window identity mismatch: {path.name}')
-            recovery = raw['fixture_recovery']
-            prepared = {raw['workload_frozen_transports'][0]['run_id'],
-                        *(row['run_id'] for row in raw['operator_frozen_transports'])}
-            if (len(prepared) != 2 * COMMANDS + 1 or recovery['completed'] != sorted(prepared)
-                    or not 0 <= recovery['after_ready_ms'] <= 120000):
-                raise ValueError(f'operator recovery missing: {path.name}')
-            check = verifier.inspect(raw,expected,workload)
-            if (check['agent_concurrency_at_barrier'] != 2*tier
-                    or sum(group['live'] for group in check['provider_mix']) != 2*tier):
-                raise ValueError(f'unverified provider concurrency in {path.name}')
-            observations[path.name] = {'sha256':sha256(path),'queue_waits':verify_trace(raw), **check}
-    measured = summary.summarize(directory,tier,ORDERS[tier])
+    for repetition in range(1, REPETITIONS + 1):
+        path = directory / f'load-{repetition}.json'
+        raw = json.loads(path.read_text())
+        if (raw.get('storage') != 'postgresql' or raw.get('wal_basis') != 'current_insert_lsn_minus_redo_lsn'
+                or raw['binary_sha256'] != binary_hash or raw['tier'] != tier or raw['waves'] != WAVES):
+            raise ValueError(f'window identity mismatch: {path.name}')
+        recovery = raw['fixture_recovery']
+        prepared = {raw['workload_frozen_transports'][0]['run_id'],
+                    *(row['run_id'] for row in raw['operator_frozen_transports'])}
+        if (len(prepared) != 2 * COMMANDS + 1 or recovery['completed'] != sorted(prepared)
+                or not 0 <= recovery['after_ready_ms'] <= 120000):
+            raise ValueError(f'operator recovery missing: {path.name}')
+        check = verifier.inspect(raw,expected,workload)
+        if (check['agent_concurrency_at_barrier'] != 2*tier
+                or sum(group['live'] for group in check['provider_mix']) != 2*tier):
+            raise ValueError(f'unverified provider concurrency in {path.name}')
+        observations[path.name] = {'sha256':sha256(path),'queue_waits':verify_trace(raw), **check}
+    measured = summary.summarize(directory,tier,REPETITIONS)
     return {'verification':observations,'comparison':measured,
-            'db1_response_thresholds': (measured['all_api_inside_file_ceiling'] and measured['all_below_2s']
-                and measured['errors_or_unverified']==0 and measured['matched_publications']
+            'db1_response_thresholds': (measured['all_below_2s'] and measured['errors_or_unverified']==0
                 and all(not w['errors'] for w in measured['windows'])
                 and all(c['writer_traced']==COMMANDS and not (c['timeouts'] or c['busy'])
                         and 'followthrough_from_send_ms' in c for w in measured['windows'] for c in w['commands'].values())),
@@ -383,7 +380,7 @@ def loaded_restart(binary, digest, deliveries):
         def command_targets(self, count, label):
             verify_candidate(binary,digest)
             self.label = label
-            rid,_ = load.setup(self,'api',0,documents(),WAVES)
+            rid,_ = load.setup(self,0,documents(),WAVES)
             self.rid = rid
             common.write(self.root/'window-start',time.monotonic())
             rows = common.wait_for(lambda: self.versions_if_complete(),timeout=150,description='eight accepted native versions')

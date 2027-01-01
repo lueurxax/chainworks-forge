@@ -74,17 +74,18 @@ impl Fixture {
 
 fn snapshot_hash(snapshot: &str) -> String { format!("{:x}", Sha256::digest(snapshot.as_bytes())) }
 
-async fn setup_fixture(pause_reason: &str) -> Fixture {
+async fn setup_fixture(pause_reason: &str) -> Fixture { setup_fixture_after(pause_reason, None).await }
+
+/// `targeted_retry` is what the finished source attempt was queued with.
+async fn setup_fixture_after(pause_reason: &str, targeted_retry: Option<serde_json::Value>) -> Fixture {
+    let targeted_retry = targeted_retry.map(|value| format!(r#""targeted_retry":{value},"#)).unwrap_or_default();
     let pool = crate::pg_fixture::open("").await.unwrap();
     let writer = Arc::new(db::writer::DbWriter::new(pool.clone()));
     db::writer::register_shared_writer(&pool, writer).await.unwrap();
     let handler = CommandHandler::new(pool.clone(), event_bus::new_bus(64), WorkQueue::new(pool.clone()),);
     let (idea_id, run_id, workspace) = (IdeaId::new(), RunId::new(), tempfile::tempdir().unwrap());
     let workspace_root = workspace.path().to_string_lossy().into_owned();
-    let backlog_path = workspace.path().join(format!(".chainworks/runs/{run_id}/reviews/proposal/score-lift-backlog.json"));
-    std::fs::create_dir_all(backlog_path.parent().unwrap()).unwrap();
-    std::fs::write(&backlog_path, r#"{"review_pass_id":"current-review-pass","items":[{"id":"CURRENT-001"}]}"#,).unwrap();
-    let workflow_snapshot = r#"{"workflow":{"id":"p058_deadline_resume"},"initial_state":"state_5_proposal_refined","states":{"state_5_proposal_refined":{"label":"Proposal refinement","owner":"proposal_writer","type":"end"}}}"#.to_owned();
+    let workflow_snapshot = r#"{"workflow":{"id":"p058_deadline_resume","execution":{"artifact_transport":"versioned_api"}},"initial_state":"state_5_proposal_refined","states":{"state_5_proposal_refined":{"label":"Proposal refinement","owner":"proposal_writer","type":"end"}}}"#.to_owned();
     let catalog_snapshot = format!(
         r#"{{"artifacts":{{"score_lift_backlog":"${{CHAINWORKS_META_ROOT:-.chainworks}}/reviews/proposal/score-lift-backlog.json"}},"backend_profiles":{{"claude_writer_primary":{{"provider":"claude_acp","model":"opus","effort":"high","max_turns":12}},"codex_reasoning":{{"provider":"codex_acp","model":"gpt-6-sol","effort":"high","max_turns":16}},"lead_profile":{{"provider":"claude_acp","model":"sonnet"}}}},"permission_profiles":{{"lead_perm":{{}}}},"contracts":{{"lead_contract":{{"format":"json"}}}},"agents":[{{"id":"proposal_writer","backend_profile":"claude_writer_primary","output_contract":"proposal_v1"}},{{"id":"lead_orchestrator","system_role":"lead","backend_profile":"lead_profile","permission_profile":"lead_perm","lead_resolution_contract":"lead_contract"}}],"escalation_policies":[{{"policy_id":"{POLICY_ID}","schema_version":"escalation_policy_v1","enabled_default":true,"applies_to":{{"agent_id":"proposal_writer"}},"max_chain_attempts":4,"max_chain_wall_clock_seconds":120,"triggers":["transport_failure"],"tiers":[{{"tier_id":"primary_retry","kind":"same_backend_retry","max_attempts":1}},{{"tier_id":"{CURRENT_TIER_ID}","kind":"backend_profile","backend_profile_id":"codex_reasoning","max_attempts":2}},{{"tier_id":"human_pause","kind":"pause"}}]}}]}}"#
     );
@@ -142,11 +143,13 @@ async fn setup_fixture(pause_reason: &str) -> Fixture {
         &WorkItem { id: "p058-deadline-source-invoke".into(),
             kind: WorkItemKind::InvokeAgent,
             payload_json: format!(
-                r#"{{"run_id":"{run_id}","stage_id":"state_5_proposal_refined","stage_execution_id":"{source_stage_execution_id}","agent_id":"proposal_writer","provider":"claude_acp","backend_profile_id":"claude_writer_primary","model":"opus","effort":"high","max_turns":12,"prompt":"Refine the proposal\n\n### Authoritative Proposal Review Backlog\n- review_pass_id: `stale-review-pass`","output_contract":"proposal_v1","task_outputs":["proposal_current"],"declared_outputs":[],"p058_claimed":{{"agent_execution_id":"{source_agent_execution_id}"}}}}"#
+                r#"{{"run_id":"{run_id}","stage_id":"state_5_proposal_refined","stage_execution_id":"{source_stage_execution_id}","agent_id":"proposal_writer","provider":"claude_acp","backend_profile_id":"claude_writer_primary","model":"opus","effort":"high","max_turns":12,"prompt":"Refine the proposal\n\n### Authoritative Proposal Review Backlog\n- review_pass_id: `stale-review-pass`","output_contract":"proposal_v1","task_outputs":["proposal_current"],"declared_outputs":[],{targeted_retry}"p058_claimed":{{"agent_execution_id":"{source_agent_execution_id}"}}}}"#
             ),
-            status: WorkItemStatus::Completed, run_id: Some(run_id), stage_id: Some("state_5_proposal_refined".into()), created_at: now - Duration::minutes(5),
-            scheduled_at: now - Duration::minutes(5), attempt_count: 1, last_error: None, },
+            status: WorkItemStatus::Pending, run_id: Some(run_id), stage_id: Some("state_5_proposal_refined".into()), created_at: now - Duration::minutes(5),
+            scheduled_at: now - Duration::minutes(5), attempt_count: 0, last_error: None, },
     ).await.unwrap();
+    sqlx::query("UPDATE work_items SET status='running',attempt_count=1 WHERE id='p058-deadline-source-invoke'").execute(&pool).await.unwrap();
+    sqlx::query("UPDATE work_items SET status='completed',completed_at=$1 WHERE id='p058-deadline-source-invoke'").bind(now.to_rfc3339()).execute(&pool).await.unwrap();
 
     Fixture { pool, handler, run_id, source_stage_execution_id, source_agent_execution_id, ledger_created_at, _workspace: workspace, }
 }
@@ -203,29 +206,12 @@ async fn assert_resumed_codex_state(fixture: &Fixture,
 }
 
 #[tokio::test]
-async fn p095_targeted_retry_rehydrates_current_proposal_backlog_before_enqueue() {
-    let fixture = setup_fixture("escalation_deadline_elapsed").await;
-    fixture.retry_source_stage().await.expect("targeted retry should be scheduled");
-    let pending = fixture.pending_invocations().await;
-    let payload: serde_json::Value = serde_json::from_str(&pending[0].payload_json).unwrap();
-    let prompt = payload["prompt"].as_str().unwrap();
-    assert!(prompt.contains("review_pass_id: `stale-review-pass`"));
-    assert!(
-        prompt.rfind("review_pass_id: `current-review-pass`")
-            > prompt.rfind("review_pass_id: `stale-review-pass`"),
-        "the current materialized backlog must override copied retry history");
-}
-
-#[tokio::test]
 async fn p095_targeted_retry_refreshes_active_ledger_and_applies_its_backend_profile() {
-    let fixture = setup_fixture("escalation_deadline_elapsed").await;
+    let fixture = setup_fixture_after("escalation_deadline_elapsed",
+        Some(serde_json::json!({ "escalation": { "ledger_id": LEDGER_ID, "tier_id": "claude_writer_fallback", "tier_kind_raw": "backend_profile" } })),).await;
     sqlx::query(
         "UPDATE escalation_ledger SET status_raw = 'active', stage_execution_id = 'prior-p058-resume', current_tier_id = $1, current_tier_kind_raw = 'backend_profile' WHERE id = $2",
     ).bind(CURRENT_TIER_ID).bind(LEDGER_ID).execute(&fixture.pool).await.unwrap();
-    sqlx::query(
-        "UPDATE work_items SET payload_json = (payload_json::jsonb||jsonb_build_object('targeted_retry',coalesce(payload_json::jsonb->'targeted_retry','{}'::jsonb)||jsonb_build_object('escalation',$1::text::jsonb)))::text WHERE id = 'p058-deadline-source-invoke'",
-    ).bind(serde_json::json!({ "ledger_id": LEDGER_ID, "tier_id": "claude_writer_fallback", "tier_kind_raw": "backend_profile" }).to_string(),)
-    .execute(&fixture.pool).await.unwrap();
 
     fixture.retry_source_stage().await.expect("targeted retry should use the active ledger tier");
     let pending = &fixture.pending_invocations().await[0];
@@ -240,7 +226,7 @@ async fn p095_targeted_retry_refreshes_active_ledger_and_applies_its_backend_pro
     assert!(claim.is_some(),
         "targeted retry InvokeAgent should be claimed; work items: {:?}",
         work_items::list_by_run(&fixture.pool, fixture.run_id).await.unwrap());
-    let claimed = engine::executor::claim_next_invoke_agent_with_start(&fixture.pool).await.unwrap().expect("targeted retry InvokeAgent should be claimed");
+    let claimed = claim.unwrap();
     let exec = agent_executions::find_by_id(&fixture.pool, claimed.agent_execution_id).await.unwrap().expect("claim should persist an agent execution");
     assert_eq!((exec.provider.as_str(), exec.model.as_deref(), exec.backend_profile_id.as_deref()), ("codex", Some("gpt-6-sol"), Some("codex_reasoning")));
 }
@@ -332,10 +318,7 @@ async fn p058_operator_resume_exhausted_chain_atomically_queues_explicit_tier() 
     assert_eq!(payload.pointer("/operator_retry_instruction/scope_kind"), Some(&serde_json::json!("targeted_retry")));
     assert_eq!(payload.pointer("/targeted_retry/reason"), Some(&serde_json::json!("p058_exhausted_chain_resume")));
     let prompt = payload["prompt"].as_str().unwrap();
-    assert!(
-        prompt.rfind("review_pass_id: `current-review-pass`")
-            > prompt.rfind("review_pass_id: `stale-review-pass`")
-            && prompt.contains("review_pass_id: `stale-review-pass`"));
+    assert!(prompt.starts_with("Refine the proposal"));
     assert_eq!(
         pg_test_support::scalar!(i64; &fixture.pool, "SELECT COUNT(*) FROM retry_stage_execution_authorities WHERE target_stage_execution_id = $1 AND authority_state = 'active'", retry_stage_execution_id.to_string()),
         1);

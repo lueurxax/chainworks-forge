@@ -145,7 +145,7 @@ def verify_cut(row, source, control):
             'author bundle was missing, replaced or duplicated')
     final = row['final']
     frozen = final['frozen_transport']
-    require(frozen['run_id'] == rid and frozen['effective'] == frozen['stored_value'] == 'versioned_api'
+    require(frozen['run_id'] == rid and frozen['artifact_transport'] == 'versioned_api'
             and frozen['workflow_snapshot_hash'] == final['workflow_snapshot_hash']
             and final['stages'][1]['id'] == match['stage_execution_id']
             and final['workflow_snapshot_hash'] == control['final']['workflow_snapshot_hash']
@@ -197,7 +197,7 @@ def run_archive(lab, binary, archives, case, out):
             rpc = listen(stack,lab.root/'submit.sock')
             release = listen(stack,lab.root/'end-turn.sock')
             lab.start()
-            label, response, _, _ = scoped(lab,source,case,'api','reply-loss')
+            label, response, _, _ = scoped(lab,source,case,'reply-loss')
             rid = row['id'] = response['id']
             caller = stack.enter_context(rpc.accept()[0])
             caller.settimeout(15)
@@ -280,7 +280,7 @@ def run_archive(lab, binary, archives, case, out):
             AND stage_id='approve' AND decision IN ('approved','granted')""",(rid,)))
         row['author_invocations'] = len(lab.read("""SELECT a.id FROM agent_executions a
             JOIN stage_executions s ON s.id=a.stage_execution_id WHERE s.run_id=? AND s.stage_id='author'""",(rid,)))
-        row['final'] = summary(lab,rid,label,'api')
+        row['final'] = summary(lab,rid,label)
         row['observation_deadline_reached'] = False
     finally:
         write(out, report)

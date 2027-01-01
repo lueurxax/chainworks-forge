@@ -37,7 +37,7 @@ agent_execution_id.unwrap ()), "expected_previous_decision_id" : null, "criterio
 "The pinned draft still records the external prerequisite hold", "evidence" : [{ "source" : proposal, "selector" : { "type" : "json_pointer", "pointer" :
 "/status" } } ] } ] } ]); } } Ok (review) } } #[async_trait] impl acp::adapters::AcpAdapter for ArchiveReview { fn provider_name (&self) -> &str { "claude" }
 async fn execute (&self, req : ExecutionRequest) -> Result < ExecutionResult > { let task = req.prompt.lines ().find_map (| line | line.strip_prefix (
-"## Task: ")).context ("missing dispatched task")?; let inputs = req.input_manifest.as_ref ().and_then (| m | m.workflow_records ()).unwrap_or_default (); let
+"## Task: ")).context ("missing dispatched task")?; let inputs = req.input_manifest.as_ref ().map (| m | m.workflow_records ()).unwrap_or_default (); let
 input = | name | { inputs.iter ().find (| r | r.name == name).context ("missing actual input") } ; let archive_input = | name : &str | { self.case ["inputs"]
 [name] ["content"].as_str ().unwrap ().to_string () } ; let mut outputs = BTreeMap::< String, String >::new (); let round = * self.accepted_rounds.lock ().
 unwrap (); match task { "normalize_idea_and_open_run" => { outputs.insert ("idea_brief".into (), json !({ "goal" : "P070 archived review obligations" } ).
@@ -80,8 +80,7 @@ summary : Value = serde_json::from_str (&archive_body ("revision_summary"))?; su
 anyhow::bail !("unexpected archive task {task}"), } let mut result = ExecutionResult::from_durable_submission (req.agent_execution_id.context (
 "missing execution id")?, ); result.session_generation_id = req.session_generation_id; result.discovered_artifacts = outputs.into_iter ().map (| (name, body)
 | acp::DiscoveredArtifact { name, content : body.into_bytes (), source_path : None, source_kind : acp::DiscoveredArtifactSourceKind::ProviderEnvelope, } ).
-collect (); Ok (result) } } async fn replay (transport : &str, decide : bool) -> Result < Value > { let FrozenRun { pool, run_id, _dir, .. } = frozen_run (
-transport, true).await?;
+collect (); Ok (result) } } async fn replay (decide : bool) -> Result < Value > { let FrozenRun { pool, run_id, _dir, .. } = frozen_run (true).await?;
 // The original proposal declares these repository evidence files. Recreate
 // that part of its workspace so the ordinary readiness validator can run.
 let root = std::path::Path::new (env !("CARGO_MANIFEST_DIR")).join ("../../.."); for rel in ["operator-readback/p084-full-surface.fixture.json",
@@ -106,7 +105,7 @@ max (std::time::Duration::from_millis (50))).await; } } ; let stopped_status = m
 unwrap (); let stages : Vec < _ > = stages::list_by_run (&pool, run_id).await?.into_iter ().map (| s | (s.stage_id, s.status, s.attempt_number)).collect ();
 let queue : Vec < _ > = work_items::list_by_run (&pool, run_id).await?.into_iter ().map (| w | { (w.kind, w.stage_id, w.status, w.scheduled_at, w.
 attempt_count, w.last_error, ) } ).collect (); anyhow::bail !(
-"P070 {transport} decide={decide} run={run_id} timed_out={} status={:?} current={:?} idle_polls={idle_polls} now={} stages={stages:?} queue={queue:?}",
+"P070 decide={decide} run={run_id} timed_out={} status={:?} current={:?} idle_polls={idle_polls} now={} stages={stages:?} queue={queue:?}",
 stopped_status.is_none (), run.status, run.current_state, chrono::Utc::now ()); } assert !(before_review); assert_eq !(* provider.accepted_rounds.lock ().
 unwrap (), 2); let view = db::repos::review_context::readback (&pool, run_id).await?; let origin = view.passes.iter ().find (| p | p.answered_item_count == 9)
 .context ("missing P070 origin")?; assert_eq !(origin.items.len (), 9); assert_eq !(origin.verified_item_count, 0); assert_eq !(origin.reopened_item_count, 0)
@@ -116,14 +115,13 @@ decision in &origin.decisions { assert_eq !(decision.decision.item_id, DEFERRED)
 } let frontier = workflow_outputs::current_generation (&pool, run_id).await?; let summary = workflow_outputs::read_at (&pool, run_id,
 "proposal_review_summary", frontier).await?.context ("accepted review summary missing")?; let summary : Value = serde_json::from_str (&summary.content)?;
 assert_eq !(summary ["pass"], true); assert_eq !(summary ["blocker_count"], 0); assert_eq !(summary ["review_pass_id"], origin.review_pass_id); Ok (json !({
-"transport" : transport, "historical_origin" : provider.case ["review_pass_id"], "replay_run_id" : run_id, "source_review_pass_id" : origin.
+"transport" : "versioned_api", "historical_origin" : provider.case ["review_pass_id"], "replay_run_id" : run_id, "source_review_pass_id" : origin.
 source_review_pass_id, "accepted_next_review" : origin.review_pass_id, "reviewed_proposal" : origin.reviewed_proposal, "coverage_archive_member" : provider.
 responses ["coverage"] ["member"], "coverage_archive_sha256" : provider.responses ["coverage"] ["sha256"], "global_verdict" : summary ["decision"],
 "blocker_count" : summary ["blocker_count"], "answered" : origin.answered_item_count, "verified" : origin.verified_item_count, "reopened" : origin.
 reopened_item_count, "items" : origin.items, "independent_decisions" : origin.decisions } ), ) } #[test] fn
-review_context_p070_r4_accepted_next_review_in_both_transports () -> Result < () > { std::thread::Builder::new ().stack_size (16 * 1024 * 1024).spawn (|| ->
-Result < () > { let runtime = tokio::runtime::Builder::new_current_thread ().enable_all ().build ()?; let mut cases = Vec::new (); for transport in ["files",
-"versioned_api"] { for decide in [false, true] { cases.push (runtime.block_on (replay (transport, decide))?); } } if let Some (archive_report) = std::env::
+review_context_p070_r4_accepted_next_review () -> Result < () > { std::thread::Builder::new ().stack_size (16 * 1024 * 1024).spawn (|| ->
+Result < () > { let runtime = tokio::runtime::Builder::new_current_thread ().enable_all ().build ()?; let mut cases = Vec::new (); for decide in [false, true] { cases.push (runtime.block_on (replay (decide))?); } if let Some (archive_report) = std::env::
 var_os ("CHAINWORKS_REVIEW_CONTEXT_ARCHIVE_REPORT") { let report = std::path::Path::new (&archive_report).with_file_name ("p070-r4-next-review.json"); if let
 Some (parent) = report.parent () { std::fs::create_dir_all (parent)?; } std::fs::write (report, serde_json::to_vec_pretty (&json !({ "scenario" :
 "explicit_v1_adoption_of_nine_original_obligations", "cases" : cases } ))?)?; } Ok (()) } )?.join ().expect ("archive replay thread panicked") }

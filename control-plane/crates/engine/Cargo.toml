@@ -3,10 +3,6 @@ name = "engine"
 version = "0.1.0"
 edition = "2021"
 
-[features]
-# Explicit proving build only: normal daemon builds contain no pause hook.
-p114-crash-proof = []
-
 [dependencies]
 domain = { path = "../domain" }
 db = { path = "../db" }

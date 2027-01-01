@@ -185,7 +185,7 @@ The new attempt records a new effect for the released step. Steps that an earlie
 
 An effect of any kind that was [never dispatched](execution-truth-and-recovery.md#never-dispatched-release-effects) needs no decision. Recovery releases it after its lease expires, and steps 3 and 4 then apply to a push or an upload as well.
 
-`not_performed` is refused for a push, an upload and every effect of a file run. `effects.mark_conflict` and `effects.mark_unrecoverable` refuse it too, because it resolves the effect.
+`not_performed` is refused for a push and an upload. `effects.mark_conflict` and `effects.mark_unrecoverable` refuse it too, because it resolves the effect.
 
 Before every versioned release commit, Forge searches the branch for a commit whose message names the same run and stage. If there is one, or if the search fails, it writes nothing. The new effect moves to `needs_reconciliation`, its `last_error` names the commit it found, and the run stays held. A wrong `not_performed` therefore cannot add a second commit while the first one is on the branch, even if the worktree has changed since. A commit that was removed from the branch, for example by a reset, is not found and can be made again.
 

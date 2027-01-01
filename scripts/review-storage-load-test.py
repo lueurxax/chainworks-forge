@@ -167,19 +167,22 @@ class OperatorSetupTests(unittest.TestCase):
             return [{"store_id": store, "import_sha256": "a" * 64}]
         lab = SimpleNamespace(native=True, read=binding, postgres_port=45678)
         docker = "b" * 64 + " 127.0.0.1:45678->5432/tcp\n"
-        def observe(rows, mode="api", owners=docker):
+        def observe(rows, owners=docker):
             with patch.object(LOAD.subprocess, "check_output", side_effect=[owners, json.dumps(rows)]) as read:
-                result = LOAD.StorageLab.check_transport(lab, run, mode)
+                result = LOAD.StorageLab.check_transport(lab, run)
             query = read.call_args[0][0][-1]
             for value in (store, "a" * 64, run, "control_run_snapshots"):
                 self.assertIn(value, query)
             return result
-        self.assertEqual(observe([[raw, sha]])["workflow_snapshot_hash"], sha)
+        self.assertEqual(observe([[raw, sha]]), {
+            "run_id": run, "artifact_transport": "versioned_api", "workflow_snapshot_hash": sha})
         for rows in ([], [[raw, sha], [raw, sha]], [[raw, "0" * 64]]):
             with self.assertRaises(AssertionError):
                 observe(rows)
-        with self.assertRaises(AssertionError):
-            observe([[raw, sha]], "files")
+        for execution in ({"artifact_transport": "other"}, {}):
+            other = json.dumps({"workflow": {"execution": execution}})
+            with self.assertRaisesRegex(AssertionError, "expected versioned_api"):
+                observe([[other, hashlib.sha256(other.encode()).hexdigest()]])
         for owners in ("", docker * 2, docker.replace("127.0.0.1", "0.0.0.0")):
             with self.assertRaises(AssertionError):
                 observe([[raw, sha]], owners=owners)

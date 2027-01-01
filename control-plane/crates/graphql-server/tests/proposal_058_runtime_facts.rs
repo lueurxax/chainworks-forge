@@ -9,13 +9,15 @@ use schema_fixture::make_schema;
 use chrono::Utc;
 use db::repos::{
     agent_execution_discovery_diagnostics, agent_execution_runtime_facts,
-    agent_retry_budget_ledger, artifact_contracts, artifacts,
+    agent_retry_budget_ledger, artifacts,
 };
 use domain::agent::{AgentExecutionRuntimeFacts, AgentFailureKind, AgentOutputSettlement};
 use domain::artifact::Artifact;
 use domain::artifact_contracts::ActiveArtifactGenerationInput;
 use domain::discovery::AgentExecutionDiscoveryDiagnostics;
 use domain::escalation::{EscalationEvent, EscalationExecutionMetadata, EscalationLedger};
+#[path = "../../db/tests/fixtures/contract_import.rs"]
+mod contract_import;
 #[path = "../../domain/test-support/records.rs"]
 mod test_records;
 use domain::ids::{AgentExecutionId, ArtifactId, RunId, StageExecutionId};
@@ -245,7 +247,7 @@ async fn proposal_058_artifact_projection_populates_source_generation_fields() {
         ..crate::test_records::test_artifact(run_id)
     }).await.unwrap();
     db::repos::projections::rebuild_all_for_run(&pool, run_id).await.unwrap();
-    artifact_contracts::upsert_generation_and_rebuild(&pool, ActiveArtifactGenerationInput {
+    crate::contract_import::import(&pool, ActiveArtifactGenerationInput {
         run_id, artifact_id, contract_id: "prepush_review_v1".into(),
         canonical_path: "review/prepush.json".into(), raw_path: "review/prepush.json".into(),
         raw_status: "PASS".into(), generation_id: "generation-1".into(),
@@ -267,5 +269,6 @@ async fn proposal_058_artifact_projection_populates_source_generation_fields() {
     assert_eq!(a["sourceWorkItemId"], "work-item-1");
     assert_eq!(a["supersedesArtifactGenerationId"], "generation-0");
     assert_eq!(a["outputSettlement"], "VALID_OUTPUTS_FROM_COMPLETED_EXECUTION");
-    assert_eq!(a["sourceGenerationVerified"], false);
+    // A record is accepted together with its source, so its source is always verified.
+    assert_eq!(a["sourceGenerationVerified"], true);
 }

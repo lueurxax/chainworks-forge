@@ -1,3 +1,5 @@
+#[path = "fixtures/contract_import.rs"]
+mod contract_import;
 #[path = "fixtures/artifact_generation.rs"]
 mod generation;
 #[path = "../../domain/test-support/records.rs"]
@@ -58,7 +60,23 @@ async fn active_index(pool: &sqlx::PgPool, run_id: RunId) -> serde_json::Value {
 }
 
 async fn upsert(pool: &sqlx::PgPool, input: ActiveArtifactGenerationInput) {
-    artifact_contracts::upsert_generation_and_rebuild(pool, input).await.unwrap();
+    contract_import::import(pool, input).await.unwrap();
+}
+
+/// Commits one record of the system and indexes its contract, as the evaluator does.
+async fn commit_record(pool: &sqlx::PgPool, run_id: RunId, name: &str, raw_status: &str, body: serde_json::Value) {
+    use db::repos::workflow_outputs::{commit, CommitOutputs};
+    let stage = domain::ids::StageExecutionId::new().to_string();
+    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,'state_9_quality_gate_boundary_evaluated','Boundary','running',$3)")
+        .bind(&stage).bind(run_id.to_string()).bind(Utc::now().to_rfc3339()).execute(pool).await.unwrap();
+    let body = body.to_string();
+    let outputs = std::collections::BTreeMap::from([(name.to_owned(), body.clone())]);
+    let generation = commit(pool, &CommitOutputs { run_id, stage_execution_id: &stage, agent_execution_id: None, expected_generation: 0,
+        idempotency_key: &format!("p094-{name}-{run_id}"), inputs: &[], outputs: &outputs }).await.unwrap();
+    let uri = format!("chainworks://runs/{run_id}/workflow-outputs/{generation}/{name}");
+    let input = ActiveArtifactGenerationInput { raw_path: uri.clone(),
+        ..generation::artifact_generation(run_id, ArtifactId::new(), &uri, &format!("{name}_v1"), name, raw_status) };
+    contract_import::import_body(pool, input, body.as_bytes()).await.unwrap();
 }
 
 async fn upsert_raw(
@@ -180,7 +198,7 @@ async fn proposal_094_followup_seed_generation_records_metric() {
         "followup-proposal-seed.json",
         json!({"schema_version": "followup_proposal_seed_v1", "status": "seeded", "tail_class": "followup_code_tail"}),
     );
-    artifact_contracts::upsert_verified_generation_and_rebuild(
+    contract_import::import(
         &pool,
         ActiveArtifactGenerationInput {
             raw_path,
@@ -196,7 +214,7 @@ async fn proposal_094_followup_seed_generation_records_metric() {
 }
 
 #[tokio::test]
-async fn proposal_057_active_index_is_postgresql_owned_and_json_export_is_rebuildable() {
+async fn proposal_057_active_index_is_postgresql_owned_and_never_written_to_disk() {
     let (pool, tmp, run_id) = setup_with_meta().await;
     upsert_prepush(&pool, run_id, "agent-exec-1", "PASS_WITH_NOTES", None, Some(AgentOutputSettlement::None), None, vec!["normalized PASS_WITH_NOTES to pass".into()]).await;
     assert_eq!(contract_field(&pool, run_id, "prepush_review_report", "status").await, Some(json!("pass")));
@@ -204,16 +222,9 @@ async fn proposal_057_active_index_is_postgresql_owned_and_json_export_is_rebuil
     let projection = artifact_contracts::find_run_state_projection(&pool, run_id).await.unwrap().expect("projection row");
     assert_eq!(projection.active_index_json["contracts"]["prepush_review_v1"]["status"], "pass");
     assert_eq!(projection.run_state_json["current_state"], "state_11_manual_release");
-    let (active_path, state_path) = (tmp.path().join("artifacts/active-index.json"), tmp.path().join("state/run-state.json"));
-    assert!(active_path.exists() && state_path.exists());
-
-    std::fs::write(&active_path, r#"{"schema_version":"stale"}"#).unwrap();
-    std::fs::write(&state_path, "not json").unwrap();
-    artifact_contracts::rebuild_projection_and_exports(&pool, run_id).await.unwrap();
-    let exported_active: serde_json::Value = serde_json::from_slice(&std::fs::read(&active_path).unwrap()).unwrap();
-    let exported_state: serde_json::Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
-    assert_eq!((exported_active["owner"].as_str(), exported_active["contracts"]["prepush_review_v1"]["status"].as_str()), (Some("postgresql"), Some("pass")));
-    assert_eq!(exported_state["active_index_owner"], "postgresql");
+    artifact_contracts::rebuild_run_state_projection(&pool, run_id).await.unwrap();
+    assert_eq!(active_index(&pool, run_id).await["contracts"], projection.active_index_json["contracts"]);
+    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0, "a projection was written to disk");
 }
 
 #[tokio::test]
@@ -296,7 +307,7 @@ async fn proposal_057_audit_report_splits_implementation_and_release_evidence_tr
     assert_eq!((index["contracts"]["audit_report_v1"]["implementation_status"].as_str(), index["contracts"]["audit_report_v1"]["release_evidence_status"].as_str()), (Some("implemented"), Some("blocked_pending_operator_evidence")));
 
     std::fs::write(&audit_path, r#"{"implementation_status":"Implemented","release_evidence_status":"ready"}"#).unwrap();
-    artifact_contracts::rebuild_projection_and_exports(&pool, run_id).await.unwrap();
+    artifact_contracts::rebuild_run_state_projection(&pool, run_id).await.unwrap();
     assert_eq!(contract_field(&pool, run_id, "audit_report", "release_evidence_status").await, Some(json!("blocked_pending_operator_evidence")));
 }
 
@@ -332,34 +343,6 @@ async fn proposal_057_superseded_invalid_contract_does_not_block_active_valid_co
     let index = active_index(&pool, run_id).await;
     assert_eq!(index["invalid_required_artifacts"], json!([]));
     assert!(!index["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap_or_default().contains("invalid_required_artifact")));
-}
-
-#[tokio::test]
-async fn proposal_057_agent_written_run_state_is_advisory_and_superseded() {
-    let (pool, tmp, run_id) = setup_with_meta().await;
-    let raw_path = write_json(tmp.path(), "state/run-state.json", json!({"schema_version": "agent-authored", "current_state": "agent_claim"}));
-    let mut tx = pool.begin().await.unwrap();
-    artifact_contracts::record_run_state_advisory_tx(
-        &mut tx,
-        ActiveArtifactGenerationInput {
-            raw_path: raw_path.clone(),
-            source_agent_execution_id: Some("agent-exec-run-state".into()),
-            source_work_item_id: Some("work-item-run-state".into()),
-            output_settlement: AgentOutputSettlement::None,
-            warnings: vec!["agent-authored state/run-state.json is advisory only; PostgreSQL projection remains canonical".into()],
-            ..generation::artifact_generation(run_id, ArtifactId::new(), "agent-run-state-1", "run_state_projection_v1", "state/run-state.json", "superseded_advisory")
-        },
-    )
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
-    artifact_contracts::export_projection_files(&pool, run_id).await.unwrap();
-    let index = active_index(&pool, run_id).await;
-    assert_eq!((index["advisory_artifacts"][0]["contract_id"].as_str(), index["advisory_artifacts"][0]["superseded_by"].as_str()), (Some("run_state_projection_v1"), Some("postgresql_run_state_projection")));
-    assert!(index["warnings"][0].as_str().unwrap().contains("agent-authored state/run-state.json"));
-    let exported: serde_json::Value = serde_json::from_slice(&std::fs::read(&raw_path).unwrap()).unwrap();
-    assert_eq!(exported["active_index_owner"], "postgresql");
-    assert_ne!(exported["schema_version"], "agent-authored");
 }
 
 #[tokio::test]
@@ -413,10 +396,8 @@ async fn proposal_094_decomposition_split_required_requires_blocking_split_candi
 
 #[tokio::test]
 async fn proposal_094_exposes_blocker_boundary_fields_as_canonical_truth() {
-    let (pool, tmp, run_id) = setup_with_meta().await;
-    let raw_path = write_json(
-        tmp.path(),
-        "quality/blocker-boundary-status.json",
+    let (pool, _tmp, run_id) = setup_with_meta().await;
+    commit_record(&pool, run_id, "blocker_boundary_status", "unknown",
         json!({
             "schema_version": "blocker_boundary_status_v1",
             "status": "awaiting_human_boundary_approval",
@@ -438,8 +419,7 @@ async fn proposal_094_exposes_blocker_boundary_fields_as_canonical_truth() {
             }],
             "hard_blockers": [{"id": "external-proof", "blocker_signature_id": "sig-external-proof", "evidence_fingerprint": "fingerprint-external-proof"}]
         }),
-    );
-    upsert_raw(&pool, run_id, "p094-boundary-status-1", "blocker_boundary_status_v1", "quality/blocker-boundary-status.json", "unknown", raw_path, "agent-boundary", None).await;
+    ).await;
     for (field, expected) in [
         ("status", json!("awaiting_human_boundary_approval")),
         ("followup_proposal_required", json!(true)),
@@ -465,69 +445,36 @@ async fn proposal_094_exposes_blocker_boundary_fields_as_canonical_truth() {
 
 #[tokio::test]
 async fn proposal_094_readback_includes_boundary_approval_request_lane() {
-    let (pool, tmp, run_id) = setup_with_meta().await;
-    let raw_path = write_json(
-        tmp.path(),
-        "quality/blocker-boundary-approval-request.json",
+    let (pool, _tmp, run_id) = setup_with_meta().await;
+    // `linked` keeps a request visible without a boundary status of the same generation.
+    commit_record(&pool, run_id, "blocker_boundary_approval_request", "requested",
         json!({
             "schema_version": "blocker_boundary_approval_request_v1",
             "status": "requested",
+            "approval_link_state": "linked",
             "question": "Accept the server-evaluated boundary?",
             "allowed_decisions": ["accept", "reject"],
             "label_to_approval_state": {"accept": "granted", "reject": "rejected"}
         }),
-    );
-    upsert(
-        &pool,
-        ActiveArtifactGenerationInput {
-            raw_path,
-            source_agent_execution_id: Some("system.quality_gate_boundary".into()),
-            source_stage_execution_id: Some("state_9_quality_gate_boundary_evaluated".into()),
-            ..generation::artifact_generation(run_id, ArtifactId::new(), "p094-approval-request-1", "blocker_boundary_approval_request_v1", "quality/blocker-boundary-approval-request.json", "requested")
-        },
-    )
-    .await;
+    ).await;
     let rb = artifact_contracts::p094_readback_json(&pool, run_id).await.unwrap();
     assert_eq!((rb["blocker_boundary_approval_request"]["status"].as_str(), rb["blocker_boundary_approval_request"]["label_to_approval_state"]["reject"].as_str()), (Some("requested"), Some("rejected")));
 }
 
 #[tokio::test]
-async fn proposal_094_readback_rejects_raw_path_outside_run_root_and_symlink() {
-    let (pool, _meta, run_id) = setup_with_meta().await;
-    let outside = tempfile::tempdir().unwrap();
-    let outside_path = write_json(
-        outside.path(),
-        "blocker-boundary-approval-request.json",
-        json!({"schema_version": "blocker_boundary_approval_request_v1", "status": "requested", "secret": "outside-root"}),
-    );
-    upsert_raw(&pool, run_id, "p094-approval-request-outside-root", "blocker_boundary_approval_request_v1", "quality/blocker-boundary-approval-request.json", "requested", outside_path, "system.quality_gate_boundary", Some(AgentOutputSettlement::None)).await;
+async fn proposal_094_readback_never_opens_a_registered_path() {
+    let (pool, tmp, run_id) = setup_with_meta().await;
+    let path = write_json(tmp.path(), "quality/blocker-boundary-approval-request.json",
+        json!({"schema_version": "blocker_boundary_approval_request_v1", "status": "requested"}));
+    upsert_raw(&pool, run_id, "p094-approval-request-file", "blocker_boundary_approval_request_v1", "quality/blocker-boundary-approval-request.json", "requested", path, "system.quality_gate_boundary", Some(AgentOutputSettlement::None)).await;
     let rb = artifact_contracts::p094_readback_json(&pool, run_id).await.unwrap();
-    assert!(rb["blocker_boundary_approval_request"]["secret"].is_null() && rb["blocker_boundary_approval_request"]["status"].is_null());
-
-    #[cfg(unix)]
-    {
-        let (pool, meta, run_id) = setup_with_meta().await;
-        let outside = tempfile::tempdir().unwrap();
-        let outside_path = write_json(
-            outside.path(),
-            "secret.json",
-            json!({"schema_version": "blocker_boundary_approval_request_v1", "status": "requested", "secret": "symlink-target"}),
-        );
-        let link_path = meta.path().join("quality/blocker-boundary-approval-request.json");
-        std::fs::create_dir_all(link_path.parent().unwrap()).unwrap();
-        std::os::unix::fs::symlink(&outside_path, &link_path).unwrap();
-        upsert_raw(&pool, run_id, "p094-approval-request-symlink", "blocker_boundary_approval_request_v1", "quality/blocker-boundary-approval-request.json", "requested", link_path.to_string_lossy().into_owned(), "system.quality_gate_boundary", Some(AgentOutputSettlement::None)).await;
-        let rb = artifact_contracts::p094_readback_json(&pool, run_id).await.unwrap();
-        assert!(rb["blocker_boundary_approval_request"]["secret"].is_null() && rb["blocker_boundary_approval_request"]["status"].is_null());
-    }
+    assert!(rb["blocker_boundary_approval_request"].is_null(), "{rb}");
 }
 
 #[tokio::test]
 async fn proposal_094_normalizes_human_decision_labels_to_durable_approval_state() {
-    let (pool, tmp, run_id) = setup_with_meta().await;
-    let raw_path = write_json(
-        tmp.path(),
-        "quality/blocker-boundary-human-decision.json",
+    let (pool, _tmp, run_id) = setup_with_meta().await;
+    commit_record(&pool, run_id, "blocker_boundary_human_decision", "unknown",
         json!({
             "schema_version": "blocker_boundary_human_decision_v1",
             "approval_id": "approval-p094-1",
@@ -537,8 +484,7 @@ async fn proposal_094_normalizes_human_decision_labels_to_durable_approval_state
             "decided_at": "2026-05-26T00:00:00Z",
             "decided_by": "operator"
         }),
-    );
-    upsert_raw(&pool, run_id, "p094-human-decision-1", "blocker_boundary_human_decision_v1", "quality/blocker-boundary-human-decision.json", "unknown", raw_path, "operator-boundary-approval", Some(AgentOutputSettlement::None)).await;
+    ).await;
     assert_eq!(contract_field(&pool, run_id, "blocker_boundary_human_decision", "status").await, Some(json!("granted")));
     let rb = artifact_contracts::p094_readback_json(&pool, run_id).await.unwrap();
     assert_eq!((rb["blocker_boundary_human_decision"]["approval_id"].as_str(), rb["blocker_boundary_human_decision"]["decided_by"].as_str()), (Some("approval-p094-1"), Some("operator")));

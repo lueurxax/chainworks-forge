@@ -8,7 +8,7 @@ from types import SimpleNamespace
 HERE=Path(__file__).resolve().parent
 REPO=Path.cwd()
 sys.path[:0]=[str(REPO/'scripts'),str(REPO/'scripts/p117/history/native-cutover')]
-from common import Lab, frozen_mode, generic_catalog, version, resources
+from common import Lab, generic_catalog, version, versioned_workflow
 from archive import state_of, approvals
 from p117_evidence import sha256, ARCHIVE_REG
 
@@ -20,8 +20,7 @@ FILES=('idea.md','proposal.md','summary.json','score-lift-backlog.json','fact-di
 KEYS=('idea','base','summary','backlog','facts','corpus','evidence')
 OUTPUTS=('proposal_current','proposal_revision_summary','proposal_feedback_coverage')
 BUDGET=dict(num_ctx=65536,num_predict=6144,seed=713,temperature=0)
-ORDER=(('files-1','api','files-2','regenerate'),('api','regenerate','files-1','files-2'),
-       ('regenerate','files-2','api','files-1'),('files-2','files-1','regenerate','api'))
+ORDER=(('api','regenerate'),('regenerate','api'))*2
 
 def require(ok, message):
     if not ok:
@@ -138,16 +137,14 @@ def answer(messages,log,folder):
 
 class Supplier:
     """Preselected providers receive the actual fixture response via a private socket."""
-    def __init__(self,lab,mode):
+    def __init__(self,lab):
         self.socket=socket.socket(socket.AF_UNIX)
         self.socket.bind(str(lab.root/'responses.sock'))
         self.socket.listen(1)
         self.socket.settimeout(90)
         self.lab=lab
-        self.mode=mode
         self.packets=[]
         self.errors=[]
-        self.paths={}
         lab.provider.write_bytes(('#!'+sys.executable+'\n'+(HERE/'supplier.py').read_text().split('\n',1)[1]).encode())
         lab.provider.chmod(0o700)
 
@@ -157,11 +154,7 @@ class Supplier:
             with channel:
                 channel.settimeout(20)
                 packet=json.loads(channel.makefile('rb').readline(65536))
-                require(packet['mode']==self.mode and packet['names']==sorted(payload),'provider output binding')
-                for k,v in packet['paths'].items():
-                    p=Path(v)
-                    require(p.is_absolute() and p.resolve().is_relative_to((self.lab.root/'workspaces').resolve()),'file output path')
-                    self.paths[k]=p
+                require(packet['names']==sorted(payload),'provider output binding')
                 self.packets.append(sorted(payload))
                 channel.sendall((compact(payload)+'\n').encode())
         except Exception as err:
@@ -174,29 +167,21 @@ class Supplier:
 
     def read(self,rid,names,generation):
         values={}
-        if self.mode=='files':
-            rows=resources(self.lab.client,f'chainworks://runs/{rid}/artifacts')
         for k in names:
-            if self.mode=='api':
-                item=version(self.lab.client,rid,generation,k)
-                require(item['name']==k and item['generation']==generation and digest(item['content'])==item['sha256'],'version readback')
-                values[k]=item['content']
-            else:
-                value=self.paths[k].read_bytes().decode()
-                captured=[r for r in rows if r.get('name')==k]
-                require(len(captured)==1 and captured[0].get('checksum_sha256') in (None,digest(value)),'file publication')
-                values[k]=value
+            item=version(self.lab.client,rid,generation,k)
+            require(item['name']==k and item['generation']==generation and digest(item['content'])==item['sha256'],'version readback')
+            values[k]=item['content']
         return values
 
-def route(mode):
+def route():
     def stage(task,inputs,outputs,to):
         return {'label':task,'owner':'alpha','run':{'sequence':[{'agent':'alpha','task':task,'inputs':list(inputs),'outputs':list(outputs)}]},
                 'transitions':[{'to':to,'when':"exists('"+outputs[0]+"')"}]}
-    wf=frozen_mode({'schema_version':1,'workflow':{'id':'p117_editor','name':'Archived issue editor'},'initial_state':'seed',
+    wf=versioned_workflow({'schema_version':1,'workflow':{'id':'p117_editor','name':'Archived issue editor'},'initial_state':'seed',
         'states':{'seed':stage('select_revision',[],KEYS,'edit'),
                   'edit':{'type':'manual_gate','label':'Edit frozen revision','owner':'alpha','approval':'required','transitions':[{'to':'publish','when':'approval.granted == true'}]},
                   'publish':stage('publish_revision',KEYS,OUTPUTS,'done'),
-                  'done':{'type':'end','label':'Complete','owner':'alpha'}}},mode)
+                  'done':{'type':'end','label':'Complete','owner':'alpha'}}})
     paths={k:'.md' if k in ('base','idea','proposal_current') else '.json' for k in (*KEYS,*OUTPUTS)}
     return wf,generic_catalog(paths)
 
@@ -214,23 +199,22 @@ def wait(lab,rid,wanted,worker,actor):
     raise RuntimeError('stage deadline')
 
 def trial(root, case, arm, binary, dataset, editor, writer, smoke=False):
-    mode='api' if arm=='api' else 'files'
     folder=root/case/arm
     folder.mkdir(parents=True,exist_ok=False)
     lab=Lab(binary)
-    actor=Supplier(lab,mode)
+    actor=Supplier(lab)
     row=dict(case=case,arm=arm,status='setup',calls=[],reads=[],measured=False)
     marker=None
     try:
         lab.start()
-        wf,cat=route(mode)
+        wf,cat=route()
         thread=actor.start(dataset['values'])
-        resp,_=lab.spawn('study-'+case+'-'+arm,wf,cat,{'mode':mode},'Synthetic archived comparison.')
+        resp,_=lab.spawn('study-'+case+'-'+arm,wf,cat,{},'Synthetic archived comparison.')
         require(resp.get('id'),'admission: '+str(list(resp)))
         rid=resp['id']
         wait(lab,rid,'waiting_approval',thread,actor)
         approval,=approvals(lab,rid)
-        row.update(run=rid,status='editing',transport=lab.check_transport(rid,mode))
+        row.update(run=rid,status='editing',transport=lab.check_transport(rid))
         def read(keys):
             started=time.monotonic()
             data=actor.read(rid,keys,1)
@@ -402,7 +386,7 @@ def summarize(rows, cases):
     if data['comparable']:
         wall={arm:sum(r['seconds'] for r in primary if r['arm']==arm) for arm in arms}
         data['wall']=wall
-        data['timing_pass']=wall['api']<=max(wall['files-1'],wall['files-2']) and wall['api']<wall['regenerate']
+        data['timing_pass']=wall['api']<wall['regenerate']
         if all('grades' in r for r in primary):
             lost=[]
             for case in PRIMARY:
@@ -433,7 +417,7 @@ def main():
     editor,cases=prepare(args.archives)
     schedule=[(case,arm) for idx,case in enumerate(cases) for arm in ORDER[idx]]
     if args.smoke:
-        schedule=[(PRIMARY[0],'api'),(PRIMARY[0],'files-1')]
+        schedule=[(PRIMARY[0],arm) for arm in ORDER[0]]
     register=dict(utc=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()),pin=PIN,options=BUDGET,
                   protocol='same editor, five author messages including reads and failed calls. One lost editor response, retained replay or regeneration. Elapsed time from frozen reads through accepted native readback. Separate masked grading excluded.',
                   grade='same pinned local model with fresh history and masked candidate, once per distinct bundle',

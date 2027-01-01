@@ -252,18 +252,81 @@ class CostTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as name:
             root = Path(name)
             (root/'costs').mkdir()
-            registration = dict(source='s', binary='b', order=[list(row) for row in costs.SEQUENCE],
+            registration = dict(source='s', binary='b', order=list(costs.SEQUENCE),
                                 observer=ready.sha256(Path(costs.__file__)))
             records = []
-            for tier, arm in costs.SEQUENCE:
-                window = root/f'costs/window-{tier}-{arm}.json'
+            for tier in costs.SEQUENCE:
+                window = root/f'costs/window-{tier}.json'
                 window.write_text('{}')
-                stats = [dict(system_id=f'{tier}{arm}', vacuum=n, dead=0) for n in (0, 0, 1)]
-                records.append(dict(tier=tier, arm=arm, status='observed', window_sha256=ready.sha256(window),
+                stats = [dict(system_id=str(tier), vacuum=n, dead=0) for n in (0, 0, 1)]
+                records.append(dict(tier=tier, status='observed', window_sha256=ready.sha256(window),
                                     **dict(zip(('initial', 'before', 'after'), stats)), **costs.measured(points)))
             (root/'costs/registration.json').write_text(json.dumps(registration))
             (root/'costs/summary.json').write_text(json.dumps(dict(registration=registration, records=records)))
             ready.storage_costs(root, 's', 'b')
+            for reason, change in (('population', lambda rows: rows.pop()), ('population', lambda rows: rows.reverse()),
+                                   ('measurements', lambda rows: rows[1].update(status='failed')),
+                                   ('measurements', lambda rows: rows[1].update(window_sha256='0' * 64)),
+                                   ('measurements', lambda rows: rows[1].update(wal_delta=1))):
+                changed = json.loads(json.dumps(records))
+                change(changed)
+                (root/'costs/summary.json').write_text(json.dumps(dict(registration=registration, records=changed)))
+                with self.assertRaisesRegex(ValueError, reason):
+                    ready.storage_costs(root, 's', 'b')
+
+
+class StudyTests(unittest.TestCase):
+    COUNTS = {'p070-r14': 7, 'p070-r4': 9, 'p106-r5': 9}
+
+    def publish(self, root, change=lambda rows: None):
+        study = root/'study'
+        inputs = {p.name: ready.sha256(p) for p in (ready.STUDY/'study.py', ready.STUDY/'supplier.py',
+                  ready.ROOT/'scripts/p117_study.py', Path(ready.editor.__file__))}
+        tag, requested = ready.editor.PIN.split('@')
+        rows = []
+        for case in (*self.COUNTS, 'p106-r4'):
+            for arm in ('api', 'regenerate'):
+                row = dict(case=case, arm=arm, status='complete', measured=True, seconds=1.0 if arm == 'api' else 2.0,
+                           calls=[{'served_model': requested}], coverage_count=self.COUNTS.get(case, 4),
+                           initial_prompt_sha256=ready.digest(case), recovery=dict(completed=True, ack_dropped=True),
+                           outputs={name: ready.digest(name + arm) for name in 'xyz'}, assessment_id=len(rows),
+                           grades={'finding': 'F', 'other': 'P'})
+                rows.append(row)
+        change(rows)
+        write = lambda path, value: (path.parent.mkdir(parents=True, exist_ok=True), path.write_text(json.dumps(value)))
+        for row in rows:
+            folder = study/row['case']/row['arm']
+            write(folder/'result.json', {k: v for k, v in row.items() if k not in ('assessment_id', 'grades')})
+            write(folder/'accepted.json', {name: name + row['arm'] for name in 'xyz'})
+            write(study/f"masked/{row['assessment_id']}/assessment.json",
+                  {'grades': {k: dict(grade=g, reason='section 1') for k, g in row['grades'].items()}})
+        wall = {arm: sum(r['seconds'] for r in rows if r['arm'] == arm and r['case'] in self.COUNTS) for arm in ('api', 'regenerate')}
+        write(root/'study-study-binding.json', dict(inputs=inputs, smoke=False, protocol=ready.editor.VERSION, owner='postgresql',
+                                                    binary_sha256='b', source_sha256='s', pin=ready.editor.PIN))
+        write(study/'registered.json', dict(smoke=False, files={'control-plane': 'b', **inputs}, pin=ready.editor.PIN,
+              options=dict(num_ctx=65536, num_predict=6144, seed=713, temperature=0),
+              schedule=[[r['case'], r['arm']] for r in rows],
+              cases={case: dict(prior={'finding': 'F', 'other': 'P'}, required=['finding', 'other']) for case in self.COUNTS}))
+        write(study/'model.json', dict(tag=tag, requested=requested))
+        write(study/'summary.json', dict(measurements=rows, wall=wall, qualified=True))
+
+    def test_the_retained_draft_must_be_faster_than_regeneration_and_lose_no_correction(self):
+        def assess(change=lambda rows: None):
+            with tempfile.TemporaryDirectory() as name:
+                self.publish(Path(name), change)
+                ready.study(Path(name), 's', 'b')
+        assess()
+        for reason, change in (
+                ('population', lambda rows: rows.pop()),
+                ('population', lambda rows: rows[0].update(arm='files-1')),
+                ('quality or time', lambda rows: rows[0].update(seconds=9.0)),
+                ('full correction lost', lambda rows: rows[0]['grades'].update(finding='P')),
+                ('full correction lost', lambda rows: rows[1]['grades'].update(other='F')),
+                ('inputs diverged', lambda rows: rows[1].update(initial_prompt_sha256=ready.digest('other'))),
+                ('incomplete primary', lambda rows: rows[0].update(coverage_count=6)),
+                ('unmeasured', lambda rows: rows[0].update(measured=False))):
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                assess(change)
 
 
 if __name__ == '__main__':

@@ -114,7 +114,7 @@ fn require_run(principal: &auth::Principal, run_id: RunId) -> Result<()> { if pr
         // the operation's possibly later snapshot frontier. Native proposal
         // versions are served only from their accepted, published catalog.
         let uri = format!("chainworks://runs/{run_id}/workflow-outputs/{}/{}", source.producing_generation, name,);
-        engine::workflow_bundle::read_artifact_uri(pool, run_id, &uri).await.map_err(|error| { if error.downcast_ref::<OutputError>().is_some()
+        db::repos::workflow_outputs::read_artifact_uri(pool, run_id, &uri).await.map_err(|error| { if error.downcast_ref::<OutputError>().is_some()
                     || error.downcast_ref::<db::review_storage::StorageError>().is_some() { error } else {
                     // Catalog paths and filesystem diagnostics stay private.
                     OutputError::NotFound.into() }})? } else { workflow_outputs::read_at(pool, run_id, &name, at).await?.ok_or(OutputError::NotFound)? };

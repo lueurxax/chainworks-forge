@@ -109,24 +109,21 @@ does not fabricate successful provider artifact rows. Fresh outputs require the
 exact frozen producer and settled output evidence; fallback outputs also require
 their bound authorized fallback decision.
 
-When the current definition uses `artifact_transport: versioned_api`, the
-successor reads its inputs from the workflow output store instead of canonical
-files. The first review transition commits the verified seed there once, as a
+The successor reads its inputs from the workflow output store. The first review transition commits the verified seed there once, as a
 system record rather than a provider output. Altered seed bytes stop the
 transition. Agents receive current records and the historical references as
 separate, labelled inputs. An input that only states before the review produce,
 such as `idea_brief`, is reported as absent instead of blocking the agent.
 
-A source run whose own outputs are in the workflow output store is continued
-from its accepted versions. The store never changes a version, so the manifest
+A source run is continued from its accepted versions. The store never changes a version, so the manifest
 carries its `chainworks://` address, digest and size, and nothing is copied: the
 successor's metadata root receives no input files. Selection proves that the
 version belongs to the run and matches the indexed name, producer, digest and
 size. Every later read checks the digest and size again. A version that is
 carried through several successors stays at its original address. Content that
 does not match its index entry returns an `artifact_provenance_invalid` hold. A
-file workflow hands its agents paths, so it cannot continue such a run: preview
-returns `target_policy_incompatible`.
+source run that kept its results in files cannot be continued: preview returns
+`artifact_provenance_invalid` with the reason `file_transport_removed`.
 
 Historical structured declarations resolve through retained, hash-verified
 original catalogs, not the current catalog or a hash of a schema name. Removed

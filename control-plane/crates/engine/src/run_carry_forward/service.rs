@@ -468,17 +468,9 @@ fn commit_error(error: anyhow::Error) -> anyhow::Error {
 async fn verify_rollout(pool: &PgPool, manifest: &super::ManifestV1) -> Result<()> {
     let (input, provenance) = manifest.inputs.iter().zip(&manifest.input_provenance)
         .find(|(i, _)| i.role == domain::run_carry_forward::EntryRole::ExecutionSeed).context("artifact_provenance_invalid")?;
-        let version = if provenance.is_record() {
-        Some(super::records::carried(pool, provenance).await?)
-    } else {
-        None
-    };
+    let bytes = super::records::carried(pool, provenance).await?.content.into_bytes();
     let (m, input) = (manifest.clone(), input.clone());
     tokio::task::spawn_blocking(move || {
-        let bytes = match version {
-            Some(version) => version.content.into_bytes(),
-            None => installed_seed(&m, &input)?,
-        };
         let failures =
             crate::rollout_contract_preflight::approved_proposal_rollout_contract_lint_failures(
                 &bytes,
@@ -491,16 +483,3 @@ async fn verify_rollout(pool: &PgPool, manifest: &super::ManifestV1) -> Result<(
     .await?
 }
 
-fn installed_seed(
-    m: &super::ManifestV1,
-    input: &db::repos::run_continuation_inputs::PreparedInput,
-) -> Result<Vec<u8>> {
-    let root = super::safe_files::SafeRoot::open(&m.workspace.metadata_root)?;
-        let file = root.open_file(&input.target_relative_path)?;
-        anyhow::ensure!(file.metadata()?.len() <= 256 * 1024 * 1024, "continuation_budget_exceeded");
-        let mut bytes = Vec::new();
-        std::io::Read::read_to_end(&mut std::io::Read::take(file, 256 * 1024 * 1024 + 1), &mut bytes,)?;
-        anyhow::ensure!(bytes.len() <= 256 * 1024 * 1024, "continuation_budget_exceeded");
-        anyhow::ensure!(ContentDigest::of(&bytes) == input.content_sha256, "prepared_material_changed");
-    Ok(bytes)
-    }

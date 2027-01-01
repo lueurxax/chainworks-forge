@@ -1,4 +1,4 @@
-//! The execution boundary for a workflow whose frozen plan selects Forge records.
+//! The execution boundary of workflow results: every read and write goes through Forge records.
 pub(crate) mod retry_diagnostics;
 use std::collections::BTreeMap;
 
@@ -14,7 +14,7 @@ pub(crate) struct ReadSnapshot { run: RunId,
     pub generation: i64,
     pub controlled_fields: std::sync::Arc<BTreeMap<String, Option<serde_json::Value>>>,
     pub gate_decision: Option<String>,
-    pub reads_approval: bool, files: Option<crate::workflow_bundle::PinnedFileBundle>,
+    pub reads_approval: bool,
 }
 
 tokio::task_local! { static READ_SNAPSHOT: ReadSnapshot; }
@@ -28,12 +28,11 @@ tokio::task_local! {
 
 impl ReadSnapshot {
     pub(crate) async fn pin_latest(pool: &PgPool, run: RunId) -> Result<Self> {
-        Self::at(pool, run, workflow_outputs::current_generation(pool, run).await?).await
+        Ok(Self::at(run, workflow_outputs::current_generation(pool, run).await?))
     }
 
-    pub(crate) async fn at(pool: &PgPool, run: RunId, generation: i64) -> Result<Self> {
-        let files = crate::workflow_bundle::pin_runtime_at(pool, run, generation).await?;
-        Ok(Self { run, generation, files, controlled_fields: Default::default(), gate_decision: None, reads_approval: false, })
+    pub(crate) fn at(run: RunId, generation: i64) -> Self {
+        Self { run, generation, controlled_fields: Default::default(), gate_decision: None, reads_approval: false, }
     }
 
     pub(crate) fn active(run: RunId) -> Option<Self> { READ_SNAPSHOT.try_with(|snapshot| (snapshot.run == run).then(|| snapshot.clone())).ok().flatten() }
@@ -41,12 +40,7 @@ impl ReadSnapshot {
     pub(crate) async fn scope<T>(self, operation: impl std::future::Future<Output = T>) -> T { READ_SNAPSHOT.scope(self, operation).await }
 
     pub(crate) async fn read(&self, pool: &PgPool, name: &str) -> Result<Option<OutputVersion>> {
-        let value = match &self.files {
-            Some(files) if crate::workflow_bundle::NAMES.contains(&name) => {
-                let record = workflow_outputs::read_at_metadata(pool, self.run, name, self.generation).await?.context("p114_file_catalog_and_index_diverge")?;
-                Ok(Some(crate::workflow_bundle::record_from_pin(record, files)?))
-            }
-            _ => workflow_outputs::read_at(pool, self.run, name, self.generation).await, };
+        let value = workflow_outputs::read_at(pool, self.run, name, self.generation).await;
         #[cfg(test)]
         {
             if let Ok(Some(record)) = &value {
@@ -72,7 +66,7 @@ pub(crate) async fn latest(pool: &PgPool, run: RunId, name: &str,) -> Result<Opt
 /// comparison or a previously presented approval.
 pub(crate) async fn pinned_record(pool: &PgPool,
     run: RunId, name: &str, generation: i64,
-) -> Result<Option<OutputVersion>> { ReadSnapshot::at(pool, run, generation).await?.read(pool, name).await }
+) -> Result<Option<OutputVersion>> { ReadSnapshot::at(run, generation).read(pool, name).await }
 
 pub(crate) async fn freeze_approved_proposal(pool: &PgPool,
     run: &domain::run::Run, stage: &domain::stage::StageExecution, gates: &[&str],
@@ -237,11 +231,11 @@ pub(crate) async fn pin(pool: &PgPool, run: RunId, item: &str, execution: AgentE
 }
 
 pub(crate) async fn inputs(pool: &PgPool, run: RunId, generation: i64, names: &[String], task: &str,) -> Result<Vec<acp::input_context::WorkflowInput>> {
-    let snapshot = ReadSnapshot::at(pool, run, generation).await?;
+    let snapshot = ReadSnapshot::at(run, generation);
     let mut inputs = Vec::new();
     for name in names {
-        // These two values are supplied by the initial Idea, outside the output store.
-        if matches!(name.as_str(), "input.idea" | "input.file" | "idea" | "file") { continue; }
+        // The prompt carries the initial Idea itself. It is not a stored output.
+        if matches!(name.as_str(), "input.idea" | "idea") { continue; }
         let Some(record) = snapshot.read(pool, name).await? else {
             // These are observations of the previous review pass. The first routing has none.
             if task.starts_with("dynamic_review_")
@@ -255,7 +249,7 @@ pub(crate) async fn inputs(pool: &PgPool, run: RunId, generation: i64, names: &[
 }
 
 pub(crate) async fn input_hashes(pool: &PgPool, run: RunId, generation: i64, names: &[String],) -> Result<BTreeMap<String, String>> {
-    let snapshot = ReadSnapshot::at(pool, run, generation).await?;
+    let snapshot = ReadSnapshot::at(run, generation);
     let mut hashes = BTreeMap::new();
     for name in names { if let Some(record) = snapshot.read(pool, name).await? { hashes.insert(name.clone(), record.sha256); } }
     Ok(hashes)
@@ -285,11 +279,10 @@ pub(crate) async fn current_submission(pool: &PgPool,
     run: RunId, stage: &str, item: &str, execution: &str, generation: i64,
 ) -> Result<Option<workflow_outputs::OutputSubmission>> { workflow_outputs::current_submission(pool, run, stage, item, execution, generation).await }
 
-pub(crate) async fn candidate(pool: &PgPool,
-    run: RunId, stage: &str, execution: &str, generation: i64, inputs: &[String], declared: &[DeclaredOutput], envelope: &[acp::DiscoveredArtifact],
-) -> Result<Candidate> {
+/// The outputs an agent returned in its own reply. Nothing is read from disk.
+pub(crate) fn envelope(declared: &[DeclaredOutput], parts: &[acp::DiscoveredArtifact],) -> Result<BTreeMap<String, String>> {
     let mut outputs = BTreeMap::new();
-    for part in envelope {
+    for part in parts {
         ensure!(
             part.source_kind != acp::DiscoveredArtifactSourceKind::ExactPath
                 && part.source_path.is_none(),
@@ -301,6 +294,27 @@ pub(crate) async fn candidate(pool: &PgPool,
         let body = std::str::from_utf8(&part.content)?.to_owned();
         ensure!(outputs.insert(part.name.clone(), body).is_none(), "duplicate Forge output {}", part.name);
     }
+    Ok(outputs)
+}
+
+/// Why Forge cannot store this reply, if it cannot.
+pub(crate) fn refusal(declared: &[DeclaredOutput], parts: &[acp::DiscoveredArtifact]) -> Option<String> {
+    envelope(declared, parts).and_then(|outputs| outputs.values().try_for_each(|body| inline(body))).err().map(|error| format!("{error:#}"))
+}
+
+/// A record holds the contents, not a pointer to them.
+fn inline(body: &str) -> Result<()> {
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(body) {
+        ensure!(!matches!(value.get("mode").and_then(|v| v.as_str()), Some("direct_file" | "direct_file_ref")) && value.get("direct_file_ref").is_none(),
+            "workflow output requires inline contents");
+    }
+    Ok(())
+}
+
+pub(crate) async fn candidate(pool: &PgPool,
+    run: RunId, stage: &str, execution: &str, generation: i64, inputs: &[String], declared: &[DeclaredOutput], parts: &[acp::DiscoveredArtifact],
+) -> Result<Candidate> {
+    let outputs = envelope(declared, parts)?;
     if let Some(submitted) = workflow_outputs::read_submission(pool, run, stage, execution).await? {
         ensure!(
             submitted.expected_generation == generation
@@ -319,12 +333,7 @@ pub(crate) async fn candidate(pool: &PgPool,
 }
 
 pub(crate) fn captured(declared: &[DeclaredOutput], candidate: &Candidate,) -> Result<Vec<CapturedOutput>> {
-    for body in candidate.outputs.values() {
-        if let Ok(value) = serde_json::from_str::<serde_json::Value>(body) {
-            ensure!(!matches!(value.get("mode").and_then(|v| v.as_str()), Some("direct_file" | "direct_file_ref")) && value.get("direct_file_ref").is_none(),
-                "workflow output requires inline contents");
-        }
-    }
+    for body in candidate.outputs.values() { inline(body)?; }
     Ok(declared.iter().map(|d| CapturedOutput { machine_bytes: candidate.outputs.get(&d.output_name).map(|s| s.as_bytes().to_vec()),
             companion_bytes: d.companion_output_name.as_ref().and_then(|n| candidate.outputs.get(n)).map(|s| s.as_bytes().to_vec()), declared: d.clone(),
         }).collect())

@@ -1,4 +1,4 @@
-"""P117 DB2. Measure search and writer drain separately from the unperturbed DB1 pairs."""
+"""P117 DB2. Measure search and writer drain separately from the unperturbed DB1 windows."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 import hashlib

@@ -12,7 +12,7 @@
   "enforcement_mode_reason": null,
   "hold_conditions": [],
   "rollback_disposition": {
-    "mode": "stop_new_experimental_admissions_preserve_frozen_modes_and_versions",
+    "mode": "stop_new_admissions_preserve_accepted_versions",
     "data_loss_risk": "none",
     "steps": [
       "Прекратить новые допуски затронутого эксперимента решением оператора.",
@@ -59,7 +59,7 @@
       "enforcement_mode_reason": null,
       "hold_conditions": [],
       "rollback_disposition": {
-        "mode": "stop_new_experimental_admissions_preserve_frozen_modes_and_versions",
+        "mode": "stop_new_admissions_preserve_accepted_versions",
         "data_loss_risk": "none",
         "steps": [
           "Прекратить новые допуски затронутого эксперимента решением оператора.",
@@ -106,7 +106,7 @@
       "enforcement_mode_reason": null,
       "hold_conditions": [],
       "rollback_disposition": {
-        "mode": "stop_new_experimental_admissions_preserve_frozen_modes_and_versions",
+        "mode": "stop_new_admissions_preserve_accepted_versions",
         "data_loss_risk": "none",
         "steps": [
           "Прекратить новые допуски затронутого эксперимента решением оператора.",
@@ -153,7 +153,7 @@
       "enforcement_mode_reason": null,
       "hold_conditions": [],
       "rollback_disposition": {
-        "mode": "stop_new_experimental_admissions_preserve_frozen_modes_and_versions",
+        "mode": "stop_new_admissions_preserve_accepted_versions",
         "data_loss_risk": "none",
         "steps": [
           "Прекратить новые допуски затронутого эксперимента решением оператора.",
@@ -200,7 +200,7 @@
       "enforcementModeReason": null,
       "holdConditions": [],
       "rollbackDisposition": {
-        "mode": "stop_new_experimental_admissions_preserve_frozen_modes_and_versions",
+        "mode": "stop_new_admissions_preserve_accepted_versions",
         "dataLossRisk": "none",
         "steps": [
           "Прекратить новые допуски затронутого эксперимента решением оператора.",

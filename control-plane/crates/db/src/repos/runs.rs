@@ -101,10 +101,9 @@ pub async fn resume_settled_gate_tx( tx: &mut Transaction<'_, Postgres>, run: Ru
 pub async fn resume_post_approval_tasks( pool: &PgPool, run: RunId,
     state: &str,
     stage: domain::ids::StageExecutionId,
-    legacy_files: bool,
 ) -> Result<bool> { let mut tx =
         crate::writer::begin_repository_transaction(pool, "runs.resume_post_approval_tasks").await?; let granted = super::approvals::decision_for_attempt(
-        &mut tx, run, state, Some(stage), legacy_files,
+        &mut tx, run, state, Some(stage),
     ).await?;
     if granted.as_deref() != Some("granted") {
         tx.rollback().await?;

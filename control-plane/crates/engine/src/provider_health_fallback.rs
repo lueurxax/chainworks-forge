@@ -1,5 +1,4 @@
 // boundary-no-op: retry routing retains its provider authorization and frozen profile checks.
-use domain::agent::{AgentExecutionRuntimeFacts, AgentFailureKind, AgentOutputSettlement};
 use domain::provider::ProviderFamily::{self, Claude, Codex, Junie};
 
 /// The frozen catalog may spell a provider by its alias. A session is created under
@@ -143,27 +142,6 @@ fn source_family(provider: &str) -> Option<ProviderFamily> {
     }
 }
 
-pub(crate) fn is_health_fallback_source_provider(provider: &str) -> bool {
-    source_family(provider).is_some()
-}
-
-pub(crate) fn same_provider_family_for_health_fallback(left: &str, right: &str) -> bool {
-    source_family(left).is_some_and(|family| source_family(right) == Some(family))
-}
-
-pub(crate) fn is_health_fallback_eligible_task(
-    agent_id: &str,
-    outputs: &[String],
-    output_contract: Option<&str>,
-) -> bool {
-    HealthFallbackTask::classify(
-        agent_id,
-        outputs.iter().map(String::as_str),
-        output_contract,
-    )
-    .is_some()
-}
-
 pub(crate) fn run_local_health_fallback_profile_candidates(
     agent_id: &str,
     outputs: &[String],
@@ -178,16 +156,4 @@ pub(crate) fn run_local_health_fallback_profile_candidates(
     .map_or(&[], |task| {
         task.candidates(provider, HealthFallbackRoute::Automatic)
     })
-}
-
-pub(crate) fn provider_health_fallback_failure(facts: &AgentExecutionRuntimeFacts) -> bool {
-    matches!(
-        facts.failure_kind.as_ref(),
-        Some(AgentFailureKind::ProviderQuota)
-            | Some(AgentFailureKind::MissingRequiredOutputs)
-            | Some(AgentFailureKind::ProviderTimeout)
-            | Some(AgentFailureKind::TransportClosed)
-            | Some(AgentFailureKind::TransportEpipe)
-            | Some(AgentFailureKind::TransportProtocolError)
-    ) || facts.output_settlement == AgentOutputSettlement::MissingRequiredOutputs
 }

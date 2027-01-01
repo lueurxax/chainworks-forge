@@ -1,11 +1,11 @@
 """Observe every file operation of a registered trial and look for a workflow file exchange.
 
-The whole private daemon tree runs under estrace behind a sequence barrier. An
-API session passes only when the stream is unbroken, every process keeps to the
+The whole private daemon tree runs under estrace behind a sequence barrier. A
+session passes only when the stream is unbroken, every process keeps to the
 registered purposes of its role, and no process created, looked up, read or
-wrote an intermediate workflow file. The matched file sessions are the positive
-control and must be caught. This command observes the scheduled E2, E3 and E4
-trials, adds the sessions of the route driver and publishes the reduced events.
+wrote an intermediate workflow file. A control process that touches the
+forbidden names must be caught. This command observes the scheduled E2, E3 and
+E4 trials, adds the sessions of the route driver and publishes the reduced events.
 """
 import argparse
 import collections
@@ -31,8 +31,7 @@ from p117_observation import protocol
 from p117_observer_calibration import BARRIER, EVENTS, LAUNCHER
 
 RUN = '[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}'
-# The run layout is created empty on every transport. Only these exact
-# directories are layout. Any name beneath them is an intermediate file.
+# The run layout is created empty. Only these exact directories are layout. Any name beneath them is an intermediate file.
 LAYOUT = re.compile(rf'workspaces/[^/]+/\.chainworks/runs(?:/{RUN}(?:/(?:artifacts|context|state|summaries))?)?')
 PURPOSES = [
     ('intermediate workflow file', r'(?:.*/)?\.chainworks/(?:runs|input-snapshots)(?:/.*)?|meta/.+'),
@@ -315,30 +314,17 @@ def clean(records):
     return not any(r['findings'] or r['read_after_write_by_another_process'] for r in records)
 
 
-def exchanged(records):
-    return any(f[0] == 'intermediate workflow file' for r in records for f in r['findings'])
+def expected(records):
+    """What every observed session has to show."""
+    return lossless(records) and clean(records)
 
 
-def expected(mode, records):
-    """What one session has to show. A mixed session holds both arms in one daemon."""
-    if not lossless(records):
-        return False
-    if mode == 'files':
-        return exchanged(records)
-    if mode == 'mixed':
-        # Only names inside a workspace of the file arm belong to the control.
-        control = re.compile(r'workspaces/[^/]*-files-[^/]*/')
-        return exchanged(records) and all(control.match(entry[-1]) for r in records for entry in
-                                          [*r['findings'], *r['read_after_write_by_another_process']])
-    return clean(records)
+def arms(trial):
+    """Every registered arm is observed in a daemon of its own."""
+    return ['api', 'api-recovery'] if trial['kind'] == 'release' else ['api']
 
 
-def modes(trial):
-    """Every registered arm is observed in a daemon of its own where the driver allows it."""
-    return {'release': ['files', 'api', 'api-recovery'], 'repair': ['mixed']}.get(trial['kind'], trial.get('modes', ['api']))
-
-
-def perform(trial, mode, binary, archives, out):
+def perform(trial, binary, archives, out):
     """Run the registered driver of one trial in this process."""
     import p117_acceptance as acceptance
     report = out / 'report.json'
@@ -348,18 +334,15 @@ def perform(trial, mode, binary, archives, out):
         return acceptance.reply_loss.run(binary, archives, trial['case'], report)
     verb, *argv = trial['command'][trial['command'].index(str(ROOT / 'scripts/p117_acceptance.py')) + 1:]
     argv = argv[:argv.index('--binary')] + ['--binary', str(binary), '--archives', str(archives), '--out', str(report)]
-    if verb == 'archive':
-        first = argv.index('--modes') + 1
-        argv = argv[:first] + [mode] + [a for a in argv[first:] if a not in ('files', 'api')]
     return {'archive': acceptance.archive_cli, 'repair': acceptance.repair_cli, 'stock': acceptance.stock_cli}[verb](argv)
 
 
-# A daemon that passes files the forbidden way. Its second launch follows a SIGKILL.
+# A process that passes files the forbidden way. Its second launch follows a SIGKILL.
 _CONTROL = """
 import os, pathlib, signal, subprocess, sys
 root, turn = pathlib.Path(sys.argv[1]), sys.argv[2]
-legacy = root / f'workspaces/control-files-{turn}/.chainworks/runs/x/context/idea.md'
-source, scratch = root / f'workspaces/control-files-{turn}/docs/input', root / f'tmp/{turn}-handoff'
+legacy = root / f'workspaces/control-{turn}/.chainworks/runs/x/context/idea.md'
+source, scratch = root / f'workspaces/control-{turn}/docs/input', root / f'tmp/{turn}-handoff'
 for path in (legacy, source):
     path.parent.mkdir(parents=True)
     path.write_text('negative control')
@@ -381,7 +364,7 @@ def negative_control(out, launcher):
     for turn in ('first', 'second'):
         recorder(str(root), [sys.executable, '-E', '-B', '-c', _CONTROL, str(root), turn], {}).wait(60)
     name = 'scheduled-traces/negative-control.json.xz'
-    recorder.save(out / name, trial='negative-control', mode='files')
+    recorder.save(out / name, trial='negative-control', arm='control')
     return dict(file=name, sha256=sha256(out / name))
 
 
@@ -400,10 +383,10 @@ def caught(record):
     return found
 
 
-def observe(trial, mode, binary, archives, out, launcher):
-    """Observe one arm of one scheduled trial and publish its sessions."""
+def observe(trial, binary, archives, out, launcher):
+    """Observe one scheduled trial and publish the session of each arm."""
     from p117_load_trace import storage_driver
-    folder = out / f"{trial['name']}-{mode}"
+    folder = out / trial['name']
     folder.mkdir(mode=0o700)
     lab = storage_driver().TrialLab
     original, recorders = lab.start_session_process, {}
@@ -423,18 +406,17 @@ def observe(trial, mode, binary, archives, out, launcher):
     failure = None
     with patch.object(lab, 'start_session_process', start):
         try:
-            perform(trial, mode, binary, archives, folder)
+            perform(trial, binary, archives, folder)
         except Exception as error:
             failure = f'{type(error).__name__}: {str(error)[:400]}'
-    # A release report holds its arms in their registered order, one lab each.
-    arms = modes(trial) if trial['kind'] == 'release' else [mode] * len(recorders)
-    sessions = []
-    for arm, recorder in zip(arms, recorders.values()):
+    # A release runs its arms in their registered order, one lab each.
+    registered, sessions = arms(trial), []
+    for arm, recorder in zip(registered, recorders.values()):
         name = f"scheduled-traces/{trial['name']}-{arm}.json.xz"
-        records = verdicts(recorder.save(out / name, trial=trial['name'], mode=arm))
-        sessions.append(dict(trial=trial['name'], mode='files' if arm == 'files' else 'mixed' if arm == 'mixed' else 'api',
-                             arm=arm, file=name, sha256=sha256(out / name), launches=records))
-    return sessions, failure or (None if len(sessions) == len(arms) else 'an arm started no daemon')
+        records = verdicts(recorder.save(out / name, trial=trial['name'], arm=arm))
+        sessions.append(dict(trial=trial['name'], arm=arm, file=name, sha256=sha256(out / name), launches=records))
+    return sessions, failure or (None if len(recorders) == len(registered) else
+                                 f'{len(recorders)} daemons for {len(registered)} registered arms')
 
 
 def main():
@@ -444,7 +426,7 @@ def main():
     parser.add_argument('--routes', type=Path, help='output of the route driver for the same registration')
     parser.add_argument('--only', default='', help='expression for a partial, never qualifying, collection')
     parser.add_argument('--jobs', type=int, default=4)
-    parser.add_argument('--arm', nargs=2, metavar=('TRIAL', 'MODE'), help=argparse.SUPPRESS)
+    parser.add_argument('--trial', help=argparse.SUPPRESS)
     args = parser.parse_args()
     if Path.cwd() != ROOT:
         raise ValueError('run from the repository root')
@@ -452,10 +434,9 @@ def main():
     out, launcher = args.out.resolve(), args.out.resolve() / 'launcher'
     registration = json.loads((args.registration / 'registration.json').read_text())
     schedule = {t['name']: t for t in registration['schedule'] if set(t['obligations']) & {'E2', 'E3', 'E4'}}
-    if args.arm:
-        name, mode = args.arm
-        sessions, failure = observe(schedule[name], mode, args.binary.resolve(), args.archives.resolve(), out, launcher)
-        (out / f'{name}-{mode}.json').write_text(json.dumps(dict(sessions=sessions, failure=failure)) + '\n')
+    if args.trial:
+        sessions, failure = observe(schedule[args.trial], args.binary.resolve(), args.archives.resolve(), out, launcher)
+        (out / f'{args.trial}.json').write_text(json.dumps(dict(sessions=sessions, failure=failure)) + '\n')
         return 0
     from p117_evidence import manifest_digest, source_manifest
     identity = dict(source_sha256=manifest_digest(source_manifest()), binary_sha256=sha256(args.binary),
@@ -468,36 +449,35 @@ def main():
     out.mkdir(mode=0o700)
     (out / 'scheduled-traces').mkdir(mode=0o700)
     subprocess.run(['/usr/bin/cc', '-Wall', str(LAUNCHER), '-o', str(launcher)], check=True, timeout=60)
-    arms = [(name, mode) for name, trial in schedule.items() if re.search(args.only, name)
-            for mode in (['all'] if trial['kind'] == 'release' else modes(trial))]
+    names = [name for name in schedule if re.search(args.only, name)]
 
-    def collect(arm):
-        with (out / ('-'.join(arm) + '.log')).open('wb') as log:
+    def collect(name):
+        with (out / f'{name}.log').open('wb') as log:
             subprocess.run([sys.executable, '-E', '-B', __file__, '--binary', str(args.binary), '--archives', str(args.archives),
-                            '--registration', str(args.registration), '--out', str(out), '--arm', *arm],
+                            '--registration', str(args.registration), '--out', str(out), '--trial', name],
                            stdout=log, stderr=subprocess.STDOUT)
-        path = out / ('-'.join(arm) + '.json')
+        path = out / f'{name}.json'
         return json.loads(path.read_text()) if path.is_file() else dict(sessions=[], failure='the observer process failed')
 
-    # Each arm owns its PostgreSQL, daemon and observer, so the arms can overlap.
+    # Each trial owns its PostgreSQL, daemon and observer, so the trials can overlap.
     sessions, failures = [], []
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
-        for (name, mode), result in zip(arms, pool.map(collect, arms)):
+        for name, result in zip(names, pool.map(collect, names)):
             sessions += result['sessions']
             if result['failure']:
-                failures.append(dict(trial=name, mode=mode, reason=result['failure']))
+                failures.append(dict(trial=name, reason=result['failure']))
     if args.routes:
         shutil.copytree(args.routes / 'route-traces', out / 'route-traces')
         sessions += routes['sessions']
     report = dict(identity, sessions=sessions, failures=failures, control=negative_control(out, launcher),
-                  unexpected=[[r['trial'], r['mode']] for r in sessions if not expected(r['mode'], r['launches'])])
+                  unexpected=[[r['trial'], r['arm']] for r in sessions if not expected(r['launches'])])
     (out / 'traces.json').write_text(json.dumps(report, indent=1) + '\n')
     for row in sessions:
-        if 'arm' in row:
-            print(row['trial'], row['arm'], 'expected' if expected(row['mode'], row['launches']) else 'UNEXPECTED',
+        if row['trial'] in schedule:
+            print(row['trial'], row['arm'], 'expected' if expected(row['launches']) else 'UNEXPECTED',
                   [(r['events'], r['gaps'], r['finding_count']) for r in row['launches']])
     for row in failures:
-        print('failed', row['trial'], row['mode'], row['reason'])
+        print('failed', row['trial'], row['reason'])
     return 0 if not failures and not report['unexpected'] else 2
 
 

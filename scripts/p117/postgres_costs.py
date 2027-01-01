@@ -15,7 +15,7 @@ from p117_load_trace import storage_driver, verify_trace
 from p117_postgres import isolated_postgres
 from p117_evidence import sha256, source_manifest, manifest_digest, verify_candidate
 
-SEQUENCE = ((1, 'F'), (1, 'A'), (10, 'A'), (10, 'F'))
+SEQUENCE = (1, 10)
 STATS = """SELECT json_build_object(
     'database', current_database(),
     'instance', current_setting('chainworks.test_instance'),
@@ -45,7 +45,7 @@ def measured(points):
                 peak_distance=max(p['inserted'] - p['redo'] for p in points))
 
 
-def measure(candidate, digest, outfile, tier, arm, result):
+def measure(candidate, digest, outfile, tier, result):
     driver = storage_driver()
     points = []
 
@@ -127,10 +127,10 @@ def measure(candidate, digest, outfile, tier, arm, result):
 
     try:
         with patch.object(workload, 'isolated_postgres', meter), patch.object(driver, 'TrialLab', MeteredLab):
-            workload.run_window(candidate, digest, outfile, tier, arm)
+            workload.run_window(candidate, digest, outfile, tier)
     finally:
         # Keep the samples even when an advance needed a second attempt.
-        # The registered window verifier still controls the arm's status.
+        # The registered window verifier still controls the window's status.
         if points:
             result.update(measured(points))
             write(outfile.with_suffix('.samples.json'), points)
@@ -154,21 +154,21 @@ def main():
     require(manifest_digest(source_manifest()) == source, 'source changed')
     out.mkdir(mode=0o700)
     rules = dict(source=source, binary=digest, observer=sha256(Path(__file__)), order=SEQUENCE,
-                 scope='Extra DB2 series. No DB1 timing credit. One fresh cluster per arm.',
+                 scope='Extra DB2 series. No DB1 timing credit. One fresh cluster per tier.',
                  wal='Insert LSN growth and distance to redo from baseline to last drain sample',
                  dead='pg_stat_user_tables estimates after daemon exit, before and after VACUUM ANALYZE')
     write(out / 'registration.json', rules)
     records = []
-    for tier, arm in SEQUENCE:
-        path = out / f'window-{tier}-{arm}.json'
-        row = dict(tier=tier, arm=arm, status='failed')
+    for tier in SEQUENCE:
+        path = out / f'window-{tier}.json'
+        row = dict(tier=tier, status='failed')
         try:
-            measure(binary, digest, path, tier, arm, row)
+            measure(binary, digest, path, tier, row)
             row['status'] = 'observed'
         except Exception as error:
             row['error'] = type(error).__name__ + ': ' + str(error)[:200]
         write(path.with_suffix('.stats.json'), row)
-        print(tier, arm, row['status'], row.get('error', ''), flush=True)
+        print(tier, row['status'], row.get('error', ''), flush=True)
         records.append(row)
         verify_candidate(binary, digest)
         require(manifest_digest(source_manifest()) == source and rules['observer'] == sha256(Path(__file__)),

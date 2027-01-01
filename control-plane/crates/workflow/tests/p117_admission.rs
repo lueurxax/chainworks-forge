@@ -13,6 +13,10 @@ fn changed(mut change: impl FnMut(&mut serde_yaml::Value),) -> anyhow::Result<wo
     compiler::compile(path.to_str().unwrap(), root().join("examples/agents/agents.yaml").to_str().unwrap(),)
 }
 
+fn recorded_transport(plan: &workflow::plan::RunPlan) -> Value {
+    serde_json::from_str::<Value>(&plan.workflow_snapshot_json).unwrap()["workflow"]["execution"]["artifact_transport"].take()
+}
+
 #[test]
 fn p117_both_executable_presets_admit_inline_idea_without_file_binding() -> anyhow::Result<()> {
     let catalog = root().join("examples/agents/agents.yaml");
@@ -21,7 +25,7 @@ fn p117_both_executable_presets_admit_inline_idea_without_file_binding() -> anyh
         let admitted =
             compiler::compile_for_new_run_v1(path.to_str().unwrap(), catalog.to_str().unwrap())?;
         let plan = admitted.plan();
-        assert!(plan.versioned_outputs);
+        assert_eq!(recorded_transport(plan), "versioned_api");
         let first = &plan.states["state_1_idea_received"].tasks[0];
         assert_eq!(first.inputs, ["input.idea"], "{name}");
         let recovered = compiler::compile_from_snapshot_json(
@@ -29,7 +33,7 @@ fn p117_both_executable_presets_admit_inline_idea_without_file_binding() -> anyh
             &plan.catalog_snapshot_json,
             catalog.to_str().unwrap(),
         )?;
-        assert!(recovered.versioned_outputs);
+        assert_eq!(recorded_transport(&recovered), "versioned_api");
         assert_eq!(
             recovered.workflow_snapshot_hash,
             plan.workflow_snapshot_hash
@@ -94,24 +98,59 @@ fn p117_direct_file_reference_is_not_a_versioned_input() {
     assert!(error.to_string().contains("file:///tmp/workflow-result.json"));
 }
 
-/// A file workflow cannot declare an immutable approval, so the older snapshot has none.
-fn exchange_files(wf: &mut Value) {
-    wf["workflow"]["execution"]["artifact_transport"] = "files".into();
-    wf["states"]["state_6_implementation_approval"].as_object_mut().unwrap().remove("presentation_contract");
+/// Recompile a new plan from its snapshot after one change of `workflow.execution`.
+fn resumed(change: impl FnOnce(&mut serde_json::Map<String, Value>)) -> anyhow::Result<workflow::plan::RunPlan> {
+    let plan = changed(|_| {}).unwrap();
+    let mut frozen: Value = serde_json::from_str(&plan.workflow_snapshot_json).unwrap();
+    change(frozen["workflow"]["execution"].as_object_mut().unwrap());
+    compiler::compile_from_snapshot_json(&frozen.to_string(), &plan.catalog_snapshot_json, "removed/catalog.yaml")
+}
+
+fn assert_files_refused(result: anyhow::Result<workflow::plan::RunPlan>) {
+    let error = result.err().expect("the exchange of files was admitted").to_string();
+    assert!(error.contains(compiler::FILE_TRANSPORT_REMOVED), "{error}");
 }
 
 #[test]
-fn p117_file_snapshots_retain_legacy_binding_rules() {
-    let plan = changed(|d| {
-        d["workflow"]["execution"]["artifact_transport"] = "files".into();
-        d["states"]["state_6_implementation_approval"].as_mapping_mut().unwrap().remove("presentation_contract");
-        d["states"]["state_2_proposal_drafted"]["run"]["sequence"][0]["inputs"].as_sequence_mut().unwrap().push("legacy_local_input".into());
-    }).unwrap();
-    assert!(!plan.versioned_outputs);
+fn p117_file_transport_is_refused_in_new_and_frozen_runs() {
+    assert_files_refused(changed(|d| d["workflow"]["execution"]["artifact_transport"] = "files".into()));
+    assert_files_refused(with_local_profile(|d, _| d["workflow"]["execution"]["artifact_transport"] = "files".into()));
+    resumed(|_| ()).unwrap();
+    assert_files_refused(resumed(|execution| { execution.insert("artifact_transport".into(), "files".into()); }));
+    // Only a run that kept its results in files has a snapshot without this setting.
+    assert_files_refused(resumed(|execution| { execution.remove("artifact_transport").unwrap(); }));
 }
 
 #[test]
-fn p117_stock_api_workflow_is_admissible() { assert!(changed(|_| {}).unwrap().versioned_outputs); }
+fn p117_proposal_file_control_is_refused_in_new_and_frozen_runs() {
+    for targeted in [false, true] {
+        assert_files_refused(changed(|d| {
+            let execution = &mut d["workflow"]["execution"];
+            if targeted { execution["proposal_repair"] = "targeted_v1".into(); }
+            execution["proposal_file_control"] = "atomic_v1".into();
+        }));
+        assert_files_refused(resumed(|execution| {
+            if targeted { execution.insert("proposal_repair".into(), "targeted_v1".into()); }
+            execution.insert("proposal_file_control".into(), "atomic_v1".into());
+        }));
+    }
+}
+
+#[test]
+fn p117_new_snapshot_always_records_the_api_transport() {
+    let stock = changed(|_| {}).unwrap();
+    assert_eq!(recorded_transport(&stock), "versioned_api");
+    let unnamed = changed(|d| { d["workflow"]["execution"].as_mapping_mut().unwrap().remove("artifact_transport").unwrap(); }).unwrap();
+    assert_eq!(recorded_transport(&unnamed), "versioned_api");
+    assert_eq!(unnamed.workflow_snapshot_hash, stock.workflow_snapshot_hash);
+    let without_settings = changed(|d| { d["workflow"].as_mapping_mut().unwrap().remove("execution").unwrap(); }).unwrap();
+    assert_eq!(recorded_transport(&without_settings), "versioned_api");
+    for plan in [unnamed, without_settings] {
+        let resumed = compiler::compile_from_snapshot_json(&plan.workflow_snapshot_json, &plan.catalog_snapshot_json, "removed/catalog.yaml").unwrap();
+        assert_eq!(resumed.workflow_snapshot_json, plan.workflow_snapshot_json);
+        assert_eq!(resumed.workflow_snapshot_hash, plan.workflow_snapshot_hash);
+    }
+}
 
 #[test]
 fn rejects_missing_native_inputs_and_outputs() {
@@ -174,18 +213,6 @@ fn rejects_known_conditional_input_on_ordinary_task() {
     assert!(error.to_string().contains("idea_brief"));
 }
 
-#[test]
-fn p114_atomic_control_compiles_independently_of_strict_api_admission() {
-    let control = changed(|d| {
-        d["workflow"]["review_context_contract_version"] = "v1".into();
-        d["workflow"]["execution"]["proposal_repair"] = "targeted_v1".into();
-        d["workflow"]["execution"]["proposal_file_control"] = "atomic_v1".into();
-    }).unwrap();
-    assert!(control.versioned_outputs);
-    let error = workflow::versioned_admission::validate(&control).unwrap_err();
-    assert!(error.to_string().contains("atomic_v1"));
-}
-
 const WRITER: &str = "state_5_proposal_refined";
 const SPLIT: &str = "state_5a_proposal_decomposition_reviewed";
 
@@ -243,7 +270,7 @@ fn p117_conditional_topology_rejects_two_edges_from_the_same_p113_source() {
 #[test]
 fn p117_conditional_topology_allows_the_unopted_exact_edge_and_stock_p113_handoff() {
     let plan = changed(|d| d["states"][SPLIT]["transitions"][1]["to"] = WRITER.into()).unwrap();
-    assert!(plan.versioned_outputs && plan.review_context_contract_version.is_none());
+    assert!(plan.review_context_contract_version.is_none());
     let edges: Vec<_> = plan.states[SPLIT].transitions.iter().filter(|t| t.to == WRITER).collect();
     assert_eq!(edges.len(), 2);
     let binding = &plan.states[WRITER].tasks[0].conditional_inputs[0];
@@ -350,24 +377,18 @@ fn p117_ollama_rejects_unpinned_or_incompatible_repair() {
 
 #[test]
 fn p117_new_run_rejects_inherited_targeted_writer_without_enforced_permissions() {
-    for atomic_control in [false, true] {
-        let error = with_local_profile(|wf, _| {
-            let execution = &mut wf["workflow"]["execution"];
-            execution["proposal_repair"] = "targeted_v1".into();
-            if atomic_control {
-                execution["proposal_file_control"] = "atomic_v1".into();
-            }
-        })
-        .err()
-        .expect("an inherited Codex profile cannot enforce targeted repair")
-        .to_string();
-        assert!(
-            error.contains(&format!(
-                "unsupported_versioned_binding: stage={WRITER} kind=profile name=codex_writer_high reason=repair_permission_unavailable"
-            )),
-            "{error}"
-        );
-    }
+    let error = with_local_profile(|wf, _| {
+        wf["workflow"]["execution"]["proposal_repair"] = "targeted_v1".into();
+    })
+    .err()
+    .expect("an inherited Codex profile cannot enforce targeted repair")
+    .to_string();
+    assert!(
+        error.contains(&format!(
+            "unsupported_versioned_binding: stage={WRITER} kind=profile name=codex_writer_high reason=repair_permission_unavailable"
+        )),
+        "{error}"
+    );
 }
 
 #[test]
@@ -427,24 +448,19 @@ fn p117_production_repair_admission_preserves_ordinary_and_frozen_codex() {
 
 #[test]
 fn p117_ollama_admits_only_bounded_targeted_repair() {
-    for atomic_control in [false, true] {
-        let plan = with_local_profile(|wf, _| {
-            target_local(wf);
-            if atomic_control { wf["workflow"]["execution"]["proposal_file_control"] = "atomic_v1".into(); }
-        }).unwrap();
-        let task = &plan.states[WRITER].tasks[0];
-        assert_eq!(task.agent.provider, "ollama_text");
-        assert_eq!(task.agent.model.as_deref(), Some(domain::provider::OLLAMA_TEXT_PINNED_MODEL));
-        assert!(!task.agent.worktree_write_enabled);
-        assert!(task.agent.session_reuse_scope.is_none() && task.agent.session_family_id.is_none());
-        assert!(task.agent.requested_mcp_server_ids.is_empty());
-        assert!(!task.agent.xcode_broker_required && !task.agent.requires_xcode_host_execution && !task.agent.xcode_shim_injection_signal);
-        assert_eq!(plan.states["state_2_proposal_drafted"].tasks[0].agent.provider, "codex");
-        let resumed = compiler::compile_from_snapshot_json(&plan.workflow_snapshot_json, &plan.catalog_snapshot_json, "removed/catalog.yaml",).unwrap();
-        assert_eq!(resumed.workflow_snapshot_hash, plan.workflow_snapshot_hash);
-        assert_eq!(resumed.catalog_snapshot_hash, plan.catalog_snapshot_hash);
-        assert_eq!(resumed.states[WRITER].tasks[0].agent.model, task.agent.model);
-    }
+    let plan = with_local_profile(|wf, _| target_local(wf)).unwrap();
+    let task = &plan.states[WRITER].tasks[0];
+    assert_eq!(task.agent.provider, "ollama_text");
+    assert_eq!(task.agent.model.as_deref(), Some(domain::provider::OLLAMA_TEXT_PINNED_MODEL));
+    assert!(!task.agent.worktree_write_enabled);
+    assert!(task.agent.session_reuse_scope.is_none() && task.agent.session_family_id.is_none());
+    assert!(task.agent.requested_mcp_server_ids.is_empty());
+    assert!(!task.agent.xcode_broker_required && !task.agent.requires_xcode_host_execution && !task.agent.xcode_shim_injection_signal);
+    assert_eq!(plan.states["state_2_proposal_drafted"].tasks[0].agent.provider, "codex");
+    let resumed = compiler::compile_from_snapshot_json(&plan.workflow_snapshot_json, &plan.catalog_snapshot_json, "removed/catalog.yaml",).unwrap();
+    assert_eq!(resumed.workflow_snapshot_hash, plan.workflow_snapshot_hash);
+    assert_eq!(resumed.catalog_snapshot_hash, plan.catalog_snapshot_hash);
+    assert_eq!(resumed.states[WRITER].tasks[0].agent.model, task.agent.model);
 }
 
 #[test]
@@ -455,63 +471,38 @@ fn p117_muse_new_run_and_frozen_writer_use_distinct_exact_pins() {
 
     const QWEN4: &str = "qwen4:35b-a3b-nvfp4@sha256:3586b16b4539c00b95fe3314a68008c45077540e0b490edea14495a1c22dcfb0";
     assert_eq!(CURRENT, "muse-glimmer-1.5:30b-nvfp4@sha256:4cf00de1d52460d18f0db1f3af41f2be666c46e95aa6b8f0120d923f9a6b63ab");
-    for atomic in [false, true] {
-        let bind = |wf: &mut Value| {
+    let plan = with_local_profile(|wf, _| target_local(wf)).unwrap();
+    assert_eq!(
+        plan.states[WRITER].tasks[0].agent.model.as_deref(),
+        Some(CURRENT)
+    );
+    let resume = |catalog: &str| {
+        compiler::compile_from_snapshot_json(
+            &plan.workflow_snapshot_json,
+            catalog,
+            "removed/catalog.yaml",
+        )
+    };
+    for old in [ORIGINAL, QWEN4] {
+        assert_rejected(WRITER, "model_pin_required", |wf, cat| {
             target_local(wf);
-            if atomic {
-                wf["workflow"]["execution"]["proposal_file_control"] = "atomic_v1".into();
-            }
-        };
-        let plan = with_local_profile(|wf, _| bind(wf)).unwrap();
+            cat["backend_profiles"][LOCAL]["model"] = old.into();
+        });
+        let historical = plan.catalog_snapshot_json.replace(CURRENT, old);
+        assert_ne!(historical, plan.catalog_snapshot_json);
+        let resumed = resume(&historical).unwrap();
         assert_eq!(
-            plan.states[WRITER].tasks[0].agent.model.as_deref(),
-            Some(CURRENT)
+            resumed.states[WRITER].tasks[0].agent.model.as_deref(),
+            Some(old)
         );
-        let resume = |catalog: &str| {
-            compiler::compile_from_snapshot_json(
-                &plan.workflow_snapshot_json,
-                catalog,
-                "removed/catalog.yaml",
-            )
-        };
-        for old in [ORIGINAL, QWEN4] {
-            assert_rejected(WRITER, "model_pin_required", |wf, cat| {
-                bind(wf);
-                cat["backend_profiles"][LOCAL]["model"] = old.into();
-            });
-            let historical = plan.catalog_snapshot_json.replace(CURRENT, old);
-            assert_ne!(historical, plan.catalog_snapshot_json);
-            let resumed = resume(&historical).unwrap();
-            assert_eq!(
-                resumed.states[WRITER].tasks[0].agent.model.as_deref(),
-                Some(old)
+        assert_eq!(resumed.catalog_snapshot_json, historical);
+        for (name, hash) in [(old, CURRENT), (CURRENT, old)] {
+            let retagged = format!(
+                "{}@{}",
+                name.split_once('@').unwrap().0,
+                hash.split_once('@').unwrap().1
             );
-            assert_eq!(resumed.catalog_snapshot_json, historical);
-            for (name, hash) in [(old, CURRENT), (CURRENT, old)] {
-                let retagged = format!(
-                    "{}@{}",
-                    name.split_once('@').unwrap().0,
-                    hash.split_once('@').unwrap().1
-                );
-                assert!(resume(&historical.replace(old, &retagged)).is_err());
-            }
+            assert!(resume(&historical.replace(old, &retagged)).is_err());
         }
     }
-}
-
-#[test]
-fn p117_ollama_preserves_frozen_file_bindings() {
-    assert_rejected("state_2_proposal_drafted", "repair grant", |wf, cat| {
-        exchange_files(wf);
-        select_local(cat, "proposal_writer");
-    });
-    let plan = with_local_profile(|wf, _| exchange_files(wf)).unwrap();
-    let mut historical: Value = serde_json::from_str(&plan.catalog_snapshot_json).unwrap();
-    select_local(&mut historical, "proposal_writer");
-    let frozen_catalog = historical.to_string();
-    let resumed = compiler::compile_from_snapshot_json(&plan.workflow_snapshot_json, &frozen_catalog, "removed/catalog.yaml",).unwrap();
-    assert!(!resumed.versioned_outputs);
-    assert_eq!(resumed.catalog_snapshot_json, frozen_catalog);
-    assert_eq!(resumed.states[WRITER].tasks[0].agent.provider, "ollama_text");
-    assert!(resumed.states[WRITER].tasks[0].agent.worktree_write_enabled);
 }

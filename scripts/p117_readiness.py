@@ -71,7 +71,7 @@ def verify_inventory(matrix):
     require({'full_mvp_live', 'proposal_to_release'} <= live.keys(), 'missing executable preset')
     require(all(v['transport'] == 'versioned_api' and v['api_admission'] ==
                 {'status': 'admitted', 'scope': 'shipped_new_run'} for v in live.values()),
-            'automatic file exchange on new runs')
+            'a shipped preset starts outside the versioned API')
     require(matrix['opt_in_repair']['model'] == editor.PIN, 'compiler and model study disagree')
     return live
 
@@ -137,7 +137,7 @@ def study(directory, source, binary):
             and meta['options'] == dict(num_ctx=65536, num_predict=6144, seed=713, temperature=0),
             'study budgets or model differ')
     all_rows = report['measurements']
-    arms = ('files-1', 'files-2', 'api', 'regenerate')
+    arms = ('api', 'regenerate')
     primary = ('p070-r14', 'p070-r4', 'p106-r5')
     expected = {(c, a) for c in (*primary, 'p106-r4') for a in arms}
     require(len(all_rows) == len(expected) and {(r['case'], r['arm']) for r in all_rows} == expected
@@ -177,8 +177,7 @@ def study(directory, source, binary):
             wall[r['arm']] += r['seconds']
         api = next(r for r in group if r['arm'] == 'api')
         require(all(api['grades'][k] == 'F' for k in protected), 'full correction lost')
-    require(wall == report['wall'] and wall['api'] <= max(wall['files-1'], wall['files-2'])
-            and wall['api'] < wall['regenerate'] and report['qualified'] is True,
+    require(wall == report['wall'] and wall['api'] < wall['regenerate'] and report['qualified'] is True,
             'quality or time requirement failed')
 
 
@@ -189,8 +188,7 @@ def storage_costs(directory, source, binary):
             reg['source'] == source and reg['binary'] == binary and
             reg['observer'] == sha256(ROOT/'scripts/p117/postgres_costs.py'),
             'cost registration')
-    require([[r['tier'], r['arm']] for r in data['records']] == reg['order']
-            == [[1,'F'], [1,'A'], [10,'A'], [10,'F']], 'cost population')
+    require([r['tier'] for r in data['records']] == reg['order'] == [1, 10], 'cost population')
     ids = set()
     for r in data['records']:
         series = r['sample_series']
@@ -202,7 +200,7 @@ def storage_costs(directory, source, binary):
                 and r['peak_distance'] == max(s['inserted']-s['redo'] for s in series)
                 and r['before']['vacuum'] < r['after']['vacuum']
                 and min(r['before']['dead'], r['after']['dead']) >= 0
-                and r['window_sha256'] == sha256(directory/f"costs/window-{r['tier']}-{r['arm']}.json"),
+                and r['window_sha256'] == sha256(directory/f"costs/window-{r['tier']}.json"),
                 'cost measurements')
         ids.add(identity)
 
@@ -292,7 +290,7 @@ def archives(root, reg, binary, kinds):
             require(data['case'] == case and data['binary_sha256'] == binary, 'wrong reply-loss case')
             control = load(root/(trial['control']+'.json'))
             acceptance.check_scoped_route(data['run'])
-            acceptance.reply_loss.verify_cut(data['run'],control['source'][case],control['runs'][case+'-api-clean'])
+            acceptance.reply_loss.verify_cut(data['run'],control['source'][case],control['runs'][case+'-clean'])
         else:
             receiver = load(root/(name+'.receiver.json')) if kind == 'stock' else None
             acceptance.check_archive(trial, data, binary, receiver)
@@ -507,8 +505,8 @@ def filesystem(directory, traces, matrix, reg, supplement):
     """Judge every registered session again from its published events.
 
     A probe alone, a sandbox policy or a zero counter cannot substitute for the
-    events of the whole process tree. The registered purposes of each role, the
-    matched file arms and the negative control decide what counts as clean.
+    events of the whole process tree. The registered purposes of each role and
+    the negative control decide what counts as clean.
     """
     protocol = reg['filesystem_protocol']
 
@@ -521,17 +519,16 @@ def filesystem(directory, traces, matrix, reg, supplement):
 
     require(file_trace.caught(published(traces['control'])) == set(protocol['forbidden']), 'negative controls')
     scheduled = {t['name']:t for t in reg['schedule'] if set(t['obligations']) & {'E2','E3','E4'}}
-    targets = {(name,arm) for name,t in scheduled.items() for arm in file_trace.modes(t)}
+    targets = {(name,arm) for name,t in scheduled.items() for arm in file_trace.arms(t)}
     targets |= {(trial,'api') for trial in route_trials(matrix)}
-    rows = {(r['trial'],r.get('arm',r['mode'])):r for r in traces['sessions']}
+    rows = {(r['trial'],r['arm']):r for r in traces['sessions']}
     require(len(rows) == len(traces['sessions']) and rows.keys() == targets, 'filesystem population')
     runs = {r['trial']:r['run_id'] for r in supplement['receipts']}
     for (trial,arm), row in rows.items():
-        mode = arm if arm in ('files','mixed') else 'api'
         record = published(row)
         launches = file_trace.verdicts(record)
-        require(record['trial'] == trial and record['mode'] == arm and row['mode'] == mode
-                and row['launches'] == launches, 'trace identity '+trial)
+        require(record['trial'] == trial and record['arm'] == arm and row['launches'] == launches,
+                'trace identity '+trial)
         if trial in scheduled:
             killed = scheduled[trial]['kind'] in ('crash','reply-loss')
         else:
@@ -543,7 +540,7 @@ def filesystem(directory, traces, matrix, reg, supplement):
         require(set(protocol['operations_required']) <= kinds
                 and all(r['roles'].get('control_plane') == 1 for r in launches)
                 and any(r['roles'].get('provider') for r in launches), 'incomplete trace '+trial)
-        require(file_trace.expected(mode,launches), 'unexpected file use '+trial)
+        require(file_trace.expected(launches), 'unexpected file use '+trial)
 
 
 def assess(gate, directory):

@@ -590,8 +590,7 @@ pub async fn list_report_metadata_projection(pool: &PgPool, run_id: &str) -> Res
 /// Checkpoints also refresh the operator readback before acknowledging the step.
 pub async fn publish_run_progress(pool: &PgPool, run_id: RunId) -> Result<()> {
     if Box::pin(crate::session_store::progress::publish(pool, run_id)).await? { return Ok(()); } Box::pin(materialize_run_progress(pool, run_id, None)).await }
-/// A pending checkpoint may follow a crash between the PostgreSQL
-/// commit and file export. Rebuild and export before advancing its cursor.
+/// Rebuild the read model of a pending checkpoint before advancing its cursor.
 pub(crate) async fn materialize_run_progress( pool: &PgPool, run_id: RunId, expected: Option<crate::session_store::progress::Checkpoint<'_ >>, ) -> Result<()> {
     let key = run_id.to_string(); let (checkpoint, needs_refresh, frontier): (bool, bool, i64) = sqlx::query_as(
         "SELECT r.status IN ('completed','cancelled','failed','waiting_approval','blocked'),
@@ -621,7 +620,7 @@ pub(crate) async fn materialize_run_progress( pool: &PgPool, run_id: RunId, expe
             .bind(expected.as_ref().and_then(|value|value.completed_at)).fetch_optional(&mut * * tx).await? } else { None };
     anyhow::ensure!(expected.is_none() || checkpoint_log.is_some(), "progress_checkpoint_source_changed");
     let mut pending = vec![("artifact_noise_summary", "artifacts", key.as_str()), ("runtime_health_summary", "runtime", "global"),];
-    let mut needs_file_export = false; if let (Some((settlement_log,)), Some((implementation, closeout))) = (checkpoint_log, checkpoint_readbacks) {
+    if let (Some((settlement_log,)), Some((implementation, closeout))) = (checkpoint_log, checkpoint_readbacks) {
         // Connect/finalization publishes its terminal readback before acknowledging
         // the advance. Keep the summary, stage flags and contract snapshot together.
         upsert_run_summary_tx(&mut tx, &key, &now.to_rfc3339()).await?; sqlx::query( "UPDATE run_summaries SET cancellation_settlement_summary = $1,
@@ -632,8 +631,7 @@ pub(crate) async fn materialize_run_progress( pool: &PgPool, run_id: RunId, expe
         for (projection, source) in [("run_summaries", "runs"), ("stage_summaries", "stages")] {
             projection_invalidation::acknowledge_frontier_tx(&mut tx, projection, source, Some(&key), frontier,).await?; }
         upsert_artifact_index_tx(&mut tx, &key).await?; rebuild_approval_inbox_tx(&mut tx, &key, &now.to_rfc3339()).await?;
-        needs_file_export = artifact_contracts::rebuild_run_state_and_check_export_tx(&mut tx, run_id).await?;
-        if needs_file_export { pending.push(("run_state_projections", "runs", key.as_str())); } } else { pending.extend([
+        artifact_contracts::rebuild_run_state_projection_tx(&mut tx, run_id).await?; } else { pending.extend([
             ("artifact_index", "artifacts", key.as_str()), ("approval_inbox", "approvals", key.as_str()), ("run_state_projections", "runs", key.as_str()), ]);
         if!checkpoint || needs_refresh { pending.extend([("run_summaries", "runs", key.as_str()), ("stage_summaries", "stages", key.as_str()),]); } }
     if let Some((index, error)) = projection_invalidation::record_checkpoint_keys_tx(&mut tx, &pending).await? {
@@ -641,36 +639,7 @@ pub(crate) async fn materialize_run_progress( pool: &PgPool, run_id: RunId, expe
         // Persist the original source's diagnostic separately before retry.
         let (projection, source, entity) = pending[index]; tx.rollback().await?;
         projection_invalidation::record_invalidation(pool, projection, source, entity, "upsert", None,).await?; return Err(error.into()); }
-    let export_frontier: Option<i64> = if needs_file_export {
-        Some(sqlx::query_scalar("SELECT MAX(id) FROM projection_invalidation_log").fetch_one(&mut * * tx).await?,) } else { None }; tx.commit().await?;
-    if let Some(frontier) = export_frontier { artifact_contracts::export_projection_files(pool, run_id).await?;
-        acknowledge_run_export(pool, &key, frontier).await?; } Ok(()) }
-
-async fn acknowledge_run_export(pool: &PgPool, key: &str, frontier: i64) -> Result<()> {
-    // The exported snapshot is the last mandatory step before the caller
-    // can acknowledge its durable revision. Do not send that step to the
-    // droppable telemetry lane. Preserve the original one-second deadline
-    // and leave background invalidation consumers on their existing lanes.
-    const OPERATION: &str = "run_progress.export_ack";
-    let mut operation = crate::writer::class_a_operation(
-        OPERATION,
-        crate::write_class::WriteLane::CriticalBarrier,
-        format!("{OPERATION}:{key}:{frontier}"),
-    );
-    operation.deadline = std::time::Duration::from_secs(1);
-    let mut tx = crate::writer::begin_registered_immediate_transaction(pool, operation, OPERATION)
-        .await?;
-    projection_invalidation::acknowledge_frontier_tx(
-        &mut tx,
-        "run_state_projections",
-        "runs",
-        Some(key),
-        frontier,
-    )
-    .await?;
-    tx.commit().await?;
-    Ok(())
-}
+    tx.commit().await?; Ok(()) }
 
 /// Historical projection of a PostgreSQL checkpoint. Apply only the
 /// invalidations observed by that checkpoint and preserve the original
@@ -817,7 +786,7 @@ async fn drain_projection_source( pool: &PgPool, projection_name: &str, source_n
             match (projection_name, source_name) { ("run_summaries", "runs") => rebuild_run_summary(pool, run_id).await?,
                 ("stage_summaries", "stages") => rebuild_stage_summaries(pool, run_id).await?,
                 ("approval_inbox", "approvals") => rebuild_approval_inbox(pool, run_id).await?, ("run_state_projections", "runs") => {
-                    let frontier = projection_invalidation::frontier(pool).await?; artifact_contracts::rebuild_projection_and_exports(pool, run_id).await?;
+                    let frontier = projection_invalidation::frontier(pool).await?; artifact_contracts::rebuild_run_state_projection(pool, run_id).await?;
                     acknowledge_frontier_in_tx(pool, projection_name, source_name, Some(&key), frontier,).await?; }
                 ("artifact_index", "artifacts") => { upsert_artifact_index_entry(pool, run_id).await? }
                 ("artifact_noise_summary", "artifacts") => { rebuild_artifact_noise_summary(pool, run_id).await? }
@@ -835,59 +804,6 @@ async fn pending_invalidation_keys( pool: &PgPool, projection_name: &str, source
          LIMIT $3",
     ).bind(projection_name).bind(source_name).bind(limit).fetch_all(pool).await?; Ok(rows.into_iter().map(|row|row.get::<String, _>("primary_key")).collect()) }
 #[cfg(test)] mod tests { use super::*; use domain::idea::Idea; use domain::run::Run;
-
-    #[tokio::test]
-    async fn p117_required_export_ack_keeps_its_barrier_and_original_frontier() -> Result<()> {
-        use crate::write_class::WriteLane;
-        use crate::writer::{begin_repository_transaction, shared_writer_for};
-        use projection_invalidation::{frontier, record_invalidation};
-
-        let pool = crate::pg_fixture::registered("").await?;
-        let key = RunId::new().to_string();
-        let other = RunId::new().to_string();
-        for run in [&key, &other] {
-            record_invalidation(&pool, "run_state_projections", "runs", run, "upsert", None).await?;
-        }
-        let first = frontier(&pool).await?;
-        record_invalidation(&pool, "run_state_projections", "runs", &key, "upsert", None).await?;
-        let second = frontier(&pool).await?;
-        assert!(second > first);
-
-        let writer = shared_writer_for(&pool).await.unwrap();
-        // Hold one real writer turn. Observe lane admission without waiting for
-        // a queue timeout or assuming a particular machine speed.
-        let hold = begin_repository_transaction(&pool, "run_progress.publish").await?;
-        // The heartbeat includes the in-flight holder until its commit or rollback.
-        let baseline = writer.heartbeat.snapshot().lanes;
-        let ack = acknowledge_run_export(&pool, &key, first);
-        tokio::pin!(ack);
-        let lane = tokio::select! {
-            result = &mut ack => panic!("export ack bypassed writer: {result:?}"),
-            lane = async {
-                loop {
-                    if let Some(slot) = writer.heartbeat.snapshot().lanes.into_iter()
-                        .find(|slot| baseline.iter().any(|prior| {
-                            prior.lane == slot.lane && slot.queued_depth > prior.queued_depth
-                        }))
-                    {
-                        break slot.lane;
-                    }
-                    tokio::task::yield_now().await;
-                }
-            } => lane,
-        };
-        hold.rollback().await?;
-        ack.await?;
-        assert_eq!(lane, WriteLane::CriticalBarrier);
-
-        let pending = || pending_invalidation_keys(&pool, "run_state_projections", "runs", 128);
-        let keys = pending().await?;
-        assert!(keys.contains(&key) && keys.contains(&other));
-        acknowledge_run_export(&pool, &key, second).await?;
-        let keys = pending().await?;
-        assert!(!keys.contains(&key) && keys.contains(&other));
-        Ok(())
-    }
 
     async fn seed_idea_and_run(pool: &PgPool, cancellation_log: Option<&str>) -> RunId { let idea_id = domain::ids::IdeaId::new(); let run_id = RunId::new();
         let idea = Idea { id: idea_id, title: "P087 projection drain".to_string(),
@@ -941,7 +857,7 @@ async fn rebuild_all_for_run_on_current_thread(pool: &PgPool, run_id: RunId) -> 
         rebuild_run_summary_row(pool, run_id, observed), rebuild_stage_summaries_on_current_thread(pool, run_id),
         rebuild_approval_inbox_on_current_thread(pool, run_id), upsert_artifact_index_entry_on_current_thread(pool, run_id),
         rebuild_artifact_noise_summary(pool, run_id), rebuild_runtime_health_summary(pool), ); summary?; stages?; inbox?; artifacts?;
-    artifact_contracts::rebuild_projection_and_exports(pool, run_id).await?; noise?; health?;
+    artifact_contracts::rebuild_run_state_projection(pool, run_id).await?; noise?; health?;
     // The enriched fields update the existing summary row. Acknowledge its original
     // invalidation watermark only after its complete readback has been published.
     finish_run_summary_readbacks(pool, run_id, frontier).await?;

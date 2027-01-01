@@ -49,7 +49,7 @@ pub(crate) async fn selected(pool: &PgPool,
     manager: &AcpRuntimeManager, plan: Option<&RunPlan>, provider: &str, item: &db::work_item::WorkItem, attempt: Option<domain::ids::StageExecutionId>,
     agent: &str, task: &str,
 ) -> Result<bool> {
-    let Some(plan) = plan.filter(|plan| plan.versioned_outputs) else { return Ok(false); };
+    let Some(plan) = plan else { return Ok(false); };
     let pinned = |provider: &str| manager.source_provider_installation(provider).is_some();
     if pinned(provider) { return Ok(true); }
     let Some(state) = item.stage_id.as_deref().and_then(|stage| plan.states.get(stage))
@@ -62,7 +62,7 @@ pub(crate) async fn selected(pool: &PgPool,
     let granted = if state.is_manual_gate {
         let run = item.run_id.context("source_run_missing")?;
         let attempt = attempt.context("source_stage_missing")?;
-        db::repos::approvals::decision_for_stage(pool, run, &state.id, Some(attempt), false,).await?.as_deref()
+        db::repos::approvals::decision_for_stage(pool, run, &state.id, Some(attempt),).await?.as_deref()
             == Some("granted")
     } else { false };
     let tasks = crate::orchestrator::effective_tasks(state, granted);
@@ -105,8 +105,7 @@ fn frozen_task<'a>(plan: &'a RunPlan, facts: &ExecutionFacts) -> Result<FrozenIn
 
 fn validate_binding(plan: &RunPlan, facts: &ExecutionFacts, request: &ExecutionRequest,) -> Result<()> {
     ensure!(
-        plan.versioned_outputs
-            && plan.workflow_snapshot_hash == facts.workflow_sha256
+        plan.workflow_snapshot_hash == facts.workflow_sha256
             && plan.catalog_snapshot_hash == facts.catalog_sha256,
         "source_plan_binding_mismatch");
     let task = frozen_task(plan, facts)?;
@@ -187,7 +186,7 @@ fn validate_binding(plan: &RunPlan, facts: &ExecutionFacts, request: &ExecutionR
     for schema in task.task.into_iter().flat_map(|t| t.output_schemas.values())
     { if crate::contracts::validation_mode(schema) == "structured_with_human_companion" { outputs.extend(schema.raw_artifact_name.iter().cloned()); } }
     ensure!(facts.allowed_outputs == outputs, "source_output_set_not_frozen");
-    let records = request.input_manifest.as_ref().and_then(|m| m.workflow_records()).context("source_versioned_inputs_missing")?;
+    let records = request.input_manifest.as_ref().map(|m| m.workflow_records()).context("source_versioned_inputs_missing")?;
     let mut seen = BTreeSet::new();
     for r in records.iter().filter(|r| !r.name.starts_with("retained_draft/"))
     {
@@ -226,7 +225,7 @@ pub(crate) async fn preauthorize(pool: &PgPool,
         denied(pool, request, payload, start).await?;
         return Err(error).context("input_context_review_source_access_denied");
     }
-    let restore_only = request.input_manifest.as_ref().and_then(|m| m.workflow_records()).context("source_versioned_inputs_missing")?.iter()
+    let restore_only = request.input_manifest.as_ref().map(|m| m.workflow_records()).context("source_versioned_inputs_missing")?.iter()
         .any(|r| r.name.starts_with("retained_draft/"));
     Ok(AuthorizedDispatch { active, sources, restore_only, })
 }

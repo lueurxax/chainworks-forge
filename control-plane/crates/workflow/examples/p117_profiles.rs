@@ -11,7 +11,7 @@ use domain::provider::{ProviderFamily, OLLAMA_TEXT_PINNED_MODEL, OLLAMA_TEXT_REF
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use workflow::{
-    compiler::{compile_for_new_run_v1, compile_from_snapshot_json},
+    compiler::compile_for_new_run_v1,
     condition::{parse, Expression},
     escalation_policy::resolve_policy_for_agent,
     plan::{ResolvedAgent, RunPlan},
@@ -36,7 +36,7 @@ fn nominal_path(plan: &RunPlan) -> Result<Vec<(String, usize)>> {
         }
         for (index, edge) in state.transitions.iter().enumerate() {
             if !matches!(
-                parse(&edge.condition, plan.versioned_outputs),
+                parse(&edge.condition),
                 Some(Expression::Boolean(false))
             ) {
                 let mut next = path.clone();
@@ -120,7 +120,7 @@ fn binding(
     }))
 }
 
-fn workflow(plan: &RunPlan, catalog_path: &str, trials: &mut ProfileTrials) -> Result<Value> {
+fn workflow(plan: &RunPlan, trials: &mut ProfileTrials) -> Result<Value> {
     let source: Value = serde_json::from_str(&plan.workflow_snapshot_json)?;
     let name = source["workflow"]["id"]
         .as_str()
@@ -164,7 +164,7 @@ fn workflow(plan: &RunPlan, catalog_path: &str, trials: &mut ProfileTrials) -> R
             );
             let disabled = state.is_end
                 || matches!(
-                    parse(&edge.condition, plan.versioned_outputs),
+                    parse(&edge.condition),
                     Some(Expression::Boolean(false))
                 );
             let trial = if nominal.contains(&(stage.clone(), index)) {
@@ -216,29 +216,11 @@ fn workflow(plan: &RunPlan, catalog_path: &str, trials: &mut ProfileTrials) -> R
             }
         }
     }
-    // A file preset is kept in the inventory even if a transport-only API
-    // migration would fail. Record the first real compiler diagnostic.
-    let api = if plan.versioned_outputs {
-        json!({"status":"admitted","scope":"shipped_new_run"})
-    } else {
-        let mut candidate = source.clone();
-        candidate["workflow"]["execution"]["artifact_transport"] = "versioned_api".into();
-        match compile_from_snapshot_json(
-            &candidate.to_string(),
-            &plan.catalog_snapshot_json,
-            catalog_path,
-        ) {
-            Ok(_) => json!({"status":"admitted","scope":"transport_only_snapshot_probe"}),
-            Err(error) => {
-                json!({"status":"rejected","scope":"transport_only_snapshot_probe","error":error.to_string()})
-            }
-        }
-    };
     Ok(json!({
-        "id":name, "status":"unverified", "api_admission":api,
+        "id":name, "status":"unverified", "api_admission":{"status":"admitted","scope":"shipped_new_run"},
         "workflow_snapshot_sha256":plan.workflow_snapshot_hash,
         "catalog_snapshot_sha256":plan.catalog_snapshot_hash,
-        "transport":if plan.versioned_outputs {"versioned_api"} else {"files"},
+        "transport":source["workflow"]["execution"]["artifact_transport"],
         "initial_state":plan.initial_state, "nominal_trial":main, "nominal_stages":nominal_stages,
         "required_providers":source["workflow"]["required_providers"],
         "failure_policy":source["failure_policy"], "escalation_policies":plan.escalation_policies,
@@ -280,7 +262,7 @@ fn matrix() -> Result<Value> {
                         *snapshot == plan.catalog_snapshot_json,
                         "catalog changed during registration"
                     );
-                    workflow(plan, catalog, &mut trials)?
+                    workflow(plan, &mut trials)?
                 }
                 Err(error)
                     if raw["workflow"]["stages"].is_array() && raw.get("states").is_none() =>
@@ -342,7 +324,7 @@ fn matrix() -> Result<Value> {
         "evidence_required":[
             "Pinned source, binary, input, workflow and catalog hashes and actual run IDs for each trial",
             "Installed adapter identity and provider-side controlled replies for each profile, including profiles without assigned trials",
-            "Observed invocation, input/output versions, guards, approvals and recovery in paired file/API runs",
+            "Observed invocation, input/output versions, guards, approvals and recovery in API runs",
             "For every failure trigger exercise the resolved policy in tier order including terminal pause",
             "Calibrated process-tree observer over restart, both negative controls and zero API exchange file attempts",
         ],

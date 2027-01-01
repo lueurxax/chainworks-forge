@@ -81,14 +81,12 @@ async fn assert_terminal_quota_preclaim_replay(valid_outputs: bool, same_owner: 
         facts.valid_required_outputs = true;
     }
     agent_execution_runtime_facts::upsert(&pool, &facts).await.unwrap();
-    // A persistence retry retains the original preclaim after terminal settlement.
-    assert!(
-        work_items::requeue_attempt_after_transient_persistence_contention(&pool,
-            &claimed.work_item_id, failed_at, "database is locked",
-            Some(claimed.agent_execution_id)).await.unwrap());
     if !same_owner {
-        sqlx::query("UPDATE artifact_source_generation_claims SET source_work_item_id = 'foreign-item' WHERE agent_execution_id = $1")
-            .bind(claimed.agent_execution_id.to_string()).execute(&pool).await.unwrap();
+        // The key of a claim is immutable, so the claim of another item takes its place.
+        let mut foreign = artifact_contracts::load_source_generation_claim(&pool, &claimed.artifact_claim_key).await.unwrap().unwrap();
+        sqlx::query("DELETE FROM artifact_source_generation_claims WHERE agent_execution_id = $1").bind(claimed.agent_execution_id.to_string()).execute(&pool).await.unwrap();
+        foreign.key.source_work_item_id = "foreign-item".into();
+        artifact_contracts::insert_source_generation_claim(&pool, foreign).await.unwrap();
     }
     let generations_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM session_generations").fetch_one(&pool).await.unwrap();
     let orchestrator = Arc::new(Orchestrator::new(pool.clone(),
@@ -97,14 +95,19 @@ async fn assert_terminal_quota_preclaim_replay(valid_outputs: bool, same_owner: 
     // No external provider can run; the regression is in executor session bookkeeping.
     let executor = engine::executor::BackgroundExecutor::new(pool.clone(),
         queue, orchestrator, Arc::new(acp::AcpRuntimeManager::new_with_adapters(vec![])), events,);
+    // The execution is terminal, so a persistence retry must not queue its invocation again.
+    assert!(!work_items::requeue_attempt_after_transient_persistence_contention(&pool,
+        &claimed.work_item_id, Utc::now(), "database is locked", Some(claimed.agent_execution_id)).await.unwrap());
     let result = executor.process_next_item().await;
     let expected_status = if valid_outputs && same_owner {
-        assert!(result.is_ok(),
-            "verified terminal outputs must settle without provider replay: {result:?}");
+        assert!(matches!(result, Ok(true)), "verified terminal outputs must settle without provider replay: {result:?}");
         WorkItemStatus::Completed
     } else {
-        assert!(result.as_ref().unwrap_err().to_string().contains("do not prove the same run owner with valid required outputs"),
-            "strict completion must reject unproven output: {result:?}");
+        assert!(matches!(result, Ok(false)), "an unproven output must not settle by recovery: {result:?}");
+        let capacity = domain::provider::InvokeAgentCapacityConfig::default();
+        let error = work_items::complete_attempt_with_capacity(&pool, &claimed.work_item_id, Some(claimed.agent_execution_id), &capacity).await.unwrap_err().to_string();
+        assert!(error.contains("do not prove the same run owner with valid required outputs"), "strict completion must reject unproven output: {error}");
+        work_items::fail_attempt_with_capacity(&pool, &claimed.work_item_id, &error, Some(claimed.agent_execution_id), &capacity).await.unwrap();
         WorkItemStatus::Failed };
     assert_eq!(stored_work_item(&pool, &claimed.work_item_id).await.status,
         expected_status);
@@ -114,7 +117,7 @@ async fn assert_terminal_quota_preclaim_replay(valid_outputs: bool, same_owner: 
     let after = agent_execution_runtime_facts::find_by_execution_id(&pool, claimed.agent_execution_id).await.unwrap().unwrap();
     assert_eq!(after.failure_kind,
         Some(AgentFailureKind::ProviderQuota),
-        "terminal quota evidence was erased: {result:?}");
+        "terminal quota evidence was erased");
     assert_eq!(after.retry_after, Some(retry_after));
     assert_eq!(after.failure_message_redacted,
         facts.failure_message_redacted);

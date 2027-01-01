@@ -60,7 +60,6 @@ impl Execution { pub async fn admission(&self) -> Result<search::admission::Admi
             authority::native::transition::readback::ordinary(tx, vec![(key, revision)], false) .await?;
         ensure!(saved.len() == 1, "ordinary_projection_unavailable"); Ok(revision) }
     /// Rebuild the versioned projection without consuming a progress revision.
-    /// A file-backed run needs the enriched projection/export pipeline.
     pub async fn rebuild_startup(&self, run: RunId) -> Result<bool> { let tx = authority::native::standalone(&self.store).await?;
         authority::native::transition::readback::rebuild(tx, run, false).await }
     pub async fn enqueue_invoke(&self, item: &crate::work_item::WorkItem) -> Result<()> { let tx = authority::native::standalone(&self.store).await?;

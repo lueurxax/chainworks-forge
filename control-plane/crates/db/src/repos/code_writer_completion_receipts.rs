@@ -608,55 +608,6 @@ async fn list_settlement_rows(
     rows.iter().map(parse_settlement_row).collect()
 }
 
-pub async fn list_p090_recoverable_settlement_rows_by_run(
-    pool: &PgPool,
-    run_id: domain::ids::RunId,
-) -> Result<Vec<CodeWriterOutputSettlementRow>> {
-    let rows = sqlx::query(
-        r#"SELECT id, receipt_id, run_id, stage_id, stage_execution_id, agent_execution_id,
-                  session_generation_id, repair_attempt, output_name, contract_id, source_kind,
-                  source_generation_owner, candidate_digest, staging_path, canonical_path,
-                  canonical_before_sha256, canonical_after_sha256, decision, rejection_reason,
-                  materialization_state, active_pointer_generation_id, created_at, committed_at
-           FROM code_writer_output_settlement_rows
-           WHERE run_id = $1
-             AND materialization_state IN ('staged', 'committed', 'failed')
-           ORDER BY created_at ASC, output_name ASC"#,
-    )
-    .bind(run_id.to_string())
-    .fetch_all(pool)
-    .await?;
-    rows.iter().map(parse_settlement_row).collect()
-}
-
-pub async fn update_p090_settlement_row_recovery_state(
-    pool: &PgPool,
-    row_id: &str,
-    materialization_state: &str,
-    canonical_after_sha256: Option<&str>,
-    committed_at: Option<chrono::DateTime<chrono::Utc>>,
-    rejection_reason: Option<&str>,
-) -> Result<()> {
-    let mut command_tx=crate::writer::begin_repository_transaction(pool,"code_writer_completion_receipts.update_p090_settlement_row_recovery_state").await?;
-    sqlx::query(
-        r#"UPDATE code_writer_output_settlement_rows
-           SET materialization_state = $2,
-               canonical_after_sha256 = $3,
-               committed_at = $4,
-               rejection_reason = COALESCE($5, rejection_reason)
-           WHERE id = $1"#,
-    )
-    .bind(row_id)
-    .bind(materialization_state)
-    .bind(canonical_after_sha256)
-    .bind(committed_at.map(|dt| dt.to_rfc3339()))
-    .bind(rejection_reason)
-    .execute(&mut **command_tx)
-    .await?;
-    command_tx.commit().await?;
-    Ok(())
-}
-
 fn receipt_select_sql(where_clause: &str) -> String {
     format!(
         r#"SELECT code_writer_completion_receipts.id,

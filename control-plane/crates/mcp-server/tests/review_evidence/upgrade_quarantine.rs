@@ -22,23 +22,19 @@ pub(super) async fn freeze_v1_workflow(f: &Fixture) -> Result<()> {
             1,
         ),
     )?;
-    let mut run = db::repos::runs::find_by_id(&f.pool, f.run).await?.unwrap();
-    run.workflow_yaml_path = Some(path.to_string_lossy().into());
-    run.agent_catalog_yaml_path = Some(
-        repo.join("examples/agents/agents.yaml")
-            .to_string_lossy()
-            .into(),
-    );
-    let frozen = engine::command_handler::compile_run_plan_for_run(&run)?.unwrap();
+    let catalog = repo.join("examples/agents/agents.yaml");
+    let (path, catalog) = (path.to_str().unwrap(), catalog.to_str().unwrap());
+    let frozen = workflow::compiler::compile(path, catalog)?;
     let mut workflow: Value = serde_json::from_str(&frozen.workflow_snapshot_json)?;
     workflow["workflow"]
         .as_object_mut()
         .unwrap()
         .remove("review_obligation_schema_version");
+    assert_eq!(workflow["workflow"]["execution"]["artifact_transport"], "versioned_api");
     let workflow = workflow.to_string();
     sqlx::query("UPDATE runs SET workflow_snapshot_json=$1, workflow_snapshot_hash=$2, catalog_snapshot_json=$3, catalog_snapshot_hash=$4, workflow_yaml_path=$5, agent_catalog_yaml_path=$6 WHERE id=$7")
         .bind(&workflow).bind(sha256_hex(workflow.as_bytes())).bind(&frozen.catalog_snapshot_json).bind(&frozen.catalog_snapshot_hash)
-        .bind(run.workflow_yaml_path).bind(run.agent_catalog_yaml_path).bind(f.run.to_string()).execute(&f.pool).await?;
+        .bind(path).bind(catalog).bind(f.run.to_string()).execute(&f.pool).await?;
 
     Ok(())
 }

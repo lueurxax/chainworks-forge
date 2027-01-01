@@ -27,7 +27,6 @@ pub mod parity_control;
 pub mod preflight;
 pub mod proposal_draft_repair;
 pub mod proposal_process;
-mod proposal_file_control;
 pub mod proposal_refinement;
 pub mod proposal_semantic_checks;
 pub mod proposal_review_router;
@@ -49,16 +48,17 @@ pub mod steward;
 pub mod synthesizers;
 pub mod work_queue;
 mod workflow_records;
-pub mod workflow_bundle;
 mod review_context_settlement;
 mod review_source_check;
 pub(crate) mod review_context_shadow;
 pub mod worktree;
-pub mod worktree_fingerprint;
 pub mod xcode_effect_admin;
 pub mod xcode_effect_journal;
 
 // boundary-no-op: shared record defaults are compiled only for tests.
+#[cfg(test)]
+#[path = "../../db/tests/fixtures/contract_import.rs"]
+mod contract_import;
 #[cfg(test)]
 #[path = "../../domain/test-support/records.rs"]
 mod test_records;

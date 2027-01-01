@@ -59,12 +59,8 @@ These are not active workstreams:
   - Helper reap, side-effect-adjacent repair, manual hold, and permanent-hold clear remain fail-closed future slices; they are not unfinished behavior in the current baseline.
 - **P083** execution-truth ownership invariants.
   - Durable run/stage/agent/approval/artifact/side-effect ownership and recovery truth lives in [execution-truth-and-recovery.md](reference/execution-truth-and-recovery.md).
-- **P079** contract-aware output repair and provider fallback.
-  - Implemented for the current safe repair/recovery scope. The [repair catalog](reference/output-contracts-failure-evidence-and-recovery.md#repair-storage) supports the domain types, repair-event and lease repositories, GraphQL/MCP/run-report readback, Swift DTO/presenter support, read-only macOS inspector surfacing, MCP runtime receipt sanitization, crash-consistent materialization, Junie plan-evidence capture/redaction, bounded transcript/provider-envelope recovery, deterministic-fixture same-session repair, and the retained `proposal-079`/`p079` gate aliases.
-  - Controlled provider fallback dispatch, projection artifact rebuild/recovery sweep, independent plan-evidence purge, and production same-session repair for advisory-only providers remain future work.
-  - Operational truth lives in [output-contracts-failure-evidence-and-recovery.md](reference/output-contracts-failure-evidence-and-recovery.md#p079-output-contract-repair-and-fallback-details).
-  - Keep scoped to contract-output repair/fallback.
-  - Do not include release agents or bypass durable side-effect safety.
+- **P079** output repair.
+  - Retired with file outputs. Records of earlier runs stay readable, see [output repair records](reference/output-contracts-failure-evidence-and-recovery.md#output-repair-records-of-earlier-runs-p079).
 - **Retained historical alias P086** agent work continuation and lead-directed same-session resumption.
   - Implemented baseline: MCP continuation admission/readback, GraphQL/macOS read-only surfaces, lead-directed continuation, provider-session resurrection durable state/readback, guarded adapter capability boundaries, and retained `proposal-086`/`p086` gate aliases.
   - Operational truth lives in [agent-work-continuation.md](reference/agent-work-continuation.md).
@@ -74,9 +70,8 @@ These are not active workstreams:
 - **P103** live-agent Timeline UX and readability (retained historical alias).
   - Stage-grouped parallel execution lanes, attempt-safe readback, honest observation cues, and protected reading/focus are implemented in [macos-operator-navigation.md](reference/macos-operator-navigation.md#timeline).
   - Native UI proof and the matched source inventory (Timeline lane closeout evidence) are retained in Git history; proof gate aliases remain documented in [test-gates.md](reference/test-gates.md#proposal-103p103-retained-historical-alias).
-- **P088** code-writer completion freshness and repair diagnostics.
-  - Current-attempt worktree evidence, bounded same-session completion publication, canonical receipt recovery, and `implementationCompletion` readback are reference-owned.
-  - Operational truth lives in [output-contracts-failure-evidence-and-recovery.md](reference/output-contracts-failure-evidence-and-recovery.md#code-writer-completion-freshness-and-repair-p088-retained-alias); `proposal-088`/`p088` are retained proof aliases only.
+- **P088** code-writer completion receipts.
+  - Retired with file outputs. Receipts of earlier runs stay readable, see [completion receipts](reference/output-contracts-failure-evidence-and-recovery.md#code-writer-completion-receipts-p088-retained-alias).
 - **P094** workflow-owned quality-gate blocker boundaries.
   - Canonical routing and readback live in [workflow-execution-engine.md](reference/workflow-execution-engine.md#quality-gate-blocker-boundary-transitions) and [output-contracts-failure-evidence-and-recovery.md](reference/output-contracts-failure-evidence-and-recovery.md#workflow-owned-quality-gate-boundary-contracts).
 - **P096** bounded tool output and safe search.

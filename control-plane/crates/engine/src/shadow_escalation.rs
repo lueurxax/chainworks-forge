@@ -317,7 +317,7 @@ mod tests {
 
         let workflow_json = r#"{
             "initial_state": "impl_state",
-            "workflow": {"id": "p058_scheduler_proof"},
+            "workflow": {"id": "p058_scheduler_proof", "execution": {"artifact_transport": "versioned_api"}},
             "states": {
                 "impl_state": {
                     "label": "Implementation",

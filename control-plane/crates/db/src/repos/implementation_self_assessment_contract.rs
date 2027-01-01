@@ -5,14 +5,6 @@ const LEGACY_IMPLEMENTATION_SELF_ASSESSMENT_CONTRACT_IDS: &[&str] = &["implement
 #[derive(Clone, Debug, PartialEq)] pub struct V1FallbackRetirementCheck {pub active_non_terminal_v1_only_run_ids: Vec<RunId>,}
 impl V1FallbackRetirementCheck {pub fn safe_to_retire(&self) -> bool {self.active_non_terminal_v1_only_run_ids.is_empty()}
     pub fn active_non_terminal_v1_only_run_count(&self) -> usize {self.active_non_terminal_v1_only_run_ids.len()}}
-pub async fn persist_implementation_self_assessment_summary(pool: &PgPool, run_id: RunId, artifact_id: ArtifactId, source_contract_id: &str,
-    summary: &ImplementationSelfAssessmentSummary, created_at: DateTime<Utc>,) -> Result<StoredImplementationSelfAssessmentSummary> {
-    let tx_started = Instant::now();
-    let mut tx = begin_registered_immediate_transaction(pool, crate::writer::class_a_operation("artifact_contract_summaries.persist", crate::write_class::WriteLane::CriticalBarrier, "artifact_contract_summaries.persist"), "artifact_contract_summaries.persist")
-        .await.context("begin artifact contract transaction")?; persist_implementation_self_assessment_summary_tx(
-        &mut tx, run_id, artifact_id, source_contract_id, summary, created_at,).await?; tx.commit().await.context("commit artifact contract transaction")?;
-    log_write_transaction("artifact_contract_summaries.persist", tx_started);
-    find_active_implementation_self_assessment_summary(pool, run_id).await?.context("active implementation self-assessment summary after persist")}
 pub async fn persist_implementation_self_assessment_summary_tx(tx: &mut Transaction<'_, Postgres>, run_id: RunId, artifact_id: ArtifactId,
     source_contract_id: &str, summary: &ImplementationSelfAssessmentSummary, created_at: DateTime<Utc>,) -> Result<()> {let run_id_str = run_id.to_string();
     let artifact_id_str = artifact_id.to_string(); let source_kind = classify_source_kind(source_contract_id, summary);

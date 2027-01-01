@@ -1,11 +1,9 @@
 """Recalculate the per-run, per-wave source bytes in complete registered load windows."""
-import argparse
 import collections
 import math
-from pathlib import Path
 
-from common import digest_file, read, sha, write
-from load import body, sources
+from common import sha
+from p117_postgres_window import body
 
 
 def expected_workload(documents,tier):
@@ -28,28 +26,21 @@ def inspect(raw,expected,workload):
     tier=raw['tier']
     ordered=[r['run_id'] for r in raw['workload_frozen_transports']]
     assert len(set(ordered))==tier
-    expected_mode='versioned_api' if raw['mode']=='api' else 'files'
-    assert all(r['effective']==r['expected']==expected_mode for r in [*raw['workload_frozen_transports'],*raw['operator_frozen_transports']])
+    assert all(r['artifact_transport']=='versioned_api' for r in [*raw['workload_frozen_transports'],*raw['operator_frozen_transports']])
     visited={}
     generations=collections.defaultdict(list)
-    physical_reads=0
     for publication in raw['publications']:
         rid=publication['run_id']
         key=(ordered.index(rid),publication['stage'],publication['name'])
         assert key not in visited
         assert publication['sha256']==expected[key]
         visited[key]=publication['sha256']
-        if expected_mode=='versioned_api':
-            generations[rid].append(publication['generation'])
-        else:
-            assert publication['native_capture_sha256']==publication['observed_file']['sha256']==expected[key]
-            physical_reads+=publication['post_registration_observation_matches_source']
+        generations[rid].append(publication['generation'])
     assert visited==expected
-    if expected_mode=='versioned_api':
-        assert all(sorted(v)==list(range(1,9)) for v in generations.values())
-        assert len(raw['submissions'])==workload['records']
-        assert sum(d['duplicate_equal'] is True for d in raw['submissions'])==2*tier
-        assert raw['native_objects']['unique_objects']==workload['unique_objects'] and raw['native_objects']['unique_bytes']==workload['unique_bytes']
+    assert len(generations)==tier and all(sorted(v)==list(range(1,9)) for v in generations.values())
+    assert len(raw['submissions'])==workload['records']
+    assert sum(d['duplicate_equal'] is True for d in raw['submissions'])==2*tier
+    assert raw['native_objects']['unique_objects']==workload['unique_objects'] and raw['native_objects']['unique_bytes']==workload['unique_bytes']
     rows=raw['operator']
     followed={r['run_id']:r for r in raw['operator_followthrough']}
     assert len(rows)==len({r['request_id'] for r in rows})==len(followed)==40
@@ -76,33 +67,5 @@ def inspect(raw,expected,workload):
             'operator_send_schedule_lateness_ms':{'p95':round(offsets[math.ceil(.95*len(offsets))-1],3),'max':round(offsets[-1],3)},
             'main_interval_wal_sample_gap_ms':{'p95':round(sample_gaps[math.ceil(.95*len(sample_gaps))-1],3),'max':round(sample_gaps[-1],3)},
             'average_records_per_s_until_last':round(1000*workload['records']/all_at,4),
-            'exact_generations_per_run':8 if generations else None,'native_object_placement':raw['native_objects'],
-            'exact_file_execution_hashes':len(visited) if not generations else None,
-            'post_registration_file_samples_matching_own_execution':physical_reads if not generations else None,
+            'exact_generations_per_run':8,'native_object_placement':raw['native_objects'],
             'http_outstanding_at_reader_release':len(pending),'last_outstanding_reply_after_release_ms':round(last,3)}
-
-
-def main(args):
-    directory=args.directory
-    documents=sources(args.archive)
-    reg=read(directory/'registration.json')
-    assert digest_file(args.archive)==reg['archive_sha256'][args.archive.name]
-    answer={'binary_sha256':reg['binary_sha256'],'source_archive_sha256':digest_file(args.archive),
-            'posthoc_verifier_sha256':digest_file(Path(__file__)),'profiles':{}}
-    for tier,place,orders in [(10,directory,('AF','FA','AF')),(1,directory/'control-one',('FA',))]:
-        expected,workload=expected_workload(documents,tier)
-        profile=answer['profiles'][str(tier)]={'workload':workload,'windows':{}}
-        for num,order in enumerate(orders,1):
-            for mode in order:
-                path=place/f'load-{num}-{mode}.json'
-                raw=read(path)
-                assert raw['binary_sha256']==reg['binary_sha256'] and raw['tier']==tier
-                profile['windows'][path.name]={'sha256':digest_file(path),**inspect(raw,expected,workload)}
-    write(directory/'load-verification.json',answer)
-
-
-if __name__=='__main__':
-    parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('directory',type=Path)
-    parser.add_argument('--archive',type=Path,required=True)
-    main(parser.parse_args())

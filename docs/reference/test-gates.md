@@ -1407,41 +1407,17 @@ Important:
 
 ### `proposal-050|p050`
 
-Per-run workspace isolation gate for the Rust control-plane.
+Gate for [per-run workspace isolation](per-run-workspace-isolation.md).
 
-Scope:
-
-- per-run `chainworks_meta_root` derivation at run creation
-- `resolve_path_template` uses run meta-root override, does not consult process env for `CHAINWORKS_META_ROOT`
-- `exists()` and `artifact.field` transition checks resolve against per-run meta root; post-P050 runs do NOT fall back to shared `artifact_root`
-- `normalize_path_for_worktree` exempts meta-root paths from worktree rewrite
-- `normalize_artifacts` source-side isolation: post-P050 runs search only `artifact_root/{run_id}`
-- ACP adapter env handoff: all live adapters inject `CHAINWORKS_META_ROOT`
-- GraphQL and MCP read-only meta-root readback
-- legacy NULL-meta-root backward compatibility
-
-Host policy:
-
-- local Rust toolchain required; no UI host or simulator needed
-
-Command:
+It checks that every run gets its own `chainworks_meta_root` at creation, that path templates use that root and never the process environment, that transition conditions read database records of the same run, that ACP adapters pass `CHAINWORKS_META_ROOT`, and that GraphQL and MCP return the root.
 
 ```bash
 ./scripts/test-gate.sh proposal-050
 ```
 
-Important:
-
-- `proposal-050` is the canonical proof path for [per-run-workspace-isolation.md](per-run-workspace-isolation.md)
-- the runner also accepts the `p050` alias
-- this gate runs `cargo test --workspace` from `control-plane/`
+The gate needs only the local Rust toolchain. It runs the whole workspace test suite from `control-plane/`.
 
 ### `proposal-053|p053`
-
-Includes the `direct_file_ref_tests`, `run_state_output_tests` and
-`runtime_invocation_contract_` engine regressions: strict agent-output freshness,
-explicit reuse, branch-specific manifest diagnostics, and DB-owned `run_state`
-acceptance with legacy frozen declarations.
 
 Bounded ACP artifact discovery and startup latency gate.
 
@@ -1500,7 +1476,7 @@ identifier.
 Scope:
 
 - typed artifact contract status normalization for machine-consumed reports
-- PostgreSQL owns the active index. The file `active-index.json` is an exported projection.
+- PostgreSQL owns the active index. Nothing exports it to a file.
 - generated run-state projection from DB truth plus active contracts
 - degraded output policy default-deny / explicit-allow contract
 - typed operator overrides with capability-gated MCP ownership
@@ -1874,18 +1850,15 @@ Important:
 
 ### `proposal-079|p079`
 
-Contract-aware output repair and fallback-substrate gate. P079 closeout scope is intentionally limited to safe repair/recovery behavior plus typed fallback storage/readback substrate; controlled provider fallback dispatch and production same-session repair for advisory-only providers are future proposal work. Operational truth lives in [output-contracts-failure-evidence-and-recovery.md](output-contracts-failure-evidence-and-recovery.md#p079-output-contract-repair-and-fallback-details) and the runbook at [`../runbooks/orchestration/p079-output-repair.md`](../runbooks/orchestration/p079-output-repair.md).
+Readback gate for [output repair records of earlier runs](output-contracts-failure-evidence-and-recovery.md#output-repair-records-of-earlier-runs-p079). New runs write no such records.
 
-Scope (what this gate proves today):
+It checks:
 
-- the [repair catalog](output-contracts-failure-evidence-and-recovery.md#repair-storage) defines events, leases and fallback parent links with the required columns, uniqueness and dispatch-commit invariants
-- domain types, enums, presentation projection, and schema constants exposed by `crates/domain/src/output_contract_repair.rs`
-- DB repository slices for repair events and leases
-- engine fail-closed advisory posture, provider-support checks, plan-evidence redaction, SEC-002 transcript-recovery bounds, and accepted transport-attributed provider-envelope recovery
-- real-provider advisory rejection through `advisory_output_repair_records_skip_without_second_provider_prompt` and `advisory_completion_repair_preserves_prompt_artifacts_and_attempted_receipt`; both selectors must execute, retaining one provider prompt, skip/lease settlement, P088 artifacts, and the attempted receipt fields; `fixture_output_repair_records_retirement_without_second_prompt` pins the explicit fixture-dispatch retirement
-- Swift DTO build + the `Proposal079ContractRepairReadbackTests` fixture-decode and run-detail presenter slice, including GraphQL enum casing and inspector readback selection (also runnable standalone via `./scripts/test-gate.sh p079-swift-readback`)
-
-Command:
+- the [repair catalog](output-contracts-failure-evidence-and-recovery.md#repair-storage) and the repositories of events, leases and fallback links;
+- the domain types, enums and path sanitizers of `crates/domain/src/output_contract_repair.rs`;
+- that an output failure settles without a second provider prompt and without a repair record;
+- GraphQL, MCP and run-report readback;
+- the Swift `Proposal079ContractRepairReadbackTests` slice, also runnable as `./scripts/test-gate.sh p079-swift-readback`.
 
 ```bash
 ./scripts/test-gate.sh proposal-079
@@ -1893,41 +1866,18 @@ Command:
 ./scripts/test-gate.sh p079-swift-readback
 ```
 
-Important:
-
-- this gate is a closeout proof for the intentionally narrowed safe scope; controlled provider fallback dispatch, projection artifact rebuild/recovery sweep, independent plan-evidence purge, and full provider-fallback rollout metric readback are future proposal work, not P079 acceptance criteria
-- the gate requires the durable P079 reference docs for the implemented lanes: [p079-repair-prompt-template.md](p079-repair-prompt-template.md), [p079-recovery-attribution.md](p079-recovery-attribution.md), and [p079-adapter-idempotency.md](p079-adapter-idempotency.md)
-- production same-session repair is fail-closed for advisory-only providers per SEC-P079-HIGH-003; `CHAINWORKS_P079_ACCEPT_ADVISORY_REPAIR_POSTURE` does not enable repair dispatch
-- the gate is local and deterministic: no live providers, network access, or remote macOS host required
+The gate is local. It needs no live provider, network access or remote macOS host.
 
 ### `proposal-088|p088`
 
-Retained historical alias for the implemented code-writer completion handoff,
-output freshness, and repair diagnostics contract. Operational truth lives in
-[output-contracts-failure-evidence-and-recovery.md](output-contracts-failure-evidence-and-recovery.md#code-writer-completion-freshness-and-repair-p088-retained-alias).
+Readback gate for [code-writer completion receipts](output-contracts-failure-evidence-and-recovery.md#code-writer-completion-receipts-p088-retained-alias) of earlier runs. New runs write no such receipts.
 
-Scope:
-
-- historical deterministic P088 evidence fixtures are retained in Git history
-- fixtures cover P087 terminal-completed missing outputs, the 70c9-shaped preexisting dirty-work timeout negative case, large streamed prelude/tail capture, prompt-side evidence, public enum unknown handling, normal materialization without repair, mutation-guard failure, docs-only eligibility, generated-evidence-only ineligibility, ingestion-boundary failures, partial-write recovery, and `worktree_fingerprint_v1`
-- Rust focused tests cover ACP capture, typed code-writer completion session events, prompt-level runtime receipt persistence, canonical receipt-link readback, receipt linkage/conflict detection, worktree fingerprint classification, completion receipt readback, GraphQL/MCP/run-report `implementationCompletion` parity with closed vocabularies plus `known=false` unknown-value metadata, and a stale `implementation_active`/P037 idle-terminalization canary proving `code_writer` candidates enter P088 receipt readback instead of active-prompt auto-requeue
-
-Command:
+It checks receipt storage and conflict detection, the canonical link to the active artifact generation, the closed vocabularies with their unknown-value wrapper, and the `implementationCompletion` readback in GraphQL, MCP, the run report and the Swift decoder.
 
 ```bash
 ./scripts/test-gate.sh proposal-088
 ./scripts/test-gate.sh p088
 ```
-
-Important:
-
-- completion repair eligibility must require `work_change_kind=current_attempt_diff`; inherited dirty work must fail closed as ineligible
-- stale `implementation_active` proof is a focused executable engine canary for the actual `InvokeAgent` error branch; it does not claim a full live ACP supervisor timeout end-to-end
-- usable final `CHAINWORKS_OUTPUT` must materialize through normal settlement without completion repair
-- public readback must preserve known enum values and fail closed for unknown future values
-- `implementationCompletion` must be projected from canonical linked receipt truth, not from latest historical receipt by timestamp
-- required evidence write failures must surface as `completion_receipt_partial_write` / `storage_write_failed`, not clean missing fields
-- partial-write startup recovery is enabled by default and bounded by the P088 directory-entry scan limit
 
 ### `p111-settings` and `p111-swift`
 
@@ -1970,26 +1920,14 @@ Promotion evidence is mandatory, not opt-in: every lane in `control-plane/contra
 
 ### `proposal-090|p090`
 
-Completion-contract fixture and Rust regression gate for historical receipt
-readback and provider-neutral output settlement. It runs offline without a
-live provider.
-
-- Historical P090 fixture index closeout proof is retained in Git history; the schema and contract cover
-  historical Junie subtypes, unknown/raw subtype readback, both engine-owned
-  failure envelope schemas, spoofing, identity mismatch, unknown schema,
-  malformed repair siblings and historical permission-denied receipts.
-- Runs focused Rust checks for assistant-text completion extraction, failure
-  envelope spoof rejection, receipt persistence, staged per-output repair
-  settlement, idempotency, and GraphQL/MCP readback.
-- The retired Junie canary archive is retained in Git history. Requests to refresh it exit with status 2.
+Readback gate for the completion contract of earlier runs: historical Junie subtypes, unknown raw values, engine-owned failure envelopes and staged settlement rows. It runs offline without a live provider. The retired Junie canary archive is retained in Git history. Requests to refresh it exit with status 2.
 
 ```bash
 ./scripts/test-gate.sh proposal-090
 ./scripts/test-gate.sh p090
 ```
 
-See the [code-writer completion boundary](output-contracts-failure-evidence-and-recovery.md#code-writer-completion-boundary)
-for the receipt and settlement contract.
+See [completion receipts](output-contracts-failure-evidence-and-recovery.md#code-writer-completion-receipts-p088-retained-alias) for the contract.
 
 ### `proposal-091|p091`
 
@@ -2456,7 +2394,7 @@ Important:
 
 ### `p111-ownership` and `p111-ui`
 
-`p111-ownership` exercises production dynamic reviewer selection and artifact settlement with two selected reviewers and a local ACP child. Its seven cases cover the sibling's own output name, the sibling's bytes at the UX path and in a UX envelope, incomplete foreign output, sibling output missing `agent_id`, unchanged pre-prompt UX bytes, and the current UX output. It requires exactly one pass for `p111_selected_reviewers_settle_only_their_current_declared_output` with zero failures and zero ignored. The test allocates its own 8 MiB thread stack for both managed Cargo and the gate.
+`p111-ownership` exercises production dynamic reviewer selection and artifact settlement with two selected reviewers and a local ACP child. Its five cases cover a reply under the sibling's output name, the sibling's review under the UX name, that review without `summary`, that review without `agent_id`, and the UX reviewer's own review. Every refused case must leave a recorded reason, a closed source claim and no UX record. It requires exactly one pass for `p111_selected_reviewers_settle_only_their_current_declared_output` with zero failures and zero ignored. The test allocates its own 8 MiB thread stack for both managed Cargo and the gate.
 
 `p111-ui` is remote-only and requires exactly two passing tests with zero failures, skips, or expected failures. It opens a captured, sanitized historical repair through the production Swift GraphQL reader and inspector, checks unrelated completed history, and observes Antigravity installation diagnostics and the nonblocking protected-settings startup warning. Provision an isolated matched `MODE=test` daemon with a fresh migrated DB, then seed `scripts/tests/fixtures/p111-historical-repair.sql`. Keep its temporary support root and DB separate from the packaged installation. The installation-health executable is a marker and this gate makes no provider calls.
 
@@ -2483,11 +2421,11 @@ Focused Rust proving path for [retained proposal drafts and targeted repair](ret
 ./scripts/test-gate.sh proposal-114
 ```
 
-It checks declaration fixtures, frozen permissions and budgets, immutable revisions and receipts, current source/input authority, atomic grants, per-ID coverage counts, external waits, diagnostic redaction, registered semantic counterexamples, file publication and pinned readers, MCP schemas/authorization, four-lane admission readback, populated database upgrade and executor recovery. Executor tests cover ordinary retries with the same selected child and spent budget, recorded-response reuse, unknown-send holds, atomic work completion and SIGKILL after repaired acceptance. An explicit `p114-crash-proof` build drives the actual native executor through four owned-child SIGKILL points: a partially written second private file, the durable catalog before acceptance, accepted PostgreSQL metadata before pointer publication, and the published pointer. Its pause hooks are absent from ordinary daemon builds. The earlier helper-based file-control regression remains as additional coverage.
+It checks declaration fixtures, frozen permissions and budgets, immutable revisions and receipts, current source and input authority, atomic grants, per-ID coverage counts, external waits, diagnostic redaction, registered semantic counterexamples, MCP schemas and authorization, admission readback, populated database upgrade and executor recovery. Executor tests cover ordinary retries with the same selected child and spent budget, recorded-response reuse, unknown-send holds, atomic work completion and SIGKILL after repaired acceptance.
 
-The gate exercises the production `ollama_text` adapter against local HTTP fixtures. It checks digest pinning, admission before send, strict JSON parsing, private-file writes and completion under the typed `bounded_model_api` receipt. The gate also exercises synthetic ACP peers under the macOS kernel boundary and checks detached-descendant lifetime before restoration. Those peers prove kernel enforcement in isolation. P114 holds stock Codex before automatic dispatch. The isolated recovery fixtures disable catalog escalation. Separate cases prove that active stock escalation permits accounted staging and holds unaccounted provider state.
+The gate exercises the production `ollama_text` adapter against local HTTP fixtures. It checks digest pinning, admission before send, strict JSON parsing and completion under the typed `bounded_model_api` receipt. The gate also exercises synthetic ACP peers under the macOS kernel boundary and checks detached-descendant lifetime before restoration. Those peers prove kernel enforcement in isolation. P114 holds stock Codex before automatic dispatch. The isolated recovery fixtures disable catalog escalation. Separate cases prove that active stock escalation permits accounted staging and holds unaccounted provider state.
 
-The separate ignored executor case `p114_ollama_text_real_stock_task_api_and_native_file` requires the exact installed local Ollama model. It runs one real inference in each output mode and checks the accepted generation, all three outputs and the bounded-model completion receipt. Default enrollment still requires its own evidence. [Supported model and transport](retained-proposal-drafts-and-repair.md#provider-calls-and-recovery)
+The separate ignored executor case `p114_ollama_text_real_stock_task_api` requires the exact installed local Ollama model. It runs one real inference and checks the accepted generation, all three outputs and the bounded-model completion receipt. Default enrollment still requires its own evidence. [Supported model and transport](retained-proposal-drafts-and-repair.md#provider-calls-and-recovery)
 
 Historical matched model comparisons, failed baseline logs, held-out defect records and blind assessment scripts were retired to Git history. Timings, engineering-cost limitations and quality findings belong in their evidence records. A passing code gate does not satisfy model-quality or rollout-admission conditions by itself.
 
@@ -2504,13 +2442,24 @@ The first command creates a private loopback PostgreSQL instance and verifies it
 
 To inspect the Files query plan independently, run `python3 -E -B scripts/p117_list_cost.py`. The test uses PostgreSQL EXPLAIN ANALYZE. It compares the same two publications at 0, 100 and 1,000 unrelated outputs and checks the exact visible versions, the page index and the measured visits.
 
-Run the paired Files UI test only on the approved UI Mac with the same checkout and PostgreSQL fixture prerequisites.
+Run the Files UI test only on the approved UI Mac with the same checkout and PostgreSQL fixture prerequisites.
 
 ```bash
 ssh test@SMacBook.local "cd '/Users/test/chainworks-remote' && ./scripts/test-gate.sh proposal-117-ui"
 ```
 
-The acceptance driver records the scheduled trials with `./scripts/test-gate.sh proposal-117 --acceptance-trials --out "$OUT" --archives "$ARCHIVES"`. The isolated local study uses the [same Muse pin as new proposal repairs](retained-proposal-drafts-and-repair.md). It retains previous editor budgets and grades each distinct candidate without revealing its transport. Prior model measurements remain separate.
+The acceptance driver records the scheduled trials with `./scripts/test-gate.sh proposal-117 --acceptance-trials --out "$OUT" --archives "$ARCHIVES"`. The isolated local study uses the [same Muse pin as new proposal repairs](retained-proposal-drafts-and-repair.md). It compares targeted edits of a stored draft with a full regeneration. It retains previous editor budgets and grades each distinct candidate without revealing how it was made. Prior model measurements remain separate.
+
+| Trials | What they check |
+|---|---|
+| `filesystem-calibration` | The observer catches a deliberate file exchange |
+| `stock-*`, `p070-r4-repair` | Complete stock routes and a targeted repair |
+| `*-clean`, `*-crash`, `*-reply-loss` | An interrupted run ends with the same results as an uninterrupted one |
+| `release` | Commit, push, build and upload to a receiver that confirms the bytes |
+| `load-{1,10}-{1,2,3}`, `verify-load-{1,10}` | Operator commands with one and ten active runs, three windows per level |
+| `loaded-restart` | Accepted data after a restart under load |
+
+In every load window the 95th percentile of each operator command must stay below 2 seconds, with no error, timeout, busy reply or unverified outcome. The 99th percentile is reported and has no limit. The WAL must stay below 128 MiB.
 
 Two drivers record the route and file evidence for that check. Both need the acceptance output of the same source and binary, and both refuse any other registration.
 
@@ -2520,9 +2469,9 @@ python3 -E -B scripts/p117_file_trace.py --binary "$OUT/control-plane" --registr
 ```
 
 - `p117_routes.py` runs both shipped presets with a scripted ACP supplier through every registered edge, rejection, loop limit and recovery branch. It writes `routes.json`, the run journals and one file trace for each run. A branch that the run did not reach is listed under `unreached` with its reason and never gets a receipt. Six trials wait out the real 300 second silence. The other `stale_no_output` trials refuse the session, which ends in the same failure class. Stage 7 and later stages need an account with a trusted Xcode identity.
-- `p117_file_trace.py` observes every process of the scheduled E2, E3 and E4 trials with Endpoint Security and adds the route traces. The file arms and a negative control must be caught. The API arms must show no intermediate workflow file, no unknown path and no file passed from one process to another.
+- `p117_file_trace.py` observes every process of the scheduled E2, E3 and E4 trials with Endpoint Security and adds the route traces. The deliberate file exchange must be caught. The trials themselves must show no intermediate workflow file, no unknown path and no file passed from one process to another.
 - The readiness check does not trust either summary. It derives every receipt from the journals and every verdict from the published events again.
 
 Use `./scripts/test-gate.sh proposal-117 --assess "$OUT" --evidence "$SUPPLEMENT"` to check the binding between that run and its supplementary records. Missing model, route, observer, operator or remote UI evidence keeps the gate on hold.
 
-Workflow cutover requires separate E1–E4 and DB1–DB3 evidence. Historical file and API trials retain their original storage and source identities. They cannot qualify a new PostgreSQL candidate.
+Acceptance of P117 requires E1–E4 and DB1–DB3 evidence. Historical trials retain their original storage and source identities. They cannot qualify a new PostgreSQL candidate.

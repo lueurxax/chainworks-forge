@@ -314,7 +314,7 @@ def start_run(lab, scenario, catalog, receiver, reviewers):
 
     lab.client.call = exact
     try:
-        response, workspace = lab.spawn('route', yaml.safe_load(source.read_text()), catalog, {'mode': 'api'},
+        response, workspace = lab.spawn('route', yaml.safe_load(source.read_text()), catalog, {},
                                         'Change one text file in a disposable repository.', delivery=True)
     finally:
         lab.client.call = call
@@ -432,8 +432,8 @@ def run_trial(binary, launcher, out, trial, keys, catalog, limit, silence):
             recorder = Recorder(Path(private), launcher)
             journal = drive(binary, PORT, url, scenario, catalog, limit, recorder)
             name = f"route-traces/{trial.replace('/', '__')}.json.xz"
-            record = recorder.save(out / name, trial=trial, mode='api', run_id=journal['run']['id'])
-            session = {'trial': trial, 'run_id': journal['run']['id'], 'mode': 'api', 'file': name,
+            record = recorder.save(out / name, trial=trial, arm='api', run_id=journal['run']['id'])
+            session = {'trial': trial, 'arm': 'api', 'run_id': journal['run']['id'], 'file': name,
                        'sha256': sha256(out / name), 'launches': verdicts(record)}
         return trial, journal, session, None
     except Exception as error:

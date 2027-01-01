@@ -1055,7 +1055,6 @@ fn resource_template_definition_value(id: ResourceTemplateId) -> serde_json::Val
     use domain::steward::{ CohortQuality, StewardAnalysis, StewardAnalysisRunLink, StewardAnalysisStatus, StewardRecommendation, };
     use engine::command_handler::CommandResult; use engine::event_bus; use engine::work_queue::WorkQueue; use serde_json::{json, Value};
     const VALIDATION_FAILURE_ID: &str = "44444444-4444-4444-4444-444444444444"; const IDEMP_ROW_ID: &str = "p081.agent_operator.mcp_tools_call.command";
-    #[path = "p114_native_file.rs"] mod p114_native_file;
     fn make_run(id: RunId, idea_id: IdeaId) -> Run { Run { id, status: RunStatus::Ready, artifact_root: "/tmp/art".into(), delivery_configuration_json: Some(
                 "{\"repo_identifier\":\"repo-3\",\"repo_root\":\"/repo-3\",\"base_branch\":\"main\",\"worktree_base_path\":\"/tmp/worktrees\",\"target_branch\":\"cw/release\"}".into(),),
             delivery_preflight_json: Some(r#"{"passed":true,"checks":[{"id":"repo_root_exists","passed":true}]}"#.into(), ),
@@ -1255,59 +1254,29 @@ fn resource_template_definition_value(id: ResourceTemplateId) -> serde_json::Val
             &["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "Base"][..], ] {
             anyhow::ensure!(std::process::Command::new("git").current_dir(&repo).args(args).output()?.status.success()); }
         let handler = make_command_handler(pool.clone()); let server = McpServer::new(pool.clone(), handler.clone(), auth::PrincipalTable::test_fixture());
-        for (atomic, expected) in [(false, "versioned_api"), (true, "p114_atomic_file_control")] { let (workflow, catalog) = if atomic {
-                // P114 atomic exchange requires a permission-enforcing targeted writer.
-                // Keep the stock catalog and its policy/skill directory intact.
-                let path = temp.path().join("atomic.yaml"); let yaml = std::fs::read_to_string(&stock)?;
-                std::fs::write(&path, yaml.replacen("    artifact_transport: versioned_api",
-                    "    artifact_transport: versioned_api\n    proposal_repair: targeted_v1\n    proposal_repair_backend_profile: p114_local_text\n    proposal_file_control: atomic_v1",
-                    1, ))?;
-                let source = examples.join("agents");
-                let local = temp.path().join("agents");
-                std::fs::create_dir(&local)?;
-                let policy = "codex-model-variant-matrix.v1.json";
-                std::fs::copy(source.join(policy), local.join(policy))?;
-                for skill in std::fs::read_dir(source.join("skills"))? {
-                    let relative = std::path::Path::new("skills").join(skill?.file_name());
-                    std::fs::create_dir_all(local.join(&relative))?;
-                    let file = relative.join("SKILL.md");
-                    std::fs::copy(source.join(&file), local.join(&file))?;
-                }
-                let local_catalog = local.join("agents.yaml");
-                let profile = format!(
-                    "backend_profiles:\n  p114_local_text:\n    provider: ollama_text\n    model: \"{}\"\n    max_turns: 1\n    temperature: 0\n    structured_output: json\n",
-                    domain::provider::OLLAMA_TEXT_PINNED_MODEL
-                );
-                std::fs::write(
-                    &local_catalog,
-                    std::fs::read_to_string(&catalog)?.replacen("backend_profiles:\n", &profile, 1),
-                )?;
-                (path, local_catalog)
-            } else {
-                (stock.clone(), catalog.clone())
-            }; let delivery = domain::run::DeliveryConfiguration { repo_identifier: "fixture".into(),
-                repo_root: repo.display().to_string(), base_branch: "main".into(), worktree_base_path: worktrees.display().to_string(), target_branch: format!("test/{atomic}"),
-                release_target_id: Some("http://127.0.0.1:12345/release".into()), release_mode: Some("sandbox".into()), };
-            let run_id = start_run_from_yaml(&pool, &handler, "full_mvp_live", &repo, temp.path(), &workflow, &catalog,
-                Some(serde_json::to_string(&delivery)?),).await?; let run = server.read_resource(&format!("run://{run_id}")).await?;
-            assert_eq!(run["rollout_contract_readback"]["artifact_transport"], expected); if atomic { continue; } let stage = uuid::Uuid::new_v4().to_string();
-            sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES ($1,$2,'published','Published','running',$3)")
-                .bind(&stage).bind(run_id.to_string()).bind(Utc::now()).execute(&pool).await?;
-            let receipt = r#"{"rollout_contract_readback":{"accepted_generation":1,"input_generation":0}}"#;
-            for (base, name, body) in [(0, "delivery_receipt", receipt), (1, "run_report", "{}")] {
-                commit(&pool, &CommitOutputs { run_id, stage_execution_id: &stage, agent_execution_id: None,
-                    expected_generation: base, idempotency_key: name, inputs: &[], outputs: &std::collections::BTreeMap::from([(name.into(), body.into())]), }).await?;
-            } let uri = format!("chainworks://runs/{run_id}/workflow-outputs/1/delivery_receipt");
-            artifacts::insert(&pool, &Artifact { id: ArtifactId::new(), run_id, stage_id: "published".into(),
-                agent_id: "system_delivery".into(), name: "delivery_receipt".into(), contract_id: "delivery_receipt".into(), format: ArtifactFormat::Json, file_path: uri.clone(),
-                checksum_sha256: Some(db::evidence_spool::sha256_hex(receipt.as_bytes())), size_bytes: Some(receipt.len() as i64), provider: "system".into(),
-                model: None, created_at: Utc::now(), is_pinned: true, report_kind: None, report_version: None, agent_execution_id: None, }).await?;
-            let response = tools::reports::execute("reports.get", json!({"run_id": run_id}), &pool, &handler, &operator_principal()).await?;
-            let reports = response["reports"].as_array().unwrap();
-            let read = |name| reports.iter().find(|r| r["name"] == name).unwrap()["rollout_contract_readback"].clone();
-            let original: Value = serde_json::from_str(server.read_resource(&uri).await?["content"].as_str().unwrap())?;
-            assert_eq!(read("delivery_receipt")["accepted_generation"], original["rollout_contract_readback"]["accepted_generation"]);
-            assert_eq!(read("delivery_receipt")["input_generation"], 0); assert_eq!(read("mcp_execution_truth")["accepted_generation"], 2); } Ok(()) }
+        let delivery = domain::run::DeliveryConfiguration { repo_identifier: "fixture".into(),
+            repo_root: repo.display().to_string(), base_branch: "main".into(), worktree_base_path: worktrees.display().to_string(), target_branch: "test/release".into(),
+            release_target_id: Some("http://127.0.0.1:12345/release".into()), release_mode: Some("sandbox".into()), };
+        let run_id = start_run_from_yaml(&pool, &handler, "full_mvp_live", &repo, temp.path(), &stock, &catalog,
+            Some(serde_json::to_string(&delivery)?),).await?; let run = server.read_resource(&format!("run://{run_id}")).await?;
+        assert_eq!(run["rollout_contract_readback"]["artifact_transport"], "versioned_api"); let stage = uuid::Uuid::new_v4().to_string();
+        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES ($1,$2,'published','Published','running',$3)")
+            .bind(&stage).bind(run_id.to_string()).bind(Utc::now()).execute(&pool).await?;
+        let receipt = r#"{"rollout_contract_readback":{"accepted_generation":1,"input_generation":0}}"#;
+        for (base, name, body) in [(0, "delivery_receipt", receipt), (1, "run_report", "{}")] {
+            commit(&pool, &CommitOutputs { run_id, stage_execution_id: &stage, agent_execution_id: None,
+                expected_generation: base, idempotency_key: name, inputs: &[], outputs: &std::collections::BTreeMap::from([(name.into(), body.into())]), }).await?;
+        } let uri = format!("chainworks://runs/{run_id}/workflow-outputs/1/delivery_receipt");
+        artifacts::insert(&pool, &Artifact { id: ArtifactId::new(), run_id, stage_id: "published".into(),
+            agent_id: "system_delivery".into(), name: "delivery_receipt".into(), contract_id: "delivery_receipt".into(), format: ArtifactFormat::Json, file_path: uri.clone(),
+            checksum_sha256: Some(db::evidence_spool::sha256_hex(receipt.as_bytes())), size_bytes: Some(receipt.len() as i64), provider: "system".into(),
+            model: None, created_at: Utc::now(), is_pinned: true, report_kind: None, report_version: None, agent_execution_id: None, }).await?;
+        let response = tools::reports::execute("reports.get", json!({"run_id": run_id}), &pool, &handler, &operator_principal()).await?;
+        let reports = response["reports"].as_array().unwrap();
+        let read = |name| reports.iter().find(|r| r["name"] == name).unwrap()["rollout_contract_readback"].clone();
+        let original: Value = serde_json::from_str(server.read_resource(&uri).await?["content"].as_str().unwrap())?;
+        assert_eq!(read("delivery_receipt")["accepted_generation"], original["rollout_contract_readback"]["accepted_generation"]);
+        assert_eq!(read("delivery_receipt")["input_generation"], 0); assert_eq!(read("mcp_execution_truth")["accepted_generation"], 2); Ok(()) }
     #[tokio::test] async fn p114_held_start_projects_one_decision_to_four_northbound_lanes() -> anyhow::Result<()> { let pool = test_pool().await;
         let temp = tempfile::tempdir()?; let workflow = temp.path().join("workflow.yaml");
         let catalog = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples/agents/agents.yaml"); std::fs::write(&workflow, r#"

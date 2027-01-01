@@ -1,4 +1,4 @@
-use domain::artifact_contracts::{ invalid_implementation_self_assessment_summary, normalize_contract_status,
+use domain::artifact_contracts::{ normalize_contract_status,
     parse_implementation_self_assessment_v2, ContractParseContext, HandoffOwnerClass,
     ImplementationSelfAssessmentStatus as Status, ImplementationSelfAssessmentSummary,
     IMPLEMENTATION_SELF_ASSESSMENT_ARTIFACT_PATH, IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID, }; use serde_json::{json, Value};
@@ -31,9 +31,6 @@ fn invalid_owner_class_is_invalid() { let s = parse_with(
     let s = parse_with(|r| r["handoff_tasks"] = json!(["not an object"])); assert!(s.status == Status::Invalid && has_err_ptr(&s, "/handoff_tasks/0")); }
 #[test] fn raw_only_v2_artifacts_are_invalid() { let s = parse_implementation_self_assessment_v2(&valid_v2(), ContractParseContext {
             declared_contract_id: None,..context() },); assert!(s.status == Status::Invalid && has_err_code(&s, "raw_only_v2_artifact")); } #[test]
-fn malformed_json_summary_is_invalid_with_validation_evidence() { let s = invalid_implementation_self_assessment_summary(context(), "malformed_json",
-        "implementation self-assessment artifact is not valid JSON", "",); assert_eq!((s.status, s.raw_artifact_available), (Status::Invalid, true));
-    assert!(s.validation_errors.iter().any(|e| e.code == "malformed_json" && e.pointer.is_empty())); } #[test]
 fn blocked_status_exits_code_loop_when_verification_is_not_green() { let s = parse_with(|r| r["verification_green"] = json!(false)); assert_eq!(
         (s.status, s.blocking_remaining_code_task_count), (Status::Blocked, Some(0))); } #[test] fn handoff_tasks_do_not_force_code_fix_status() {
     let s = parse_with(

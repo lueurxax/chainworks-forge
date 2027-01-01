@@ -121,16 +121,13 @@ restart. Ordinary refinement excludes an old split plan. A missing cursor,
 changed same-name input, or missing required source holds before provider
 dispatch. Unrelated sibling publications do not change the pinned input base.
 
-Both file and API runs use immutable input records. File runs retain declared
-file outputs through an internal ACP binding that checks the exact output paths
-and specifications. File output acceptance mirrors the accepted bytes into the
-version store in the same settlement. The API-only input constructor still
-rejects file output paths.
+Every run uses immutable input records and returns its outputs as records. The
+input constructor rejects a request that names output paths.
 
 Source access is checked for the actual authenticated reader or exact agent
 run/stage/role/execution. Accepted input provenance follows trusted engine
-generation metadata transitively, so copying a source into a corpus, summary,
-backlog, or file mirror does not remove its policy. Initial idea input and
+generation metadata transitively, so copying a source into a corpus, summary or
+backlog does not remove its policy. Initial idea input and
 first-review absent observations have distinct engine-recorded provenance;
 later missing real outputs cannot turn into optional inputs.
 
@@ -326,16 +323,11 @@ enrollment. A passing observation does not enable enrollment by itself.
 
 Native delivery receipts publish a separate system-owned immutable generation.
 Their provenance binds the exact receipt hash and all original source versions,
-including different generations under the same name. The human file projection
-has mode `0600`; API artifact metadata points at the accepted generation.
-In the versioned API lane, publication and provenance commit atomically with
-native release settlement. The file lane first commits its immutable receipt and
-provenance, then publishes the file and settles the effect and artifact index.
-The file path comes from the verified frozen snapshot. A private same-directory
-temporary file is synchronized before atomic publication without replacement;
-an interrupted write cannot leave a partial final file. Reader revocation checks
-the original sources again. Receipt retries recover the accepted bytes and
-snapshot rather than rebuilding them from later state.
+including different generations under the same name. Artifact metadata points at
+the accepted generation. Publication and provenance commit atomically with
+native release settlement. Reader revocation checks the original sources again.
+Receipt retries recover the accepted bytes and snapshot rather than rebuilding
+them from later state.
 
 Native first-step evidence records its original input versions and partner
 binding before external work starts. A retry that reuses a settled step keeps
@@ -352,20 +344,19 @@ For production bootstrap, a global Operator with
 `ReviewContextAdmissionConfigure` calls `review_context.admission.attest.v1`
 with only `expected_revision`. The engine runs the canonical gate in its
 build-time source checkout, with a private report directory and a 30-minute
-timeout. It requires exit zero and both actual runtime exports, validates their
+timeout. It requires exit zero and the actual runtime export, validates its
 shadow hashes and seven/eight input checks, and rejects source changes during
 the gate. Callers cannot supply a command, path, receipt body, or success flag.
 
 The immutable database receipt binds the source revision, source and gate
-digests, stdout/stderr digests, exit status, both complete runtime proofs, and
+digests, stdout/stderr digests, exit status, the complete runtime proof, and
 the identity of the running executable. On macOS the kernel identifies the
 mapped executable by its signed CodeDirectory hash. On Linux the daemon hashes
-the executable inode through `/proc/self/exe`. Both lane exports identify their
+the executable inode through `/proc/self/exe`. The runtime export identifies its
 own test executable, compiled source, shared compiler/configuration fingerprint,
-and final-target debug-assertions setting. Both transports must have run in
-the same test build. The gate builds and probes the canonical daemon under
-the selected Cargo profile. Its source, shared settings and debug-assertions
-must agree with both lanes. The gate candidate must match the serving daemon's
+and final-target debug-assertions setting. The gate builds and probes the
+canonical daemon under the selected Cargo profile. Its source, shared settings
+and debug-assertions must agree with the export. The gate candidate must match the serving daemon's
 linked program. On macOS this uses the linker UUID and mapped instruction
 bytes, preserving Xcode's post-link signing path. The newly issued receipt
 always binds the serving process's exact signed identity. On Linux the linked
@@ -376,7 +367,9 @@ scan. Ordinary source/configuration files, same-name files and near-match
 directories remain covered; source symlinks remain errors. Runtime test data
 therefore cannot become part of the compiled-source identity.
 Replacement requires fresh proof for new runs. Historical immutable receipts
-remain readable and existing frozen runs keep their contract.
+remain readable, and existing frozen runs keep their contract. A receipt with a
+second proof for the retired file transport is readable but cannot enable
+enrollment.
 Receipt insertion and enrollment use one revision-checked transaction. The
 admission read operation exposes this native receipt separately from an older
 workflow release-proof reference. Closing admission clears its active reference
@@ -426,7 +419,7 @@ Run the semantic feature gate:
 
 It checks declaration fixtures against the feature handlers, durable decisions,
 source policy, exact evidence, seven/eight input handoffs, real provider-free
-BackgroundExecutor flows in both transports, new-run admission, archival bytes,
+BackgroundExecutor flows, new-run admission, archival bytes,
 and existing routing behavior. Reports include an archive replay with package
 verification p95. Empirical local-model and bilingual retrieval studies are
 separate from deterministic runtime tests and do not establish independent

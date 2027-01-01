@@ -1,10 +1,7 @@
 //! Exact broker inputs are bound to the live scope and its trusted graph.
 //! Fetching bytes does not replace the final admission and socket handoff.
 use super::{OutputError, ScopeRecord, ScopeStorage};
-use crate::repos::{
-    p114_rollout::catalog::{self, AcceptedCatalog},
-    workflow_outputs::{self, OutputVersion},
-};
+use crate::repos::workflow_outputs::{self, OutputVersion};
 use anyhow::{ensure, Context, Result};
 use domain::review_context::SourceReference;
 
@@ -40,16 +37,6 @@ impl ScopeRecord {
 impl ScopedInput<'_> {
     pub fn source(&self) -> &SourceReference {
         self.source
-    }
-
-    pub async fn catalog(&self, through: i64) -> Result<Option<AcceptedCatalog>> {
-        ensure!(through >= self.source.producing_generation, OutputError::Scope);
-        let run = self.source.run_id;
-        let catalog=catalog::accepted_for_owner(&self.scope.storage.0,run,through).await?;
-        self.scope
-            .with_handoff(self.roots, || Ok(catalog))
-            .await
-            .context(InputReleaseDenied)
     }
 
     pub async fn metadata(&self) -> Result<OutputVersion> {

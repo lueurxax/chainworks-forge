@@ -1576,8 +1576,6 @@ fn summarize_pre_prompt_expected_outputs(outputs: &[PrePromptExpectedOutputMetad
 }
 fn read_file_with_cap(path: &Path, cap_bytes: u64) -> Option<Vec<u8>> { let file = std::fs::File::open(path).ok()?; let mut reader = file.take(cap_bytes);
     let mut content = Vec::new(); reader.read_to_end(&mut content).ok()?; Some(content) }
-fn transport_error_code_from_message(message: &str) -> Option<String> { let lower = message.to_ascii_lowercase();
-    (lower.contains("epipe") || lower.contains("broken pipe")).then(|| "EPIPE".to_string()) }
 fn merge_close_diagnostic(diagnostic: &mut Option<AcpCloseDiagnostic>,
     message: Option<String>, transport_error_code: Option<String>, provider_exit_status: Option<i64>,) { match diagnostic { Some(existing) => {
             if let Some(message) = message { if !existing.message.is_empty() { existing.message.push_str("; "); } existing.message.push_str(&message); }

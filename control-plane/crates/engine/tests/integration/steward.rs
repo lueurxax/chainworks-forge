@@ -26,6 +26,7 @@ async fn stw_write_and_seed_done_run(pool: &sqlx::PgPool, idea_id: IdeaId, wf_pa
     run.current_state = Some("done".into());
     run.workflow_yaml_path = Some(wf_path.to_string_lossy().into_owned());
     run.agent_catalog_yaml_path = Some(cat_path.to_string_lossy().into_owned());
+    complete_fixture_snapshot_quartet(&mut run);
     runs::insert(pool, &run).await.unwrap();
     run_id
 }
@@ -77,7 +78,8 @@ async fn steward_pipeline_tests_persists_failed_analysis_when_deterministic_slic
         &steward_test_runtime_inputs(), engine::steward::StewardAnalysisRequest::manual(tempfile::tempdir().unwrap().path()),).await;
     assert!(result.is_err());
     let failed = db::repos::steward::list_analyses(&pool, 10, Some(domain::steward::StewardAnalysisStatus::Failed),).await.unwrap();
-    assert_eq!(failed.len(), 1); assert!(failed[0].error_summary.as_deref().unwrap_or_default().contains("parse workflow snapshot"));
+    // A run whose frozen snapshot is unreadable is refused before the analysis reads the snapshot itself.
+    assert_eq!(failed.len(), 1); assert_eq!(failed[0].error_summary.as_deref(), Some("run_guard_mismatch"));
 }
 
 #[tokio::test]

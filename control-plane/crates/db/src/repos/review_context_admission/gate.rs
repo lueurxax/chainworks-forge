@@ -150,7 +150,21 @@ impl RuntimeLaneProof {
 }
 
 impl GateAttestation {
+    fn has_current_lane(&self) -> bool {
+        matches!(self.runtime_proof.as_slice(), [lane] if lane.transport == "versioned_api")
+    }
+
+    /// Receipts accepted while workflows could still keep results in files carry
+    /// two lanes. They stay readable, but they cannot enable this build.
+    fn has_retired_file_lane(&self) -> bool {
+        matches!(self.runtime_proof.as_slice(), [files, api]
+            if files.transport == "files" && api.transport == "versioned_api")
+    }
+
     pub(super) fn verify_deployment(&self) -> Result<()> {
+        if !self.has_current_lane() {
+            return Err(AdmissionError::InvalidProof.into());
+        }
         let candidate = self
             .gate_daemon_build
             .as_ref()
@@ -177,9 +191,7 @@ impl GateAttestation {
             || (!self.build_identity.is_empty() && !digest(&self.build_identity))
             || self.expected_revision < 0
             || self.expected_revision == i64::MAX
-            || self.runtime_proof.len() != 2
-            || self.runtime_proof[0].transport != "files"
-            || self.runtime_proof[1].transport != "versioned_api"
+            || !(self.has_current_lane() || self.has_retired_file_lane())
             || ![40, 64].contains(&self.source_revision.len())
             || !self
                 .source_revision

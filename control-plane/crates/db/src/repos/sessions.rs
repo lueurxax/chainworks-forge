@@ -448,23 +448,6 @@ pub async fn count_generation_events(
     count_generation_events_exec(pool, generation_id, event_type).await
 }
 
-pub async fn count_generation_events_for_agent_execution(
-    pool: &PgPool, generation_id: &str, event_type: SessionEventType, agent_execution_id: &str,
-) -> Result<i64> {
-    if let Some(reader) = Reader::installed(pool).await? {
-        return reader.count(generation_id,session_event_type_to_str(&event_type),Some(agent_execution_id)).await;
-    }
-    let row = sqlx::query(
-        r#"SELECT COUNT(*) AS event_count
-           FROM session_events
-           WHERE generation_id = $1
-             AND event_type = $2
-             AND forge.field(details_json,'$.agent_execution_id') = $3"#,
-    ).bind(generation_id).bind(session_event_type_to_str(&event_type)).bind(agent_execution_id).fetch_one(pool).await
-    .context("count session generation events for agent execution")?;
-    Ok(row.get("event_count"))
-}
-
 pub async fn count_generation_events_tx(
     tx: &mut Transaction<'_, Postgres>, generation_id: &str, event_type: SessionEventType,
 ) -> Result<i64> { count_generation_events_exec(&mut * * tx, generation_id, event_type).await }

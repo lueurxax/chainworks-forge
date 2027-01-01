@@ -97,7 +97,7 @@ pub(super) struct Hooks {
     pub after_admission: Pause,
     pub after_tag: Pause,
     pub prefix_only: Pause,
-    pub file_gate: std::sync::Mutex<Option<(std::path::PathBuf, std::sync::mpsc::Receiver<()>)>>,
+    pub body_gate: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     pub fetch_wait: std::sync::Mutex<Option<sqlx::PgPool>>,
     pub fetch_started: std::sync::Arc<tokio::sync::Notify>,
     pub fetch_count: std::sync::Arc<std::sync::atomic::AtomicUsize>,

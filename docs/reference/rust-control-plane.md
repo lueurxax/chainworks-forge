@@ -348,7 +348,7 @@ Supported expression syntax (`crates/engine/src/orchestrator.rs`, line 487):
 | Pattern | Meaning |
 |---|---|
 | `"true"` / `"false"` | Boolean literals |
-| `exists('artifact_name')` | Checks filesystem for artifact at catalog path |
+| `exists('artifact_name')` | Checks that the artifact has an accepted version in the database |
 | `approval.granted == true` | Checks if any approval for the run was granted |
 | `approval.rejected == true` | Checks if any approval for the run was rejected |
 | `lhs == rhs`, `!=`, `<`, `<=`, `>`, `>=` | Comparison (numeric or string) |
@@ -390,11 +390,9 @@ Defined in `crates/acp/src/transport.rs`:
 
 When the subprocess sends `session/request_permission`, the transport auto-grants by selecting the narrowest stable autonomous option. Provider-declared read-only allowlist options win first, then `allow_once`, then `approved` as fallback. This avoids repeated fragile approval round-trips for safe read-only commands while keeping write-capable terminal actions one-shot. See `build_permission_grant()` in `crates/acp/src/transport.rs`.
 
-### Artifact discovery
+### Accepted outputs
 
-Bounded discovery replaces broad pre-prompt workspace scanning with an engine-owned settlement pipeline. The transport captures deterministic digest-backed pre-prompt metadata only for declared outputs. After the prompt completes, the engine builds `OutputDiscoveryDecision` records from exact expected paths, provider output envelopes, control-plane generated manifests, and a bounded scan of the current run's `chainworks_meta_root` (maximum 500 files, 10 MiB aggregate size unless sampled defaults are tuned).
-
-Legacy recursive broad discovery is post-prompt only, disabled by default, and requires an explicit `discovery.legacy_broad_discovery_policy: workflow_opt_in` in the workflow YAML or an operator `Command::RetryStage` override for frozen runs. Discovery decisions are written to `agent_execution_discovery_diagnostics` and mapped to runtime facts output settlement.
+The engine takes results from the final provider answer or from `workflow_outputs.submit`, and from its own generators such as the changed-files manifest. It validates them against the frozen contract and stores them in PostgreSQL. It does not search the workspace or the run folder.
 
 ### Per-adapter session config
 
@@ -428,17 +426,16 @@ readback and the shared completion and per-output settlement contracts.
 - Handshake: 90 seconds
 - Idle (no message): 300 seconds (reset on every received line)
 - Progress (messages, but no meaningful progress): 300 seconds
-- Open local work: both limits extend to 900 seconds. File-backed Claude and
-  Codex prompts read it from the provider session store. Record-backed prompts
-  and the other providers use the tool calls that the ACP stream announced and
-  has not finished
+- Open local work: both limits extend to 900 seconds. The work is counted from the
+  tool calls that the ACP stream announced and has not finished. Mediation and
+  steward calls of Claude and Codex read it from the provider session store
 - Shutdown wait: 5 seconds
 
 Idle/progress timeouts are normalized by runtime facts before operator
 readback. When a provider times out after meaningful `session/update` progress
 and the final receipt events include streamed text or a diff update, while all
 permission requests have already been granted, the engine records a recoverable
-handoff gap instead of an ordinary provider timeout, feeding into P079's recovery mechanisms:
+handoff gap instead of an ordinary provider timeout:
 
 - `failure_kind = missing_required_outputs`
 - `output_settlement = missing_required_outputs`
@@ -954,7 +951,7 @@ These decisions are fixed for the baseline and are not under reconsideration. Ac
 
 4. **PostgreSQL authority.** Committed records determine workflow state. Materialized projections can be rebuilt in the same store. Execution-truth ownership is defined in [execution-truth-and-recovery.md](execution-truth-and-recovery.md). No separate event store.
 
-5. **Artifact transport.** The frozen plan selects versioned API publication or file-backed artifacts. PostgreSQL owns publication metadata, checksums and provenance. The file spool holds large evidence.
+5. **Artifact transport.** Stages exchange data only through the versioned API. PostgreSQL owns the accepted versions, checksums and provenance. Bodies over 2 KiB still live in the daemon's private object directory, and the spool holds large evidence.
 
 6. **Lazy stage creation.** Stages are created only when the orchestrator enters a state, not upfront when the run starts.
 

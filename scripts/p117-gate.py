@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-from p117_evidence import (source_manifest, manifest_digest, pin_candidate, obligations, relative_history, sha256)
+from p117_evidence import (source_manifest, manifest_digest, pin_candidate, obligations, sha256)
 import json
 import os
 from pathlib import Path
@@ -30,7 +30,6 @@ TESTS = [
     ('publication-release', ['-p', 'db', '--lib', 'human_files::release_tests::']),
     ('publication-store', ['-p', 'db', '--test', 'human_files']),
     ('workflow-output-store', ['-p', 'db', '--test', 'workflow_outputs']),
-    ('export-ack', ['-p', 'db', '--lib', 'p117_required_export_ack']),
     ('proof-recovery', ['-p', 'db', '--lib', 'review_storage::recovery::proof_']),
     ('startup-replay', ['-p','db','--test','proposal_082_recovery_retry_matrix']),
     ('postgres-approval', ['-p', 'db', '--lib', 'p117_pg_gate']),
@@ -52,7 +51,6 @@ TESTS = [
     ('human-http-boundary', ['-p', 'graphql-server', '--lib', 'human_files_http_boundary']),
     ('human-daemon-revocation', ['-p', 'daemon', '--test', 'review_context_quarantine', 'human_file_http_observes_principal_reload']),
     ('versioned-engine', ['-p', 'engine', '--lib', 'p117']),
-    ('run-state-owner', ['-p', 'engine', '--lib', 'run_state_output_tests::']),
     ('input-preflight', ['-p', 'engine', '--lib', 'p049_input_preflight_failure_does_not_reuse_prior_escalation_trigger']),
     ('escalation-authority', ['-p', 'engine', '--lib', 'p058_escalation_retry_uses_durable_current_backend_profile_tier']),
     ('review-context-receipts', ['-p', 'engine', '--lib', 'review_context_receipt_tests']),
@@ -61,9 +59,10 @@ TESTS = [
     ('gate-rejection', ['-p', 'engine', '--test', 'integration', 'rejected_manual_gate_ends_the_wait']),
     ('provider-fallback', ['-p', 'engine', '--lib', 'run_local_provider_health_fallback_uses_codex_after_claude']),
     ('dynamic-review', ['-p', 'engine', '--test', 'integration', 'p117_dynamic_review']),
-    ('declared-file-index', ['-p', 'engine', '--test', 'integration',
-                             'test_invoke_agent_persists_declared_machine_artifact_under_normalized_name']),
-    ('legacy-transport-recovery', ['-p', 'engine', '--test', 'integration', 'p117_snapshotless']),
+    ('declared-output-index', ['-p', 'engine', '--test', 'integration',
+                               'test_invoke_agent_indexes_declared_record_output']),
+    ('old-file-run-refusal', ['-p', 'engine', '--test', 'integration', 'p117_runs_without_an_api_snapshot']),
+    ('old-file-run-isolation', ['-p', 'engine', '--lib', 'old_file_runs::']),
     ('rollback', ['-p', 'engine', '--test', 'integration', 'p117_rollback']),
     ('receiver-delivery', ['-p', 'engine', '--test', 'p117_receiver']),
     ('run-continuation', ['-p', 'engine', '--test', 'proposal_039_approval_runtime', 'versioned_']),
@@ -79,7 +78,7 @@ TESTS = [
 CASE_CHECKS = {
     'declaration-preflight-and-unproven-cutover': ([
         ('declaration-owner','p117_real_sidecar_enforce_preflight_passes_without_attesting_cutover'),
-        ('frozen-transport','p117_transport_is_frozen_and_legacy_snapshots_keep_the_file_contract')],
+        ('frozen-transport','p117_transport_is_the_api_even_when_the_yaml_does_not_name_it')],
         'Stock route handoff and qualified cutover observation'),
     'unsupported-binding-and-real-adapter-admission': ([
         ('admission','p117_both_executable_presets_admit_inline_idea_without_file_binding'),
@@ -91,7 +90,9 @@ CASE_CHECKS = {
         ('admission','p117_ollama_rejects_dynamic_and_escalation_profiles'),
         ('admission','p117_ollama_rejects_unpinned_or_incompatible_repair'),
         ('admission','p117_ollama_admits_only_bounded_targeted_repair'),
-        ('admission','p117_ollama_preserves_frozen_file_bindings'),
+        ('admission','p117_file_transport_is_refused_in_new_and_frozen_runs'),
+        ('admission','p117_proposal_file_control_is_refused_in_new_and_frozen_runs'),
+        ('admission','p117_new_snapshot_always_records_the_api_transport'),
         ('admission','p117_muse_new_run_and_frozen_writer_use_distinct_exact_pins'),
         ('bounded-writer','exact_frozen_catalog_rejects_retagging_or_duplicate_descriptors'),
         ('bounded-writer','bounded_http_has_exact_admission_order_and_no_tool_authority'),
@@ -134,18 +135,16 @@ CASE_CHECKS = {
         'Two archive crash windows and uninterrupted routes'),
     'approval-binding-and-external-reconciliation': ([
         ('versioned-engine','p117_verified_sandbox_requires_explicit_frozen_configuration'),
-        ('review-context-receipts','review_context_native_file_receipt_preserves_snapshot_and_original_source_authorization'),
-        ('review-context-receipts','review_context_native_receipt_partial_projection_failure_replays_accepted_bytes'),
+        ('review-context-receipts','review_context_native_receipt_preserves_snapshot_and_original_source_authorization'),
         ('versioned-engine','p117_dropped_release_future_kills_descendant_holding_pipe_after_leader_exit'),
-        ('release-recovery','versioned_file_control_expired_dispatch_reaches_no_receiver'),
-        ('release-recovery','versioned_file_control_stale_settlement_rolls_back_both_outcomes'),
-        ('release-recovery','versioned_file_control_p113_stale_settlement_preserves_receipt_frontier'),
+        ('release-recovery','versioned_expired_dispatch_reaches_no_receiver'),
+        ('release-recovery','versioned_stale_settlement_rolls_back_both_outcomes'),
+        ('release-recovery','versioned_p113_stale_settlement_preserves_receipt_frontier'),
         ('release-recovery','versioned_stalled_build_releases_capacity_and_reaps_process_group'),
         ('release-recovery','versioned_cancelled_build_releases_capacity_and_reaps_process_group'),
-        ('release-recovery','versioned_matched_file_control_requires_receiver_acknowledgement'),
+        ('release-recovery','versioned_release_requires_receiver_acknowledgement'),
         ('versioned-engine','p117_boundary_approval_uses_exact_versions_without_workflow_files'),
         ('versioned-engine','p117_resume_post_approval_tasks_only_after_the_last_wait'),
-        ('run-state-owner','run_state_rebuild_replaces_forged_or_missing_export_without_importing_it'),
         ('postgres-approval','p117_pg_gate_blocker_waits_only_for_a_landing_publication'),
         ('postgres-approval','p117_pg_gate_deadline_before_commit_is_retryable'),
         ('postgres-approval','p117_pg_gate_unanswered_commit_fences_the_owner'),
@@ -165,7 +164,7 @@ CASE_CHECKS = {
         ('release-recovery','versioned_replay_rejects_republished_identical_git_or_connect_inputs'),
         ('release-recovery','versioned_settled_archive_is_available_for_first_upload_after_restart'),
         ('mcp-live-p117-readback','p117_readback_public_start_and_receipt_generation_after_finalizer'),
-        ('receiver-delivery','p117_connect_sends_real_bytes_and_requires_receiver_acknowledgement'),
+        ('receiver-delivery','failed_current_build_with_a_preexisting_product_never_uploads'),
         ('mcp-force-reconcile','p117_connect_force_reconcile_preserves_original_effect'),
         ('graphql-force-reconcile','p117_force_reconcile_returns_the_verified_settlement_tool')],
         'Complete stock route and pinned external receiver across two restarts'),
@@ -183,7 +182,7 @@ CASE_CHECKS = {
         ('versioned-engine','p117_right_operand_requires_readable_record_and_field'),
         ('versioned-engine','p117_branch_uses_one_frontier_for_operator_override_and_accepted_records')],
         'Operator-visible reason and calibrated observation of attempted file operations'),
-    'relative-and-absolute-command-latency': ([], 'Preregistered paired DB1 workload'),
+    'relative-and-absolute-command-latency': ([], 'Preregistered DB1 workload in three windows per level'),
     'wal-search-catchup-and-exact-read': ([], 'Marked command and authorized search catch-up'),
     'load-restart-and-command-replay-integrity': ([
         ('startup-replay','p082_r01_startup_requeue_crash_replay_requeues_same_generation'),
@@ -194,13 +193,14 @@ CASE_CHECKS = {
         ('startup-replay','p117_startup_requeue_rejects_an_unrelated_repair_without_overwriting_it'),
         ('workflow-output-store','snapshot_bundle_cas_idempotency_scope_and_transaction_rollback')],
         'Loaded process restart, redelivery and pinned receipt comparison'),
-    'rollback-preserves-frozen-modes-and-history': ([
+    'rollback-preserves-accepted-history': ([
         ('rollback','p117_rollback_stops_new_admission_and_preserves_both_snapshots'),
-        ('legacy-transport-recovery','p117_snapshotless_run_keeps_file_transport_before_current_api_admission'),
-        ('versioned-engine','p117_legacy_file_gate_requires_the_decision_of_its_own_attempt'),
-        ('admission','p114_atomic_control_compiles_independently_of_strict_api_admission'),
-        ('frozen-transport','p117_transport_is_frozen_and_legacy_snapshots_keep_the_file_contract')],
-        'Close new experimental admissions while file and API runs coexist and recheck all history'),
+        ('old-file-run-refusal','p117_runs_without_an_api_snapshot_are_refused'),
+        ('old-file-run-isolation','an_old_file_run_never_advances'),
+        ('old-file-run-isolation','startup_recovery_finishes_beside_an_old_file_run_and_the_others_advance'),
+        ('old-file-run-isolation','a_queued_agent_of_an_old_file_run_does_not_hold_the_agents_of_other_runs'),
+        ('frozen-transport','p117_transport_is_the_api_even_when_the_yaml_does_not_name_it')],
+        'Close new admissions, keep accepted history readable and leave an old file run stopped'),
 }
 
 
@@ -284,7 +284,7 @@ def main() -> int:
     report = {'schema_version':'p117_native_gate_report_v2', 'scope':'acceptance_trials' if args.acceptance_trials else 'behavioral',
               'source_sha256':manifest_digest(initial), 'behavioral_status':'running', 'full_cutover_status':'hold',
               'acceptance_trial_status':'not_run', 'checks':[], 'obligations':obligations(),
-              'historical_relative_retry':relative_history(), 'behavioral_failures':[], 'trial_failures':[]}
+              'behavioral_failures':[], 'trial_failures':[]}
     destination = out / 'report.json'
 
     def save():

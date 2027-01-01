@@ -34,7 +34,7 @@ def example():
     observation = [dict(name=k, generation=2, sha256=v, received_content_sha256=v)
                    for k,v in source['outputs'].items()]
     final = dict(workflow_snapshot_hash=digest('snapshot'), effects_count=0, stages=[{}, {'id':'stage'}],
-                 frozen_transport=dict(run_id='run', effective='versioned_api', stored_value='versioned_api',
+                 frozen_transport=dict(run_id='run', artifact_transport='versioned_api',
                                        workflow_snapshot_hash=digest('snapshot')),
                  peer=[dict(type='begin',stage='observe',versioned_inputs=observation)],
                  records=dict(public,accepted_archive_receipt=dict(generation=3,sha256=witness,exact_bytes=True)))
@@ -81,7 +81,7 @@ class TrialEvidence(unittest.TestCase):
             ('after_replay.0.agent_execution_id', 'other'), ('after_completion', row['at_cut'] * 2),
             ('approval_rows', 2), ('decision_count', 2), ('approval_reply', 'other'),
             ('inputs.idea_brief', digest('wrong')), ('author_invocations', 2),
-            ('final.frozen_transport.stored_value', 'files'), ('final.workflow_snapshot_hash', 'other'),
+            ('final.frozen_transport.artifact_transport', 'files'), ('final.workflow_snapshot_hash', 'other'),
             ('exact_replay.proposal_current.exact_bytes', False), ('final.records.proposal_current.generation', 4),
             ('final.peer.0.versioned_inputs.0.received_content_sha256', digest('wrong')),
             ('final.records.accepted_archive_receipt.sha256', digest('wrong'))]
@@ -105,6 +105,32 @@ class TrialEvidence(unittest.TestCase):
             ('generations_after_retry.1.idempotency_key', 'first'), ('generations_after_retry', []),
             ('new_public.proposal_current.exact_bytes', False),
             ('new_public.proposal_revision_summary.generation', 3)], trial.verify_competitor)
+
+    def test_repair_requires_the_archived_bytes_coverage_and_guard(self):
+        import p117_acceptance as acceptance
+        api = example()[3]
+        api.update(final_status='completed', effects_count=0,
+                   drafts_after_retry=[dict(api['drafts_before_retry'][0], idempotency_key='rejected'), *api['drafts_after_retry']],
+                   published_coverage=dict(covered=9, all_required_exactly_once=True, deferred=['P070-OBSROLL-R4-003']),
+                   old_public_after_retry={'proposal_current': dict(exact_bytes=True)})
+        report = dict(binary_sha256='candidate', run=api, invalid_attempt=api['drafts_before_retry'][0]['hashes'].copy(),
+                      corrected=dict(hashes=api['drafts_after_retry'][1]['hashes'].copy()),
+                      accepted_prior=dict(coverage=dict(covered=8)),
+                      allow_unchanged_existing=['proposal_current', 'proposal_revision_summary'],
+                      backlog_guard=dict(negative_exits={'outputs/score_lift_backlog.json': -9,
+                                                         'reviews/proposal/score-lift-backlog.json': -9}),
+                      guard_driver_sha256=acceptance.sha256(Path(acceptance.observation.__file__)))
+
+        def check(value):
+            acceptance.check_archive({'kind': 'repair'}, value, 'candidate')
+        check(report)
+        self.reject_mutations(report, [
+            ('invalid_attempt.proposal_current', digest('other')), ('corrected.hashes.proposal_current', digest('other')),
+            ('run.final_status', 'blocked'), ('run.effects_count', 1), ('run.published_coverage.covered', 8),
+            ('run.published_coverage.all_required_exactly_once', False), ('run.published_coverage.deferred', []),
+            ('run.old_public_after_retry.proposal_current.exact_bytes', False), ('run.drafts_after_retry', api['drafts_after_retry'][1:]),
+            ('run.stale_competitor.before.conflict', 'accepted'), ('allow_unchanged_existing', []),
+            ('backlog_guard.negative_exits', {}), ('guard_driver_sha256', digest('other'))], check)
 
     def reject_mutations(self, valid, changes, check):
         for path, value in changes:

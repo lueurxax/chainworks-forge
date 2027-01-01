@@ -2,8 +2,6 @@
 mod http;
 #[cfg(unix)]
 mod output;
-#[cfg(unix)]
-mod private_files;
 
 use std::{
     net::{Ipv4Addr, SocketAddr},
@@ -225,7 +223,9 @@ impl OllamaTextAdapter {
                 && req.provider_runtime_home.is_none()
                 && req.provider_session_id.is_none()
                 && req.mcp_servers.is_empty()
-                && req.p079_repair_canonical_paths.is_some(),
+                && req.p079_repair_canonical_paths.as_ref().is_some_and(Vec::is_empty)
+                && req.expected_outputs.is_empty()
+                && req.expected_output_paths.is_empty(),
             "ollama_text_permission_scope"
         );
         // Dispatch only the exact frozen identity. Catalog lookup below must
@@ -234,7 +234,6 @@ impl OllamaTextAdapter {
             .context("ollama_text_model_pin_required")?;
         ensure!(req.effort.is_none(), "ollama_text_effort_unsupported");
         let (tag, digest) = model.split_once('@').expect("reviewed model pin");
-        let mut files = private_files::capture(req)?;
         let prompt = render_prompt(req)?;
         let payload = serde_json::to_vec(&json!({
             "model": digest,
@@ -267,17 +266,13 @@ impl OllamaTextAdapter {
             ..Default::default()
         };
         prompt_observation::received_usage(&usage).await?;
-        let mut outputs = output::parse(&text, &req.expected_outputs)?;
+        let outputs = output::parse(&text)?;
         ensure!(
             evidence.started.elapsed() < TOTAL_TIMEOUT,
             "ollama_text_response_timeout"
         );
-        if !files.is_empty() {
-            private_files::write(&mut files, &mut outputs)?;
-        }
         let mut result = ExecutionResult::completed_without_provider_session(agent);
         result.discovered_artifacts = outputs;
-        result.pre_prompt_expected_outputs = files.into_iter().map(|file| file.baseline).collect();
         result.usage = Some(usage);
         result.acp_prompt_duration_ms = evidence
             .terminal_at
@@ -318,7 +313,7 @@ fn render_prompt(req: &ExecutionRequest) -> Result<String> {
     let record_bytes = req
         .input_manifest
         .as_ref()
-        .and_then(crate::input_context::InputManifest::workflow_records)
+        .map(crate::input_context::InputManifest::workflow_records)
         .unwrap_or_default()
         .iter()
         .map(|record| record.content.len())
@@ -338,14 +333,6 @@ fn render_prompt(req: &ExecutionRequest) -> Result<String> {
         );
         prompt.push_str(text);
         prompt.push_str("\n\n");
-    }
-    if !req.expected_outputs.is_empty() {
-        let instruction = "Return the complete content of each requested output in the CHAINWORKS_OUTPUT JSON object. The caller owns file writes. Return content only, with no paths, file references, or tool calls.";
-        ensure!(
-            instruction.len() <= MAX_PROMPT.saturating_sub(prompt.len()),
-            "ollama_text_input_limit"
-        );
-        prompt.push_str(instruction);
     }
     Ok(prompt)
 }

@@ -3,8 +3,8 @@ use super::{idea, maintenance, Store};
 use crate::{
     evidence_spool::sha256_hex,
     repos::{
-        ideas, review_source_access, runs, scheduler,
-        workflow_conflicts::{self, WorkflowConflictMetricEvent},
+        review_source_access, scheduler,
+        workflow_conflicts::WorkflowConflictMetricEvent,
     },
     session_store::authority::advance,
     work_item::{WorkItem, WorkItemKind, WorkItemStatus},
@@ -114,7 +114,7 @@ impl Start<'_> {
             r.workflow_snapshot_hash.as_deref() == Some(&sha256_hex(raw.as_bytes()))
                 && r.catalog_snapshot_hash.as_deref() == Some(&sha256_hex(catalog.as_bytes()))
                 && serde_json::from_str::<Value>(catalog)?.is_object()
-                && r.uses_versioned_outputs()
+                && s["workflow"]["execution"]["artifact_transport"] == "versioned_api"
                 && r.current_state.is_some()
                 && s["initial_state"].as_str() == r.current_state.as_deref()
                 && s["review_context_contract_version"].is_null()

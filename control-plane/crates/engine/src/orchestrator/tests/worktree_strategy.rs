@@ -53,7 +53,7 @@ await; let docs = f.enqueue ("docs_guardian").await; let failed_id = AgentExecut
 iter ().find (| p | p.policy_id == "security_checker_quota_escalation").unwrap (); let primary = &policy.tiers [0]; let next = &policy.tiers [1]; let mut
 payload : serde_json::Value = serde_json::from_str (&security.payload_json).unwrap (); payload ["p058_claimed"] = serde_json::json !({ "agent_execution_id" :
 failed_id.to_string () } ); sqlx::query ("UPDATE work_items SET payload_json = $1, status = 'failed' WHERE id = $2").bind (payload.to_string ()).bind (&
-security.id).execute (&f.pool).await.unwrap (); sqlx::query ("UPDATE work_items SET status = 'completed' WHERE id = $1").bind (&docs.id).execute (&f.pool).
+security.id).execute (&f.pool).await.unwrap (); sqlx::query ("UPDATE work_items SET status = 'completed', completed_at = $2 WHERE id = $1").bind (&docs.id).bind (now.to_rfc3339 ()).execute (&f.pool).
 await.unwrap (); sqlx::query (
 "INSERT INTO agent_executions (id, stage_execution_id, agent_id, provider, provider_family, status, started_at, completed_at, owner_kind, owner_id) VALUES ($1, $2, 'security_checker', 'claude_acp', 'claude', 'failed', $3, $3, 'stage_execution', $2)"
 ).bind (failed_id.to_string ()).bind (f.stage.id.to_string ()).bind (now.to_rfc3339 ()).execute (&f.pool).await.unwrap (); let mut facts =

@@ -118,8 +118,7 @@ async fn roundtrip(count: usize) {
         &run,
         Some(&idea),
         None,
-        None,
-        false,
+
     )
     .await
     .unwrap();
@@ -129,41 +128,26 @@ async fn roundtrip(count: usize) {
         prompt.len()
     );
     assert!(prompt.contains("not approval, waiver, gate evidence, or a current provider output"));
-    let mut request: acp::ExecutionRequest = serde_json::from_value(json!({
+    let request: acp::ExecutionRequest = serde_json::from_value(json!({
         "run_id":successor, "stage_id":run.current_state, "agent_id":task.agent.agent_id,
         "provider":task.agent.provider, "workspace_root":run.workspace_root,
         "worktree_root":run.worktree_root, "worktree_write_enabled":task.agent.worktree_write_enabled,
         "worktree_strategy":task.agent.worktree_strategy, "prompt":prompt
     })).unwrap();
-    acp::input_context::bind_request_manifest(&mut request).unwrap();
-    let snapshots = serde_json::to_value(request.input_manifest.as_ref().unwrap()).unwrap();
+    acp::input_context::validate_request(&request).unwrap();
+    // Each reference reaches the agent from the version its source accepted.
     let mut observed = BTreeSet::new();
-    for snapshot in snapshots["artifacts"].as_array().unwrap() {
-        if !snapshot["name"]
-            .as_str()
-            .unwrap()
-            .starts_with("carry_forward_references/")
-        {
-            continue;
-        }
-        let bundle: Value =
-            serde_json::from_slice(&std::fs::read(snapshot["path"].as_str().unwrap()).unwrap())
-                .unwrap();
-        assert_eq!(bundle["authority"], "none");
-        for record in bundle["references"].as_array().unwrap() {
-            let expected = context
-                .references
-                .iter()
-                .find(|r| r.name == record["name"])
-                .unwrap();
-            assert!(observed.insert(expected.name.clone()));
-            assert_eq!(record["content"], expected.content);
-            assert_eq!(record["source_path"], expected.display_path);
-            assert_eq!(
-                record["sha256"],
-                ContentDigest::of(expected.content.as_bytes()).as_str()
-            );
-        }
+    for reference in &context.references {
+        let accepted = db::repos::workflow_outputs::read_artifact_uri(
+            &f.pool,
+            f.input.source_run_id,
+            &reference.display_path,
+        )
+        .await
+        .unwrap();
+        assert_eq!(accepted.content, reference.content);
+        assert!(reference.name.ends_with(&format!("/{}", accepted.name)));
+        assert!(observed.insert(accepted.name));
     }
     assert_eq!(observed.len(), count);
     let report =
@@ -258,11 +242,12 @@ async fn roundtrip(count: usize) {
         .rev()
         .find(|i| i.role == EntryRole::ReferenceOnly)
         .unwrap();
-    std::fs::write(
-        m.workspace.metadata_root.join(&last.target_relative_path),
-        "tampered",
-    )
-    .unwrap();
+    sqlx::query("UPDATE run_continuation_inputs SET content_sha256=$1 WHERE input_id=$2")
+        .bind("0".repeat(64))
+        .bind(last.input_id.to_string())
+        .execute(&f.pool)
+        .await
+        .unwrap();
     assert!(engine::run_carry_forward::inputs::resolve_task_inputs(
         &f.pool,
         &run,

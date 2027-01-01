@@ -34,11 +34,11 @@ async fn p113_provider_mission_seed_survives_history_and_sources_file_and_record
             skill.as_object_mut().unwrap().remove("path"); }} let legacy = workflow::compiler::compile_from_snapshot_json(&current.workflow_snapshot_json,
         &previous.to_string(), catalog_path,)?; assert!(legacy.mission_context_version.is_none());
     let mut optional_workflow: Value = serde_json::from_str(&current.workflow_snapshot_json)?;
-    // This historical worktree accepts a name absent from the versioned
-    // catalog. Preserve its file contract independently of shipped defaults.
-    optional_workflow["workflow"]["execution"]["artifact_transport"] = json!("files");
+    // This writer exchanges two records that the shipped catalog does not declare.
+    let mut optional_catalog = previous.clone(); for name in ["public_reference", "memo"] {
+        optional_catalog["artifacts"][name] = json!(format!("${{CHAINWORKS_META_ROOT:-.chainworks}}/mission/{name}.json")); }
     let writer = &mut optional_workflow["states"]["state_2_proposal_drafted"]["run"]["sequence"][0]; writer["inputs"] = json!(["public_reference"]);
-    writer["outputs"] = json!(["memo"]); let optional = workflow::compiler::compile_from_snapshot_json(&optional_workflow.to_string(), &previous.to_string(),
+    writer["outputs"] = json!(["memo"]); let optional = workflow::compiler::compile_from_snapshot_json(&optional_workflow.to_string(), &optional_catalog.to_string(),
         catalog_path,)?; for (profile, plan) in [("historical", &current), ("current", &current), ("legacy", &legacy), ("legacy_later_worktree", &optional),
         ("legacy_worktree_history", &legacy), ("legacy_worktree_current", &legacy),] { let f = Fixture::new().await?;
         let mut run = db::repos::runs::find_by_id(&f.pool, f.run).await?.unwrap(); let marker = "private operator mission quotation";
@@ -57,7 +57,7 @@ async fn p113_provider_mission_seed_survives_history_and_sources_file_and_record
             .bind(&state.id).bind(f.run.to_string()).execute(&f.pool).await?; sqlx::query("UPDATE stage_executions SET stage_id=$1 WHERE id=$2")
             .bind(&state.id).bind(&f.stage).execute(&f.pool).await?; let mut original_prompt = String::new(); if worktree {
             provision_worktree(&f, &run, &idea.title).await?; run = db::repos::runs::find_by_id(&f.pool, f.run).await?.unwrap(); }
-        if plan.mission_context_version.is_none() { original_prompt = engine::orchestrator::build_task_prompt(task, plan, &run, Some(&idea), None, None)?; }
+        if plan.mission_context_version.is_none() { original_prompt = engine::orchestrator::build_task_prompt(task, plan, &run, Some(&idea), None)?; }
         let quote = if worktree { let header = if reader { "Implementation worktree root: " } else { "Worktree root: " }; let path = original_prompt.lines()
                 .find_map(|line| line.strip_prefix(header)).expect("engine-rendered worktree header"); assert_eq!(Some(path), run.worktree_root.as_deref());
             assert!(path.contains("confidential-draft-nimbus")); path.to_owned() } else if profile == "legacy" || later_tree { assert!(original_prompt.lines()

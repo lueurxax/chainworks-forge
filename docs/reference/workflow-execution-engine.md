@@ -10,7 +10,7 @@ The Rust engine advances runs through a frozen graph. The macOS app reads projec
 | Dispatch an agent | [Background executor](../../control-plane/crates/engine/src/executor.rs) | Claim queued work, build the invocation from frozen inputs and collect attempt evidence. |
 | Recover interrupted work | [Recovery service](../../control-plane/crates/engine/src/recovery.rs) | Reconcile durable execution and queue state before continuing. |
 
-The [ACP transport](acp-runtime-transport.md) defines bounded input handoff, session capture and provider limits. Required outputs normally arrive in `CHAINWORKS_OUTPUT`. The engine validates the envelope and materializes the accepted content. Bounded exact-path discovery supports compatible file-based outputs. See the [output and recovery contract](output-contracts-failure-evidence-and-recovery.md) for missing, rejected and partially produced evidence.
+The [ACP transport](acp-runtime-transport.md) defines bounded input handoff, session capture and provider limits. Required outputs normally arrive in `CHAINWORKS_OUTPUT`. The engine validates the envelope and stores the accepted content in the database. Files that an agent leaves on disk are not results. See the [output and recovery contract](output-contracts-failure-evidence-and-recovery.md) for missing, rejected and partially produced evidence.
 
 ### System tasks and deterministic proposal review routing
 

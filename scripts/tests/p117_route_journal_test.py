@@ -282,13 +282,15 @@ class OperatorDecisionTest(unittest.TestCase):
         self.assertEqual(set(fixture.approval_request(client, 'a1', 'approve')), {'approval_id', 'resolution', 'caller_request_id'})
         self.assertEqual(client.opened, [])
 
-    def test_a_file_control_of_the_stock_workflow_declares_no_immutable_approval(self):
+    def test_the_stock_workflow_keeps_its_immutable_approval_on_the_versioned_api(self):
         stock = yaml.safe_load((routes.ROOT / 'examples/workflows/full-mvp-live.yaml').read_text())
         for module in (fixture, historical):
-            for mode, contracts in (('api', ['immutable_v1']), ('files', [])):
-                frozen = module.frozen_mode(copy.deepcopy(stock), mode)
-                self.assertEqual([state['presentation_contract'] for state in frozen['states'].values()
-                                  if 'presentation_contract' in state], contracts, (module.__name__, mode))
+            frozen = module.versioned_workflow(copy.deepcopy(stock))
+            self.assertEqual(frozen['workflow']['execution']['artifact_transport'], 'versioned_api')
+            self.assertEqual([state['presentation_contract'] for state in frozen['states'].values()
+                              if 'presentation_contract' in state], ['immutable_v1'], module.__name__)
+            bare = module.versioned_workflow({'workflow': {}, 'states': {}})
+            self.assertEqual(bare['workflow']['execution'], {'artifact_transport': 'versioned_api'})
 
 
 if __name__ == '__main__':

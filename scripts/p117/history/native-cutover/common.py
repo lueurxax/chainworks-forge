@@ -173,8 +173,6 @@ class Lab(Fixture):
                 raise ValueError(f'project fixture changed: {relative}')
             path.parent.mkdir(parents=True,exist_ok=True)
             path.write_bytes(payload)
-        if fixture.get('old_load_control'):
-            (ws/'load.enabled').touch()
         config = ws / 'examples' / 'agents'
         config.mkdir(parents=True)
         catsrc = REPO / 'examples' / 'agents'
@@ -210,20 +208,18 @@ class Lab(Fixture):
                 'target_branch': 'fixture/p117', 'release_target_id': 'private-receiver', 'release_mode': 'sandbox'})
         response = self.client.call('runs.start', args)
         if response.get('id'):
-            self.check_transport(response['id'], fixture.get('mode', 'files'))
+            self.check_transport(response['id'])
         return response, ws
 
-    def check_transport(self, run_id, mode):
+    def check_transport(self, run_id):
         stored = self.read('SELECT workflow_snapshot_json,workflow_snapshot_hash FROM runs WHERE id=?', (run_id,))
         if len(stored) != 1 or not stored[0]['workflow_snapshot_json']:
             raise AssertionError(f'no frozen workflow for {run_id}')
         raw = json.loads(stored[0]['workflow_snapshot_json'])['workflow'].get('execution') or {}
         transport = raw.get('artifact_transport')
-        effective = transport or 'files'
-        expected = {'api': 'versioned_api', 'files': 'files'}[mode]
-        if effective != expected:
-            raise AssertionError(f'{run_id} froze {effective}, expected {expected}')
-        return {'run_id': run_id, 'expected': expected, 'stored_value': transport, 'effective': effective,
+        if transport != 'versioned_api':
+            raise AssertionError(f'{run_id} froze {transport}, expected versioned_api')
+        return {'run_id': run_id, 'artifact_transport': transport,
                 'workflow_snapshot_hash': stored[0]['workflow_snapshot_hash']}
 
     def log_events(self):
@@ -233,13 +229,8 @@ class Lab(Fixture):
         return [read(path) for path in sorted(self.events.glob('*.json'))]
 
 
-def frozen_mode(workflow, mode):
-    config = workflow['workflow']
-    if mode == 'api' or 'artifact_transport' in (config.get('execution') or {}):
-        config.setdefault('execution', {})['artifact_transport'] = {'api': 'versioned_api', 'files': 'files'}[mode]
-    if mode == 'files':  # only the API can keep the material of an immutable approval
-        for state in workflow['states'].values():
-            state.pop('presentation_contract', None)
+def versioned_workflow(workflow):
+    workflow['workflow'].setdefault('execution', {})['artifact_transport'] = 'versioned_api'
     return workflow
 
 

@@ -258,6 +258,134 @@ def command_window():
             'effect_clock_zero':base['effect_clock_zero'],'effect_poll_seconds':base['effect_poll_seconds']}
 
 
+class AbsoluteLatencyTests(unittest.TestCase):
+    WARNING = 128 * 2**20
+
+    def window(self, tier, latency=300):
+        operator = [dict(command=kind, ordinal=i, accepted=True, journal_unique=True, state_verified=True, latency_ms=latency,
+                         queue_wait_ms=5, lock_wait_ms=0, send_ms=1000, reply_ms=1000 + latency)
+                    for kind in ('approve', 'retry') for i in range(workload.COMMANDS)]
+        runs = [f'run-{i}' for i in range(2 * workload.COMMANDS + 1)]
+        raw = dict(storage='postgresql', wal_basis='current_insert_lsn_minus_redo_lsn', binary_sha256='digest', tier=tier,
+                   waves=workload.WAVES, fixture_recovery=dict(completed=sorted(runs), after_ready_ms=10),
+                   workload_frozen_transports=[dict(run_id=runs[0])], operator_frozen_transports=[dict(run_id=r) for r in runs[1:]],
+                   publications=[{}] * (8 * tier), registered_work_bundles=8 * tier, operator=operator,
+                   operator_followthrough=[dict(command=r['command'], verified=True, from_send_ms=400) for r in operator],
+                   process_samples=[[0, dict(active_runs=tier, active_agents=2 * tier)]],
+                   reader=dict(release_ms=900, outstanding_at_release=0, last_outstanding_reply_after_release_ms=0,
+                               baseline_bytes=1, pinned_peak_bytes=2, window_peak_bytes=3, whole_workload_wal_peak_bytes=3,
+                               exact_while_pinned=True, queue_depth_lower_upper_at_release=[1, 1]),
+                   accepted_count_samples=[[5000, 8 * tier]], drain_accepted_count_samples=[], provider_finishes=[dict(at_ms=9000)],
+                   fixture_errors=[], submissions=[], wal_samples=[[0, 3]])
+        return self.timed(raw)
+
+    def timed(self, raw):
+        verifier, summary = workload.drivers()
+        raw['latencies_ms'] = {kind: {f'p{p}': summary.percentile([
+            r['latency_ms'] for r in raw['operator'] if r['command'] == kind and r['accepted'] and r['journal_unique'] and r['state_verified']], p)
+            for p in (95, 99)} for kind in ('approve', 'retry')}
+        return raw
+
+    def verdict(self, change=lambda raw: None, tier=1, repetition=2):
+        verifier, _ = workload.drivers()
+        live = dict(agent_concurrency_at_barrier=2 * tier, provider_mix=[dict(live=2 * tier)])
+        with tempfile.TemporaryDirectory() as name:
+            for i in range(1, workload.REPETITIONS + 1):
+                raw = self.window(tier)
+                if i == repetition:
+                    change(raw)
+                    self.timed(raw)
+                (Path(name) / f'load-{i}.json').write_text(json.dumps(raw))
+            with (patch.object(workload, 'verify_search', return_value=dict(passed=True)),
+                  patch.object(workload, 'verify_trace', return_value={}), patch.object(verifier, 'inspect', return_value=live)):
+                return workload.verify_windows('digest', Path(name), tier)
+
+    def test_every_window_and_command_is_judged_by_its_own_p95(self):
+        for tier in workload.TIERS:
+            result = self.verdict(tier=tier)
+            self.assertTrue(result['db1_response_thresholds'] and result['db2_thresholds'])
+            self.assertEqual(result['comparison']['accepted_commands'], 2 * workload.COMMANDS * workload.REPETITIONS)
+
+        def slow(kind, count, latency):
+            def change(raw):
+                for row in [r for r in raw['operator'] if r['command'] == kind][:count]:
+                    row.update(latency_ms=latency, reply_ms=row['send_ms'] + latency)
+            return change
+        for kind in ('approve', 'retry'):
+            for repetition in range(1, workload.REPETITIONS + 1):
+                with self.subTest(kind=kind, repetition=repetition):
+                    self.assertFalse(self.verdict(slow(kind, 2, 2000), repetition=repetition)['db1_response_thresholds'])
+        # The p99 is reported. One slow command of twenty moves it and not the p95.
+        result = self.verdict(slow('retry', 1, 5000))
+        self.assertTrue(result['db1_response_thresholds'])
+        self.assertGreater(max(w['commands']['retry']['p99'] for w in result['comparison']['windows']), 2000)
+
+    def test_one_bad_command_or_window_error_fails_db1(self):
+        for name, change in (
+                ('refused', lambda raw: raw['operator'][0].update(accepted=False)),
+                ('second journal entry', lambda raw: raw['operator'][0].update(journal_unique=False)),
+                ('unverified state', lambda raw: raw['operator'][0].update(state_verified=False)),
+                ('timeout', lambda raw: raw['operator'][0].update(timeout=True)),
+                ('busy', lambda raw: raw['operator'][0].update(busy=True)),
+                ('untraced', lambda raw: raw['operator'][0].pop('queue_wait_ms')),
+                ('no durable completion time', lambda raw: [r.pop('from_send_ms') for r in raw['operator_followthrough']]),
+                ('window error', lambda raw: raw.update(fixture_errors=['peer failed']))):
+            with self.subTest(name=name):
+                self.assertFalse(self.verdict(change)['db1_response_thresholds'])
+        for name, change in (('lost command', lambda raw: raw['operator'].pop()),
+                             ('repeated command', lambda raw: raw['operator'][0].update(ordinal=1)),
+                             ('unfinished effect', lambda raw: raw['operator_followthrough'][0].update(verified=False)),
+                             ('lost publication', lambda raw: raw['publications'].pop())):
+            with self.subTest(name=name), self.assertRaises(AssertionError):
+                self.verdict(change)
+        for change in (lambda raw: raw.update(binary_sha256='other'), lambda raw: raw.update(tier=10),
+                       lambda raw: raw.update(waves=1), lambda raw: raw['operator_frozen_transports'].pop()):
+            with self.assertRaises(ValueError):
+                self.verdict(change)
+
+    def test_each_registered_publication_is_accepted_once_with_its_own_bytes(self):
+        verifier, _ = workload.drivers()
+        tier = 1
+        expected, registered = verifier.expected_workload(workload.documents(), tier)
+        raw = self.window(tier)
+        operator = raw['operator']
+        for i, row in enumerate(operator):
+            row.update(run_id=f'target-{i}', request_id=f'request-{i}', scheduled_ms=row['send_ms'])
+        raw.update(publications=[dict(run_id='load', stage=stage, name=name, sha256=digest, generation=i + 1)
+                                 for i, ((_, stage, name), digest) in enumerate(expected.items())],
+                   workload_frozen_transports=[dict(run_id='load', artifact_transport='versioned_api')],
+                   operator_frozen_transports=[dict(run_id=r['run_id'], artifact_transport='versioned_api') for r in operator],
+                   operator_followthrough=[dict(run_id=r['run_id'], command=r['command'], verified=True) for r in operator],
+                   submissions=[dict(duplicate_equal=True if i < 2 * tier else None) for i in range(len(expected))],
+                   native_objects={k: registered[k] for k in ('unique_objects', 'unique_bytes')},
+                   wal_samples=[[0, 3], [20, 3]], wal_drain_samples=[], initial_live_provider_processes=2,
+                   initial_native_provider_mix=[], host_load_average_at_start=[1], host_load_average_after_drain=[1])
+        verifier.inspect(copy.deepcopy(raw), expected, registered)
+        for name, change in (
+                ('changed bytes', lambda r: r['publications'][0].update(sha256='0' * 64)),
+                ('accepted twice', lambda r: r['publications'].append(dict(r['publications'][0], generation=9))),
+                ('not accepted', lambda r: r['publications'].pop()),
+                ('skipped version', lambda r: r['publications'][-1].update(generation=9)),
+                ('repeat not recognized', lambda r: r['submissions'][0].update(duplicate_equal=False)),
+                ('extra submission', lambda r: r['submissions'].append({})),
+                ('other transport', lambda r: r['workload_frozen_transports'][0].update(artifact_transport='other')),
+                ('other target transport', lambda r: r['operator_frozen_transports'][0].update(artifact_transport='other')),
+                ('repeated request', lambda r: r['operator'][0].update(request_id='request-1')),
+                ('unverified command', lambda r: r['operator'][0].update(state_verified=False)),
+                ('stored bytes', lambda r: r['native_objects'].update(unique_bytes=1))):
+            changed = copy.deepcopy(raw)
+            change(changed)
+            with self.subTest(name=name), self.assertRaises(AssertionError):
+                verifier.inspect(changed, expected, registered)
+
+    def test_wal_growth_fails_db2_alone(self):
+        def grow(raw):
+            raw['reader'].update(window_peak_bytes=self.WARNING, whole_workload_wal_peak_bytes=self.WARNING)
+            raw['wal_samples'] = [[0, self.WARNING]]
+        result = self.verdict(grow)
+        self.assertEqual((result['db1_response_thresholds'], result['db2_thresholds']), (True, False))
+
+
 class CommandWriterTraceTests(unittest.TestCase):
     start = b'2026-01-01T00:00:00.001Z DEBUG DbWriter: executing write operation_name="command.RetryStage" write_id_hash=1234567890abcdef queue_wait_ms=1'
     lock = b'2026-01-01T00:00:00.002Z DEBUG sqlite write lock acquired db_operation="command.RetryStage" write_lock_wait_ms=2 busy_retries=0'
@@ -355,7 +483,7 @@ class LoadLifetimeTests(unittest.TestCase):
                   patch.object(workload, 'isolated_postgres', return_value=nullcontext(('test', 123))),
                   patch.object(p117_postgres_window, 'run_window', side_effect=fail),
                   self.assertRaisesRegex(ValueError, 'refused')):
-                workload.run_window('binary', 'digest', Path(tmp) / 'window.json', 1, 'A')
+                workload.run_window('binary', 'digest', Path(tmp) / 'window.json', 1)
             kept = Path(tmp) / 'window-fixture'
             self.assertEqual((kept / 'completed-operator-window.json').read_text(), '{"operator": []}')
             self.assertEqual(gzip.decompress((kept / 'daemon.log.gz').read_bytes()), early)
@@ -396,7 +524,7 @@ class LoadLifetimeTests(unittest.TestCase):
                       patch.object(workload, 'isolated_postgres', return_value=nullcontext(('test', 123))),
                       patch.object(p117_postgres_window, 'run_window'),
                       self.assertRaisesRegex(RuntimeError, 'relay failed') if failing else nullcontext()):
-                    workload.run_window('binary', 'digest', out, 1, 'A')
+                    workload.run_window('binary', 'digest', out, 1)
         self.assertEqual(events, ['relay', 'observer'])
 
     def test_operator_and_search_join_relay_before_releasing_observer(self):

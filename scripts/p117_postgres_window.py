@@ -1,4 +1,4 @@
-"""P117 DB1 matched windows. Keep the registered sampler and use P115's PostgreSQL owner."""
+"""P117 DB1 operator windows. Keep the registered sampler and use P115's PostgreSQL owner."""
 from collections import Counter
 import concurrent.futures
 from contextlib import ExitStack
@@ -7,13 +7,12 @@ import hashlib
 import json
 import os
 import re
-from pathlib import Path
 import time
 
 from p117_load_trace import attach_trace, writer_timings, require
-from review_storage_fixture import (Client, digest_file, frozen_mode, generic_catalog, read, resources,
-                                    sha, version, wait_for, write, at, command_request, ms, percentile,
-                                    verify, EFFECT_POLL_SECONDS)
+from review_storage_fixture import (Client, digest_file, generic_catalog, sha, version, versioned_workflow,
+                                    wait_for, write, command_request, ms, percentile, verify)
+
 
 def body(documents, run, wave, lane):
     # Both lanes intentionally share the same historical bytes in wave 1; wave 3 repeats wave 0 exactly.
@@ -31,7 +30,7 @@ def body(documents, run, wave, lane):
             start += 1
 
 
-def setup(lab, mode, run, docs, waves, *, paused=False):
+def setup(lab, run, docs, waves, *, paused=False):
     names = ('history_alpha', 'history_beta')
     catalog = generic_catalog({n: '.md' for n in names}, matrix_path=lab.matrix,
                               profiles={'alpha':'codex_writer_high', 'beta':'fixture_claude' if run < 8 else 'fixture_antigravity'})
@@ -61,9 +60,9 @@ def setup(lab, mode, run, docs, waves, *, paused=False):
     if paused:
         stages['ready'] = {'type':'manual_gate','label':'Ready for fixture setup','owner':'alpha',
                            'approval':'required','transitions':[{'to':'wave_0','when':'approval.granted == true'}]}
-    wf = frozen_mode({'schema_version': 1, 'workflow': {'id': 'native_load', 'name': 'Native load'},
-                      'initial_state': 'ready' if paused else 'wave_0', 'states': stages}, mode)
-    result, ws = lab.spawn(f'load-{run}', wf, catalog, {'mode': mode, 'stages': spec}, 'Native load')
+    wf = versioned_workflow({'schema_version': 1, 'workflow': {'id': 'native_load', 'name': 'Native load'},
+                             'initial_state': 'ready' if paused else 'wave_0', 'states': stages})
+    result, ws = lab.spawn(f'load-{run}', wf, catalog, {'stages': spec}, 'Native load')
     if not result.get('id'):
         raise RuntimeError(f'preflight: {str(result)[:800]}')
     return result['id'], ws
@@ -99,14 +98,11 @@ def followthrough(lab, targets):
 
 
 def operator_plans(driver, lab, source, targets):
-    """Prepare both control transports while the owner is stopped."""
+    """Bind every operator target to its gate attempt while the owner is stopped."""
     links = driver.postgres_operator_plans(lab, source, targets)
-    if links:
-        expected = {(pair['approve']['args']['approval_id'], pair['approve']['stage']) for pair in targets}
-        require(len(links) == len(targets) and expected == {
-            (row['approval_id'], row['stage_after']) for row in links}, 'invalid gate attempt')
-    else:
-        bind_file_attempts(lab, targets)
+    expected = {(pair['approve']['args']['approval_id'], pair['approve']['stage']) for pair in targets}
+    require(links and len(links) == len(targets) and expected == {
+        (row['approval_id'], row['stage_after']) for row in links}, 'invalid gate attempt')
     lab.start()
 
 
@@ -151,7 +147,7 @@ def startup_completions(lines):
 
 
 def await_operator_recovery(lab, first, targets, offset):
-    """Startup projection jobs outlive HTTP readiness in both transports.
+    """Startup projection jobs outlive HTTP readiness.
 
     Keep the artificial import of the 40 operator targets outside the load.
     Wait for every recovery job before releasing the first real provider.
@@ -175,121 +171,46 @@ def await_operator_recovery(lab, first, targets, offset):
     return {'completed': sorted(expected), 'after_ready_ms': ms(start)}
 
 
-def bind_file_attempts(lab, targets):
-    with lab.offline() as db:
-        for pair in targets:
-            entry = pair['approve']
-            approval, attempt = entry['args']['approval_id'], entry['stage']
-            row = db.execute("""SELECT g.stage_execution_id FROM approvals a
-                JOIN runs r ON r.id=a.run_id AND r.current_state=a.stage_id
-                JOIN stage_executions s ON s.id=? AND s.run_id=r.id AND s.stage_id=a.stage_id
-                LEFT JOIN workflow_gate_approval_attempts g ON g.approval_id=a.id
-                WHERE a.id=? AND r.id=? AND a.decision='requested' AND r.status='waiting_approval'
-                  AND s.stage_type='manual_gate' AND s.status='waiting_approval' AND s.completed_at IS NULL
-                """, (attempt, approval, entry['run'])).fetchone()
-            if row is None or row[0] not in (None, attempt):
-                raise ValueError(f'operator fixture approval {approval} has an invalid stage attempt')
-            if row[0] is None:
-                db.execute("INSERT INTO workflow_gate_approval_attempts(approval_id,stage_execution_id) VALUES (?,?)",
-                           (approval, attempt))
-        # Confirm both existing and newly bound attempts before restarting.
-        for pair in targets:
-            a = pair['approve']
-            row = db.execute("SELECT stage_execution_id FROM workflow_gate_approval_attempts WHERE approval_id=?",
-                             (a['args']['approval_id'],)).fetchone()
-            require(row == (a['stage'],), 'invalid gate attempt')
-
-
-def wait_for_projection(lab, runs, mode, waves):
-    if mode == 'files':
-        ids = [rid for rid, _ in runs]
-        slots = ','.join('?' for _ in ids)
-        def counts():
-            return lab.read(f"""SELECT a.run_id, count(*) AS accepted,
-                count(ai.artifact_id) AS indexed FROM artifacts a
-                LEFT JOIN artifact_index ai ON ai.run_id=a.run_id AND ai.artifact_id=a.id
-                WHERE a.run_id IN ({slots}) AND a.name IN ('history_alpha','history_beta')
-                GROUP BY a.run_id""", ids)
-        deadline = time.monotonic() + 15
-        while True:
-            rows = counts()
-            if len(rows) == len(ids) and all(r['indexed'] == r['accepted'] and r['accepted'] >= 2*waves for r in rows):
-                break
-            if time.monotonic() >= deadline:
-                raise RuntimeError(f'file artifact projection unavailable after 15s: {rows}')
-            time.sleep(.1)
-
-
-def collect(lab, run_ids, mode, waves, file_reads):
-    wait_for_projection(lab, run_ids, mode, waves)
+def collect(lab, run_ids, waves):
     rows = []
-    for rid, workspace in run_ids:
+    for rid, _ in run_ids:
         events = [e for e in lab.log_events() if e.get('run_id') == rid and e.get('type') == 'finish' and e['stage'] != 'tail']
         if len(events) != 2 * waves:
             raise RuntimeError(f'incomplete native workload {rid}: {len(events)} / {2 * waves}')
-        artifacts = resources(lab.client, f'chainworks://runs/{rid}/artifacts') if mode == 'files' else []
         for e in events:
             [(name, digest)] = e['hashes'].items()
-            if mode == 'api':
-                # The durable native receipt identifies the generation. Verify the bytes through public MCP.
-                selector=lab.read('SELECT generation FROM workflow_output_generations WHERE run_id=? AND agent_execution_id=?',
-                                  (rid,e['agent_execution_id']))
-                if len(selector)!=1:
-                    raise RuntimeError(f'not one native generation for {rid} {name} {e["stage"]}')
-                item=version(lab.client,rid,selector[0]['generation'],name)
-                content = item['content'].encode()
-                if item['agent_execution_id']!=e['agent_execution_id'] or item['sha256'] != digest or sha(content) != digest:
-                    raise RuntimeError('exact native bytes differ')
-                generation = item['generation']
-            else:
-                hit = [a for a in artifacts if a.get('source_agent_execution_id') == e['agent_execution_id'] and a.get('name') == name]
-                if not hit:
-                    hit = [a for a in artifacts if a.get('stage_id') == e['stage'] and a.get('name') == name]
-                written=e['written_file_readback'].get(name, {})
-                if len(hit)!=1:
-                    raise RuntimeError(f'ambiguous native file registration {rid} {e["stage"]} {name}: {len(hit)}')
-                native=lab.read('SELECT agent_execution_id,file_path FROM artifacts WHERE id=? AND run_id=? AND stage_id=? AND name=?',
-                                (hit[0]['id'],rid,e['stage'],name))
-                receipt=lab.read("""SELECT j.value->>'accepted_bytes_sha256' AS sha FROM agent_execution_discovery_diagnostics d
-                    JOIN agent_executions a ON a.id=d.agent_execution_id JOIN stage_executions s ON s.id=a.stage_execution_id
-                    CROSS JOIN LATERAL jsonb_array_elements(d.discovery_diagnostics_json::jsonb->'decisions') j(value) WHERE s.run_id=? AND s.stage_id=?
-                    AND d.agent_execution_id=? AND j.value->>'output_name'=? AND j.value->>'status'='accepted'""",
-                    (rid,e['stage'],e['agent_execution_id'],name))
-                native_digest=receipt[0]['sha'].removeprefix('sha256:') if len(receipt)==1 and receipt[0]['sha'] else None
-                closed=lab.read("SELECT status FROM agent_executions WHERE id=?",(e['agent_execution_id'],))
-                if (len(native)!=1 or native[0]['agent_execution_id'] not in (None,e['agent_execution_id']) or
-                    Path(native[0]['file_path']) != lab.root/written.get('path','') or written.get('sha256')!=digest or
-                    native_digest!=digest or closed!=[{'status':'completed'}] or hit[0].get('checksum_sha256') not in (None,digest)):
-                    raise RuntimeError(f'file artifact / measured bytes mismatch {rid} {e["stage"]} {name}: {len(hit)}')
-                generation = None
+            # The durable native receipt identifies the generation. Verify the bytes through public MCP.
+            selector=lab.read('SELECT generation FROM workflow_output_generations WHERE run_id=? AND agent_execution_id=?',
+                              (rid,e['agent_execution_id']))
+            if len(selector)!=1:
+                raise RuntimeError(f'not one native generation for {rid} {name} {e["stage"]}')
+            item=version(lab.client,rid,selector[0]['generation'],name)
+            if item['agent_execution_id']!=e['agent_execution_id'] or item['sha256'] != digest or sha(item['content'].encode()) != digest:
+                raise RuntimeError('exact native bytes differ')
             rows.append({'run_id': rid, 'stage': e['stage'], 'agent_execution_id': e['agent_execution_id'],
-                         'name': name, 'sha256': digest, 'generation': generation})
-            if mode=='files':
-                rows[-1].update(artifact_id=hit[0]['id'], native_source_execution=native[0]['agent_execution_id'],
-                                observed_file=written,native_capture_sha256=native_digest,post_registration_sha256=file_reads.get(hit[0]['id']),
-                                post_registration_observation_matches_source=file_reads.get(hit[0]['id'])==native_digest)
+                         'name': name, 'sha256': digest, 'generation': item['generation']})
     return rows
 
 
-def run_window(lab, mode, tier, waves, command_count, out, docs, driver):
+def run_window(lab, tier, waves, command_count, out, docs, driver):
     binary = lab.binary
     with ExitStack() as stack:
         lab.start()
-        first = setup(lab, mode, 0, docs, waves, paused=True)
+        first = setup(lab, 0, docs, waves, paused=True)
         ready = "SELECT id FROM approvals WHERE run_id=? AND decision='requested'"
         wait_for(lambda: lab.read(ready, (first[0],)), description='operator fixture barrier')
         original, = lab.read(driver.PG['BINDING'])
-        targets = lab.command_targets(command_count, f'operator-{mode}')
+        targets = lab.command_targets(command_count, 'operator')
         offset = (lab.root / 'daemon.log').stat().st_size
         operator_plans(driver, lab, first[0], targets)
         recovery = await_operator_recovery(lab, first[0], targets, offset)
         require(lab.read(driver.PG['BINDING']) == [original], 'operator setup changed store')
         driver.release_fixture(lab, (*first, {}))
-        runs = [first] + [setup(lab, mode, i, docs, waves) for i in range(1, tier)]
+        runs = [first] + [setup(lab, i, docs, waves) for i in range(1, tier)]
         run_ids = [rid for rid, _ in runs]
         effects = stack.enter_context(driver.postgres_effects(lab, targets))
-        frozen_transports = [lab.check_transport(rid,mode) for rid in run_ids]
-        frozen_operator_transports = [lab.check_transport(entry['run'],mode) for pair in targets for entry in pair.values()]
+        frozen_transports = [lab.check_transport(rid) for rid in run_ids]
+        frozen_operator_transports = [lab.check_transport(entry['run']) for pair in targets for entry in pair.values()]
         clients = [Client(lab.port, lab.token) for _ in range(command_count * 2)]
         def saturated():
             live = [e for e in lab.log_events() if e['type'] == 'begin' and e['stage'] == 'wave_0']
@@ -305,7 +226,7 @@ def run_window(lab, mode, tier, waves, command_count, out, docs, driver):
                 return False
             return (len(pids) == 2 * tier and counts(lab, run_ids)['active_agents'] == 2 * tier)
         wait_for(saturated, timeout=160, interval=.2, description='paired live first-wave providers')
-        print(mode, 'saturated', counts(lab, run_ids), flush=True)
+        print('saturated', counts(lab, run_ids), flush=True)
         provider_mix=lab.read("SELECT provider,count(*) AS live FROM agent_executions WHERE status='running' GROUP BY provider")
         reader = lab.connection()
         stack.callback(reader.close)
@@ -322,19 +243,7 @@ def run_window(lab, mode, tier, waves, command_count, out, docs, driver):
         exact_pinned = None
         progress = []
         sample_keys = ','.join('?' for _ in run_ids)
-        if mode == 'api':
-            count_sql = f"SELECT count(*) AS accepted FROM workflow_output_versions WHERE name IN ('history_alpha','history_beta') AND run_id IN ({sample_keys})"
-        else:
-            count_sql = f"SELECT count(*) AS accepted FROM artifacts WHERE name IN ('history_alpha','history_beta') AND run_id IN ({sample_keys})"
-        file_reads={}
-        def capture_accepted_files():
-            if mode != 'files': return
-            artifacts=lab.read(f"SELECT id,file_path FROM artifacts WHERE name IN ('history_alpha','history_beta') AND run_id IN ({sample_keys}) ORDER BY created_at,id",run_ids)
-            current={row['file_path']:row['id'] for row in artifacts}
-            for name,identifier in current.items():
-                path=Path(name)
-                if identifier not in file_reads and path.is_relative_to(lab.root) and path.is_file():
-                    file_reads[identifier]=digest_file(path)
+        count_sql = f"SELECT count(*) AS accepted FROM workflow_output_versions WHERE name IN ('history_alpha','history_beta') AND run_id IN ({sample_keys})"
         wal_release = None
         release_ms = None
         wal_post = None
@@ -356,9 +265,8 @@ def run_window(lab, mode, tier, waves, command_count, out, docs, driver):
                 if now >= next_count:
                     process.append([now, counts(lab, run_ids)])
                     progress.append([ms(zero), lab.read(count_sql, run_ids)[0]['accepted']])
-                    capture_accepted_files()
                     next_count += 500
-                if mode == 'api' and exact_pinned is None and 3400 <= now < 3980:
+                if exact_pinned is None and 3400 <= now < 3980:
                     try:
                         item = version(lab.client, run_ids[0], 'latest', 'history_alpha')
                         marked = {k: item[k] for k in ('generation', 'name', 'sha256')}
@@ -385,7 +293,7 @@ def run_window(lab, mode, tier, waves, command_count, out, docs, driver):
         # Native dispatch can continue after operator replies; retain the WAL maximum over the entire write workload too.
         drain_samples = []
         drain_progress = []
-        print(mode,'operator timing complete; verifying native work and draining the queue',flush=True)
+        print('operator timing complete; verifying native work and draining the queue',flush=True)
         deadline = time.monotonic() + 1800
         # A poisoned owner needs a new process. Fail this entire sample, never
         # restart it or substitute another measurement inside the same window.
@@ -403,7 +311,6 @@ def run_window(lab, mode, tier, waves, command_count, out, docs, driver):
                 if blocked:
                     raise RuntimeError(f'native workload blocked: {blocked}')
                 drain_progress.append([ms(zero), lab.read(count_sql, run_ids)[0]['accepted']])
-                capture_accepted_files()
                 terminal = [e for e in lab.log_events() if e['type'] == 'begin' and e['stage'] == 'tail']
                 if len(terminal) == 2*tier:
                     break
@@ -411,17 +318,15 @@ def run_window(lab, mode, tier, waves, command_count, out, docs, driver):
             time.sleep(.025)
         else:
             raise RuntimeError('timed out draining native publications')
-        accepted = collect(lab, runs, mode, waves, file_reads)
+        accepted = collect(lab, runs, waves)
         def all_followed():
             result=followthrough(lab,targets)
             return result if all(r['verified'] for r in result) else None
         applied=wait_for(all_followed,timeout=240,interval=.5,description='all approvals reached end and all retry attempts opened their real gate')
-        objects=None
-        if mode=='api':
-            objects=lab.read(f"""SELECT count(*) AS unique_objects,sum(size_bytes) AS unique_bytes,
-                count(*) FILTER (WHERE inline_body IS NOT NULL) AS inline_objects,count(*) FILTER (WHERE inline_body IS NULL) AS external_objects
-                FROM workflow_output_objects WHERE sha256 IN (SELECT sha256 FROM workflow_output_versions
-                WHERE name IN ('history_alpha','history_beta') AND run_id IN ({sample_keys}))""",run_ids)[0]
+        objects=lab.read(f"""SELECT count(*) AS unique_objects,sum(size_bytes) AS unique_bytes,
+            count(*) FILTER (WHERE inline_body IS NOT NULL) AS inline_objects,count(*) FILTER (WHERE inline_body IS NULL) AS external_objects
+            FROM workflow_output_objects WHERE sha256 IN (SELECT sha256 FROM workflow_output_versions
+            WHERE name IN ('history_alpha','history_beta') AND run_id IN ({sample_keys}))""",run_ids)[0]
         timings = writer_timings(lab, 0, epoch_zero=epoch)
         rows = []
         for kind, case, row in replies:
@@ -443,11 +348,10 @@ def run_window(lab, mode, tier, waves, command_count, out, docs, driver):
         pending = [row for row in rows if row['send_ms'] <= release_ms <= row['reply_ms']]
         queued_bounds=[sum(r['writer_execution_start_ms']-r['queue_wait_ms']-rounding<=release_ms<=r['writer_execution_start_ms']
                            for r in rows if 'writer_execution_start_ms' in r) for rounding in (0,1)]
-        window = {'mode': mode, 'tier': tier, 'waves': waves, 'binary_sha256': digest_file(binary),
+        window = {'tier': tier, 'waves': waves, 'binary_sha256': digest_file(binary),
                   'registered_work_bundles': 2*tier*waves, 'operator': rows, 'publications': accepted,
                   'operator_followthrough':applied,
                   'workload_frozen_transports':frozen_transports,'operator_frozen_transports':frozen_operator_transports,
-                  'file_reads_by_native_artifact_id':file_reads,
                   'native_objects':objects,
                   'initial_live_provider_processes':2*tier,'initial_native_provider_mix':provider_mix,
                   'provider_finishes': offered, 'submissions': receipts, 'process_samples': process, 'accepted_count_samples': progress,
@@ -472,5 +376,5 @@ def run_window(lab, mode, tier, waves, command_count, out, docs, driver):
             write(out.with_suffix('.incomplete.json'), window)
             raise
         write(out, window)
-        print(mode, window['latencies_ms'], 'WAL peak', peak, flush=True)
+        print(window['latencies_ms'], 'WAL peak', peak, flush=True)
         return window

@@ -34,8 +34,7 @@ impl acp::adapters::AcpAdapter for SharedTokenProvider {
                     .input_manifest
                     .as_ref()
                     .unwrap()
-                    .workflow_records()
-                    .unwrap();
+                    .workflow_records();
                 let corpus = inputs
                     .iter()
                     .find(|r| r.name == "review_corpus_bundle_v2")
@@ -85,10 +84,10 @@ impl acp::adapters::AcpAdapter for SharedTokenProvider {
     }
 }
 
-async fn check(transport: &str, partial: bool) -> Result<()> {
+async fn check(partial: bool) -> Result<()> {
     let FrozenRun {
         pool, run_id, _dir, ..
-    } = frozen_run(transport, false).await?;
+    } = frozen_run(false).await?;
     let state = Arc::new(Mutex::new(FlowState::default()));
     let adapter = SharedTokenProvider {
         inner: Provider {
@@ -121,7 +120,7 @@ async fn check(transport: &str, partial: bool) -> Result<()> {
                 if partial {
                     assert!(
                         accepted.passes.is_empty() && backlog.is_none(),
-                        "{transport}: subrange of the second finding credited to the first"
+                        "subrange of the second finding credited to the first"
                     );
                     assert!(format!("{:#}", result.unwrap_err()).contains("criterion evidence"));
                 } else {
@@ -164,29 +163,20 @@ async fn check(transport: &str, partial: bool) -> Result<()> {
         .into_iter()
         .map(|w| (w.kind, w.stage_id, w.status, w.scheduled_at, w.last_error))
         .collect();
-    anyhow::bail!("{transport} partial={partial}: aggregate deadline expired; run={run_id} status={:?} current={:?} stages={stages:?} queue={queue:?}", run.status, run.current_state)
+    anyhow::bail!("partial={partial}: aggregate deadline expired; run={run_id} status={:?} current={:?} stages={stages:?} queue={queue:?}", run.status, run.current_state)
 }
 
-fn run_shared_token(transport: &'static str) -> Result<()> {
+#[test]
+fn review_context_shared_token_versioned_api() -> Result<()> {
     std::thread::Builder::new()
         .stack_size(16 * 1024 * 1024)
         .spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?;
-            runtime.block_on(check(transport, true))?;
-            runtime.block_on(check(transport, false))
+            runtime.block_on(check(true))?;
+            runtime.block_on(check(false))
         })?
         .join()
         .expect("shared token fixture panicked")
-}
-
-#[test]
-fn review_context_shared_token_files() -> Result<()> {
-    run_shared_token("files")
-}
-
-#[test]
-fn review_context_shared_token_versioned_api() -> Result<()> {
-    run_shared_token("versioned_api")
 }

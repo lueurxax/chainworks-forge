@@ -1,4 +1,4 @@
-"""Checksummed archive inputs and paired native replay, isolated from the installed daemon."""
+"""Checksummed archive inputs and their native replay, isolated from the installed daemon."""
 import argparse
 import collections
 import http.client
@@ -9,7 +9,7 @@ import zipfile
 from pathlib import Path
 
 import yaml
-from common import HERE, REPO, Lab, digest_file, frozen_mode, generic_catalog, outcome, resources, sha, version, wait_for, write
+from common import HERE, REPO, Lab, digest_file, generic_catalog, outcome, sha, version, versioned_workflow, wait_for, write
 from p117_evidence import rollout_fixture
 
 CASES = ('p070-r14', 'p070-r4', 'p106-r5', 'p106-r4')
@@ -121,7 +121,7 @@ def read_latest(lab, rid, names):
     return results
 
 
-def scoped(lab, data, case, mode, scenario, previous=None):
+def scoped(lab, data, case, scenario, previous=None):
     orig, cand = data['inputs'], data['outputs']
     if previous:
         # Preserve the selected case's actual reviewed text under a separate input.
@@ -142,26 +142,26 @@ def scoped(lab, data, case, mode, scenario, previous=None):
                           'transitions':[{'to':'observe','when':'approval.granted == true'}]},
               'observe': step('alpha','consume_approved_archive',list(cand),[witness],'done',f"exists('{witness}')"),
               'done': {'type':'end','label':'Archive observation complete','owner':'alpha'}}
-    wf = frozen_mode({'schema_version':1,'workflow':{'id':'p117_archive_continuation','name':'Archive continuation'},
-                      'initial_state':'seed','states':states}, mode)
+    wf = versioned_workflow({'schema_version':1,'workflow':{'id':'p117_archive_continuation','name':'Archive continuation'},
+                             'initial_state':'seed','states':states})
     author = {'outputs':cand,'submit':True,'repeat':True}
     if scenario == 'reject':
         author['first_outputs'] = {**cand,'proposal_feedback_coverage':lab.put(b'{"source_review_pass_id":"wrong-pass","items":[]}\n')}
     if scenario == 'crash':
         author['crash_after_stage'] = True
     witness_sha = lab.put(('Approved candidate '+cand['proposal_current']+'\n').encode())
-    spec = {'mode':mode,'stages':{'seed':{'outputs':orig},'author':author,'observe':{'outputs':{witness:witness_sha}}}}
-    label = '-'.join([case,mode,scenario])
+    spec = {'stages':{'seed':{'outputs':orig},'author':author,'observe':{'outputs':{witness:witness_sha}}}}
+    label = f'{case}-{scenario}'
     response, ws = lab.spawn(label, wf, json.dumps(cat), spec,get_body(lab,orig['idea_brief']).decode())
     return label, response, ws, witness_sha
 
 
-def canonical(lab, data, case, mode):
-    workflow = frozen_mode(yaml.safe_load((REPO/'examples/workflows/full-mvp-live.yaml').read_text()),mode)
+def canonical(lab, data, case):
+    workflow = versioned_workflow(yaml.safe_load((REPO/'examples/workflows/full-mvp-live.yaml').read_text()))
     orig, cand = data['inputs'], data['outputs']
     brief = lab.put(b'Archived idea submitted to the isolated replay.\n')
     draft_receipt = lab.put(('Initial archived draft SHA-256 '+orig['proposal_current']+'\n').encode())
-    spec = {'mode':mode, 'stages': {
+    spec = {'stages': {
         'state_1_idea_received': {'declared_only':True,'outputs': {'idea_brief':orig['idea_brief'],'orchestrator_summary':brief,
                                    'run_state':data['historical_run_state']}},
         'state_2_proposal_drafted': {'declared_only':True,'submit':True,'outputs': {'proposal_current':orig['proposal_current'],
@@ -170,7 +170,7 @@ def canonical(lab, data, case, mode):
                                       **({'reviewer_scope_plan':data['retained_reviewer_scope_plan']} if data.get('retained_reviewer_scope_plan') else {}),
                                       'orchestrator_summary':orig['proposal_review_summary'], 'run_state':data['historical_run_state']}},
         'state_5_proposal_refined': {'declared_only':True,'submit':True,'first_outputs':cand,'outputs':data.get('verified_outputs',cand)}}}
-    label = 'full-'+case+'-'+mode
+    label = 'full-'+case
     if data.get('workspace_evidence'):
         spec['workspace_evidence']=data['workspace_evidence']
     result, ws = lab.spawn(label,workflow,(REPO/'examples/agents/agents.yaml').read_text(),spec,
@@ -193,21 +193,9 @@ def run_files(lab, rid, label):
     return [{'path': str(p.relative_to(workspace)), 'size_bytes': p.stat().st_size, 'sha256': digest_file(p)}
             for p in sorted(root.rglob('*')) if p.is_file()]
 
-def file_reader(lab,rid,checkpoint):
-    bodies={}
-    for name,file in checkpoint['written_file_readback'].items():
-        path=lab.root/file['path']
-        bodies[name]={'path':file['path'],'sha256':digest_file(path) if path.is_file() else None}
-    artifacts=resources(lab.client,f'chainworks://runs/{rid}/artifacts')
-    return {'canonical_files':bodies,
-            'public_registrations':[{k:item.get(k) for k in ('id','name','stage_id','source_agent_execution_id','checksum_sha256')}
-                                    for item in artifacts if item.get('name') in OUTPUTS],
-            'author_registrations':lab.read("""SELECT id,name,agent_execution_id FROM artifacts
-                    WHERE run_id=? AND stage_id='author' ORDER BY name,id""",(rid,))}
-
-def summary(lab, rid, label, mode):
+def summary(lab, rid, label):
     public = outcome(lab,rid)
-    public['frozen_transport'] = lab.check_transport(rid, mode)
+    public['frozen_transport'] = lab.check_transport(rid)
     public['validation_failures']=lab.read('''SELECT v.agent_execution_id,v.stage_execution_id,s.attempt_number,
         v.failure_class,v.failure_summary FROM validation_failure_records v JOIN stage_executions s ON s.id=v.stage_execution_id
         WHERE v.run_id=? ORDER BY v.timestamp''',(rid,))
@@ -232,23 +220,7 @@ def summary(lab, rid, label, mode):
                       for e in lab.log_events() if e.get('label')==label]
     public['effects_count'] = len(lab.client.call('effects.list',{'run_id':rid}).get('effects',[]))
     names = [*INPUTS,*OUTPUTS,'accepted_archive_receipt']
-    if mode=='api':
-        public['records'] = read_latest(lab,rid,dict.fromkeys(names))
-    else:
-        items = resources(lab.client, f'chainworks://runs/{rid}/artifacts')
-        paths=[i for i in lab.read('SELECT id,name,file_path,agent_execution_id FROM artifacts WHERE run_id=? ORDER BY created_at,id',(rid,)) if i['name'] in names]
-        by_id={i['id']:i for i in paths}
-        latest_paths={i['file_path']:i['id'] for i in paths}
-        current_hash={}
-        for i in paths:
-            path=Path(i['file_path'])
-            if latest_paths[i['file_path']]==i['id'] and path.is_relative_to(lab.root) and path.is_file():
-                current_hash[i['id']]=digest_file(path)
-        public['file_artifacts']=[{**{k:a.get(k) for k in ('id','name','checksum_sha256','source_agent_execution_id','stage_id')},
-                                   'current_file_readback_sha256':current_hash.get(a['id']),
-                                   'registered_file':str(Path(by_id[a['id']]['file_path']).relative_to(lab.root)),
-                                   'native_source_execution':by_id[a['id']]['agent_execution_id']}
-                                  for a in items if a.get('name') in names]
+    public['records'] = read_latest(lab,rid,dict.fromkeys(names))
     public['run_file_inventory'] = run_files(lab,rid,label)
     public['run_files'] = [item['path'] for item in public['run_file_inventory']]
     return public
@@ -269,41 +241,40 @@ def run(opt):
         arch['p106-r5']['workspace_evidence']=expected
     res = {'binary_sha256':digest_file(lab.binary),'source':arch,'scenario':opt.scenario,'runs':{},'errors':[]}
     if opt.fast_p070_r4:
-        res['response_variant']='additional corrected archive pair, trials/p070-r4/fast; original repair preserved'
+        res['response_variant']='additional corrected archive response, trials/p070-r4/fast; original repair preserved'
     if opt.p106_workspace_retry:
         res['retry_variant']='P106 unchanged archived answer after attaching two referenced repository rollout fixtures'
     if opt.p106_workspace_at_start:
-        res['workspace_at_start_variant']='P106 stock pair with both referenced authentic project fixtures in place before runs.start'
+        res['workspace_at_start_variant']='P106 stock run with both referenced authentic project fixtures in place before runs.start'
     labels = {}
     try:
         lab.start()
         for case in opt.cases:
-            for mode in opt.modes:
-                label = '-'.join([case,mode,opt.scenario]) if opt.scenario!='full' else 'full-'+case+'-'+mode
-                try:
-                    prior_case='p070-r4' if case.startswith('p070') else 'p106-r4'
-                    prior=arch[prior_case]['outputs'] if opt.scenario=='reject' else None
-                    label, response, ws, witness = (canonical(lab,arch[case],case,mode) if opt.scenario=='full' else
-                                                    scoped(lab,arch[case],case,mode,opt.scenario,prior))
-                    if not response.get('id'):
-                        res['runs'][label] = {'preflight':{k:v for k,v in response.items() if k not in ('workflow_snapshot','agent_catalog_snapshot')}}
-                        continue
-                    rid = response['id']
-                    labels[label] = (rid,mode,case)
-                    res['runs'][label] = {'id':rid, 'expected_witness_sha256':witness,'route':[],'commands':{}}
-                    if prior:
-                        res['runs'][label]['seeded_previous_bundle']={'source_case':prior_case,'hashes':prior}
-                except RuntimeError as err:
-                    res['runs'][label] = {'preflight_error':str(err)}
-                    for raw in (lab.root/'daemon.log').read_text(errors='replace').splitlines()[-12:]:
-                        if 'internal dispatch error' in raw:
-                            import re
-                            msg=re.sub(r'\x1b\[[0-9;]*m','',raw).split('error=',1)[-1].split('request_id=',1)[0]
-                            res['runs'][label]['daemon_error']=msg[:1200].replace(str(lab.root),'$PRIVATE')
+            label = f'{case}-{opt.scenario}' if opt.scenario!='full' else 'full-'+case
+            try:
+                prior_case='p070-r4' if case.startswith('p070') else 'p106-r4'
+                prior=arch[prior_case]['outputs'] if opt.scenario=='reject' else None
+                label, response, ws, witness = (canonical(lab,arch[case],case) if opt.scenario=='full' else
+                                                scoped(lab,arch[case],case,opt.scenario,prior))
+                if not response.get('id'):
+                    res['runs'][label] = {'preflight':{k:v for k,v in response.items() if k not in ('workflow_snapshot','agent_catalog_snapshot')}}
+                    continue
+                rid = response['id']
+                labels[label] = (rid,case)
+                res['runs'][label] = {'id':rid, 'expected_witness_sha256':witness,'route':[],'commands':{}}
+                if prior:
+                    res['runs'][label]['seeded_previous_bundle']={'source_case':prior_case,'hashes':prior}
+            except RuntimeError as err:
+                res['runs'][label] = {'preflight_error':str(err)}
+                for raw in (lab.root/'daemon.log').read_text(errors='replace').splitlines()[-12:]:
+                    if 'internal dispatch error' in raw:
+                        import re
+                        msg=re.sub(r'\x1b\[[0-9;]*m','',raw).split('error=',1)[-1].split('request_id=',1)[0]
+                        res['runs'][label]['daemon_error']=msg[:1200].replace(str(lab.root),'$PRIVATE')
         until = time.monotonic()+opt.timeout
         done = set()
         while time.monotonic()<until and len(done)<len(labels):
-            for label,(rid,mode,case) in labels.items():
+            for label,(rid,case) in labels.items():
                 if label in done:
                     continue
                 row = res['runs'][label]
@@ -314,10 +285,9 @@ def run(opt):
                     or (state=='state_4_proposal_reviewed' and any(s[0]=='state_5_proposal_refined' for s in row['route']))):
                     done.add(label); continue
                 if opt.scenario=='crash' and 'crash' not in row:
-                    kind='submit' if mode=='api' else 'file_checkpoint'
-                    receipt=next((e for e in lab.log_events() if e.get('label')==label and e['type']==kind and e['stage']=='author'),None)
+                    receipt=next((e for e in lab.log_events() if e.get('label')==label and e['type']=='submit' and e['stage']=='author'),None)
                     if receipt:
-                        prior = read_latest(lab,rid,OUTPUTS) if mode=='api' else file_reader(lab,rid,receipt)
+                        prior = read_latest(lab,rid,OUTPUTS)
                         oldpid=lab.process.pid
                         row['files_before_staging_kill']=run_files(lab,rid,label)
                         lab.stop(crash=True)
@@ -325,14 +295,11 @@ def run(opt):
                         (lab.root/('correct-'+label)).touch()
                         lab.start()
                         row['files_after_staging_restart']=run_files(lab,rid,label)
-                        row['crash']={'old_pid':oldpid,'new_pid':lab.process.pid,'exit':waitstatus,'point':kind,
+                        row['crash']={'old_pid':oldpid,'new_pid':lab.process.pid,'exit':waitstatus,'point':'submit',
                                      'original_author_execution':receipt['agent_execution_id'],'before_public':prior}
-                        if mode=='api':
-                            req=args_for(lab,receipt,arch[case]['outputs'])
-                            row['crash'].update(staged_receipt=receipt['stage_receipt'],after_public=read_latest(lab,rid,OUTPUTS),
-                                                redelivery=safe_call(lab.client,'workflow_outputs.submit',req))
-                        else:
-                            row['crash']['after_public']=file_reader(lab,rid,receipt)
+                        req=args_for(lab,receipt,arch[case]['outputs'])
+                        row['crash'].update(staged_receipt=receipt['stage_receipt'],after_public=read_latest(lab,rid,OUTPUTS),
+                                            redelivery=safe_call(lab.client,'workflow_outputs.submit',req))
                 if status=='blocked':
                     full_retry= (opt.scenario=='full' and state=='state_5_proposal_refined' and
                                  (case=='p070-r14' or (opt.p106_workspace_retry and case=='p106-r5')))
@@ -340,12 +307,11 @@ def run(opt):
                         snap=outcome(lab,rid)
                         stage=next(s for s in reversed(snap['stages']) if s['stage_id']==state)
                         row['files_before_retry']=run_files(lab,rid,label)
-                        if mode=='api':
-                            row['before_retry_public']=read_latest(lab,rid,OUTPUTS)
-                            if row.get('seeded_previous_bundle'):
-                                old=row['before_retry_public']
-                                row['complete_prior_bundle_visible']=all(old[n].get('sha256')==v and old[n]['exact_bytes']
-                                      for n,v in row['seeded_previous_bundle']['hashes'].items()) and len({old[n].get('generation') for n in OUTPUTS})==1
+                        row['before_retry_public']=read_latest(lab,rid,OUTPUTS)
+                        if row.get('seeded_previous_bundle'):
+                            old=row['before_retry_public']
+                            row['complete_prior_bundle_visible']=all(old[n].get('sha256')==v and old[n]['exact_bytes']
+                                  for n,v in row['seeded_previous_bundle']['hashes'].items()) and len({old[n].get('generation') for n in OUTPUTS})==1
                         row['before_retry_stage']=stage
                         row['author_invocations_before_operator_retry']=[e['agent_execution_id'] for e in lab.log_events()
                                 if e.get('label')==label and e['type']=='begin' and e['stage']=='author']
@@ -397,9 +363,9 @@ def run(opt):
                                                     'redelivery':safe_call(lab.client,'approvals.resolve',req)}
                 write(opt.out,res)
             if len(done)<len(labels): time.sleep(.5)
-        for label,(rid,mode,case) in labels.items():
+        for label,(rid,case) in labels.items():
             row=res['runs'][label]
-            row['final']=summary(lab,rid,label,mode)
+            row['final']=summary(lab,rid,label)
             for name,cmd in row['commands'].items():
                 request=cmd['request']
                 cmd['journal_rows']=lab.read('SELECT id,command_type,result_status,run_id FROM command_journal WHERE request_id=?',
@@ -410,14 +376,7 @@ def run(opt):
                     cmd['attempts']=lab.read('SELECT stage_id,attempt_number,status FROM stage_executions WHERE run_id=? AND stage_id=(SELECT stage_id FROM stage_executions WHERE id=?) ORDER BY attempt_number',
                                              (rid,request['stage_execution_id']))
             row['observation_deadline_reached']=label not in done
-            if opt.scenario=='crash' and mode=='files' and 'crash' in row:
-                marker=next(e for e in lab.log_events() if e.get('label')==label and e['type']=='file_checkpoint')
-                starts=[e['agent_execution_id'] for e in lab.log_events() if e.get('label')==label and e['type']=='begin' and e['stage']=='author']
-                row['file_recovery_checks']={'writer_acp_invocations':starts,'after_recovery':file_reader(lab,rid,marker),
-                    'provider_invoked_again':len(starts)>1,'all_three_visible_before_settlement':all(
-                        row['crash']['before_public']['canonical_files'][n]['sha256']==v for n,v in arch[case]['outputs'].items()),
-                    'unregistered_at_pre_return_cut':not row['crash']['before_public']['author_registrations']}
-            if opt.scenario=='crash' and mode=='api' and 'crash' in row and not row['observation_deadline_reached']:
+            if opt.scenario=='crash' and 'crash' in row and not row['observation_deadline_reached']:
                 rec=next((e for e in reversed(lab.log_events()) if e['type']=='submit' and e.get('label')==label and e['stage']=='author'),None)
                 if rec:
                     req=args_for(lab,rec,arch[case]['outputs'])
@@ -457,7 +416,6 @@ if __name__=='__main__':
     p.add_argument('--archives',type=Path,required=True)
     p.add_argument('--out',type=Path,required=True)
     p.add_argument('--cases',nargs='+',default=list(CASES),choices=CASES)
-    p.add_argument('--modes',nargs='+',default=['files','api'],choices=['files','api'])
     p.add_argument('--scenario',choices=['full','clean','reject','crash','approval-crash'],default='clean')
     p.add_argument('--matrix',type=Path)
     p.add_argument('--retained',type=Path,default=HERE/'retained-scopes',help='Directory holding the two source-run-specific scope plans verified by SHA-256')
@@ -467,8 +425,8 @@ if __name__=='__main__':
     p.add_argument('--timeout',type=int,default=200)
     args=p.parse_args()
     if args.fast_p070_r4 and (args.scenario!='clean' or args.cases!=['p070-r4']): raise SystemExit('the fast supplement is a separate P070-R4 continuation')
-    if args.p106_workspace_retry and (args.scenario!='full' or args.cases!=['p106-r5']): raise SystemExit('workspace retry is a separate P106-R5 stock pair')
-    if args.p106_workspace_at_start and (args.scenario!='full' or args.cases!=['p106-r5'] or args.p106_workspace_retry): raise SystemExit('workspace-at-start is a separate P106-R5 stock pair')
+    if args.p106_workspace_retry and (args.scenario!='full' or args.cases!=['p106-r5']): raise SystemExit('workspace retry is a separate P106-R5 stock run')
+    if args.p106_workspace_at_start and (args.scenario!='full' or args.cases!=['p106-r5'] or args.p106_workspace_retry): raise SystemExit('workspace-at-start is a separate P106-R5 stock run')
     if args.out.exists(): raise SystemExit('result exists')
-    if args.scenario in ('crash','approval-crash') and (len(args.modes)!=1 or len(args.cases)!=1): raise SystemExit('one run per private crash process')
+    if args.scenario in ('crash','approval-crash') and len(args.cases)!=1: raise SystemExit('one run per private crash process')
     run(args)

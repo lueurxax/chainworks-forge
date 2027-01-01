@@ -282,11 +282,10 @@ pub async fn consume(
     Ok(())
 }
 
-/// The engine writes the snapshot file of a file run. For an API run the
-/// control plane freezes the approved version in the workflow output store.
+/// The control plane freezes the approved version in the workflow output store.
 macro_rules! snapshot_producer {
     () => {
-        "((p.agent_id='engine' AND p.provider='engine') OR (p.agent_id='system' AND p.provider='control_plane' AND p.file_path LIKE 'chainworks://%/workflow-outputs/%'))"
+        "(p.agent_id='system' AND p.provider='control_plane' AND p.file_path LIKE 'chainworks://%/workflow-outputs/%')"
     };
 }
 

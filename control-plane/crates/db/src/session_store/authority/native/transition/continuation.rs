@@ -16,7 +16,7 @@ pub(super) fn terminal(state: &CompiledState) -> bool { state.is_end && !state.i
 pub(crate) async fn advance( store: &Arc<Store>, prepared: &PreparedAdvanceClaim, run: &Run, ) -> Result<String> {
     let state = validate(store, prepared, run)?; let plan = super::compiled(run)?; let gate = plan.states.get(state).context("missing_granted_state")?;
     let [edge] = gate.transitions.as_slice() else { anyhow::bail!("grant_requires_graph_evaluation") }; ensure!( gate.is_manual_gate && !gate.is_end
-            && empty(gate) && plan.review_context_contract_version.is_none() && matches!( parse(&edge.condition, plan.versioned_outputs),
+            && empty(gate) && plan.review_context_contract_version.is_none() && matches!( parse(&edge.condition),
                 Some(Expression::Approval { granted: true }) ) && plan.states.get(&edge.to).is_some_and(terminal), "grant_requires_graph_evaluation" );
     let basis = super::capture(store, prepared.item().clone(), run, state, None) .await? .with_approval(Some(Some("granted".to_owned())));
     // The condition is a single approval predicate. select() rechecks the

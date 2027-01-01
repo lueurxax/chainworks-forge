@@ -1,7 +1,5 @@
 //! Durable facts for targeted proposal repair admission and telemetry.
 
-pub mod catalog;
-
 use anyhow::{ensure, Result};
 use chrono::{DateTime, Utc};
 use domain::ids::RunId;
@@ -234,13 +232,11 @@ pub async fn metrics(pool: &PgPool, run_id: Option<RunId>) -> Result<Metrics> {
          ), targeted AS (
             SELECT run_id FROM requested WHERE mode='targeted_v1'
          ), published AS (
-            SELECT v.run_id,v.generation,MAX(COALESCE(f.published_at,g.created_at)) AS published_at
+            SELECT v.run_id,v.generation,MAX(g.created_at) AS published_at
             FROM workflow_output_versions v
             JOIN workflow_output_generations g USING(run_id,generation)
             JOIN targeted t USING(run_id)
-            LEFT JOIN p114_native_file_bundles f USING(run_id,generation)
             WHERE v.name IN ('proposal_current','proposal_revision_summary','proposal_feedback_coverage')
-              AND (f.run_id IS NULL OR f.published_at IS NOT NULL)
             AND g.agent_execution_id IS NOT NULL GROUP BY v.run_id,v.generation HAVING COUNT(*)=3
          ), completion AS (
             SELECT p.run_id,MAX(p.published_at) AS published_at FROM published p GROUP BY p.run_id

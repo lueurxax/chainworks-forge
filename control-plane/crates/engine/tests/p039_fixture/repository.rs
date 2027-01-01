@@ -159,19 +159,67 @@ pub(crate) async fn insert_artifact(
         .execute(pool).await.unwrap();
 }
 
+/// Accept documents of a stopped run the way its earlier stages did.
+pub(crate) async fn accept_records(
+    pool: &PgPool,
+    run: RunId,
+    outputs: &[(&str, &str, &str)],
+) -> Vec<Uuid> {
+    use db::repos::workflow_outputs;
+    let stage = Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,iteration,attempt_number,started_at) SELECT $1,$2,'state_5_proposal_refined','Earlier work','running',0,1+COUNT(*),'2026-09-19T00:00:00Z' FROM stage_executions WHERE run_id=$2 AND stage_id='state_5_proposal_refined'")
+        .bind(&stage).bind(run.to_string()).execute(pool).await.unwrap();
+    let bodies = outputs
+        .iter()
+        .map(|(name, _, body)| (name.to_string(), body.to_string()))
+        .collect();
+    let schemas: serde_json::Map<_, _> = outputs
+        .iter()
+        .map(|(name, contract, _)| (name.to_string(), json!([contract, "json"])))
+        .collect();
+    let request = workflow_outputs::CommitOutputs {
+        run_id: run,
+        stage_execution_id: &stage,
+        agent_execution_id: None,
+        expected_generation: workflow_outputs::current_generation(pool, run)
+            .await
+            .unwrap(),
+        idempotency_key: &stage,
+        inputs: &[],
+        outputs: &bodies,
+    };
+    let prepared = workflow_outputs::prepare(pool, &request).await.unwrap();
+    let mut tx = db::writer::begin_repository_transaction(pool, "workflow_outputs.commit")
+        .await
+        .unwrap();
+    let generation = workflow_outputs::commit_prepared_tx(&mut tx, &prepared)
+        .await
+        .unwrap();
+    workflow_outputs::native::index_artifacts(
+        &mut tx,
+        &run.to_string(),
+        generation,
+        &Value::Object(schemas),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    sqlx::query("UPDATE stage_executions SET status='completed',completed_at='2026-09-19T00:30:00Z' WHERE id=$1")
+        .bind(&stage).execute(pool).await.unwrap();
+    let listed = db::repos::artifacts::list_by_run(pool, run).await.unwrap();
+    let find = |name: &str| {
+        let uri = format!("chainworks://runs/{run}/workflow-outputs/{generation}/{name}");
+        listed.iter().find(|a| a.file_path == uri).unwrap().id.0
+    };
+    outputs.iter().map(|(name, ..)| find(name)).collect()
+}
+
 // Freeze the historical plan before adding the continuation profile to the live workflow.
 pub(crate) fn install_restart_workflow(root: &Path) -> (workflow::plan::RunPlan, PathBuf) {
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
     copy_tree(&repo.join("examples/agents"), &root.join("examples/agents"));
     fs::create_dir_all(root.join("examples/workflows")).unwrap();
-    // These tests continue a file run in a file workflow, so the target keeps
-    // the file transport instead of following the default of new runs.
-    let mut original: Value = serde_yaml::from_slice(
-        &fs::read(repo.join("examples/workflows/workflow.yaml")).unwrap(),
-    )
-    .unwrap();
-    original["workflow"]["execution"]["artifact_transport"] = "files".into();
-    let original = serde_yaml::to_string(&original).unwrap();
+    let original = fs::read_to_string(repo.join("examples/workflows/workflow.yaml")).unwrap();
     let workflow = root.join("examples/workflows/current.yaml");
     fs::write(&workflow, &original).unwrap();
     let catalog = root.join("examples/agents/agents.yaml");

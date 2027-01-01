@@ -13,13 +13,10 @@ display ().to_string (); run.chainworks_meta_root = Some (dir.path ().join (".ch
 review_context_contract_version = None; let case_id = case ["case_id"].as_str ().unwrap (); let responses : Value = serde_json::from_str (include_str !(
 "../../../tests/fixtures/review-context-archive-responses.json")).unwrap (); let record = &responses ["cases"] [case_id] ["coverage"]; let bytes = record [
 "content"].as_str ().unwrap (); assert_eq !(db::evidence_spool::sha256_hex (bytes.as_bytes ()), record ["sha256"]); let coverage : Value = serde_json::
-from_str (bytes).unwrap (); let orchestrator = Orchestrator::new (pool.clone (), crate::event_bus::new_bus (8), WorkQueue::new (pool.clone ()), ); let mut
-projections = Vec::new (); for versioned in [false, true] { frozen.versioned_outputs = versioned; for (name, body) in originals { if versioned { let input =
-crate::workflow_records::latest (pool, run.id, name).await.unwrap ().unwrap (); assert_eq !(&input.content, body); } else { let path = resolve_path_template (
-&frozen.artifact_paths [name], &run.workspace_root, run.chainworks_meta_root.as_deref (), ); std::fs::create_dir_all (std::path::Path::new (&path).parent ().
-unwrap ()).unwrap (); std::fs::write (&path, body).unwrap (); assert_eq !(std::fs::read (&path).unwrap (), body.as_bytes ()); } } let backlog = orchestrator.
-read_artifact_json ("score_lift_backlog", &run, &frozen).await.unwrap (); let summary = orchestrator.read_artifact_json ("proposal_review_summary", &run, &
-frozen).await.unwrap (); assert_eq !(backlog ["review_pass_id"], case ["review_pass_id"]); assert_eq !(crate::proposal_refinement::coverage_issues (&backlog,
+from_str (bytes).unwrap (); let orchestrator = Orchestrator::new (pool.clone (), crate::event_bus::new_bus (8), WorkQueue::new (pool.clone ()), ); for (name, body) in originals { let input =
+crate::workflow_records::latest (pool, run.id, name).await.unwrap ().unwrap (); assert_eq !(&input.content, body); }
+let backlog = orchestrator.
+read_artifact_json ("score_lift_backlog", &run).await.unwrap (); let summary = orchestrator.read_artifact_json ("proposal_review_summary", &run).await.unwrap (); assert_eq !(backlog ["review_pass_id"], case ["review_pass_id"]); assert_eq !(crate::proposal_refinement::coverage_issues (&backlog,
 &coverage), Vec::< String >::new (), "{case_id}"); let mut routes = Vec::new (); for state in ["state_4_proposal_reviewed", "state_5_proposal_refined"] { let
 mut selected = Vec::new (); for (index, t) in frozen.states [state].transitions.iter ().enumerate () { let evaluated = orchestrator.
 evaluate_transition_candidate (index, state, t, &run, &frozen).await; if evaluated.result == CandidateTransitionResult::Matched { selected.push (evaluated.
@@ -41,10 +38,9 @@ assert !(raw.pointer (source ["selector"] ["pointer"].as_str ().unwrap ()).unwra
 "original_review" : archived ["name"], "original_sha256" : archived ["sha256"], "selector" : source ["selector"] } )); } } edges.insert (item_id, json !({
 "origin" : if sources.is_empty () { "unknown" } else { "identified" } , "sources" : sources } )); } let unknown = edges.values ().filter (| edge | edge [
 "origin"] == "unknown").count (); match case_id { "p070-r14" => assert !(unknown > 0), "p106-r5" => { assert_eq !(unknown, 1); assert_eq !(edges [
-"APPLE-P106-R5-ADV-001"] ["origin"], "unknown"); } _ => assert_eq !(unknown, 0), } projections.push (json !({ "case_id" : case_id, "original_review_pass_id" :
+"APPLE-P106-R5-ADV-001"] ["origin"], "unknown"); } _ => assert_eq !(unknown, 0), } json !({ "case_id" : case_id, "original_review_pass_id" :
 case ["review_pass_id"], "items" : items, "original_source_edges" : edges, "coverage_member" : record ["member"], "coverage_sha256" : record ["sha256"],
-"author_coverage" : coverage, "next_states" : routes, "blocker_count" : blockers, "average_score" : average, "minimum_score" : min } )); } assert_eq !(
-projections [0], projections [1]); projections.pop ().unwrap () } #[tokio::test] async fn
+"author_coverage" : coverage, "next_states" : routes, "blocker_count" : blockers, "average_score" : average, "minimum_score" : min } ) } #[tokio::test] async fn
 review_context_four_original_archives_keep_all_seven_inputs_and_source_edges () { let archive : Value = serde_json::from_str (include_str !(
 "../../../tests/fixtures/review-context-archives.json")).unwrap (); let mut verified_hashes = 0; let mut measurements = Vec::new (); let mut packages = Vec::
 new (); let mut frozen_behavior = Vec::new (); for case in archive ["cases"].as_array ().unwrap () { let pool = test_pool ().await; let run = test_run (RunId
@@ -59,11 +55,11 @@ unwrap (); plan.mission_context_version = None; let mut originals = BTreeMap::ne
 content = input ["content"].as_str ().unwrap (); assert_eq !(db::evidence_spool::sha256_hex (content.as_bytes ()), input ["sha256"].as_str ().unwrap ());
 verified_hashes += 1; originals.insert (name.clone (), content.to_owned ()); } assert_eq !(originals.len (), 7); let original_generation = publish_archive (&
 pool, run.id, source, "archive-inputs", originals.clone ()).await; let names = originals.keys ().cloned ().collect::< Vec < _ >> ();
-// Both frozen transports start from the exact seven original values,
+// The run starts from the exact seven original values,
 // including run_state, which the older six-input replay omitted.
-for versioned in [false, true] { plan.versioned_outputs = versioned; let records = crate::workflow_records::inputs (&pool, run.id, original_generation, &names
+let records = crate::workflow_records::inputs (&pool, run.id, original_generation, &names
 , "refine_proposal", ).await.unwrap (); assert_eq !(records.len (), 7); for record in records { assert_eq !(record.content, originals [&record.name]);
-assert_eq !(record.sha256, case ["inputs"] [&record.name] ["sha256"]); } } let reviews = case ["selected_reviews"].as_array ().unwrap (); let mut selected =
+assert_eq !(record.sha256, case ["inputs"] [&record.name] ["sha256"]); } let reviews = case ["selected_reviews"].as_array ().unwrap (); let mut selected =
 BTreeMap::new (); for review in reviews { let content = review ["content"].as_str ().unwrap (); assert_eq !(db::evidence_spool::sha256_hex (content.as_bytes (
 )), review ["sha256"].as_str ().unwrap ()); verified_hashes += 1; selected.insert (review ["name"].as_str ().unwrap ().to_owned (), content.to_owned (), ); }
 let generation = publish_archive (&pool, run.id, source, "archive-reviewers", selected).await; let proposal = workflow_outputs::read_at (&pool, run.id,
@@ -115,18 +111,16 @@ schema_version : WorkflowTransitionCursorRecord::SCHEMA_VERSION.into (), run_id 
 cursor_status : "graph_transition_selected".into (), resume_policy : "continue_from_selected_transition".into (), selected_transition_id : Some (selected),
 selected_next_state_id : Some ("state_5_proposal_refined".into ()), conflict_id : None, conflict_fingerprint : None, candidate_transition_hash : Some (
 "archive-original".into ()), terminal_failure_reason : None, updated_at : Utc::now (), } , ).await.unwrap (); let stage = stages::find_by_id (&pool, writer).
-await.unwrap ().unwrap (); let task = plan.states ["state_5_proposal_refined"].tasks [0].clone (); let mut deliveries = Vec::new (); for versioned in [false,
-true] { plan.versioned_outputs = versioned; let handoff = handoff::prepare_writer_handoff (&pool, run.id, &stage, &plan, &task).await.unwrap ().unwrap (); let
+await.unwrap ().unwrap (); let task = plan.states ["state_5_proposal_refined"].tasks [0].clone (); let handoff = handoff::prepare_writer_handoff (&pool, run.id, &stage, &plan, &task).await.unwrap ().unwrap (); let
 records = handoff::verified_inputs (&pool, run.id, &handoff).await.unwrap (); for _ in 0 .. 30 { let started = std::time::Instant::now (); let repeated =
 handoff::verified_inputs (&pool, run.id, &handoff).await.unwrap (); assert_eq !(repeated.len (), 7); measurements.push (started.elapsed ().as_secs_f64 () *
 1000.0); } assert_eq !(records.len (), 7); let delivered : Value = serde_json::from_str (&records.iter ().find (| r | r.name == "score_lift_backlog").unwrap (
 ).content, ).unwrap (); assert_eq !(delivered ["items"], normalized_items, "IDs, all links, roles, waits and original conditions survive"); if case ["case_id"
 ] == "p106-r4" { assert_eq !(summary ["average_score"], 8.7); assert_eq !(summary ["min_individual_score"], 8.0); assert_eq !(summary ["blocker_count"], 4);
 assert_eq !(delivered ["items"].as_array ().unwrap ().iter ().find (| i | i ["id"] == "P106-R4-SL-NB-001").unwrap () ["source_issue_ids"].as_array ().unwrap (
-).len (), 3); } deliveries.push (records.iter ().map (| r | (&r.name, &r.sha256, &r.content)).map (| (n, h, c) | (n.clone (), h.clone (), c.clone ())).collect
-::< Vec < _ >> (), ); if versioned { packages.push (json !({ "case_id" : case ["case_id"], "runtime_status" : "verified", "original_inputs" : originals,
+).len (), 3); } packages.push (json !({ "case_id" : case ["case_id"], "runtime_status" : "verified", "original_inputs" : originals,
 "delivered_inputs" : records.iter ().map (| r | json !({ "name" : r.name, "producing_generation" : r.generation, "source_sha256" : r.sha256, "content" : r.
-content } )).collect::< Vec < _ >> () } )); } } assert_eq !(deliveries [0], deliveries [1]); } assert_eq !(verified_hashes, 48); if let Some (output) = std::
+content } )).collect::< Vec < _ >> () } )); } assert_eq !(verified_hashes, 48); if let Some (output) = std::
 env::var_os ("CHAINWORKS_REVIEW_CONTEXT_ARCHIVE_REPORT") { measurements.sort_by (f64::total_cmp); let p95 = measurements [((measurements.len () as f64 * 0.95)
 .ceil () as usize) - 1]; let path = std::path::Path::new (&output); if let Some (parent) = path.parent () { std::fs::create_dir_all (parent).unwrap (); } std
 ::fs::write (path, serde_json::to_vec_pretty (&json !({ "schema_version" : "review_context_archive_replay_v1", "verified_original_hashes" : verified_hashes,

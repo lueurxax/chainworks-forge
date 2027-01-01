@@ -11,22 +11,18 @@ mod versioned_release_pairs;
 
 use std::path::Path;
 use std::process::Command;
-use std::sync::Arc;
 
 use chrono::Utc;
 use db::repos::{agent_executions, artifacts, ideas, runs, stages};
 use domain::agent::AgentStatus;
-use domain::artifact::ArtifactFormat;
 use domain::idea::Idea;
 use domain::ids::{IdeaId, RunId, StageExecutionId};
 use domain::run::{DeliveryConfiguration, Run, RunStatus};
 use domain::stage::StageExecution;
 use engine::event_bus;
 use engine::executor::BackgroundExecutor;
-use engine::orchestrator::Orchestrator;
-use engine::release::connect::{ConnectPublishService, ConnectUploadReceipt, ReleaseBundleManifest};
-use engine::release::git::{GitPushReceipt, GitReleaseService, ReleaseManifest};
-use engine::release::receipt::{DeliveryReceipt, DeliveryReceiptBuilder, ReleaseResultSummary};
+use engine::release::git::{GitPushReceipt, GitReleaseService};
+use engine::release::receipt::DeliveryReceiptBuilder;
 use engine::work_queue::WorkQueue;
 
 use db::test_postgres::registered_pool as test_pool;
@@ -126,87 +122,16 @@ fn configure_release_plan_paths(run: &mut Run) {
     run.agent_catalog_yaml_path = Some(root.join("examples/agents/agents.yaml").to_string_lossy().into_owned());
 }
 
-// boundary-no-op: the release scenarios use the same queue, executor and caller payloads.
-fn release_executor(pool: &sqlx::PgPool) -> (WorkQueue, BackgroundExecutor) {
-    let events = event_bus::new_bus(16);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(pool.clone(), events.clone(), work_queue.clone()));
-    let executor = BackgroundExecutor::new(pool.clone(), work_queue.clone(), orchestrator, Arc::new(acp::AcpRuntimeManager::new_with_adapters(vec![])), events);
-    (work_queue, executor)
-}
-
-struct ReleaseHarness {
-    pool: sqlx::PgPool, _tmp: tempfile::TempDir, repo_dir: String, remote_dir: String, run_id: RunId, queue: WorkQueue, executor: BackgroundExecutor,
-}
-
-// boundary-no-op: waveaj-aj1 test-only helper consolidation; no boundary contract change
-impl ReleaseHarness {
-    async fn stage_and_enqueue(&self, stage: &str, total_tasks: u64) -> StageExecutionId {
-        let id = add_stage(&self.pool, self.run_id, stage).await;
-        enqueue_release_agent(&self.queue, self.run_id, id, stage, total_tasks).await;
-        id
-    }
-    async fn artifacts(&self) -> Vec<domain::artifact::Artifact> { artifacts::list_by_run(&self.pool, self.run_id).await.unwrap() }
-}
-
-fn assert_artifact_suffixes(list: &[domain::artifact::Artifact], expected: &[(&str, &str)]) {
-    for (name, suffix) in expected { assert!(find_artifact(list, name).file_path.ends_with(suffix), "artifact {name} did not end with {suffix}"); }
-}
 fn assert_artifacts_absent(list: &[domain::artifact::Artifact], names: &[&str]) {
     for name in names { assert!(!list.iter().any(|a| a.name == *name), "unexpected artifact {name}"); }
 }
-fn delivery_result(list: &[domain::artifact::Artifact]) -> ReleaseResultSummary {
-    read_receipt(&find_artifact(list, "delivery_receipt").file_path).release_result.expect("release result")
-}
-
-async fn setup_release_run(branch: &str, run_target: Option<&str>, cfg_override: Option<Option<(&str, &str)>>) -> ReleaseHarness {
-    enable_release_side_effects();
-    let pool = test_pool().await;
-    let tmp = tempfile::tempdir().unwrap();
-    let (repo_dir, remote_dir) = init_release_repo_on_branch(tmp.path(), branch);
-    let artifact_root = tmp.path().join("artifacts");
-    std::fs::create_dir_all(&artifact_root).unwrap();
-    let (idea_id, run_id) = (IdeaId::new(), RunId::new());
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, &repo_dir, artifact_root.to_string_lossy().as_ref());
-    if let Some(target) = run_target { run.target_branch = Some(target.into()); }
-    if let Some(cfg) = cfg_override {
-        run.delivery_configuration_json = cfg.map(|(t, m)| { serde_json::to_string(&delivery_config(&repo_dir, t, m)).unwrap() });
-    }
-    configure_release_plan_paths(&mut run);
-    runs::insert(&pool, &run).await.unwrap();
-    let (queue, executor) = release_executor(&pool);
-    ReleaseHarness { pool, _tmp: tmp, repo_dir, remote_dir, run_id, queue, executor }
-}
-
-async fn add_stage(pool: &sqlx::PgPool, run_id: RunId, stage: &str) -> StageExecutionId {
-    let id = StageExecutionId::new();
-    stages::insert(pool, &make_stage(id, run_id, stage)).await.unwrap();
-    id
-}
-
-async fn enqueue_release_agent(queue: &WorkQueue, run_id: RunId, execution: StageExecutionId, stage: &str, total_tasks: u64) {
-    queue.enqueue(db::work_item::WorkItemKind::InvokeAgent, Some(run_id), Some(stage.into()), serde_json::json!({
-        "run_id": run_id.to_string(), "stage_id": stage, "stage_execution_id": execution.to_string(),
-        "agent_id": stage, "provider": "claude", "model": "test", "effort": "low", "session_reuse_scope": null, "total_tasks": total_tasks,
-    })).await.unwrap();
-}
-
-async fn persist_json_artifact<T: serde::Serialize>(pool: &sqlx::PgPool, run_id: RunId, stage_id: &str, artifact_root: &Path, name: &str, value: &T) {
-    let file_path = artifact_root.join(format!("{name}.json"));
-    std::fs::create_dir_all(artifact_root).unwrap();
-    std::fs::write(&file_path, serde_json::to_string_pretty(value).unwrap()).unwrap();
-    artifacts::insert(pool, &domain::artifact::Artifact { stage_id: stage_id.into(), agent_id: stage_id.into(), name: name.into(), contract_id: name.into(),
-        file_path: file_path.to_string_lossy().into_owned(), provider: "system".into(),
-        ..crate::test_records::test_artifact(run_id)
-    }).await.unwrap();
-}
-
 struct VersionedFixture { repo: String, remote: String, artifact_root: std::path::PathBuf, idea: Idea, run_id: RunId, stage: StageExecution, run: Run, }
 
-fn setup_versioned_release(temp: &Path) -> VersionedFixture {
+fn setup_versioned_release(temp: &Path) -> VersionedFixture { setup_versioned_release_on(temp, "release/test") }
+
+fn setup_versioned_release_on(temp: &Path, branch: &str) -> VersionedFixture {
     enable_release_side_effects();
-    let (repo, remote) = init_release_repo(temp);
+    let (repo, remote) = init_release_repo_on_branch(temp, branch);
     versioned_release_pairs::install_build_fixture(&repo);
     let (idea, run_id) = (make_idea(IdeaId::new()), RunId::new());
     let stage = make_stage(StageExecutionId::new(), run_id, "state_11_manual_release");
@@ -217,22 +142,6 @@ fn setup_versioned_release(temp: &Path) -> VersionedFixture {
     VersionedFixture { repo, remote, artifact_root, idea, run_id, stage, run }
 }
 
-fn find_artifact<'a>(list: &'a [domain::artifact::Artifact], name: &str) -> &'a domain::artifact::Artifact {
-    list.iter().rev().find(|a| a.name == name).unwrap_or_else(|| panic!("missing artifact {name}"))
-}
-
-fn read_receipt(path: &str) -> DeliveryReceipt { serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap() }
-
-fn sample_manifest(files_changed: usize, insertions: usize, deletions: usize) -> ReleaseManifest {
-    ReleaseManifest { commit_sha: "abc123".into(), branch: "release/test".into(), remote: "origin".into(),
-        commit_message: "release commit".into(), files_changed, insertions, deletions, timestamp: Utc::now(), }
-}
-
-fn sample_git_receipt() -> GitPushReceipt {
-    GitPushReceipt { commit_sha: "abc123".into(), branch: "release/test".into(), remote: "origin".into(),
-        status: "success".into(), failure_reason: None, timestamp: Utc::now(), }
-}
-
 fn set_delivery_target(run: &mut Run, target: String) {
     let mut cfg: DeliveryConfiguration = serde_json::from_str(run.delivery_configuration_json.as_ref().unwrap()).unwrap();
     cfg.release_target_id = Some(target);
@@ -240,17 +149,13 @@ fn set_delivery_target(run: &mut Run, target: String) {
 }
 
 #[tokio::test]
-async fn git_release_service_commits_and_pushes_to_expected_branch() {
+async fn git_release_service_commits_to_expected_branch() {
     let tmp = tempfile::tempdir().unwrap();
-    let (repo_dir, remote_dir) = init_release_repo(tmp.path());
-    let service = GitReleaseService;
-    let manifest = service.commit_changes(&repo_dir, "release/test", "release commit").await.unwrap();
-    let receipt = service.push_commit(&repo_dir, "release/test").await.unwrap();
-    assert_eq!((manifest.branch.as_str(), receipt.status.as_str(), receipt.branch.as_str()), ("release/test", "success", "release/test"));
-    assert_eq!(receipt.commit_sha, manifest.commit_sha);
+    let (repo_dir, _remote) = init_release_repo(tmp.path());
+    let manifest = GitReleaseService.commit_changes(&repo_dir, "release/test", "release commit").await.unwrap();
+    assert_eq!(manifest.branch, "release/test");
     assert!(!manifest.commit_sha.is_empty() && manifest.files_changed >= 1 && manifest.insertions >= 1);
-    assert!(Path::new(&remote_dir).exists());
-    assert_eq!(git_output(Path::new(&remote_dir), &["rev-parse", "refs/heads/release/test"]).trim(), manifest.commit_sha);
+    assert_eq!(git_output(Path::new(&repo_dir), &["rev-parse", "HEAD"]).trim(), manifest.commit_sha);
 }
 
 #[tokio::test]
@@ -266,43 +171,11 @@ async fn git_release_service_rejects_main_and_master_targets() {
 }
 
 #[tokio::test]
-async fn connect_publish_and_metadata_only_receipt_rejection() {
-    let tmp = tempfile::tempdir().unwrap();
-    let worktree_root = tmp.path().join("worktree");
-    std::fs::create_dir_all(&worktree_root).unwrap();
-    std::fs::write(worktree_root.join("artifact.txt"), "hello").unwrap();
-    let root_str = worktree_root.to_string_lossy().into_owned();
-    let cfg = delivery_config(&root_str, "release/test", "sandbox");
-    let (git_receipt, manifest) = (sample_git_receipt(), sample_manifest(1, 1, 0));
-    let service = ConnectPublishService;
-    let bundle = service.build_archive(&root_str, &git_receipt, &manifest, &cfg).await.expect("safe mode archive");
-    let receipt = service.upload_archive(&git_receipt, &bundle, &cfg).await.expect("safe mode upload");
-    assert_eq!((receipt.release_target_id.as_str(), receipt.release_mode.as_str(), receipt.destination.as_str()), ("sandbox-target", "sandbox", "sandbox://sandbox-target"));
-    assert!((receipt.status == "success" || receipt.status == "build_warning") && bundle.build_number == "abc123" && !bundle.checksum_sha256.is_empty());
-
-    let mut run = make_run(RunId::new(), IdeaId::new(), &root_str, &root_str);
+async fn metadata_only_delivery_receipt_is_not_synthesized() {
+    let mut run = make_run(RunId::new(), IdeaId::new(), "/repo", "/repo");
     run.base_revision = Some("base-rev".into());
-    assert!(DeliveryReceiptBuilder::build_receipt(&run, &cfg, None, None, None, "Release idea", None).is_none(),
+    assert!(DeliveryReceiptBuilder::build_receipt(&run, &delivery_config("/repo", "release/test", "sandbox"), None, None, None, "Release idea", None).is_none(),
         "metadata-only receipt must not be synthesized");
-}
-
-#[tokio::test]
-async fn background_executor_routes_release_agents_natively() {
-    let h = setup_release_run("release/test", None, None).await;
-    let stage = add_stage(&h.pool, h.run_id, "commit_and_push_to_github").await;
-    enqueue_release_agent(&h.queue, h.run_id, stage, "commit_and_push_to_github", 2).await;
-    enqueue_release_agent(&h.queue, h.run_id, stage, "build_archive_and_push_connect", 2).await;
-
-    assert!(process_due_item(&h.executor).await.unwrap());
-    let after_git = h.artifacts().await;
-    assert_artifact_suffixes(&after_git, &[("release_manifest", ".chainworks/release/manifest.json"), ("git_push_receipt", ".chainworks/release/git-push.json")]);
-    assert_artifacts_absent(&after_git, &["delivery_receipt"]);
-
-    for _ in 0..3 { assert!(process_due_item(&h.executor).await.unwrap()); }
-    let final_artifacts = h.artifacts().await;
-    assert_artifact_suffixes(&final_artifacts, &[("release_bundle_manifest", ".chainworks/release/bundle.json"),
-        ("connect_upload_receipt", ".chainworks/release/connect-upload.json"), ("delivery_receipt", ".chainworks/release/delivery-receipt.json"),]);
-    assert_eq!(find_artifact(&final_artifacts, "delivery_receipt").format, ArtifactFormat::Json);
 }
 
 #[tokio::test]
@@ -597,118 +470,36 @@ async fn verify_connect_lost_acknowledgement(interim: bool) {
 
 #[tokio::test]
 async fn background_executor_release_uses_provisioned_run_branch_over_stale_delivery_config() {
-    let h = setup_release_run("release/actual", Some("release/actual"), Some(Some(("release/stale-from-start", "sandbox")))).await;
-    h.stage_and_enqueue("commit_and_push_to_github", 1).await;
-    assert!(process_due_item(&h.executor).await.unwrap());
-    let persisted = h.artifacts().await;
-    let receipt: GitPushReceipt = serde_json::from_str(&std::fs::read_to_string(&find_artifact(&persisted, "git_push_receipt").file_path).unwrap()).unwrap();
+    let pool = test_pool().await;
+    let temp = tempfile::tempdir().unwrap();
+    let mut f = setup_versioned_release_on(temp.path(), "release/actual");
+    let receiver = versioned_release_pairs::p117_receiver::Receiver::start(&temp.path().join("receiver"), false);
+    f.run.target_branch = Some("release/actual".into());
+    f.run.delivery_configuration_json = Some(serde_json::to_string(&delivery_config(&f.repo, "release/stale-from-start", "sandbox")).unwrap());
+    set_delivery_target(&mut f.run, receiver.target.clone());
+    let executor = versioned_release_pairs::start(&pool, f.run, &f.stage, &f.idea, false).await;
+    versioned_release_pairs::drive_to_generation(&pool, f.run_id, &executor, 1).await;
+    let record = db::repos::workflow_outputs::read_at(&pool, f.run_id, "git_push_receipt", 1).await.unwrap().unwrap();
+    let receipt: GitPushReceipt = serde_json::from_str(&record.content).unwrap();
     assert_eq!(receipt.branch, "release/actual");
-    assert_eq!(git_output(Path::new(&h.remote_dir), &["rev-parse", "refs/heads/release/actual"]).trim(), receipt.commit_sha);
+    assert_eq!(git_output(Path::new(&f.remote), &["rev-parse", "refs/heads/release/actual"]).trim(), receipt.commit_sha);
 }
 
 #[tokio::test]
-async fn background_executor_persists_delivery_receipt_on_git_and_publish_failures() {
-    // Git failure: main push target rejected before manifest/push receipts are written.
-    let h = setup_release_run("main", Some("main"), Some(Some(("main", "sandbox")))).await;
-    h.stage_and_enqueue("commit_and_push_to_github", 1).await;
-    let err = process_due_item(&h.executor).await.expect_err("git step should fail");
-    assert!(err.to_string().contains("push target 'main' is not allowed"));
-    let persisted = h.artifacts().await;
-    assert_artifacts_absent(&persisted, &["release_manifest", "git_push_receipt"]);
-    assert_artifact_suffixes(&persisted, &[("delivery_receipt", ".chainworks/release/delivery-receipt.json")]);
-    let res = delivery_result(&persisted);
-    assert!(!res.succeeded && res.failure_stage.as_deref() == Some("git_commit") && res.commit_sha.is_none());
-
-    // Publish failure: git succeeds, unsupported production release mode fails build_archive.
-    let h = setup_release_run("release/test", None, Some(Some(("release/test", "production")))).await;
-    h.stage_and_enqueue("commit_and_push_to_github", 1).await;
-    h.stage_and_enqueue("build_archive_and_push_connect", 1).await;
-    assert!(process_until_publish_failure(&h.executor).await.to_string().contains("unsupported release mode"));
-    let persisted = h.artifacts().await;
-    assert!(persisted.iter().any(|a| a.name == "release_manifest") && persisted.iter().any(|a| a.name == "git_push_receipt"));
-    assert_artifacts_absent(&persisted, &["release_bundle_manifest", "connect_upload_receipt"]);
-    let res = delivery_result(&persisted);
-    assert!(!res.succeeded && res.failure_stage.as_deref() == Some("build_archive") && res.branch.as_deref() == Some("release/test") && res.commit_sha.is_some());
-}
-
-#[tokio::test]
-async fn advance_run_backfills_delivery_receipt_only_with_release_lineage() {
-    for (status, with_lineage) in [(RunStatus::Completed, true), (RunStatus::Blocked, false)] {
-        let pool = test_pool().await;
-        let tmp = tempfile::tempdir().unwrap();
-        let (artifact_root, workspace_root) = (tmp.path().join("artifacts"), tmp.path().join("workspace"));
-        std::fs::create_dir_all(&artifact_root).unwrap();
-        std::fs::create_dir_all(&workspace_root).unwrap();
-        let (idea_id, run_id) = (IdeaId::new(), RunId::new());
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        let mut run = make_run(run_id, idea_id, workspace_root.to_string_lossy().as_ref(), artifact_root.to_string_lossy().as_ref());
-        run.status = status;
-        run.current_state = Some("state_12_finalization".into());
-        runs::insert(&pool, &run).await.unwrap();
-        if with_lineage {
-            persist_json_artifact(&pool, run_id, "commit_and_push_to_github", &artifact_root, "release_manifest", &sample_manifest(2, 10, 1)).await;
-            persist_json_artifact(&pool, run_id, "commit_and_push_to_github", &artifact_root, "git_push_receipt", &sample_git_receipt()).await;
-            persist_json_artifact(&pool, run_id, "build_archive_and_push_connect", &artifact_root, "release_bundle_manifest", &ReleaseBundleManifest {
-                bundle_identifier: "com.chainworks.forge.sandbox".into(), bundle_version: "1.0.0".into(), build_number: "abc123".into(),
-                archive_path: Some(artifact_root.join("app.xcarchive").to_string_lossy().into_owned()),
-                checksum_sha256: "deadbeef".into(), size_bytes: 12345, timestamp: Utc::now(),
-            }).await;
-            persist_json_artifact(&pool, run_id, "build_archive_and_push_connect", &artifact_root, "connect_upload_receipt", &ConnectUploadReceipt {
-                artifact_id: "artifact-123".into(), destination: "sandbox://sandbox-target".into(),
-                release_target_id: "sandbox-target".into(), release_mode: "sandbox".into(),
-                status: "success".into(), failure_reason: None, timestamp: Utc::now(),
-            }).await;
-        }
-        let (work_queue, executor) = release_executor(&pool);
-        work_queue.enqueue(db::work_item::WorkItemKind::AdvanceRun, Some(run_id), None, serde_json::json!({ "run_id": run_id.to_string() })).await.unwrap();
-        assert!(process_due_item(&executor).await.unwrap());
-        let final_artifacts = artifacts::list_by_run(&pool, run_id).await.unwrap();
-        if with_lineage {
-            let res = delivery_result(&final_artifacts);
-            assert!(res.succeeded && res.commit_sha.as_deref() == Some("abc123"));
-        } else { assert_artifacts_absent(&final_artifacts, &["delivery_receipt"]); }
-    }
-}
-
-#[tokio::test]
-async fn background_executor_fails_closed_without_delivery_config_and_preserves_existing_receipt() {
-    let h = setup_release_run("release/test", None, Some(None)).await;
-    let stage = h.stage_and_enqueue("commit_and_push_to_github", 1).await;
-    let err = process_due_item(&h.executor).await.expect_err("missing delivery config must fail closed");
+async fn background_executor_fails_closed_without_delivery_config() {
+    let pool = test_pool().await;
+    let temp = tempfile::tempdir().unwrap();
+    let mut f = setup_versioned_release(temp.path());
+    f.run.delivery_configuration_json = None;
+    let executor = versioned_release_pairs::start(&pool, f.run, &f.stage, &f.idea, false).await;
+    let err = process_due_item(&executor).await.expect_err("missing delivery config must fail closed");
     assert!(err.to_string().contains("Release agent requires delivery_configuration_json"));
-    let persisted = h.artifacts().await;
+    let persisted = artifacts::list_by_run(&pool, f.run_id).await.unwrap();
     assert_artifacts_absent(&persisted, &["delivery_receipt", "release_manifest", "git_push_receipt"]);
-    let executions = agent_executions::find_by_stage(&h.pool, stage).await.unwrap();
+    assert_eq!(db::repos::workflow_outputs::current_generation(&pool, f.run_id).await.unwrap(), 0);
+    let executions = agent_executions::find_by_stage(&pool, f.stage.id).await.unwrap();
     let execution = executions.iter().find(|e| e.agent_id == "commit_and_push_to_github").expect("release invoke should create agent execution truth");
     assert!(execution.status == AgentStatus::Failed && execution.completed_at.is_some());
-
-    // Preexisting delivery receipt must not be overwritten when publish fails.
-    let h = setup_release_run("release/test", None, Some(Some(("release/test", "production")))).await;
-    h.stage_and_enqueue("commit_and_push_to_github", 1).await;
-    h.stage_and_enqueue("build_archive_and_push_connect", 1).await;
-    assert!(process_due_item(&h.executor).await.unwrap());
-    let receipt_path = Path::new(&h.repo_dir).join(".chainworks/release/delivery-receipt.json");
-    std::fs::create_dir_all(receipt_path.parent().unwrap()).unwrap();
-    let sentinel_receipt = DeliveryReceipt { carry_forward: Default::default(),
-        run_id: h.run_id.to_string(), workflow_id: "wf-release".into(), idea_title: "Sentinel".into(),
-        delivery_config: delivery_config(&h.repo_dir, "release/test", "sandbox"), worktree_root: h.repo_dir.clone(),
-        base_revision: Some("sentinel-base".into()),
-        release_result: Some(ReleaseResultSummary { commit_sha: Some("sentinel-sha".into()),
-            branch: Some("release/test".into()), remote: Some("origin".into()), files_changed: Some(1), succeeded: false,
-            failure_stage: Some("sentinel".into()), failure_reason: Some("keep me".into()), }),
-        rollout_contract_readback: None, p080_reconciliation: None, review_context: None, implementation_review_status: Some("sentinel".into()),
-        timestamp: Utc::now(), };
-    let sentinel_json = serde_json::to_string_pretty(&sentinel_receipt).unwrap();
-    std::fs::write(&receipt_path, &sentinel_json).unwrap();
-    artifacts::insert(&h.pool, &domain::artifact::Artifact { stage_id: "state_11_manual_release".into(), agent_id: "system_delivery".into(),
-        name: "delivery_receipt".into(), contract_id: "delivery_receipt".into(),
-        file_path: receipt_path.to_string_lossy().into_owned(), provider: "system".into(),
-        ..crate::test_records::test_artifact(h.run_id)
-    }).await.unwrap();
-    assert!(process_until_publish_failure(&h.executor).await.to_string().contains("unsupported release mode"));
-    let persisted = h.artifacts().await;
-    assert_eq!(persisted.iter().filter(|a| a.name == "delivery_receipt").count(), 1);
-    assert_eq!(std::fs::read_to_string(&receipt_path).unwrap(), sentinel_json);
 }
 
 #[tokio::test]

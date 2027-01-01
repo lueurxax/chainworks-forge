@@ -30,16 +30,6 @@ async fn ar_insert_valid_facts(pool: &sqlx::PgPool, agent_exec_id: AgentExecutio
     agent_execution_runtime_facts::upsert(pool, &facts).await.unwrap();
 }
 
-async fn ar_write_and_insert_release_artifact(pool: &sqlx::PgPool,
-    dir: &std::path::Path, run_id: RunId, stage_agent: (&str, &str), name_contract: (&str, &str), filename: &str, body: &str, now: chrono::DateTime<Utc>,
-) -> std::path::PathBuf {
-    let path = dir.join(filename);
-    std::fs::write(&path, body).unwrap();
-    let art = release_artifact(run_id, stage_agent, name_contract, &path, now);
-    db::repos::artifacts::insert(pool, &art).await.unwrap();
-    path
-}
-
 async fn ar_seed_pending_run(stage_id: &str, stage_type: Option<&str>,) -> (sqlx::PgPool, RunId, StageExecutionId, Approval, Arc<CommandHandler>) {
     let pool = test_pool().await; let (idea_id, run_id, stage_exec_id) = new_stage_ids();
     seed_idea_and_run(&pool, idea_id, run_id, RunStatus::Running).await;
@@ -47,11 +37,9 @@ async fn ar_seed_pending_run(stage_id: &str, stage_type: Option<&str>,) -> (sqlx
     (pool, run_id, stage_exec_id, approval, handler)
 }
 
-async fn ar_write_artifacts(pool: &sqlx::PgPool,
-    dir: &std::path::Path, run_id: RunId, stage_agent: (&str, &str), now: chrono::DateTime<Utc>, entries: &[(&str, &str, &str, &str)],
-) {
-    for &(name, contract, filename, body) in entries {
-        ar_write_and_insert_release_artifact(pool, dir, run_id, stage_agent, (name, contract), filename, body, now).await;
+async fn ar_accept_outputs(pool: &sqlx::PgPool, run_id: RunId, stage_id: StageExecutionId, entries: &[(&str, &str, &str)],) {
+    for &(name, contract, body) in entries {
+        accept_contract_record(pool, run_id, stage_id, (name, contract), body).await;
     }
 }
 
@@ -140,6 +128,7 @@ async fn test_reject_manual_gate_can_transition_on_rejected_approval() {
     run.current_state = Some("state_6_implementation_approval".into());
     run.workflow_yaml_path = Some(test_workflow_yaml_path());
     run.agent_catalog_yaml_path = Some(test_agent_catalog_yaml_path());
+    complete_fixture_snapshot_quartet(&mut run);
     runs::insert(&pool, &run).await.unwrap();
     seed_pending_approval(&pool,
         run_id, stage_exec_id, "state_6_implementation_approval", Some("manual_gate"),).await;
@@ -309,6 +298,12 @@ async fn ar_seed_release_run(pool: &sqlx::PgPool, status: RunStatus, current_sta
     if let Some(state) = current_state {
         run.current_state = Some(state.into());
     }
+    complete_fixture_snapshot_quartet(&mut run);
+    // The signed presentation of this gate has its own tests in p116_approval_settlement.
+    let mut workflow: serde_json::Value = serde_json::from_str(run.workflow_snapshot_json.as_deref().unwrap()).unwrap();
+    workflow["states"]["state_6_implementation_approval"].as_object_mut().unwrap().remove("presentation_contract");
+    let catalog = run.catalog_snapshot_json.take().unwrap();
+    set_frozen_inputs(&mut run, workflow.to_string(), catalog);
     runs::insert(pool, &run).await.unwrap();
     (run_id, stage_exec_id)
 }
@@ -330,15 +325,6 @@ fn release_workflow_path() -> String {
 
 async fn approve_manual_release(handler: &CommandHandler, run_id: RunId) {
     ar_approve_stage(handler, run_id, "state_11_manual_release", "Ship it").await;
-}
-
-fn release_artifact(run_id: RunId,
-    (stage, agent): (&str, &str), (name, contract): (&str, &str), path: &std::path::Path, created_at: chrono::DateTime<Utc>,
-) -> Artifact {
-    Artifact { stage_id: stage.into(),
-        agent_id: agent.into(), name: name.into(), contract_id: contract.into(), file_path: path.to_string_lossy().into_owned(), provider: "claude".into(),
-        created_at,
-        ..crate::test_records::test_artifact(run_id) }
 }
 
 fn invokes_release_task(item: &db::work_item::WorkItem, task_name: &str) -> bool {
@@ -531,7 +517,6 @@ async fn test_simple_manual_gate_no_regression() {
 
 #[tokio::test]
 async fn test_state_11_to_state_12_happy_path() {
-    use chrono::Utc;
     let _meta_root_env_lock = META_ROOT_ENV_LOCK.lock().await; let pool = test_pool().await; let idea_id = IdeaId::new(); let run_id = RunId::new();
     let tmp = tempfile::tempdir().unwrap(); let meta_root = tmp.path().join(".chainworks");
     std::fs::create_dir_all(&meta_root).unwrap();
@@ -541,11 +526,12 @@ async fn test_state_11_to_state_12_happy_path() {
     std::fs::create_dir_all(&artifact_root).unwrap();
     std::fs::create_dir_all(&worktree_root).unwrap();
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let run = Run { id: run_id,
+    let mut run = Run { id: run_id,
         workflow_id: "wf-test".into(), workflow_title: "Test Workflow".into(), workspace_root: tmp.path().to_string_lossy().into_owned(), artifact_root,
         current_state: Some("state_11_manual_release".into()), workflow_yaml_path: Some(release_workflow_path()),
         agent_catalog_yaml_path: Some(test_agent_catalog_yaml_path()), worktree_root: Some(worktree_root), base_branch: Some("main".into()),
         ..crate::test_records::test_run(idea_id) };
+    complete_fixture_snapshot_quartet(&mut run);
     runs::insert(&pool, &run).await.unwrap();
     let stage_11_id = StageExecutionId::new();
     seed_pending_approval(&pool, run_id, stage_11_id, "state_11_manual_release", Some("manual_gate")).await;
@@ -563,11 +549,8 @@ async fn test_state_11_to_state_12_happy_path() {
     assert!(invokes_release_task(&invoke_items_p0[0], "commit_and_push"), "phase 0 must be commit_and_push, payload: {}", invoke_items_p0[0].payload_json);
     let (phase0_item_id, phase0_enqueued_at) = (invoke_items_p0[0].id.clone(), invoke_items_p0[0].created_at);
     // Step 3: simulate phase 0 completion.
-    let release_dir = meta_root.join("release");
-    std::fs::create_dir_all(&release_dir).unwrap();
-    ar_write_artifacts(&pool, &release_dir, run_id,
-        ("state_11_manual_release", "commit_and_push_to_github"), Utc::now(),
-        &[("git_push_receipt", "git_push_receipt_v1", "git-push.json", r#"{"branch":"main","sha":"deadbeef"}"#)],).await;
+    ar_accept_outputs(&pool, run_id, stage_11_id,
+        &[("git_push_receipt", "git_push_receipt_v1", r#"{"branch":"main","sha":"deadbeef"}"#)],).await;
     db::repos::work_items::complete(&pool, &phase0_item_id).await.unwrap();
     // Step 4: advance_run enqueues phase 1 (build_and_distribute).
     orchestrator.advance_run(run_id).await.unwrap();
@@ -579,10 +562,9 @@ async fn test_state_11_to_state_12_happy_path() {
     assert!(phase0_enqueued_at <= phase1_enqueued_at,
         "strict phase ordering: phase 0 (enqueued_at={phase0_enqueued_at:?}) must come before phase 1 (enqueued_at={phase1_enqueued_at:?})");
     // Step 5: simulate phase 1 completion.
-    ar_write_artifacts(&pool, &release_dir, run_id,
-        ("state_11_manual_release", "build_archive_and_push_connect"), Utc::now(),
-        &[("release_bundle_manifest", "release_bundle_manifest_v1", "release-bundle.json", r#"{"bundle":"ok"}"#),
-            ("connect_upload_receipt", "connect_upload_receipt_v1", "connect-upload.json", r#"{"connect":"ok"}"#),],).await;
+    ar_accept_outputs(&pool, run_id, stage_11_id,
+        &[("release_bundle_manifest", "release_bundle_manifest_v1", r#"{"bundle":"ok"}"#),
+            ("connect_upload_receipt", "connect_upload_receipt_v1", r#"{"connect":"ok"}"#),],).await;
     db::repos::work_items::complete(&pool, &phase1_item.id).await.unwrap();
     // Step 6: advance_run settles state_11 and transitions to state_12.
     orchestrator.advance_run(run_id).await.unwrap();
@@ -602,11 +584,10 @@ async fn test_state_11_to_state_12_happy_path() {
         "state_12 task must be finalize_run_and_produce_receipts, payload: {}",
         s12_invokes[0].payload_json);
     // Step 8: simulate finalize completion.
-    ar_write_artifacts(&pool, &release_dir, run_id,
-        ("state_12_workflow_complete", "lead_orchestrator"), Utc::now(),
-        &[("delivery_receipt", "delivery_receipt_v1", "delivery-receipt.json", r#"{"delivery":"ok"}"#),
-            ("run_report", "run_report_v1", "run-report.json", r#"{"report":"final"}"#),
-            ("run_state", "run_state_v1", "run-state.json", r#"{"state":"complete"}"#),],).await;
+    ar_accept_outputs(&pool, run_id, s12.id,
+        &[("delivery_receipt", "delivery_receipt_v1", r#"{"delivery":"ok"}"#),
+            ("run_report", "run_report_v1", r#"{"report":"final"}"#),
+            ("run_state", "run_state_v1", r#"{"state":"complete"}"#),],).await;
     db::repos::work_items::complete(&pool, &s12_invokes[0].id).await.unwrap();
     // Step 9: advance_run settles state_12 and marks run Completed.
     orchestrator.advance_run(run_id).await.unwrap();

@@ -7,14 +7,12 @@ use std::time::{Duration as StdDuration, Instant};
 use chrono::{DateTime, Duration, Utc};
 use db::repos::{ agent_executions, approvals, artifact_contracts, ideas, runs, scheduler, sessions, stages, startup_repairs, work_items, };
 use db::work_item::{WorkItem, WorkItemKind, WorkItemStatus};
-use domain::agent::{AgentExecution, AgentOutputSettlement, AgentStatus, ArtifactSourceClaimState};
+use domain::agent::{AgentExecution, AgentStatus, ArtifactSourceClaimState};
 use domain::approval::{Approval, ApprovalDecision};
-use domain::artifact_contracts::{ ActiveArtifactGenerationInput, ArtifactSourceGenerationClaim, ArtifactSourceGenerationClaimKey,
-    SourceGenerationImportDecision,
-};
+use domain::artifact_contracts::{ArtifactSourceGenerationClaim, ArtifactSourceGenerationClaimKey};
 use domain::commands::{ ApproveStageCmd, CallerContext, CancelRunCmd, Command, RejectStageCmd, ResetSessionCmd, RetryStageCmd, StartRunCmd, };
 use domain::idea::{Idea, IdeaStatus};
-use domain::ids::{AgentExecutionId, ApprovalId, ArtifactId, IdeaId, RunId, StageExecutionId};
+use domain::ids::{AgentExecutionId, ApprovalId, IdeaId, RunId, StageExecutionId};
 use domain::mediation::OwnerKind;
 use domain::provider::{ InvokeAgentCapacityConfig as DomainInvokeAgentCapacityConfig, ProviderFamily, };
 use domain::run::{Run, RunStatus};
@@ -28,6 +26,9 @@ use engine::host_interruption::{ HostInterruptionEvent, HostInterruptionKind, Ho
 use engine::{event_bus, recovery::RecoveryService, work_queue::WorkQueue};
 use serde_json::{json, Value};
 use sqlx::PgPool;
+
+#[path = "fixtures/late_answer.rs"]
+mod late_answer;
 
 const COMMAND_LATENCY_SAMPLE_COUNT: usize = 20;
 const COMMAND_LATENCY_P95_LIMIT: StdDuration = StdDuration::from_secs(2);
@@ -84,9 +85,9 @@ fn make_invoke(id: &str,
         run_id: Some(run_id), stage_id: Some(stage_id.into()), created_at: ts, scheduled_at: ts, last_error: None, }
 }
 
-fn start_cap(gemini: usize, codex: usize) -> StartCapacityConfig {
+fn start_cap(antigravity: usize, codex: usize) -> StartCapacityConfig {
     StartCapacityConfig { max_active_total: 6,
-        max_active_per_run: 10, max_active_xcode_mcp: 4, provider_caps: HashMap::from([("gemini".into(), gemini), ("codex".into(), codex)]), }
+        max_active_per_run: 10, max_active_xcode_mcp: 4, provider_caps: HashMap::from([("antigravity".into(), antigravity), ("codex".into(), codex)]), }
 }
 
 async fn count_for(pool: &PgPool, sql: &'static str, bind: &str) -> i64 { sqlx::query_scalar(sql).bind(bind).fetch_one(pool).await.unwrap() }
@@ -101,6 +102,9 @@ async fn seed_run(pool: &PgPool, idea_id: IdeaId) -> RunId { let id = RunId::new
 
 async fn seed_stage(pool: &PgPool, run_id: RunId, stage_id: &str, status: StageStatus) -> StageExecutionId {
     let id = StageExecutionId::new();
+    if status == StageStatus::Running {
+        sqlx::query("UPDATE runs SET current_state = $1 WHERE id = $2").bind(stage_id).bind(run_id.to_string()).execute(pool).await.unwrap();
+    }
     stages::insert(pool, &make_stage(run_id, id, stage_id, status)).await.unwrap();
     id
 }
@@ -504,34 +508,34 @@ async fn start_run_closes_journal_with_run_wake_and_scheduler_refresh() {
 #[tokio::test]
 async fn invoke_agent_claim_skips_provider_at_capacity_and_claims_next_eligible_provider() {
     let pool = test_pool().await;
-    let (_, run_id, running_gemini) = seed_run_with_stage(&pool, "P061", "backpressure", Utc::now(), "running_gemini", StageStatus::Running).await;
-    let pending_gemini = seed_stage(&pool, run_id, "pending_gemini", StageStatus::Running).await;
+    let (_, run_id, running_antigravity) = seed_run_with_stage(&pool, "P061", "backpressure", Utc::now(), "running_antigravity", StageStatus::Running).await;
+    let pending_antigravity = seed_stage(&pool, run_id, "pending_antigravity", StageStatus::Running).await;
     let pending_codex = seed_stage(&pool, run_id, "pending_codex", StageStatus::Running).await;
-    agent_executions::insert(&pool, &make_running_execution(running_gemini, "gemini_acp")).await.unwrap();
-    work_items::enqueue(&pool, &make_invoke("gemini-pending", run_id, pending_gemini, "pending_gemini", "gemini_cli_acp", -2, WorkItemStatus::Pending, false)).await.unwrap();
+    agent_executions::insert(&pool, &make_running_execution(running_antigravity, "antigravity_acp")).await.unwrap();
+    work_items::enqueue(&pool, &make_invoke("antigravity-pending", run_id, pending_antigravity, "pending_antigravity", "antigravity_cli_acp", -2, WorkItemStatus::Pending, false)).await.unwrap();
     work_items::enqueue(&pool, &make_invoke("codex-pending", run_id, pending_codex, "pending_codex", "codex", -1, WorkItemStatus::Pending, false)).await.unwrap();
 
     let claimed = claim_next_invoke_agent_with_start_with_capacity(&pool, &start_cap(1, 3)).await.unwrap().unwrap();
     assert_eq!(claimed.work_item_id, "codex-pending");
     let pending = work_items::list_by_status(&pool, WorkItemStatus::Pending).await.unwrap();
-    assert!(pending.iter().any(|i| i.id == "gemini-pending"));
+    assert!(pending.iter().any(|i| i.id == "antigravity-pending"));
     assert!(!pending.iter().any(|i| i.id == "codex-pending"));
     let codex_execs = agent_executions::find_by_stage(&pool, pending_codex).await.unwrap();
     assert_eq!(codex_execs.len(), 1);
     assert_eq!((codex_execs[0].provider.as_str(), codex_execs[0].status.clone()), ("codex", AgentStatus::Running));
     let summaries = scheduler::list_queue_summaries(&pool).await.unwrap();
-    assert!(summaries.iter().any(|s| s.provider_family.as_deref() == Some("gemini") && s.top_reason == "provider_capacity" && s.global_queue_depth == 1));
+    assert!(summaries.iter().any(|s| s.provider_family.as_deref() == Some("antigravity") && s.top_reason == "provider_capacity" && s.global_queue_depth == 1), "{summaries:?}");
 }
 
 #[tokio::test]
 async fn invoke_agent_capacity_precheck_reports_when_all_pending_work_is_blocked() {
     let pool = test_pool().await;
-    let (_, run_id, running_gemini) = seed_run_with_stage(&pool, "P061", "capacity precheck", Utc::now(), "running_gemini", StageStatus::Running).await;
-    let pending_gemini = seed_stage(&pool, run_id, "pending_gemini", StageStatus::Running).await;
+    let (_, run_id, running_antigravity) = seed_run_with_stage(&pool, "P061", "capacity precheck", Utc::now(), "running_antigravity", StageStatus::Running).await;
+    let pending_antigravity = seed_stage(&pool, run_id, "pending_antigravity", StageStatus::Running).await;
     let pending_codex = seed_stage(&pool, run_id, "pending_codex", StageStatus::Running).await;
-    agent_executions::insert(&pool, &make_running_execution(running_gemini, "gemini")).await.unwrap();
+    agent_executions::insert(&pool, &make_running_execution(running_antigravity, "antigravity")).await.unwrap();
     let cap = start_cap(1, 3);
-    work_items::enqueue(&pool, &make_invoke("gemini-pending", run_id, pending_gemini, "pending_gemini", "gemini", -2, WorkItemStatus::Pending, false)).await.unwrap();
+    work_items::enqueue(&pool, &make_invoke("antigravity-pending", run_id, pending_antigravity, "pending_antigravity", "antigravity", -2, WorkItemStatus::Pending, false)).await.unwrap();
     assert!(!has_capacity_eligible_pending_invoke_agent_for_start(&pool, &cap).await.unwrap());
     work_items::enqueue(&pool, &make_invoke("codex-pending", run_id, pending_codex, "pending_codex", "codex", -1, WorkItemStatus::Pending, false)).await.unwrap();
     assert!(has_capacity_eligible_pending_invoke_agent_for_start(&pool, &cap).await.unwrap());
@@ -625,29 +629,14 @@ async fn host_interruption_late_output_from_superseded_attempt_cannot_promote_ov
     let old_claim = artifact_contracts::load_source_generation_claim(&pool, &old_key).await.unwrap().unwrap();
     assert_eq!((old_claim.claim_state, old_claim.superseding_work_item_id.as_deref()), (ArtifactSourceClaimState::SupersededPendingRetry, Some(work_id)));
 
-    let mut new_execution = make_running_execution(stage_exec, "codex_cli");
-    new_execution.session_generation_id = Some("generation-new".into());
-    let new_exec = new_execution.id;
-    agent_executions::insert(&pool, &new_execution).await.unwrap();
-    let new_key = claim_key(run_id, stage_exec, new_exec, work_id);
-    insert_active_source_claim(&pool, &new_key, "generation-new", now).await;
-
-    let input = |exec: AgentExecutionId, gen_id: &str, session_gen: &str| ActiveArtifactGenerationInput { run_id,
-        artifact_id: ArtifactId::new(), contract_id: "prepush_review_v1".into(), canonical_path: "review/prepush.json".into(),
-        raw_path: "review/prepush.json".into(), raw_status: "PASS".into(), generation_id: gen_id.into(), source_agent_execution_id: Some(exec.to_string()),
-        source_stage_execution_id: Some(stage_exec.to_string()), source_session_generation_id: Some(session_gen.into()),
-        source_work_item_id: Some(work_id.into()), output_settlement: AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-        ..test_records::artifact_generation()
-    };
-    assert_eq!(artifact_contracts::import_generation_with_claim_cas(&pool, &new_key, "generation-new", input(new_exec, "new-retry-generation", "generation-new")).await.unwrap(), SourceGenerationImportDecision::Activated);
-    assert_eq!(artifact_contracts::import_generation_with_claim_cas(&pool, &old_key, "generation-old", input(old_exec, "late-old-generation", "generation-old")).await.unwrap(), SourceGenerationImportDecision::IgnoredLateOutputs);
-
-    let active_gen: String = sqlx::query_scalar("SELECT generation_id FROM active_artifact_contracts WHERE run_id = $1 AND contract_id = 'prepush_review_v1'")
-        .bind(run_id.to_string()).fetch_one(&pool).await.unwrap();
-    assert_eq!(active_gen, "new-retry-generation");
-    let late_row: (i64, i64, String) = sqlx::query_as("SELECT valid, source_generation_verified, output_settlement FROM artifact_contract_generations WHERE generation_id = $1")
-        .bind("late-old-generation").fetch_one(&pool).await.unwrap();
-    assert_eq!(late_row, (0, 0, AgentOutputSettlement::IgnoredLateOutputs.to_string()));
+    late_answer::assert_late_answer_refused(&pool, work_id, run_id, stage_exec, old_exec).await;
+    sqlx::query("UPDATE work_items SET scheduled_at = $1 WHERE id = $2").bind(now.to_rfc3339()).bind(work_id).execute(&pool).await.unwrap();
+    let retry = claim_next_invoke_agent_with_start_with_capacity(&pool, &start_cap(1, 1)).await.unwrap().unwrap();
+    assert_eq!(retry.work_item_id, work_id);
+    assert_ne!(retry.agent_execution_id, old_exec);
+    let accepted = late_answer::answer(&pool, work_id, run_id, stage_exec, retry.agent_execution_id, "retry").await.unwrap();
+    late_answer::assert_late_answer_refused(&pool, work_id, run_id, stage_exec, old_exec).await;
+    assert_eq!(late_answer::accepted_answers(&pool, run_id).await, [(accepted, retry.agent_execution_id.to_string(), "retry".into())]);
 }
 
 #[tokio::test]
@@ -735,7 +724,9 @@ async fn p061_unpinned_startup_repair_matrix() {
     // Startup recovery readback counts requeued invoke backpressure.
     let pool = test_pool().await;
     let (_, run_id, stage_exec) = seed_run_with_stage(&pool, "P061 startup readback", "readback", Utc::now(), "implementation", StageStatus::Running).await;
-    enqueue_claimed_running_invoke(&pool, "startup-requeued-invoke", run_id, stage_exec, "implementation", "codex_cli", -600, AgentExecutionId::new(), false, None).await;
+    let exec = make_running_execution(stage_exec, "codex_cli");
+    agent_executions::insert(&pool, &exec).await.unwrap();
+    enqueue_claimed_running_invoke(&pool, "startup-requeued-invoke", run_id, stage_exec, "implementation", "codex_cli", -600, exec.id, false, None).await;
     let summary = make_recovery(&pool).run_startup_repair_and_drain().await.unwrap();
     assert_eq!((summary.runs_inspected, summary.runs_repaired, summary.recovered_item_count, summary.affected_run_count, summary.queued_under_startup_recovery_backpressure_count), (1, 1, 1, 1, 1));
     assert!(summary.oldest_recovered_queued_age_ms.unwrap_or_default() >= 590_000);

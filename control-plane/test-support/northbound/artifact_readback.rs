@@ -48,8 +48,9 @@ pub(crate) async fn persist_implementation_summary(
             legacy_v1_generation_available: false,
         },
     );
-    artifact_contracts::persist_implementation_self_assessment_summary(
-        pool,
+    let mut tx = pool.begin().await.unwrap();
+    artifact_contracts::persist_implementation_self_assessment_summary_tx(
+        &mut tx,
         run_id,
         artifact.id,
         &artifact.contract_id,
@@ -58,6 +59,7 @@ pub(crate) async fn persist_implementation_summary(
     )
     .await
     .unwrap();
+    tx.commit().await.unwrap();
 }
 
 pub(crate) async fn persist_blocked_implementation_summary(

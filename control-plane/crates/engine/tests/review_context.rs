@@ -44,7 +44,7 @@ downcast_ref (), Some (db::repos::review_context_admission::AdmissionError::Clos
 "SELECT count(*) FROM runs WHERE idea_id=$1").bind (idea.id.to_string ()).fetch_one (pool).await?; assert_eq !(count, 0); Ok (()) } #[async_trait] impl acp::
 adapters::AcpAdapter for Provider { fn provider_name (&self) -> &str { "claude" } async fn execute (&self, req : ExecutionRequest) -> Result < ExecutionResult
 > { let task = req.prompt.lines ().find_map (| l | l.strip_prefix ("## Task: ")).context ("fixture missing actual task directive")?; let inputs = req.
-input_manifest.as_ref ().and_then (| m | m.workflow_records ()).unwrap_or_default (); let input = | name : &str | inputs.iter ().find (| v | v.name == name).
+input_manifest.as_ref ().map (| m | m.workflow_records ()).unwrap_or_default (); let input = | name : &str | inputs.iter ().find (| v | v.name == name).
 with_context (|| format !("fixture missing delivered {name}")); let repair = self.repair_aggregate && task == "aggregate_proposal_reviews" && self.state.lock
 ().unwrap ().aggregates == 1; if repair { let corpus = input ("review_corpus_bundle_v2")?; let manifest : Value = serde_json::from_str (&corpus.content)?; let
 stage = manifest ["review_pass_id"].as_str ().unwrap (); open_enrollment (&self.pool, req.run_id, stage).await.expect ("enable real admission before fault");
@@ -120,10 +120,9 @@ state.writer_execution_ids.len () == 1; result.usage = Some (acp::UsageSnapshot 
 first { 13 } else { 7 } ), cached_input_tokens : Some (if first { 17 } else { 5 } ), .. Default::default () } ); if first && state.reject_first_writer {
 outputs.clear (); state.refinements.clear (); } } result.session_generation_id = req.session_generation_id; result.discovered_artifacts = outputs.into_iter ()
 .map (| (name, body) | acp::DiscoveredArtifact { name, content : body.into_bytes (), source_path : None, source_kind : acp::DiscoveredArtifactSourceKind::
-ProviderEnvelope, } ).collect (); Ok (result) } } fn fixture_files (dir : &std::path::Path, transport : &str) -> Result < (String, String) > { let root = std
+ProviderEnvelope, } ).collect (); Ok (result) } } fn fixture_files (dir : &std::path::Path) -> Result < (String, String) > { let root = std
 ::path::Path::new (env !("CARGO_MANIFEST_DIR")).join ("../../.."); let mut workflow : serde_yaml::Value = serde_yaml::from_slice (&std::fs::read (root.join (
-"examples/workflows/full-mvp-live.yaml"))?)?; workflow ["workflow"] ["review_context_contract_version"] = "v1".into (); workflow ["workflow"] ["execution"] [
-"artifact_transport"] = transport.into (); workflow ["states"].as_mapping_mut ().unwrap ().retain (| name, _ | matches !(name.as_str (), Some (
+"examples/workflows/full-mvp-live.yaml"))?)?; workflow ["workflow"] ["review_context_contract_version"] = "v1".into ();  workflow ["states"].as_mapping_mut ().unwrap ().retain (| name, _ | matches !(name.as_str (), Some (
 "state_1_idea_received" | "state_2_proposal_drafted" | "state_4_proposal_reviewed" | "state_5_proposal_refined" | "state_5a_proposal_decomposition_reviewed"))
 ); workflow ["states"] ["state_2_proposal_drafted"] ["transitions"] = serde_yaml::from_str ("[{to: state_4_proposal_reviewed, when: 'true'}]")?; workflow [
 "states"] ["state_4_proposal_reviewed"] ["run"] ["then"] [0] ["outputs"] = serde_yaml::from_str (
@@ -139,9 +138,9 @@ catalog ["contracts"].as_mapping_mut ().unwrap ().values_mut () { * contract = s
 "{format: json, machine_format: json, validation_mode: strict_structured, required_fields: []}")?; } let (wf, cat) = (dir.join ("workflow.yaml"), dir.join (
 "agents.yaml")); std::fs::write (&wf, serde_yaml::to_string (&workflow)?)?; std::fs::write (&cat, serde_yaml::to_string (&catalog)?)?; Ok ((wf.display ().
 to_string (), cat.display ().to_string ())) } struct FrozenRun { pool : sqlx::PgPool, database_url : String, run_id : RunId, _dir : tempfile::TempDir, } async
-fn frozen_run (transport : &str, archive_replay : bool) -> Result < FrozenRun > { let dir = tempfile::tempdir ()?; let database_url = dir.path ().join (
+fn frozen_run (archive_replay : bool) -> Result < FrozenRun > { let dir = tempfile::tempdir ()?; let database_url = dir.path ().join (
 "review.sqlite").display ().to_string (); let pool = crate::pg_fixture::open (&database_url).await?; db::writer::register_shared_writer (&pool, Arc::new (db::
-writer::DbWriter::new (pool.clone ()))).await?; let (workflow_path, catalog_path) = fixture_files (dir.path (), transport)?; if archive_replay { let mut
+writer::DbWriter::new (pool.clone ()))).await?; let (workflow_path, catalog_path) = fixture_files (dir.path ())?; if archive_replay { let mut
 workflow : serde_yaml::Value = serde_yaml::from_slice (&std::fs::read (&workflow_path)?)?; workflow ["states"] ["state_4_proposal_reviewed"] ["transitions"] [
 1] ["to"] = "done".into (); std::fs::write (&workflow_path, serde_yaml::to_string (&workflow)?)?; } let compiled = workflow::compiler::compile (&workflow_path
 , &catalog_path)?; assert_eq !(compiled.review_context_contract_version.as_deref (), Some ("v1")); let idea_id = IdeaId::new (); ideas::insert (&pool, &Idea {
@@ -155,21 +154,20 @@ dir.path ().display ().to_string (), "artifact_root" : artifact_root.display ().
 initial_state, "workflow_yaml_path" : workflow_path, "agent_catalog_yaml_path" : catalog_path, "workflow_snapshot_json" : compiled.workflow_snapshot_json,
 "catalog_snapshot_json" : compiled.catalog_snapshot_json, "workflow_snapshot_hash" : compiled.workflow_snapshot_hash, "catalog_snapshot_hash" : compiled.
 catalog_snapshot_hash, "chainworks_meta_root" : meta_root.display ().to_string (), } ))?; runs::insert (&pool, &run).await?; Ok (FrozenRun { pool, run_id,
-database_url, _dir : dir } ) } async fn full_flow (transport : &str) -> Result < () > { full_flow_with_review_storage (transport, false).await } async fn
-full_flow_with_review_storage (transport : &str, postgres : bool) -> Result < () > { run_fixture (transport, postgres, false).await }
+database_url, _dir : dir } ) }
 /// Corrupt just the physical projection in the verified test namespace.
 async fn lose_version (pool : &sqlx::PgPool, run : RunId, source : &Value) -> Result < () > { let fault = crate::pg_fixture::server ().await?; crate::
 pg_fixture::require_owner (pool, fault.clone ()).await?; let store = db::session_store::connection::identity (&mut * pool.acquire ().await?).await?; let
 removed = sqlx::query ("DELETE FROM public.workflow_output_versions WHERE store_id=$1 AND run_id=$2 AND name=$3 AND generation=$4 AND sha256=$5", ).bind (
 store).bind (run.to_string ()).bind (source ["name"].as_str ().context ("missing source name")?).bind (source ["producing_generation"].as_i64 ().context (
 "missing generation")?).bind (source ["source_sha256"].as_str ().context ("missing source digest")?).execute (&fault).await?; assert_eq !(removed.
-rows_affected (), 1); fault.close ().await; Ok (()) } async fn run_fixture (transport : &str, postgres : bool, retry_usage : bool) -> Result < () > {
-run_fixture_with_cold (transport, postgres, retry_usage, None).await } async fn assert_source_restored (pool : &sqlx::PgPool, run_id : RunId, source : &Value,
+rows_affected (), 1); fault.close ().await; Ok (()) } async fn run_fixture (postgres : bool, retry_usage : bool) -> Result < () > {
+run_fixture_with_cold (postgres, retry_usage, None).await } async fn assert_source_restored (pool : &sqlx::PgPool, run_id : RunId, source : &Value,
 expected_content : &str, marker : &str, ctx_msg : &str, ) -> Result < () > { let restored = workflow_outputs::read_at (pool, run_id, source ["name"].as_str ()
 .unwrap (), source ["producing_generation"].as_i64 ().unwrap ()).await?.context (ctx_msg.to_owned ())?; assert_eq !(restored.sha256, source ["source_sha256"])
 ; assert_eq !(restored.content, expected_content); assert !(stages::list_by_run (pool, run_id).await?.iter ().any (| s | s.validation_failure_json.as_ref ().
-is_some_and (| t | t.contains (marker)))); Ok (()) } async fn run_fixture_with_cold (transport : &str, postgres : bool, retry_usage : bool, cold_case : Option
-< cold_fan_in::Case >, ) -> Result < () > { let FrozenRun { mut pool, run_id, database_url, _dir } = frozen_run (transport, false).await?; let route = db::
+is_some_and (| t | t.contains (marker)))); Ok (()) } async fn run_fixture_with_cold (postgres : bool, retry_usage : bool, cold_case : Option
+< cold_fan_in::Case >, ) -> Result < () > { let FrozenRun { mut pool, run_id, database_url, _dir } = frozen_run (false).await?; let route = db::
 review_storage::route (&pool, run_id).await?; anyhow::ensure !(route.backend == db::review_storage::POSTGRES_BACKEND && route.epoch == 1 && route.state ==
 "active", "missing_postgresql_route"); let state = Arc::new (Mutex::new (FlowState::default ())); let start_runtime = | pool : &sqlx::PgPool | { let events =
 engine::event_bus::new_bus (128); let queue = WorkQueue::new (pool.clone ()); let orchestrator = Arc::new (Orchestrator::new (pool.clone (), events.clone (),
@@ -179,19 +177,19 @@ orchestrator, executor) } ; let (mut orchestrator, mut executor) = start_runtime
 mut checked_continuation, mut retried, mut checked_first_delivery, mut cold_applied) = (false, false, false, false); let (mut reconstructed_source, mut
 retained_source_reconstructed) = (None, None::< (Value, String) >); state.lock ().unwrap ().reject_first_writer = retry_usage; let deadline = tokio::time::
 Instant::now () + std::time::Duration::from_secs (240); loop { anyhow::ensure !(tokio::time::Instant::now () < deadline,
-"{transport}: runtime flow did not settle before bounded deadline"); let cold_ready = { let o = state.lock ().unwrap (); o.review_calls == 8 && o.aggregates
+"runtime flow did not settle before bounded deadline"); let cold_ready = { let o = state.lock ().unwrap (); o.review_calls == 8 && o.aggregates
 == 1 } ; if let Some (case) = cold_case.filter (| _ | !cold_applied && cold_ready) { drop (executor); drop (orchestrator); let origin = state.lock ().unwrap (
 ).origin_a.clone ().context ("cold fan-in lacks genuine retained origin")?; let mut cold = cold_fan_in::reopen (&pool, run_id, _dir.path (), case, &origin).
 await?; pool = cold.pool.clone (); anyhow::ensure !(postgres && !retry_usage, "incompatible cold scenario"); (orchestrator, executor) = start_runtime (&pool);
 cold.verify_attempt (&executor, &state, run_id).await?; if case.semantic_failure () { db::review_storage::validation_prefetch::shutdown (&pool).await?; cold.
 backend.close ().await; pool.close ().await; cold.cleanup.await??; return Ok (()); } cold_cleanup = Some ((cold.backend, cold.cleanup)); cold_applied = true;
-} if transport == "versioned_api" && !postgres && reconstructed_source.is_none () { for item in work_items::list_by_run (&pool, run_id).await?.into_iter ().
+} if !postgres && reconstructed_source.is_none () { for item in work_items::list_by_run (&pool, run_id).await?.into_iter ().
 filter (| i | i.status == db::work_item::WorkItemStatus::Pending) { let payload : Value = serde_json::from_str (&item.payload_json)?; if payload ["task_name"]
 != "refine_proposal" { continue; } let corpus_ref = payload ["p113_review_context"] ["inputs"].as_array ().context ("missing actual queued handoff")?.iter ().
 find (| r | r ["name"] == "review_corpus_bundle_v2").context ("queued corpus missing")?; let corpus = workflow_outputs::read_at (&pool, run_id,
 "review_corpus_bundle_v2", corpus_ref ["producing_generation"].as_i64 ().unwrap ()).await?.unwrap (); let manifest : Value = serde_json::from_str (&corpus.
 content)?; let source = manifest ["selected_review_versions"] [1].clone (); lose_version (&pool, run_id, &source).await?; reconstructed_source = Some (source)
-; break; } } if transport == "versioned_api" && !postgres && retained_source_reconstructed.is_none () && state.lock ().unwrap ().aggregates == 2 { for item in
+; break; } } if !postgres && retained_source_reconstructed.is_none () && state.lock ().unwrap ().aggregates == 2 { for item in
 work_items::list_by_run (&pool, run_id).await?.into_iter ().filter (| i | i.status == db::work_item::WorkItemStatus::Pending) { let payload : Value =
 serde_json::from_str (&item.payload_json)?; if !payload ["task_name"].as_str ().is_some_and (| t | t.starts_with ("dynamic_review_")) { continue; } assert !(
 payload.get ("p113_reviewer_assignment").is_none (), "fresh reviewer queue still embeds the assignment"); assert !(payload ["reviewer_assignment_ref"].
@@ -206,8 +204,8 @@ session_store::flush_execution (&pool).await?; let point = db::review_storage::r
 ); break; } } if !checked_continuation && state.lock ().unwrap ().aggregates == 2 { let view = db::repos::review_context::readback (&pool, run_id).await?; if
 let Some (origin) = view.passes.iter ().find (| p | p.items.iter ().any (| i | i.item_id == "mutable" && i.item_revision == 2)) { let statuses : BTreeMap < _,
 _ > = origin.items.iter ().map (| i | (i.item_id.as_str (), i.status)).collect (); use domain::review_context::ReviewItemStatus::*; assert_eq !(statuses [
-"merged"], Verified, "{transport}: aggregator invalidated verified sibling"); assert_eq !(statuses ["open-sibling"], Open,
-"{transport}: aggregator invalidated open sibling"); assert_eq !(statuses ["mutable"], Unverified); assert_eq !((origin.verified_item_count, origin.history.
+"merged"], Verified, "aggregator invalidated verified sibling"); assert_eq !(statuses ["open-sibling"], Open,
+"aggregator invalidated open sibling"); assert_eq !(statuses ["mutable"], Unverified); assert_eq !((origin.verified_item_count, origin.history.
 len (), origin.answered_item_count, origin.decisions.len ()), (1, 12, 3, 12)); let merged = origin.scope_plan.items.iter ().find (| i | i.item_id == "merged")
 .unwrap (); let obligation = merged.obligation.as_ref ().unwrap (); assert !(!obligation.required && obligation.owner_class == "proposal_writer" && obligation
 .status_basis == "Selected reviewers identified the finding"); assert_eq !(merged.criteria.len (), 4); let (mut sources, mut criterion_ids) = (std::
@@ -253,20 +251,20 @@ list_by_run (&reopened, run_id).await?.into_iter ().find (| i | i.kind == db::wo
 payload_json).ok ().is_some_and (| p | p ["stage_execution_id"] == sample ["stage_execution_id"])).context ("missing queued writer")?; let start = serde_json
 ::from_str::< Value > (&invoke.payload_json)? ["p113_package_started_at_us"].as_i64 ().unwrap (); assert_eq !(sample ["started_at_us"], start); assert_eq !(
 sample ["duration_us"], sample ["finished_at_us"].as_i64 ().unwrap () - start); } eprintln !(
-"{transport} writer retries: {} actual calls, 74 input/20 output/22 cached; two delivery samples, p95 {} µs", writers.len (), distribution ["released"] [
+"writer retries: {} actual calls, 74 input/20 output/22 cached; two delivery samples, p95 {} µs", writers.len (), distribution ["released"] [
 "p95_us"]); return Ok (()); } if run.status == RunStatus::Completed { break; } if run.status == RunStatus::Blocked { if retry_usage && !retried && state.lock
 ().unwrap ().writer_execution_ids.len () == 1 { use domain::commands::{ CallerContext, Command, RetryStageCmd } ; let handler = engine::command_handler::
 CommandHandler::new (pool.clone (), engine::event_bus::new_bus (32), WorkQueue::new (pool.clone ())); handler.handle (Command::RetryStage (RetryStageCmd {
 run_id, stage_id : "state_5_proposal_refined".into (), consume_quota_budget_now : false, agent_execution_id : None, legacy_discovery_override_policy : None,
 legacy_discovery_override_reason : None, operator_instruction : None, request_id : Some (uuid::Uuid::new_v4 ().to_string ()), } ), CallerContext::test_fixture
-()).await?; retried = true; continue; } anyhow::bail !("{transport} blocked at {:?}: {:?}", run.current_state, stages::list_by_run (&pool, run_id).await?); }
+()).await?; retried = true; continue; } anyhow::bail !("blocked at {:?}: {:?}", run.current_state, stages::list_by_run (&pool, run_id).await?); }
 match Box::pin (executor.process_next_item ()).await { Ok (false) => { orchestrator.advance_run (run_id).await?; tokio::time::sleep (std::time::Duration::
 from_millis (25)).await; } Ok (true) => { } Err (error) => { if retry_usage && !retried && state.lock ().unwrap ().writer_execution_ids.len () == 1 { continue
 ; } let failures : Vec < (String, String, Option < i64 >, Option < String >, Option < String >) > = sqlx::query_as (
 "SELECT a.agent_id,a.status,f.valid_required_outputs,f.output_settlement,f.failure_kind FROM agent_executions a LEFT JOIN agent_execution_runtime_facts f ON f.agent_execution_id=a.id JOIN stage_executions s ON s.id=a.stage_execution_id WHERE s.run_id=$1"
-, ).bind (run_id.to_string ()).fetch_all (&pool).await?; return Err (error.context (format !("{transport} processing {:?}, facts {failures:?}, stages {:?}",
+, ).bind (run_id.to_string ()).fetch_all (&pool).await?; return Err (error.context (format !("processing {:?}, facts {failures:?}, stages {:?}",
 run.current_state, stages::list_by_run (&pool, run_id).await?))); } } } let run = runs::find_by_id (&pool, run_id).await?.unwrap (); anyhow::ensure !(
-cold_case.is_none () || cold_applied, "cold fan-in checkpoint was not exercised"); assert_eq !(run.status, RunStatus::Completed, "{transport}: {:?}", stages::
+cold_case.is_none () || cold_applied, "cold fan-in checkpoint was not exercised"); assert_eq !(run.status, RunStatus::Completed, "{:?}", stages::
 list_by_run (&pool, run_id).await?); let distribution = db::repos::review_context::readback_json (&pool, run_id).await? ["delivery_distribution"].clone ();
 assert_eq !(distribution ["released"] ["count"], 2, "missing complete seven/eight-input package releases"); assert !(distribution ["released"] ["p95_us"].
 as_u64 ().unwrap () > 0); let state = state.lock ().unwrap (); assert_eq !((state.normalizer_calls, state.aggregates, state.refinements.len (), state.
@@ -281,8 +279,7 @@ assert !(workflow_outputs::read_at (&pool, run_id, "proposal_feedback_coverage",
 "SELECT COUNT(*) FROM review_source_release_admissions WHERE run_id=$1").bind (run_id.to_string ()).fetch_one (&pool).await?; assert !(admitted >= 20); let
 source_restored = reconstructed_source.is_some (); if let Some (source) = reconstructed_source { assert_source_restored (&pool, run_id, &source, source [
 "content"].as_str ().unwrap (), "selection_manifest_reconstructed", "exact source projection was not restored").await?; let enabled : bool = sqlx::
-query_scalar ("SELECT enabled=1 FROM review_context_admission WHERE singleton=1").fetch_one (&pool).await?; assert !(!enabled); } if transport ==
-"versioned_api" && !postgres { let (source, content) = retained_source_reconstructed.context ("old-origin source loss was not exercised")?;
+query_scalar ("SELECT enabled=1 FROM review_context_admission WHERE singleton=1").fetch_one (&pool).await?; assert !(!enabled); } if !postgres { let (source, content) = retained_source_reconstructed.context ("old-origin source loss was not exercised")?;
 assert_source_restored (&pool, run_id, &source, &content, "retained_source_reconstruction_count", "old-origin source was not reconstructed").await?; } assert
 !(work_items::list_by_run (&pool, run_id).await?.iter ().filter (| i | i.kind == db::work_item::WorkItemKind::InvokeAgent).all (| i | i.status == db::
 work_item::WorkItemStatus::Completed)); let shadow_json : Vec < String > = sqlx::query_scalar (
@@ -292,17 +289,16 @@ work_item::WorkItemStatus::Completed)); let shadow_json : Vec < String > = sqlx:
 shadow_sha256.clear (); assert_eq !(db::evidence_spool::sha256_hex (&serde_json::to_vec (&hashed)?), shadow.shadow_sha256); assert_eq !((shadow.status.as_str
 (), shadow.decision.as_str ()), ("pass", "release")); assert !(shadow.access_verified && shadow.mismatch_dimensions.is_empty () && shadow.expected_projection
 == shadow.actual_projection); } let shadow = shadows.last ().context ("missing actual runtime shadow")?; let scope_count : i64 = sqlx::query_scalar (
-"SELECT COUNT(*) FROM review_scope_plans WHERE run_id=$1").bind (run_id.to_string ()).fetch_one (&pool).await?; assert !(scope_count > 0); if transport ==
-"versioned_api" && !postgres { if let Some (dest) = std::env::var_os ("CHAINWORKS_REVIEW_STORAGE_LOAD_SEED") { export_completed_review_load_seed (&pool,
+"SELECT COUNT(*) FROM review_scope_plans WHERE run_id=$1").bind (run_id.to_string ()).fetch_one (&pool).await?; assert !(scope_count > 0); if !postgres { if let Some (dest) = std::env::var_os ("CHAINWORKS_REVIEW_STORAGE_LOAD_SEED") { export_completed_review_load_seed (&pool,
 run_id, std::path::Path::new (&dest)).await?; } } if let Some (report_dir) = std::env::var_os ("CHAINWORKS_REVIEW_CONTEXT_RUNTIME_REPORT") { use std::io::
 Write; let report = json !({ "tested_build" : db::repos::review_context_admission::NativeBuild::capture (cfg !(debug_assertions))?, "schema_version" :
-"review_context_gate_runtime_v1", "transport" : transport, "status" : "pass", "decision" : "release", "run_id" : run_id, "review_pass_id" : shadow.
+"review_context_gate_runtime_v1", "transport" : "versioned_api", "status" : "pass", "decision" : "release", "run_id" : run_id, "review_pass_id" : shadow.
 review_pass_id, "shadow_id" : shadow.shadow_id, "shadow_sha256" : shadow.shadow_sha256, "admission_revision" : shadow.admission_revision,
 "ordinary_input_count" : state.refinements [0].len (), "split_input_count" : state.refinements [1].len (), "initial_normalizer" : state.normalizer_calls == 1,
 "source_restored" : source_restored, "scope_count" : scope_count, "shadow_result" : shadow, "source_refs" : shadow.expected_projection ["sources"],
 "shadow_results" : shadows, } ); let report_dir = std::path::PathBuf::from (report_dir); std::fs::create_dir_all (&report_dir)?; let mut options = std::fs::
 OpenOptions::new (); options.write (true).create_new (true); #[cfg (unix)] { use std::os::unix::fs::OpenOptionsExt; options.mode (0o600); } let mut file =
-options.open (report_dir.join (format !("{transport}.json")))?; file.write_all (&serde_json::to_vec_pretty (&report)?)?; file.sync_all ()?; } drop (state); if
+options.open (report_dir.join ("versioned_api.json"))?; file.write_all (&serde_json::to_vec_pretty (&report)?)?; file.sync_all ()?; } drop (state); if
 let Some ((reader, cleanup)) = cold_cleanup { db::review_storage::validation_prefetch::shutdown (&pool).await?; reader.close ().await; pool.close ().await;
 cleanup.await??; } Ok (()) } async fn export_completed_review_load_seed (pool : &sqlx::PgPool, run_id : RunId, destination : &std::path::Path) -> Result < ()
 > { use db::{ repos::review_source_access::Recipient, review_storage::accepted_list } ; anyhow::ensure !(runs::find_by_id (pool, run_id).await?.unwrap ().
@@ -326,13 +322,10 @@ Result < () > {
 // BackgroundExecutor's full production future needs the same headroom as
 // the repository's managed full-suite gate (RUST_MIN_STACK).
 std::thread::Builder::new ().name (name).stack_size (16 * 1024 * 1024).spawn (move || { let runtime = tokio::runtime::Builder::new_current_thread ().
-enable_all ().build ()?; f (&runtime) } )?.join ().expect ("review context fixture thread panicked") } fn run_flow_test (transport : &'static str) -> Result <
-() > { spawn_flow_thread (format !("p113-{transport}"), move | rt | rt.block_on (full_flow (transport))) } #[test] fn
-review_context_api_normal_flow_round_trips_three_reviews_and_both_refine_routes () -> Result < () > { run_flow_test ("versioned_api") } #[test] fn
-review_context_file_normal_flow_round_trips_three_reviews_and_both_refine_routes () -> Result < () > { run_flow_test ("files") } #[test] #[ignore =
+enable_all ().build ()?; f (&runtime) } )?.join ().expect ("review context fixture thread panicked") }  #[test] fn
+review_context_api_normal_flow_round_trips_three_reviews_and_both_refine_routes () -> Result < () > { spawn_flow_thread ("p113-versioned_api".into (), | rt | rt.block_on (run_fixture (false, false))) }  #[test] #[ignore =
 "requires isolated PostgreSQL; executed by review-storage gate"] fn review_storage_postgres_native_review_settlement_round_trips () -> Result < () > {
-spawn_flow_thread ("review-storage-native-settlement".into (), | rt | { rt.block_on (full_flow_with_review_storage ("versioned_api", true)) } ) } #[test] fn
-rejected_and_retried_writer_calls_retain_actual_usage_after_restart () -> Result < () > { spawn_flow_thread ("review-context-usage".into (), | rt | { for
-transport in ["files", "versioned_api"] { rt.block_on (run_fixture (transport, false, true))?; } Ok (()) } ) } #[path = "review_context/p070.rs"] mod p070; #[
+spawn_flow_thread ("review-storage-native-settlement".into (), | rt | { rt.block_on (run_fixture (true, false)) } ) } #[test] fn
+rejected_and_retried_writer_calls_retain_actual_usage_after_restart () -> Result < () > { spawn_flow_thread ("review-context-usage".into (), | rt | rt.block_on (run_fixture (false, true)) ) } #[path = "review_context/p070.rs"] mod p070; #[
 path = "review_context/shared_token.rs"] mod shared_token; #[path = "review_context/staged_aggregate.rs"] mod staged_aggregate; #[path =
 "review_context/cold_fan_in.rs"] mod cold_fan_in; #[cfg (test)] use db::test_postgres as pg_fixture;

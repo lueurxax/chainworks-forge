@@ -154,7 +154,6 @@ async fn start(root: &Path, repo: &str, target: String) -> Release {
         run.agent_catalog_yaml_path.as_deref().unwrap(),
     )
     .unwrap();
-    assert!(plan.versioned_outputs);
     let inputs = plan.states[GATE].post_approval_tasks[0].inputs.clone();
     run.workflow_snapshot_json = Some(plan.workflow_snapshot_json);
     run.workflow_snapshot_hash = Some(plan.workflow_snapshot_hash);

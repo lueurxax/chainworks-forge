@@ -9,7 +9,7 @@ use acp::{
         antigravity::AntigravityAdapter, claude::ClaudeAgentAdapter, codex::CodexAdapter,
         AcpAdapter,
     },
-    input_context::{bind_request_manifest, InputManifest, WorkflowInput},
+    input_context::{validate_request, InputManifest, WorkflowInput},
     DiscoveredArtifactSourceKind, ExecutionRequest,
 };
 use anyhow::{ensure, Context, Result};
@@ -121,7 +121,6 @@ async fn p117_all_shipped_profiles_exchange_versioned_records_through_real_adapt
         examples.join("agents/agents.yaml").to_str().unwrap(),
     )?
     .into_plan();
-    ensure!(plan.versioned_outputs);
     let catalog: Value = serde_json::from_str(&plan.catalog_snapshot_json)?;
     let profiles = catalog["backend_profiles"]
         .as_object()
@@ -169,7 +168,7 @@ async fn p117_all_shipped_profiles_exchange_versioned_records_through_real_adapt
             ..input.clone()
         };
         rejected.input_manifest = Some(InputManifest::from_workflow_records(run, vec![failure]));
-        bind_request_manifest(&mut rejected)?;
+        validate_request(&rejected)?;
         let rejection = tokio::time::timeout(Duration::from_secs(15), adapter.execute(rejected))
             .await
             .with_context(|| format!("adapter refusal timeout for {id}"))??;
@@ -193,7 +192,7 @@ async fn p117_all_shipped_profiles_exchange_versioned_records_through_real_adapt
             run,
             vec![input.clone()],
         ));
-        bind_request_manifest(&mut request)?;
+        validate_request(&request)?;
         let result = tokio::time::timeout(Duration::from_secs(15), adapter.execute(request))
             .await
             .with_context(|| format!("adapter timeout for {id}"))?

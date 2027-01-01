@@ -322,10 +322,8 @@ async fn incomplete_prefix_needs_fresh_authorization_before_body() -> Result<()>
 async fn revoke_waits_for_physical_read_after_socket_close() -> Result<()> {
     let mut f = Fixture::create().await?;
     let (scope, _runtime, state, run) = start_fixture(&mut f).await?;
-    let path = f._temp.path().join("physical-read");
-    std::fs::write(&path, "owned body")?;
     let (release, hold) = std::sync::mpsc::channel();
-    *scope.hooks.file_gate.lock().unwrap() = Some((path, hold));
+    *scope.hooks.body_gate.lock().unwrap() = Some(hold);
     send_read(&state, &f)?;
     tokio::time::timeout(IDLE, scope.hooks.fetch_started.notified()).await?;
     let closing = tokio::spawn({ let scope = scope.clone(); async move { scope.revoke().await } });

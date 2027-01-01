@@ -59,10 +59,10 @@ native_received_at_ms = arrival, "review_storage_native_arrival"); #[cfg (test)]
 agent_execution_id, "expected_generation" : facts.generation, "idempotency_key" : args.idempotency_key } ) } protocol::READ | "workflow_inputs_read_exact" =>
 { let source = serde_json::from_str::< protocol::ExactRead > (call.arguments.get ())?.into_ref ()?; ensure !(facts.visible_inputs.get (&source.name) == Some (
 &source), "source_not_declared"); let input = scope.record.prepare_input (&source, &scope.sources).await?; #[cfg (test)] let wait = scope.hooks.fetch_wait.
-lock ().unwrap ().take (); let read = async { #[cfg (test)] tests::pending_pool_read (wait, scope.hooks.fetch_started.clone (), scope.hooks.fetch_count.clone
-(), ).await?; #[cfg (test)] { let gate = scope.hooks.file_gate.lock ().unwrap ().take (); if let Some ((path, release)) = gate { let started = scope.hooks.
-fetch_started.clone (); db::repos::workflow_outputs::scoped_body_read::native_file (move || { started.notify_one (); release.recv ()?; Ok (std::fs::read (path
-)?) } ).await?; } } crate::workflow_bundle::read_scoped_input (&input).await } ; let record = timeout (Duration::from_secs (2), db::repos::workflow_outputs::
+lock ().unwrap ().take (); #[cfg (test)] let lease = operation.clone (); let read = async { #[cfg (test)] tests::pending_pool_read (wait, scope.hooks.fetch_started.clone (), scope.hooks.fetch_count.clone
+(), ).await?; #[cfg (test)] { let gate = scope.hooks.body_gate.lock ().unwrap ().take (); if let Some (release) = gate { let started = scope.hooks.
+fetch_started.clone (); tokio::task::spawn_blocking (move || { let _lease = lease; started.notify_one (); release.recv () } )
+.await??; } } input.contents ().await } ; let record = timeout (Duration::from_secs (2), db::repos::workflow_outputs::
 scoped_body_read::with_owner (operation, read), ).await??; ensure !(record.run_id == source.run_id && record.generation == source.producing_generation &&
 record.name == source.name && record.content.len () <= FRAME_LIMIT && record.sha256 == source.source_sha256 && db::evidence_spool::sha256_hex (record.content.
 as_bytes ()) == source.source_sha256, "source_read_integrity"); return Ok (Some (json !({ "content" : [{ "type" : "text", "text" : record.content } ],

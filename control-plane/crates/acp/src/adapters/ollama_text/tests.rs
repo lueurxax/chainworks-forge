@@ -144,7 +144,7 @@ async fn bounded_http_rejects_noncanonical_output_envelopes_after_one_send() {
 
 #[test]
 fn strict_envelope_accepts_one_canonical_amendment() {
-    let outputs = output::parse(r#"{"CHAINWORKS_OUTPUT":{"proposal_draft_amendment":{"operations":[]}}}"#, &[]).unwrap();
+    let outputs = output::parse(r#"{"CHAINWORKS_OUTPUT":{"proposal_draft_amendment":{"operations":[]}}}"#).unwrap();
     assert_eq!(outputs.len(), 1);
     assert_eq!(outputs[0].name, "proposal_draft_amendment");
     assert_eq!(outputs[0].content, br#"{"operations":[]}"#);
@@ -190,72 +190,14 @@ async fn bounded_http_does_not_dispatch_without_exact_model_catalog() {
 }
 
 #[tokio::test]
-async fn bounded_http_writes_only_precreated_private_bundle_and_returns_strict_refs() {
-    use domain::discovery::{AuthorizedRoot, ExpectedOutputRole, ExpectedOutputSpec, OutputReusePolicy, OutputRootClass, SourceGenerationOwner};
-    use std::{fs::{DirBuilder, OpenOptions}, os::unix::fs::{DirBuilderExt, OpenOptionsExt}, path::PathBuf};
-    struct Cleanup(PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
-    }
-
+async fn bounded_http_refuses_a_request_that_asks_for_output_files() {
     let workspace = tempfile::tempdir().unwrap();
     let mut request = request(workspace.path());
-    let base = std::env::temp_dir().canonicalize().unwrap().join(format!(
-        "chainworks-file-{}-{}-{}", request.run_id, request.agent_execution_id.unwrap(), uuid::Uuid::new_v4()
-    ));
-    DirBuilder::new().mode(0o700).create(&base).unwrap();
-    let private = Cleanup(base);
-    let sibling = private.0.join("untouched");
-    std::fs::write(&sibling, b"caller owned").unwrap();
-    let outputs = [
-        ("proposal_current", "proposal body"),
-        ("proposal_revision_summary", "summary body"),
-        ("proposal_feedback_coverage", "coverage body"),
-    ];
-    for (name, _) in outputs {
-        let path = private.0.join(name);
-        OpenOptions::new().create_new(true).write(true).mode(0o600).open(&path).unwrap();
-        let target_path = path.to_string_lossy().into_owned();
-        request.expected_output_paths.push(target_path.clone());
-        request.expected_outputs.push(ExpectedOutputSpec {
-            output_name: name.into(), output_role: ExpectedOutputRole::Machine, target_path,
-            companion_of: None, display_label: name.into(), contract_id: None, required: true,
-            reuse_policy: OutputReusePolicy::MustProduce, max_bytes: 128, aggregate_acceptance_cap_bytes: 512,
-            authorized_roots: vec![AuthorizedRoot { root_class: OutputRootClass::ControlPlaneGenerated, root_path: private.0.to_string_lossy().into_owned() }],
-            source_generation_owner: SourceGenerationOwner::Agent,
-        });
-    }
-    let records = request.input_manifest.as_ref().unwrap().workflow_records().unwrap().to_vec();
-    request.input_manifest = Some(crate::input_context::InputManifest::from_workflow_records_for_file_outputs(
-        request.run_id, records, &request.expected_output_paths, &request.expected_outputs,
-    ));
-    request.p079_repair_canonical_paths = Some(request.expected_output_paths.clone());
+    request.expected_output_paths = vec![workspace.path().join("proposal_current").to_string_lossy().into_owned()];
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let adapter = OllamaTextAdapter { endpoint: listener.local_addr().unwrap() };
-    let observer = Arc::new(Observer::default());
-    let replaced = private.0.join("proposal_current");
-    std::fs::remove_file(&replaced).unwrap();
-    std::os::unix::fs::symlink(&sibling, &replaced).unwrap();
-    assert!(adapter.execute_observed(request.clone(), observer.as_ref()).await.is_err());
+    let observer = Observer::default();
+    assert!(adapter.execute_observed(request, &observer).await.is_err());
     assert_eq!(observer.0.load(Ordering::SeqCst), 0);
     assert!(tokio::time::timeout(Duration::from_millis(100), listener.accept()).await.is_err());
-    std::fs::remove_file(&replaced).unwrap();
-    OpenOptions::new().create_new(true).write(true).mode(0o600).open(replaced).unwrap();
-    let content = outputs.into_iter().map(|(n, b)| (n.to_owned(), json!(b))).collect::<serde_json::Map<_, _>>();
-    let fixture = tokio::spawn(fake_model(listener, observer.clone(), json!({"CHAINWORKS_OUTPUT":content}), false));
-    let result = adapter.execute_observed(request, observer.as_ref()).await.unwrap();
-    fixture.await.unwrap();
-    assert_eq!(observer.0.load(Ordering::SeqCst), 2);
-    assert_eq!(result.pre_prompt_expected_outputs.len(), 3);
-    for artifact in result.discovered_artifacts {
-        let (_, text) = outputs.iter().find(|(n, _)| *n == artifact.name).unwrap();
-        let expected = private.0.join(&artifact.name);
-        let manifest: serde_json::Value = serde_json::from_slice(&artifact.content).unwrap();
-        assert_eq!(manifest["mode"], "direct_file_ref");
-        assert_eq!(manifest["path"], json!(expected));
-        assert_eq!(manifest["sha256"], format!("{:x}", Sha256::digest(text)));
-        assert_eq!(manifest["size_bytes"], text.len());
-        assert_eq!(std::fs::read_to_string(expected).unwrap(), *text);
-    }
-    assert_eq!(std::fs::read(sibling).unwrap(), b"caller owned");
 }

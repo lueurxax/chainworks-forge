@@ -1491,7 +1491,7 @@ async fn attach_p031_artifact_payload_from_metadata( pool: &PgPool, authorizatio
         artifact, estimated_preview_bytes, *bulk_preview_budget_remaining, "before_read", ) { return; }
     let Some(run) = run else { warn!(artifact_id = %artifact.id.as_str(), "P031 artifact payload unavailable: missing run metadata");
         mark_payload_unavailable(artifact, "Run metadata was unavailable for artifact readback"); return; };
-    let preview = if file_path.starts_with("chainworks://") { match engine::workflow_bundle::read_artifact_uri(pool, run.id, file_path).await {
+    let preview = if file_path.starts_with("chainworks://") { match db::repos::workflow_outputs::read_artifact_uri(pool, run.id, file_path).await {
             Ok(row) => p031_artifact_payload_preview(row.content.as_bytes()), Err(error) => Err(io::Error::other(error.to_string())), } } else {
         match authorization.sources.first() { Some(db::repos::review_source_access::SourceProvenance::FileGeneration { generation_id, source_sha256, .. }) =>
                 verified_generation_preview(pool, run.id, generation_id, source_sha256, size_bytes).await,

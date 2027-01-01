@@ -75,7 +75,7 @@ fn condition(plan: &RunPlan, stage: &str, expression: &str) -> Result<()> {
     let mut pending = vec![expression];
     while let Some(value) = pending.pop() {
         let malformed = || { reject(stage, "transition", value, "unsupported condition expression",) };
-        match parse(value, true).ok_or_else(malformed)? {
+        match parse(value).ok_or_else(malformed)? {
             Expression::Boolean(_) | Expression::Approval { .. } => (),
             Expression::Connective { left, right, .. } => { pending.push(right); pending.push(left); }
             Expression::Exists(name) => binding(plan, stage, "transition", name)?,
@@ -101,17 +101,8 @@ fn schema(stage: &str, kind: &str, value: &str, expected: &str) -> Result<()> {
 
 /// Applied to every state, including conditional retries, failure routes,
 /// post-approval native tasks, dynamic reviewers and escalation profiles.
-/// Legacy file snapshots keep their historical rules.
 pub fn validate(plan: &RunPlan) -> Result<()> {
-    validate_for_source(plan, false)
-}
-
-pub(crate) fn validate_for_source(plan: &RunPlan, frozen: bool) -> Result<()> {
-    if !plan.versioned_outputs { return Ok(()); }
-    if plan.variables.get("p114_proposal_file_control").and_then(|v| v.as_bool())
-        == Some(true)
-    { return Err(reject("workflow", "transport", "atomic_v1", "P114 file control",)); }
-    validate_bindings(plan, true, frozen)
+    validate_bindings(plan, false)
 }
 
 fn ordered_states(plan: &RunPlan) -> Vec<&CompiledState> {
@@ -121,8 +112,7 @@ fn ordered_states(plan: &RunPlan) -> Vec<&CompiledState> {
 }
 
 fn targeted_repair(plan: &RunPlan) -> bool {
-    plan.versioned_outputs
-        && plan.variables.get("p114_targeted_repair").and_then(|v| v.as_bool())
+    plan.variables.get("p114_targeted_repair").and_then(|v| v.as_bool())
             == Some(true)
 }
 
@@ -130,9 +120,6 @@ fn targeted_repair(plan: &RunPlan) -> bool {
 /// profile. Historical snapshots and in-process fixtures retain their bindings
 /// and the executor still checks the actual adapter before dispatch.
 pub(crate) fn validate_new_run_profiles(plan: &RunPlan) -> Result<()> {
-    if !plan.versioned_outputs {
-        return validate_profiles(plan, &ordered_states(plan), false);
-    }
     if !targeted_repair(plan) {
         return Ok(());
     }
@@ -196,11 +183,9 @@ fn validate_profiles(plan: &RunPlan, states: &[&CompiledState], frozen: bool) ->
         for task in &state.post_approval_tasks { check(&state.id, &task.agent, None)?; }
     }
     let dynamic = states.iter().find(|state| state.dynamic_parallel.is_some());
-    if dynamic.is_some() || plan.versioned_outputs {
-        let stage = dynamic.map_or("dynamic_review", |state| state.id.as_str());
-        for candidate in plan.dynamic_candidate_bindings.iter().filter(|c| c.enabled_for_proposal_review)
-        { let agent: ResolvedAgent = serde_json::from_str(&candidate.resolved_agent_snapshot_json)?; check(stage, &agent, None)?; }
-    }
+    let stage = dynamic.map_or("dynamic_review", |state| state.id.as_str());
+    for candidate in plan.dynamic_candidate_bindings.iter().filter(|c| c.enabled_for_proposal_review)
+    { let agent: ResolvedAgent = serde_json::from_str(&candidate.resolved_agent_snapshot_json)?; check(stage, &agent, None)?; }
     let catalog: serde_json::Value = serde_json::from_str(&plan.catalog_snapshot_json)?;
     for policy in plan.escalation_policies.iter().filter(|p| p.enabled_default)
     {
@@ -217,7 +202,7 @@ fn validate_profiles(plan: &RunPlan, states: &[&CompiledState], frozen: bool) ->
     Ok(())
 }
 
-pub(crate) fn validate_bindings(plan: &RunPlan, strict_api: bool, frozen: bool) -> Result<()> {
+pub(crate) fn validate_bindings(plan: &RunPlan, frozen: bool) -> Result<()> {
     let states = ordered_states(plan);
     validate_profiles(plan, &states, frozen)?;
     for state in states {
@@ -251,7 +236,6 @@ pub(crate) fn validate_bindings(plan: &RunPlan, strict_api: bool, frozen: bool) 
                     return Err(reject(&state.id, "retry", &input.from_state, "conditional source state does not exist",));
                 };
                 condition(plan, &state.id, &input.when)?;
-                if !strict_api { continue; }
                 // The incoming transition pins all writer inputs before any destination work runs.
                 if task.task_name != "refine_proposal"
                     || task.agent.agent_id != "proposal_writer"

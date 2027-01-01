@@ -117,8 +117,7 @@ primary_prompt : String = serde_json::from_str (primary_prompts.trim_end ())?; l
 ::from_str (primary_record)?; assert_eq !(primary_record_json ["forge_workflow_input"] ["name"], "approved_proposal"); let payload : String = sqlx::
 query_scalar ("SELECT payload_json FROM work_items WHERE id=$1").bind (&claim.work_item_id).fetch_one (&pool).await?; let payload : serde_json::Value =
 serde_json::from_str (&payload)?; let generation = payload ["workflow_output_generation"].as_i64 ().context ("missing durable generation")?; assert_eq !(
-payload ["workflow_output_execution"], claim.agent_execution_id.to_string ()); assert !(acp::input_context::manifest_from_prompt (payload ["prompt"].as_str ()
-.unwrap ())?.is_none ()); let session : String = sqlx::query_scalar ("SELECT session_generation_id FROM agent_executions WHERE id=$1").bind (claim.
+payload ["workflow_output_execution"], claim.agent_execution_id.to_string ()); let session : String = sqlx::query_scalar ("SELECT session_generation_id FROM agent_executions WHERE id=$1").bind (claim.
 agent_execution_id.to_string ()).fetch_one (&pool).await?; assert !(manager.has_live_session (&session, Some ("p116-acp-session")).await); if route !=
 ContinuationRoute::Live { manager.close_session (&session).await?; } let prompt_sent = db::test_postgres::WriteProbe::install (&pool, "publication_guards",
 "UPDATE", "NEW.relation='control_agent_work_continuations' AND NEW.facts->>'status'='prompt_sent'", "INSERT INTO @log@(entry) VALUES (NEW.facts->>'id')", ).
