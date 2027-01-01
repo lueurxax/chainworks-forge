@@ -13,9 +13,13 @@ pub struct Retried {pub work_id: String, pub requested_mono_us: u64, pub schedul
 pub(crate) fn intent(command: &RetryStageCmd) -> Result<String> {ensure!(command.agent_execution_id.is_none() && !command.consume_quota_budget_now
             && command.legacy_discovery_override_policy.is_none() && command.legacy_discovery_override_reason.is_none()
             && command.operator_instruction.is_none() && !command.stage_id.is_empty() && uuid::Uuid::parse_str(&command.stage_id).is_err(),
-        "manual_retry_scope_changed"); let fields = std::collections::BTreeMap::from([("command", json!("stages.retry")), ("run_id", json!(command.run_id)),
-        ("stage_id", json!(command.stage_id)), ("consume_quota_budget_now", json!(false)), ("legacy_discovery_override_policy", Value::Null),
-        ("legacy_discovery_override_reason", Value::Null), ("operator_instruction", Value::Null),]); Ok(sha256_hex(&serde_json::to_vec(&fields)?))}
+        "manual_retry_scope_changed"); stage_intent(command)}
+/// Hash of a full stage retry that carries no free text.
+pub(crate) fn stage_intent(command: &RetryStageCmd) -> Result<String> {
+    let fields = std::collections::BTreeMap::from([("command", json!("stages.retry")), ("run_id", json!(command.run_id)),
+        ("stage_id", json!(command.stage_id)), ("consume_quota_budget_now", json!(command.consume_quota_budget_now)),
+        ("legacy_discovery_override_policy", Value::Null), ("legacy_discovery_override_reason", Value::Null), ("operator_instruction", Value::Null),]);
+    Ok(sha256_hex(&serde_json::to_vec(&fields)?))}
 impl ManualRetry<'_> {fn validate(&self) -> Result<&str> {let c = self.command; let request = operator::validate_request_id(c.request_id.as_deref(),
             "missing_retry_request_id", "invalid_retry_request_id",)?; ensure!(self.caller.principal_class == PrincipalClass::Operator
                 && !self.caller.principal_id.is_empty() && self.caller.mcp_idempotency_key.is_none() && self.caller.mcp_idempotency_request_hash.is_none(),

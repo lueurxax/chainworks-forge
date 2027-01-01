@@ -191,6 +191,7 @@ async fn quota_ledger_elapsed_auto_resume_schedules_stage_retry_once() {
     let retry_stage_count = stages::list_by_run(&pool, run_id).await.unwrap().into_iter().filter(|s| s.stage_id == "implementation" && s.attempt_number > 1)
         .count();
     assert_eq!(retry_stage_count, 1, "auto retry must be idempotent");
+    db::session_store::Execution::verify_startup(&pool).await.expect("the database must open after an automatic retry");
 }
 
 #[tokio::test]

@@ -12,6 +12,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{mpsc, Condvar, Mutex, MutexGuard, OnceLock};
 use tokio::sync::Notify;
 
+mod retry_restart;
+
 fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> { value.lock().unwrap_or_else(|error| error.into_inner()) }
 
 #[derive(Default)]
