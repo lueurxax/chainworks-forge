@@ -15,10 +15,14 @@ from pathlib import Path
 import yaml
 from common import Lab, REPO, digest_file, outcome, resources, version, versioned_workflow, write
 
+if str(REPO / 'scripts') not in sys.path:
+    sys.path.append(str(REPO / 'scripts'))
+from review_storage_fixture import approval_request
+
 GATE = 'state_11_manual_release'
 END = 'state_12_workflow_complete'
 SEED = 'fixture_release_handoff'
-SETUP_APPROVAL = 'fixture_proposal_approval'
+SETUP_APPROVAL = 'state_6_implementation_approval'
 FREEZE = 'fixture_freeze_preconditions'
 HERE = Path(__file__).resolve()
 SOURCE = REPO / 'examples/workflows/full-mvp-live.yaml'
@@ -28,6 +32,21 @@ PROPOSAL = json.dumps({'title':'Controlled release fixture','description':'Publi
     separators=(',',':'),sort_keys=True)
 SEEDS = {
     'proposal_current': PROPOSAL,
+    'proposal_review_summary': {
+        'pass': True, 'average_score': 9.0, 'aggregate_score': 9.0, 'min_individual_score': 9.0,
+        'blocker_count': 0, 'blocking_issues': [], 'blocking_required_changes': [],
+        'advisory_follow_ups': [], 'recurring_themes': [],
+        'summary': 'Controlled release fixture review summary.', 'decision': 'approved',
+    },
+    'proposal_decomposition_plan': {
+        'schema_version': 'proposal_decomposition_plan_v1',
+        'requires_split': False, 'implementation_start_decision': 'ready_with_declared_boundaries',
+        'summary': 'Controlled release fixture scope.',
+    },
+    'score_lift_backlog': {
+        'review_pass_id': 'fixture-release-pass', 'source_proposal_artifact': 'proposal_current',
+        'items': [], 'summary': 'Controlled release fixture backlog.',
+    },
     'docs_report': {'status':'not_needed', 'changed_docs':[], 'missing_docs':[], 'followups':[]},
     'implementation_review_summary': {'status':'code_complete','open_blockers':[], 'must_fix':[], 'recommended_next_step':'release'},
     'prepush_review_report': {'status':'pass','major_concerns':[], 'cleanup_items':[], 'test_coverage_notes':[], 'release_note':'fixture'},
@@ -102,6 +121,8 @@ def run_arm(binary, row, keep, release_fault=None):
             {'agent':'lead_orchestrator','task':'supply_controlled_release_inputs','inputs':[],'outputs':list(SEEDS)}]},
             'transitions':[{'to':SETUP_APPROVAL,'when':'true'}]},
             SETUP_APPROVAL:{'type':'manual_gate','label':'Approve fixture inputs','owner':'lead_orchestrator','approval':'required',
+                'presentation_contract':'immutable_v1',
+                'inputs':['proposal_current','proposal_review_summary','proposal_decomposition_plan','score_lift_backlog'],
                 'transitions':[{'to':FREEZE,'when':'approval.granted == true'}]},
             FREEZE:{'label':'Freeze approved fixture inputs','owner':'code_writer','run':{'sequence':[
                 {'agent':'code_writer','task':'initial_implementation','inputs':['approved_proposal'],'outputs':list(SETUP_TEST)}]},
@@ -146,12 +167,13 @@ def run_arm(binary, row, keep, release_fault=None):
             if run['status']=='waiting_approval' and 'approval' not in row:
                 pending=[a for a in lab.client.call('approvals.list',{}) if a['run_id']==rid]
                 if pending:
-                    req={'approval_id':pending[0]['subject_id'],'resolution':'approve','caller_request_id':str(uuid.uuid4())}
                     if run['current_state']==SETUP_APPROVAL:
                         if 'setup_approval' not in row:
-                            row['setup_approval']={'request':req,'reply':lab.client.call('approvals.resolve',req)}
+                            setup_req=approval_request(lab.client,pending[0]['subject_id'],'approve')
+                            row['setup_approval']={'request':setup_req,'reply':lab.client.call('approvals.resolve',setup_req)}
                         time.sleep(.15)
                         continue
+                    req={'approval_id':pending[0]['subject_id'],'resolution':'approve','caller_request_id':str(uuid.uuid4())}
                     assert run['current_state']==GATE
                     fields=lab.read('SELECT worktree_root,base_revision,target_branch FROM runs WHERE id=?',(rid,))[0]
                     wt=Path(fields['worktree_root']).resolve()
