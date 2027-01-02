@@ -11,7 +11,7 @@ use domain::provider::{ProviderFamily, OLLAMA_TEXT_PINNED_MODEL, OLLAMA_TEXT_REF
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use workflow::{
-    compiler::{compile_for_new_run_v1, compile_from_snapshot_json},
+    compiler::compile_for_new_run_v1,
     condition::{parse, Expression},
     escalation_policy::resolve_policy_for_agent,
     plan::{ResolvedAgent, RunPlan},
@@ -36,7 +36,7 @@ fn nominal_path(plan: &RunPlan) -> Result<Vec<(String, usize)>> {
         }
         for (index, edge) in state.transitions.iter().enumerate() {
             if !matches!(
-                parse(&edge.condition, plan.versioned_outputs),
+                parse(&edge.condition),
                 Some(Expression::Boolean(false))
             ) {
                 let mut next = path.clone();
@@ -51,8 +51,9 @@ fn nominal_path(plan: &RunPlan) -> Result<Vec<(String, usize)>> {
 type ProfileTrials = BTreeMap<String, BTreeSet<String>>;
 
 /// Register one success case and the effective failure policy of this exact
-/// invocation. A fallback trial drives the ordered tiers through terminal
-/// pause for one trigger. Absent policies still require a failed invocation.
+/// invocation. A fallback trial fails the first provider of the ordered tiers.
+/// Where a third provider exists, one more trial fails the first two in a row.
+/// Absent policies still require a failed invocation.
 fn binding(
     plan: &RunPlan,
     stage: &str,
@@ -79,15 +80,27 @@ fn binding(
     });
     let mut failures = vec![format!("{id}/error")];
     if let Some(policy) = policy {
-        for trigger in &policy.triggers {
-            let trial = format!("{id}/escalation/{trigger}");
-            for tier in &policy.tiers {
-                if let Some(target) = &tier.backend_profile_id {
-                    trials
-                        .entry(target.clone())
-                        .or_default()
-                        .insert(trial.clone());
-                }
+        let providers: Vec<_> = policy
+            .tiers
+            .iter()
+            .filter_map(|tier| tier.backend_profile_id.as_ref())
+            .collect();
+        let mut chains: Vec<_> = policy
+            .triggers
+            .iter()
+            .map(|trigger| (format!("{id}/escalation/{trigger}"), 2))
+            .collect();
+        // A disconnect pauses the chain after the first failure, so it has no longer route.
+        if providers.len() > 2 {
+            let longer = policy.triggers.iter().filter(|t| *t != "transport_failure");
+            chains.extend(longer.map(|t| (format!("{id}/third_provider/{t}"), 3)));
+        }
+        for (trial, reached) in chains {
+            for target in providers.iter().take(reached) {
+                trials
+                    .entry((*target).clone())
+                    .or_default()
+                    .insert(trial.clone());
             }
             failures.push(trial);
         }
@@ -107,7 +120,7 @@ fn binding(
     }))
 }
 
-fn workflow(plan: &RunPlan, catalog_path: &str, trials: &mut ProfileTrials) -> Result<Value> {
+fn workflow(plan: &RunPlan, trials: &mut ProfileTrials) -> Result<Value> {
     let source: Value = serde_json::from_str(&plan.workflow_snapshot_json)?;
     let name = source["workflow"]["id"]
         .as_str()
@@ -151,7 +164,7 @@ fn workflow(plan: &RunPlan, catalog_path: &str, trials: &mut ProfileTrials) -> R
             );
             let disabled = state.is_end
                 || matches!(
-                    parse(&edge.condition, plan.versioned_outputs),
+                    parse(&edge.condition),
                     Some(Expression::Boolean(false))
                 );
             let trial = if nominal.contains(&(stage.clone(), index)) {
@@ -203,29 +216,11 @@ fn workflow(plan: &RunPlan, catalog_path: &str, trials: &mut ProfileTrials) -> R
             }
         }
     }
-    // A file preset is kept in the inventory even if a transport-only API
-    // migration would fail. Record the first real compiler diagnostic.
-    let api = if plan.versioned_outputs {
-        json!({"status":"admitted","scope":"shipped_new_run"})
-    } else {
-        let mut candidate = source.clone();
-        candidate["workflow"]["execution"]["artifact_transport"] = "versioned_api".into();
-        match compile_from_snapshot_json(
-            &candidate.to_string(),
-            &plan.catalog_snapshot_json,
-            catalog_path,
-        ) {
-            Ok(_) => json!({"status":"admitted","scope":"transport_only_snapshot_probe"}),
-            Err(error) => {
-                json!({"status":"rejected","scope":"transport_only_snapshot_probe","error":error.to_string()})
-            }
-        }
-    };
     Ok(json!({
-        "id":name, "status":"unverified", "api_admission":api,
+        "id":name, "status":"unverified", "api_admission":{"status":"admitted","scope":"shipped_new_run"},
         "workflow_snapshot_sha256":plan.workflow_snapshot_hash,
         "catalog_snapshot_sha256":plan.catalog_snapshot_hash,
-        "transport":if plan.versioned_outputs {"versioned_api"} else {"files"},
+        "transport":source["workflow"]["execution"]["artifact_transport"],
         "initial_state":plan.initial_state, "nominal_trial":main, "nominal_stages":nominal_stages,
         "required_providers":source["workflow"]["required_providers"],
         "failure_policy":source["failure_policy"], "escalation_policies":plan.escalation_policies,
@@ -267,7 +262,7 @@ fn matrix() -> Result<Value> {
                         *snapshot == plan.catalog_snapshot_json,
                         "catalog changed during registration"
                     );
-                    workflow(plan, catalog, &mut trials)?
+                    workflow(plan, &mut trials)?
                 }
                 Err(error)
                     if raw["workflow"]["stages"].is_array() && raw.get("states").is_none() =>
@@ -329,7 +324,7 @@ fn matrix() -> Result<Value> {
         "evidence_required":[
             "Pinned source, binary, input, workflow and catalog hashes and actual run IDs for each trial",
             "Installed adapter identity and provider-side controlled replies for each profile, including profiles without assigned trials",
-            "Observed invocation, input/output versions, guards, approvals and recovery in paired file/API runs",
+            "Observed invocation, input/output versions, guards, approvals and recovery in API runs",
             "For every failure trigger exercise the resolved policy in tier order including terminal pause",
             "Calibrated process-tree observer over restart, both negative controls and zero API exchange file attempts",
         ],
@@ -350,18 +345,33 @@ fn p117_profile_matrix_covers_routes_and_real_adapters() -> Result<()> {
     assert!(profiles
         .iter()
         .all(|p| p["status"] == "unverified" && p["adapter_trial"].is_string()));
-    assert!(profiles.iter().any(|p| p["id"] == "astra_builder_critical"
+    assert!(profiles.iter().any(|p| p["id"] == "antigravity_builder"
         && p["binding_trials"].as_array().unwrap().iter().any(|id| id
             .as_str()
             .unwrap()
             .ends_with("/escalation/transport_failure"))));
     assert!(profiles.iter().any(|p| p["binding_trials"] == json!([])));
+    // A last-resort profile is reached only after two failures in a row.
+    for id in ["astra_orchestrator_critical", "astra_audit_critical"] {
+        let profile = profiles.iter().find(|p| p["id"] == id).unwrap();
+        let trials = profile["binding_trials"].as_array().unwrap();
+        let triggers: BTreeSet<_> = trials
+            .iter()
+            .map(|t| t.as_str().unwrap().split_once("/third_provider/").unwrap().1)
+            .collect();
+        assert_eq!(
+            triggers,
+            BTreeSet::from(["contract_output_failure", "provider_quota_exhausted", "stale_no_output"]),
+            "{id}"
+        );
+    }
     let presets = m["workflows"].as_array().unwrap();
-    let file = presets.iter().find(|p| p["transport"] == "files").unwrap();
-    assert_eq!(
-        file["api_admission"]["scope"],
-        "transport_only_snapshot_probe"
-    );
+    for name in ["full_mvp_live", "proposal_to_release"] {
+        let preset = presets.iter().find(|p| p["id"] == name).unwrap();
+        assert_eq!(preset["transport"], "versioned_api", "{name}");
+        assert_eq!(preset["api_admission"]["status"], "admitted", "{name}");
+        assert_eq!(preset["api_admission"]["scope"], "shipped_new_run", "{name}");
+    }
     assert!(presets.iter().any(|p| p["status"] == "compact_reference"));
     let live = presets.iter().find(|p| p["id"] == "full_mvp_live").unwrap();
     assert_eq!(live["api_admission"]["status"], "admitted");

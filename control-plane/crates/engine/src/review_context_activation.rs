@@ -29,9 +29,8 @@ metadata = std::fs::symlink_metadata (path).map_err (| _ | ActivationError::Runt
 metadata.len () > MAX_RUNTIME_BYTES { return Err (ActivationError::RuntimeProof.into ()); } serde_json::from_slice (&std::fs::read (path)?).map_err (| _ |
 ActivationError::RuntimeProof.into ()) } fn runtime_proof (directory : &Path) -> Result < (admission::NativeBuild, Vec < RuntimeLaneProof >) > { let candidate
 : admission::NativeBuild = read_export (&directory.join ("daemon.json"))?; if !candidate.matches_current_compilation () { return Err (ActivationError::
-RuntimeProof.into ()); } let mut lanes = Vec::new (); for transport in ["files", "versioned_api"] { let lane : RuntimeLaneProof = read_export (&directory.join
-(format !("{transport}.json")))?; lane.validate ().map_err (| _ | ActivationError::RuntimeProof)?; if lane.transport != transport { return Err (
-ActivationError::RuntimeProof.into ()); } lanes.push (lane); } candidate.verify_lanes (&lanes).map_err (| _ | ActivationError::RuntimeProof)?; Ok ((candidate,
+RuntimeProof.into ()); } let lane : RuntimeLaneProof = read_export (&directory.join ("versioned_api.json"))?; lane.validate ().map_err (| _ |
+ActivationError::RuntimeProof)?; if lane.transport != "versioned_api" { return Err (ActivationError::RuntimeProof.into ()); } let lanes = vec ![lane]; candidate.verify_lanes (&lanes).map_err (| _ | ActivationError::RuntimeProof)?; Ok ((candidate,
 lanes)) } async fn execute_attestation_gate (command : Command, timeout : Duration, scratch : &Scratch, expected_revision : i64, source_revision : String,
 source_tree_sha256 : String, gate_script_sha256 : String, ) -> Result < GateAttestation > { let started_at = chrono::Utc::now ().to_rfc3339 (); let (
 stdout_sha256, stderr_sha256) = run_gate (command, timeout).await?; let (candidate, runtime_proof) = runtime_proof (&scratch.path.join ("runtime"))?; if !

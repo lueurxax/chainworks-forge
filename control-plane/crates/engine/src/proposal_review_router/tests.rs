@@ -33,12 +33,6 @@ fn default_input_hashes() -> InputSnapshotHashes {
         override_hash: None, }
 }
 
-fn test_selected_agent(agent_id: &str, routing_id: &str, score: i64, materialization_binding_id: &str,) -> SelectedAgent {
-    SelectedAgent { agent_id: agent_id.into(),
-        routing_id: routing_id.into(), score, mandatory: false, override_source: None, score_terms: ScoreTerms::default(), rationale: "test".into(),
-        evidence_refs: vec![], materialization_binding_id: materialization_binding_id.into(), }
-}
-
 fn fp(md5: &str, stacks: &[&str], surfaces: &[&str], risks: &[&str]) -> ProposalFingerprint {
     ProposalFingerprint { proposal_md5: md5.into(),
         stacks: stacks.iter().map(|s| s.to_string()).collect(), surfaces: surfaces.iter().map(|s| s.to_string()).collect(),
@@ -61,17 +55,6 @@ fn route_dynamic(bindings: &[CompiledDynamicAgentBinding], fingerprint: &Proposa
 }
 
 fn selected_ids(plan: &AgentSelectionPlanV1) -> Vec<&str> { plan.selected_agents.iter().map(|a| a.agent_id.as_str()).collect() }
-
-fn artifact(id: &str, agent: &str, contract: &str, path: &str) -> AvailableArtifact {
-    AvailableArtifact { artifact_id: id.into(), agent_id: agent.into(), contract_id: contract.into(), file_path: path.into(), }
-}
-
-fn base_plan(plan_hash: &str, selected_agents: Vec<SelectedAgent>) -> AgentSelectionPlanV1 {
-    AgentSelectionPlanV1 { schema_version: "1".into(),
-        routing_rules_version: "1".into(), proposal_md5: "abc".into(), plan_hash: plan_hash.into(), mode: ReviewRoutingMode::Dynamic, fingerprint: vec![],
-        selected_agents, rejected_alternatives: vec![], ineligible_candidates: vec![], warnings: vec![], input_snapshot_hashes: InputSnapshotHashes::default(),
-    }
-}
 
 fn ui_reviewer() -> CompiledDynamicAgentBinding { make_binding("proposal_reviewer_ui", "ui", &[], &["macos", "swiftui"], &[], true, "existing") }
 
@@ -214,26 +197,6 @@ fn mandatory_overflow_prunes_to_reviewer_cap() {
 }
 
 #[test]
-fn selected_outputs_resolves_only_selected_reviewers() {
-    let plan = base_plan("test_hash",
-        vec![test_selected_agent("proposal_reviewer_security", "security", 10, "b1"),
-            test_selected_agent("proposal_reviewer_rust_architect", "rust_arch", 8, "b2"),],);
-    let available = vec![artifact("a1", "proposal_reviewer_security", "proposal_review_v1", "/path/to/security_review.json"),
-        artifact("a2", "proposal_reviewer_rust_architect", "proposal_review_v1", "/path/to/rust_review.json"),
-        // Stale artifact from unselected reviewer
-        artifact("a3", "proposal_reviewer_ui", "proposal_review_v1", "/path/to/ui_review.json"),
-        // Different contract
-        artifact("a4", "proposal_reviewer_security", "other_contract", "/path/to/other.json"),];
-    let result = resolve_selected_outputs(&plan, &available, "proposal_review_v1");
-    assert_eq!(result.reviewer_count, 2);
-    assert_eq!(result.selected_review_artifacts.len(), 2);
-    assert_eq!(result.ignored_artifacts.len(), 1);
-    assert_eq!(result.ignored_artifacts[0].agent_id, "proposal_reviewer_ui");
-    assert!(!result.legacy_fixed_mode);
-    assert_eq!(result.selection_plan_hash, "test_hash");
-}
-
-#[test]
 fn dynamic_mode_is_default() { assert_eq!(ReviewRoutingOptions::default().mode, ReviewRoutingMode::Dynamic); }
 
 #[test]
@@ -247,26 +210,4 @@ fn deterministic_plan_hash() {
     let plan2 = expect_success(route_proposal_reviewers(RunId::new(), "s", 1, &bindings, &fingerprint, &options, &hashes));
     assert_eq!(plan1.plan_hash, plan2.plan_hash, "plan_hash must be deterministic");
     assert_eq!(selected_ids(&plan1), selected_ids(&plan2), "selected order must be deterministic");
-}
-
-/// P060 §17: selected_outputs_from aggregation works for 2, 3, 4, and 5 reviewers.
-#[test]
-fn selected_outputs_from_handles_2_to_5_reviewer_counts() {
-    let reviewer_ids = ["proposal_reviewer_security",
-        "proposal_reviewer_rust_architect", "proposal_reviewer_reliability", "proposal_reviewer_api_contract", "proposal_reviewer_observability_rollout",];
-    for count in 2..=5 {
-        let selected_agents = reviewer_ids[..count].iter().enumerate().map(|(i, id)| test_selected_agent(id, &format!("r{i}"), 10 - i as i64, &format!("b{i}")))
-            .collect();
-        let plan = base_plan(&format!("hash_{count}"), selected_agents);
-        // Create artifacts: one for each selected + one stale unselected.
-        let mut available: Vec<AvailableArtifact> = reviewer_ids[..count].iter().enumerate()
-            .map(|(i, id)| artifact(&format!("art_{i}"), id, "proposal_review_v1", &format!("/path/{id}.json"))).collect();
-        available.push(artifact("stale", "proposal_reviewer_ux", "proposal_review_v1", "/path/stale_ux.json"));
-        let result = resolve_selected_outputs(&plan, &available, "proposal_review_v1");
-        assert_eq!(result.reviewer_count, count, "reviewer_count for {count} selected");
-        assert_eq!(result.selected_review_artifacts.len(), count, "selected artifacts for {count} selected");
-        assert_eq!(result.ignored_artifacts.len(), 1, "stale artifact ignored for {count} selected");
-        assert_eq!(result.selection_plan_hash, format!("hash_{count}"));
-        assert!(!result.legacy_fixed_mode);
-    }
 }

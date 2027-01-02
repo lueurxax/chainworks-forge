@@ -134,7 +134,7 @@ async fn running_with_outputs(with_input: bool, on_disk: bool, forward: bool, em
     }
     let workflow = workflow.to_string();
     let plan = workflow::compiler::compile_from_snapshot_json(&workflow, &catalog, catalog_path.to_str().unwrap()).unwrap();
-    assert!(plan.versioned_outputs);
+    assert!(plan.states.contains_key("review"));
     sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES ($1,'Replay','Replay',$2)").bind(&idea).bind(&now).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state,workflow_snapshot_json,workflow_snapshot_hash,catalog_snapshot_json,catalog_snapshot_hash) VALUES ($1,$2,'running','replay','Replay',$3,$4,$5,'review',$6,$7,$8,$9)")
         .bind(run.to_string()).bind(idea).bind(root.path().to_str().unwrap()).bind(root.path().join("artifacts").to_str().unwrap()).bind(&now)
@@ -206,7 +206,7 @@ async fn empty_task_closes_its_claim_before_terminal_sweep() -> Result<()> {
     let stage = f.stage.parse()?;
     let claim = f.claim_key(stage);
     let now = chrono::Utc::now();
-    let diag = discovery_diagnostics_for_execution_result(f.execution, &[], &[], None, ExecutionDiscoveryMetrics::default(), now);
+    let diag = discovery_diagnostics_for_execution_result(f.execution, &acp::ExecutionResult::from_durable_submission(f.execution), now);
     let item = f.item_row().await;
     let mut stale = item.clone();
     stale.attempt_count += 1;
@@ -218,8 +218,8 @@ async fn empty_task_closes_its_claim_before_terminal_sweep() -> Result<()> {
         changed
     }).collect();
     let policy = Default::default();
-    let settle = |attempt, generation| f.executor.import_declared_contract_outputs(&[], &[], &[], &[], stage, f.execution, &f.item, &claim, None,
-        AgentStatus::Completed, None, None, None, None, Some(&diag), Some((attempt, generation)), &policy, None, false, None, None, now,);
+    let settle = |attempt, generation| f.executor.import_declared_contract_outputs(&[], &[], stage, f.execution, &f.item, &claim, None,
+        AgentStatus::Completed, None, None, None, None, Some(&diag), Some((attempt, generation)), &policy, None, None, None, now,);
     assert!(settle(&stale, 0).await.unwrap_err().to_string().contains("empty_output_attempt_changed"));
     for changed in &altered { assert!(settle(changed, 0).await.unwrap_err().to_string().contains("empty_output_source_changed")); }
     assert!(settle(&item, 1).await.unwrap_err().to_string().contains("empty_output_source_changed"));
@@ -267,8 +267,8 @@ async fn native_publication_alone_owns_stage_followthrough() -> Result<()> {
         let captured = CapturedOutput {
             declared: declared.clone(), machine_bytes: Some(f.outputs[&declared.output_name].as_bytes().to_vec()), companion_bytes: None, };
         let now = chrono::Utc::now();
-        let result = f.executor.import_declared_contract_outputs(&[declared], &[captured], &[], &[], stage, f.execution, &f.item, &claim, None,
-            AgentStatus::Completed, None, None, None, None, None, None, &Default::default(), None, false, Some(&req), None, now,).await?;
+        let result = f.executor.import_declared_contract_outputs(&[declared], &[captured], stage, f.execution, &f.item, &claim, None,
+            AgentStatus::Completed, None, None, None, None, None, None, &Default::default(), None, Some(&req), None, now,).await?;
         let advance = f.advance_id();
         let receipt: String = sqlx::query_scalar(
             "SELECT c.receipt_id FROM public.work_item_completions c JOIN public.work_items w USING(store_id,run_id)

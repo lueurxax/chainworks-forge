@@ -97,6 +97,9 @@ async fn add_history(pool: &PgPool) {
           1,CASE n%4 WHEN 0 THEN 'abandoned' WHEN 1 THEN 'failed' WHEN 2 THEN 'pending' ELSE 'committed' END,
           '2026-12-11T00:00:00Z','2026-12-12T00:00:00Z' FROM history")
         .execute(pool).await.unwrap();
+    // Autovacuum keeps these statistics in service. Without any, every index of
+    // this new table costs the same and the planner's choice says nothing.
+    sqlx::query("ANALYZE public.publication_guards").execute(pool).await.unwrap();
 }
 
 #[tokio::test]

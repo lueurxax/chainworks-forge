@@ -2,7 +2,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use crate::{evidence_spool::sha256_hex, repos::workflow_outputs}; use anyhow::{ensure, Context, Result}; use domain::{ ids::RunId,
     review_context::{ReviewItemRevision, ReviewerScopePlan}, }; use serde::{Deserialize, Serialize}; use serde_json::Value; use sqlx::{PgConnection, PgPool};
-mod postgres; pub(crate) use postgres::verify_retry;
+mod postgres; pub(crate) use postgres::{verify_aggregator_retry, verify_retry};
 /// Engine-owned pre-dispatch assignment. Every item is origin-qualified; a
 /// latest backlog is never authority to discard an older accepted obligation.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)] #[serde(deny_unknown_fields)] pub struct ReviewScopeAssignment { pub schema_version: String,
@@ -95,6 +95,48 @@ async fn original_work( conn: &mut PgConnection, run: RunId, work_id: &str, payl
         let (source, bytes) = row.context("reviewer retry lineage unavailable")?; let parent: Value = serde_json::from_slice(&bytes)?; ensure!(
             field(&parent, "stage_execution_id")? == field(retry, "source_stage_execution_id")?, "reviewer retry lineage unavailable" ); id = source;
         current = parent; } }
+
+/// The routed reviewer work that a completed review descends from.
+pub struct RoutedWork {
+    pub id: String,
+    pub payload: Value,
+    /// The attempt that completed the review, after any targeted retries.
+    pub stage_execution_id: String,
+}
+
+pub async fn routed_work_conn(
+    conn: &mut PgConnection,
+    run: RunId,
+    execution: &str,
+) -> Result<RoutedWork> {
+    let (id, payload, stage_execution_id, role): (String, String, String, String) = sqlx::query_as(
+        "SELECT w.id,w.payload_json,a.stage_execution_id,a.agent_id
+             FROM agent_executions a JOIN work_items w
+               ON forge.field(w.payload_json,'$.p058_claimed.agent_execution_id')=a.id
+             WHERE a.id=$1 AND a.status='completed'
+               AND w.run_id=$2 AND w.kind='invoke_agent' AND w.status='completed'",
+    )
+    .bind(execution)
+    .bind(run.to_string())
+    .fetch_optional(&mut *conn)
+    .await?
+    .context("no completed reviewer work")?;
+    let payload: Value = serde_json::from_str(&payload)?;
+    let frontier = payload["p060_input_generation"]
+        .as_i64()
+        .context("missing reviewer frontier")?;
+    ensure!(
+        field(&payload, "stage_execution_id")? == stage_execution_id,
+        "reviewer work scope mismatch"
+    );
+    let (id, payload) = original_work(conn, run, &id, &payload, &role, frontier).await?;
+    Ok(RoutedWork {
+        id,
+        payload,
+        stage_execution_id,
+    })
+}
+
 /// Select the original attempt's materializations before inspecting any work
 /// payload. Invalid member data is missing cohort evidence for this attempt.
 async fn validate_materialized_cohort( conn: &mut PgConnection, run: RunId, work_id: &str, p: &Value, frontier: i64, selected: &[String], ) -> Result<()> {

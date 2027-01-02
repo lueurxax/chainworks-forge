@@ -22,7 +22,7 @@ use tracing::{info, warn};
 use db::repos::{ agent_execution_runtime_facts, agent_execution_runtime_receipts, agent_executions,
     agent_retry_budget_ledger, approval_mutation_idempotency, approvals, artifact_contracts,
     audit_log, closeout, code_writer_completion_receipts, command_idempotency, command_journal,
-    escalation as escalation_repo, ideas, legacy_discovery_overrides, mcp_command_idempotency,
+    escalation as escalation_repo, ideas, mcp_command_idempotency,
     projections, provider_sessions, retry_operator_instructions, retry_stage_execution_authorities,
     runs, scheduler, sessions, side_effects as side_effects_repo, stages, work_items, workflow_conflicts,
 };
@@ -39,7 +39,6 @@ use domain::commands::{ ApprovalResolutionDecision, CallerContext, Command, Cons
 use domain::commands::{ ForceReconcileSideEffectCmd, MarkProviderSessionProcessAbsentCmd, P083RollbackExecutionCmd,
     P083SetEnforcementModeCmd, RetryRunCmd, ShutdownProviderSessionCmd,
 };
-use domain::discovery::{LegacyBroadDiscoveryPolicy, LegacyDiscoveryOverrideInput};
 use domain::events::DomainEvent;
 use domain::ids::{ApprovalId, RunId, StageExecutionId};
 use domain::proposal_gate_result::{ ProposalGateFailureClassification, ProposalGateLineage, ProposalGateResult, ProposalGateStatus };
@@ -59,6 +58,7 @@ use crate::closeout_loop_budget::closeout_loop_budget_remaining;
 use crate::event_bus::EventSender;
 use crate::failure_classifier::provider_quota_retry_after_from_message_at;
 use crate::preflight::{ missing_delivery_configuration_preflight, run_plan_delivery_preflight, DeliveryPreflightResult };
+use crate::provider_health_fallback::canonical_provider;
 use crate::side_effects::{retry_preflight_within_tx, run_cancel_preflight_within_tx};
 use crate::synthesizers::closeout_readiness::{ synthesize_implementation_closeout_readiness_for_state9_with_runtime_guards, NoDiffConvergence,
     SynthesizerInputs, NO_DIFF_CONVERGENCE_THRESHOLD,
@@ -237,7 +237,7 @@ pub struct CommandHandler {
 pub enum CommandResult {
     IdeaCreated { idea: domain::idea::Idea }, RunStarted { run_id: RunId }, StartRunBlockedByDeliveryPreflight(StartRunBlockedByDeliveryPreflight),
     StageApproved { approval_id: ApprovalId }, StageRejected { approval_id: ApprovalId },
-    StageRetryScheduled { run_id: RunId, stage_id: String, legacy_discovery_override_id: Option<String>,
+    StageRetryScheduled { run_id: RunId, stage_id: String,
         /// P065: binding id when operator instruction was attached.
         retry_instruction_binding_id: Option<String>, },
     ProviderQuotaHoldConsumed { run_id: RunId, stage_id: String, consumed_ledger_count: u64, released_work_item_count: u64 },
@@ -245,7 +245,6 @@ pub enum CommandResult {
         selected_next_state_id: String, retry_instruction_binding_id: Option<String>, },
     WorkflowLoopBudgetExtended { run_id: RunId, counter: String, previous_max: u64, new_max: u64 },
     CatalogSnapshotRetrofitted { run_id: RunId, previous_catalog_snapshot_hash: String, new_catalog_snapshot_hash: String, applied_policy_ids: Vec<String>, },
-    LegacyDiscoveryOverrideCreated { override_id: String },
     /// P058: an operator opened a new bounded window for an elapsed escalation.
     EscalationDeadlineResumed { run_id: RunId, escalation_ledger_id: String, deadline_window_id: String,
         retry_stage_execution_id: StageExecutionId, work_item_id: String, tier_id: String, backend_profile_id: String, provider: String,
@@ -309,7 +308,7 @@ impl std::error::Error for CommittedApprovalReplay {}
 #[derive(Debug, ThisError, serde::Deserialize)]
 #[error("committed retry replay for journal {journal_id}")]
 struct CommittedRetryReplay { journal_id: String, request_id: String, run_id: RunId, stage_id: String,
-    legacy_discovery_override_id: Option<String>, retry_instruction_binding_id: Option<String>,
+    retry_instruction_binding_id: Option<String>,
 }
 
 async fn retry_replay(pool: &PgPool, lease: &command_idempotency::CommandIdempotencyLease, run_id: RunId, stage_id: &str,) -> Result<CommittedRetryReplay> {
@@ -731,7 +730,7 @@ impl CommandJournalEntry {
             Command::ApproveStage(_) => "ApproveStage", Command::RejectStage(_) => "RejectStage", Command::RetryStage(_) => "RetryStage",
             Command::ConsumeProviderQuotaHold(_) => "ConsumeProviderQuotaHold",
             Command::ResolveWorkflowConflictTransition(_) => "ResolveWorkflowConflictTransition",
-            Command::ExtendWorkflowLoopBudget(_) => "ExtendWorkflowLoopBudget", Command::OverrideLegacyDiscoveryPolicy(_) => "OverrideLegacyDiscoveryPolicy",
+            Command::ExtendWorkflowLoopBudget(_) => "ExtendWorkflowLoopBudget",
             Command::MainSyncRequest(_) => "MainSyncRequest", Command::MainSyncRetry(_) => "MainSyncRetry",
             Command::MainSyncSetRunOverride(_) => "MainSyncSetRunOverride", Command::MainSyncRepairState(_) => "MainSyncRepairState",
             Command::MainSyncRecordRecoveryDecision(_) => "MainSyncRecordRecoveryDecision", Command::KnowledgeCapsuleIgnore(_) => "KnowledgeCapsuleIgnore",
@@ -750,7 +749,7 @@ impl CommandJournalEntry {
             Command::ApproveStage(c) => Some(c.run_id.to_string()),
             Command::RejectStage(c) => Some(c.run_id.to_string()), Command::RetryStage(c) => Some(c.run_id.to_string()),
             Command::ConsumeProviderQuotaHold(c) => Some(c.run_id.to_string()), Command::ResolveWorkflowConflictTransition(c) => Some(c.run_id.to_string()),
-            Command::ExtendWorkflowLoopBudget(c) => Some(c.run_id.to_string()), Command::OverrideLegacyDiscoveryPolicy(c) => Some(c.run_id.to_string()),
+            Command::ExtendWorkflowLoopBudget(c) => Some(c.run_id.to_string()),
             Command::MainSyncRequest(c) => Some(c.run_id.to_string()), Command::MainSyncRetry(c) => Some(c.run_id.to_string()),
             Command::MainSyncSetRunOverride(c) => Some(c.run_id.to_string()), Command::MainSyncRepairState(c) => Some(c.run_id.to_string()),
             Command::MainSyncRecordRecoveryDecision(c) => Some(c.run_id.to_string()), Command::KnowledgeCapsuleIgnore(c) => Some(c.run_id.to_string()),
@@ -783,7 +782,6 @@ impl CommandJournalEntry {
                 | "ConsumeProviderQuotaHold"
                 | "ResolveWorkflowConflictTransition"
                 | "ExtendWorkflowLoopBudget"
-                | "OverrideLegacyDiscoveryPolicy"
                 | "CancelRun"
                 | "ResetSession"
                 | "ResolveLeadMediationConfirmation"
@@ -932,10 +930,13 @@ pub fn compile_run_plan_for_run(run: &Run) -> Result<Option<workflow::plan::RunP
             let catalog_path = run.agent_catalog_yaml_path.as_deref().unwrap_or(".");
             Ok(Some(workflow::compiler::compile_from_snapshot_json(workflow_snapshot_json, catalog_snapshot_json, catalog_path,)?))
         }
-        None => match (run.workflow_yaml_path.as_deref(), run.agent_catalog_yaml_path.as_deref()) {
-            (Some(workflow_path), Some(catalog_path)) => Ok(Some(workflow::compiler::compile_legacy_file_run(workflow_path, catalog_path)?,)), _ => Ok(None), },
+        // A run with workflow files but no snapshot predates both the snapshots and the database results.
+        None => { anyhow::ensure!(run.workflow_yaml_path.is_none() || run.agent_catalog_yaml_path.is_none(), workflow::compiler::FILE_TRANSPORT_REMOVED); Ok(None) }
     }
 }
+
+/// A run of the removed file transport can never continue, unlike a run with a snapshot that is only broken.
+pub(crate) fn is_file_transport_refusal(error: &anyhow::Error) -> bool { format!("{error:#}").contains(workflow::compiler::FILE_TRANSPORT_REMOVED) }
 
 /// Compile a RunPlan exclusively from frozen snapshots stamped at run start.
 /// Returns `Ok(None)` when no frozen snapshots are available — does NOT fall back
@@ -1013,8 +1014,9 @@ pub(crate) fn find_source_invoke_work_item<'a>(work_items: &'a [WorkItem], stage
 }
 
 #[derive(Debug, Clone, PartialEq)]
-struct TargetedRetryProviderFallback { reason: &'static str, from_backend_profile_id: Option<String>,
-    from_provider: String, backend_profile_id: String, provider: String, model: Option<String>, effort: Option<String>, max_turns: Option<i64>,
+pub(crate) struct TargetedRetryProviderFallback { reason: &'static str, from_backend_profile_id: Option<String>,
+    from_provider: String,
+    pub(crate) backend_profile_id: String, provider: String, model: Option<String>, effort: Option<String>, max_turns: Option<i64>,
     temperature: Option<f64>,
 }
 
@@ -1055,6 +1057,45 @@ async fn active_p058_escalation_context_for_targeted_retry(pool: &PgPool, run_id
     })))
 }
 
+/// The active ledger names the tier of the next attempt. The operator's retry takes
+/// the profile of that tier, as the scheduler does, and records why it differs from
+/// the agent's own profile. Other tier kinds keep the provider of the source.
+fn targeted_retry_escalation_tier(
+    run: &Run,
+    plan: Option<&workflow::plan::RunPlan>,
+    escalation: Option<&serde_json::Value>,
+    retry_payload: &serde_json::Value,
+) -> Result<Option<TargetedRetryProviderFallback>> {
+    let (Some(plan), Some(escalation)) = (plan, escalation) else {
+        return Ok(None);
+    };
+    if escalation["tier_kind_raw"] != "backend_profile" {
+        return Ok(None);
+    }
+    let tier = plan
+        .escalation_policies
+        .iter()
+        .filter(|policy| escalation["policy_id"] == policy.policy_id)
+        .flat_map(|policy| &policy.tiers)
+        .find(|tier| escalation["tier_id"] == tier.tier_id && tier.kind == "backend_profile")
+        .context("the active escalation tier is absent from the frozen plan")?;
+    let claim = crate::executor::frozen_escalation_claim(run, tier, serde_json::json!({}))?;
+    let text = |value: &serde_json::Value, key: &str| {
+        value.get(key).and_then(serde_json::Value::as_str).map(ToOwned::to_owned)
+    };
+    Ok(Some(TargetedRetryProviderFallback {
+        reason: "p058_backend_profile_tier",
+        from_backend_profile_id: text(retry_payload, "backend_profile_id"),
+        from_provider: text(retry_payload, "provider").unwrap_or_else(|| "unknown".into()),
+        backend_profile_id: text(&claim, "backend_profile_id").context("tier has no profile")?,
+        provider: text(&claim, "provider").context("tier has no provider")?,
+        model: text(&claim, "model"),
+        effort: text(&claim, "effort"),
+        max_turns: claim["max_turns"].as_i64(),
+        temperature: claim["temperature"].as_f64(),
+    }))
+}
+
 fn targeted_retry_catalog_profile_override(run: &Run, agent_id: &str, retry_payload: &serde_json::Value) -> Option<TargetedRetryProviderFallback> {
     let catalog: serde_json::Value = serde_json::from_str(run.catalog_snapshot_json.as_deref()?).ok()?;
     let current_backend_profile_id = catalog.get("agents")?.as_array()?.iter()
@@ -1063,7 +1104,7 @@ fn targeted_retry_catalog_profile_override(run: &Run, agent_id: &str, retry_payl
     if from_backend_profile_id.as_deref() == Some(current_backend_profile_id) { return None; }
 
     let profile = catalog.get("backend_profiles")?.get(current_backend_profile_id)?.as_object()?;
-    let provider = profile.get("provider")?.as_str()?.to_string();
+    let provider = canonical_provider(profile.get("provider")?.as_str()?);
     Some(TargetedRetryProviderFallback { reason: "current_catalog_binding_changed", from_backend_profile_id,
         from_provider: retry_payload.get("provider").and_then(serde_json::Value::as_str).unwrap_or("unknown").to_string(),
         backend_profile_id: current_backend_profile_id.to_string(), provider,
@@ -1073,7 +1114,10 @@ fn targeted_retry_catalog_profile_override(run: &Run, agent_id: &str, retry_payl
     })
 }
 
-fn targeted_retry_provider_fallback(run: &Run, agent_id: &str, retry_payload: &serde_json::Value,
+/// The provider an operator's retry moves to when no escalation tier is active.
+/// The persisted-mission check calls it again to confirm a recorded move.
+pub(crate) fn targeted_retry_provider_fallback(
+    catalog_snapshot_json: Option<&str>, agent_id: &str, retry_payload: &serde_json::Value,
     runtime_facts: Option<&AgentExecutionRuntimeFacts>,
 ) -> Option<TargetedRetryProviderFallback> {
     let from_provider = retry_payload.get("provider")?.as_str()?.to_string();
@@ -1119,14 +1163,14 @@ fn targeted_retry_provider_fallback(run: &Run, agent_id: &str, retry_payload: &s
         && !source_had_transient_runtime_failure
     { return None; }
 
-    let catalog: serde_json::Value = serde_json::from_str(run.catalog_snapshot_json.as_deref()?).ok()?;
+    let catalog: serde_json::Value = serde_json::from_str(catalog_snapshot_json?).ok()?;
     let profiles = catalog.get("backend_profiles")?.as_object()?;
     let fallback_id = targeted_retry_fallback_profile_id(agent_id, &from_provider, is_proposal_review_aggregation,
         is_proposal_authoring, is_docs_guardian, is_security_checker, is_prepush_reviewer, is_code_writer_implementation, profiles,
     )?;
     let profile = profiles.get(fallback_id)?.as_object()?;
-    let provider = profile.get("provider")?.as_str()?.to_string();
-    if provider == from_provider { return None; }
+    let provider = canonical_provider(profile.get("provider")?.as_str()?);
+    if provider == canonical_provider(&from_provider) { return None; }
 
     Some(TargetedRetryProviderFallback { reason: "source_provider_failed_without_required_output",
         from_backend_profile_id: retry_payload.get("backend_profile_id").and_then(serde_json::Value::as_str).map(ToOwned::to_owned),
@@ -1237,19 +1281,6 @@ fn classify_phase_c_failure_kind(error_message: &str) -> String {
         "lead_permission_profile_missing", "lead_resolution_contract_missing",
     ] { if error_message.contains(kind) {return kind.to_string();} }
     "other_compile_failure".to_string()
-}
-
-fn frozen_legacy_broad_discovery_policy(run: &Run) -> Result<LegacyBroadDiscoveryPolicy> {
-    let Some(snapshot_json) = run.workflow_snapshot_json.as_deref() else { return Ok(LegacyBroadDiscoveryPolicy::Disabled); };
-    let workflow: workflow::definition::WorkflowFile = serde_json::from_str(snapshot_json)
-        .map_err(|e| anyhow!("parse workflow_snapshot_json for legacy discovery policy: {e}"))?;
-    Ok(
-        match workflow.discovery.and_then(|discovery| discovery.legacy_broad_discovery_policy)
-            .unwrap_or(workflow::definition::LegacyBroadDiscoveryPolicyDef::Disabled)
-        {
-            workflow::definition::LegacyBroadDiscoveryPolicyDef::Disabled => { LegacyBroadDiscoveryPolicy::Disabled }
-            workflow::definition::LegacyBroadDiscoveryPolicyDef::WorkflowOptIn => { LegacyBroadDiscoveryPolicy::WorkflowOptIn }
-        },)
 }
 
 fn validate_operator_selected_candidate(candidate: &CandidateTransitionEvaluation) -> Result<()> {
@@ -1432,8 +1463,6 @@ impl CommandHandler {
         { anyhow::bail!("forbidden: OverrideArtifactContract requires operator principal"); }
         if matches!(&cmd, Command::StartRun(c) if c.rollout_contract_preflight_policy_json.is_some()) && caller.principal_class != PrincipalClass::Operator
         { anyhow::bail!("forbidden: StartRun rollout_contract_preflight_policy_json requires operator principal"); }
-        if matches!(&cmd, Command::RetryStage(c) if c.legacy_discovery_override_policy.is_some()) && caller.principal_class != PrincipalClass::Operator
-        { anyhow::bail!("forbidden: RetryStage legacy_discovery_override_policy requires operator principal"); }
         // P065: operator_instruction requires operator principal
         if matches!(&cmd, Command::RetryStage(c) if c.operator_instruction.is_some()) && caller.principal_class != PrincipalClass::Operator
         { anyhow::bail!("forbidden: RetryStage operator_instruction requires operator principal"); }
@@ -1443,8 +1472,6 @@ impl CommandHandler {
         { anyhow::bail!("forbidden: ResolveWorkflowConflictTransition requires operator principal"); }
         if matches!(&cmd, Command::ExtendWorkflowLoopBudget(_)) && caller.principal_class != PrincipalClass::Operator
         { anyhow::bail!("forbidden: ExtendWorkflowLoopBudget requires operator principal"); }
-        if matches!(&cmd, Command::OverrideLegacyDiscoveryPolicy(_)) && caller.principal_class != PrincipalClass::Operator
-        { anyhow::bail!("forbidden: OverrideLegacyDiscoveryPolicy requires operator principal"); }
         if matches!(&cmd,
             Command::MainSyncRequest(_)
                 | Command::MainSyncRetry(_)
@@ -1576,7 +1603,6 @@ impl CommandHandler {
             if let Some(replay) = e.downcast_ref::<CommittedRetryReplay>() {
                 return Ok(Commanded { journal_id: replay.journal_id.clone(),
                     result: CommandResult::StageRetryScheduled { run_id: replay.run_id, stage_id: replay.stage_id.clone(),
-                        legacy_discovery_override_id: replay.legacy_discovery_override_id.clone(),
                         retry_instruction_binding_id: replay.retry_instruction_binding_id.clone(),
                     }});
             }
@@ -1643,7 +1669,7 @@ impl CommandHandler {
                     }
                 };
                 let plan = admission.into_plan();
-                if self.versioned_admission_paused && plan.versioned_outputs {
+                if self.versioned_admission_paused {
                     let message = "versioned_workflow_admission_paused: new versioned_api runs are paused";
                     self.record_failed_command_transaction(journal, "command.StartRun", message).await?;
                     return Err(anyhow!(message));
@@ -1686,7 +1712,7 @@ impl CommandHandler {
                 // Protected admissions and targeted repair still freeze their
                 // own contracts before any workspace or work item can appear.
                 let execution: serde_json::Value = serde_json::from_str(&plan.workflow_snapshot_json)?;
-                let direct = db::session_store::installed(&self.pool) && caller.principal_class == PrincipalClass::Operator && plan.versioned_outputs
+                let direct = db::session_store::installed(&self.pool) && caller.principal_class == PrincipalClass::Operator
                     && !crate::review_context_handoff::enabled(&plan)
                     && execution["workflow"]["execution"]["proposal_repair"] != "targeted_v1";
                 let (mut reservation, idea) = if direct { (None, mission_idea) } else {
@@ -1838,7 +1864,7 @@ impl CommandHandler {
             Command::ApproveStage(c) => {
                 let p039 = crate::run_carry_forward::approval::resolution_evidence(&self.pool, c.run_id, &c.stage_id).await?;
                 let now = Utc::now();
-                let post_approval = self.inspect_post_approval_tasks(c.run_id, &c.stage_id).await;
+                let post_approval = self.inspect_post_approval_tasks(c.run_id, &c.stage_id).await?;
                 let tx_started = Instant::now();
                 let mut tx = self.begin_run_command_with_journal("command.ApproveStage", journal, c.run_id).await?;
                 let approval = match find_pending_stage_approval_tx(&mut tx, c.run_id, &c.stage_id, p039.as_ref()).await?
@@ -1894,6 +1920,7 @@ impl CommandHandler {
                 approvals::resolve_tx(&mut tx, approval.id, ApprovalDecision::Rejected, now, c.comment).await?;
                 let mut should_enqueue_advance = false;
                 let mut stage_status_event = None;
+                let mut resumed_run = false;
 
                 // Workflow manual gates use rejection as transition evidence so
                 // the state machine can route normal loopbacks such as state_6 -> state_5.
@@ -1904,6 +1931,9 @@ impl CommandHandler {
                 }) {
                     if stage.stage_type.as_deref() == Some("manual_gate") {
                         stages::settle_tx(&mut tx, stage.id, StageSettlementKind::Completed, now).await?;
+                        resumed_run =
+                            runs::resume_settled_gate_tx(&mut tx, c.run_id, stage.id, approval.id)
+                                .await?;
                         should_enqueue_advance = true;
                         stage_status_event = Some((stage.id, StageStatus::Completed));
                     } else {
@@ -1921,6 +1951,9 @@ impl CommandHandler {
                 let scheduler_refresh = refresh_complete_and_commit_tx(tx, &self.capacity_config, now, &journal.id, "command.RejectStage", tx_started).await?;
                 self.work_queue.publish_scheduler_notification(scheduler_refresh);
                 if let Some((stage_execution_id, status)) = stage_status_event { self.emit_stage_status(c.run_id, stage_execution_id, status); }
+                if resumed_run {
+                    self.emit_run_status(c.run_id, RunStatus::Running);
+                }
                 let _ = self.events.send(DomainEvent::ApprovalResolved {approval_id: approval.id, decision: ApprovalDecision::Rejected,});
                 projections::rebuild_all_for_run(&self.pool, c.run_id).await?;
 
@@ -1948,9 +1981,6 @@ impl CommandHandler {
                 validate_caller_request_id(retry_req_id_str)?;
 
                 if let Some(agent_execution_id) = c.agent_execution_id {
-                    if c.legacy_discovery_override_policy.is_some() {
-                        anyhow::bail!("legacy_discovery_override_policy is only supported for full stage retry");
-                    }
                     // P083: Idempotency for narrow (agent_execution_id) retry.
                     // Intent hash includes agent_execution_id to distinguish from full stage retry.
                     let narrow_principal = caller.principal_id.clone();
@@ -1997,8 +2027,8 @@ impl CommandHandler {
                     let intent_hash = canonical_intent_hash(&[("command", serde_json::Value::String("stages.retry".into())),
                         ("run_id", serde_json::Value::String(c.run_id.to_string())), ("stage_id", serde_json::Value::String(c.stage_id.clone())),
                         ("consume_quota_budget_now", serde_json::Value::Bool(c.consume_quota_budget_now)),
-                        ("legacy_discovery_override_policy", serde_json::Value::from(c.legacy_discovery_override_policy.as_ref().map(| p | format!("{p:?}"))),),
-                        ("legacy_discovery_override_reason", serde_json::Value::from(c.legacy_discovery_override_reason.clone())),
+                        // These two keys stay null in the hash: a stored retry must still replay.
+                        ("legacy_discovery_override_policy", serde_json::Value::Null), ("legacy_discovery_override_reason", serde_json::Value::Null),
                         ("operator_instruction", serde_json::Value::from(c.operator_instruction.clone())),]);
                     // Fast-path replay: check for existing active lease.
                     let leases = Box::pin(command_idempotency::operator_leases(&self.pool, principal_id, req_id, "stages.retry", &intent_hash,)).await?;
@@ -2036,7 +2066,6 @@ impl CommandHandler {
                     _ => None, };
                 let retry_tx_started = Instant::now();
                 if fresh_retry && !c.consume_quota_budget_now && c.operator_instruction.is_none()
-                    && c.legacy_discovery_override_policy.is_none() && c.legacy_discovery_override_reason.is_none()
                     && caller.principal_class == domain::commands::PrincipalClass::Operator
                     && journal.mcp_idempotency_key.is_none() && journal.mcp_idempotency_request_hash.is_none()
                     && self.retry_stage_failure_injection.is_none() && uuid::Uuid::parse_str(&c.stage_id).is_err()
@@ -2061,7 +2090,7 @@ impl CommandHandler {
                                     saved.requested_mono_us,acknowledged);
                                 db::pool::log_write_transaction("command.RetryStage",retry_tx_started);
                                 self.work_queue.publish_scheduler_notification(saved.scheduler);
-                                return Ok(CommandResult::StageRetryScheduled { run_id:c.run_id,stage_id:c.stage_id,legacy_discovery_override_id:None,
+                                return Ok(CommandResult::StageRetryScheduled { run_id:c.run_id,stage_id:c.stage_id,
                                     retry_instruction_binding_id:None,
                                 })
                             }
@@ -2135,6 +2164,10 @@ impl CommandHandler {
                     None => {
                         match retry_state_has_release_post_approval_tasks(&run, &old_stage.stage_id)
                         { Ok(has_release_post_approval_tasks) => has_release_post_approval_tasks,
+                            Err(error) if is_file_transport_refusal(&error) => {
+                                fail_journal_and_operator_tx(retry_tx, &journal.id, &error.to_string(), &caller.principal_id, retry_req_id_str, p083_retry_active_gen.context("missing retry lease generation")?, "file_transport_removed", "command.RetryStage", retry_tx_started).await?;
+                                return Err(error);
+                            }
                             Err(e) => {
                                 warn!(run_id = %c.run_id, stage_id = %old_stage.stage_id, error = %e,
                                     "RetryStage side-effect preflight could not inspect post_approval_tasks");
@@ -2155,7 +2188,7 @@ impl CommandHandler {
 
                 // A versioned run records every native release step, so its ledger decides.
                 // Heuristic guard: still catch release stages not yet wired to the ledger.
-                let refusal = if run.uses_versioned_outputs() && !has_unrecorded_side_effects(old_stage)
+                let refusal = if !has_unrecorded_side_effects(old_stage)
                 { versioned_release_retry_refusal(&mut retry_tx, old_stage).await? } else {
                     retry_requires_effect_reconciliation(old_stage, None, has_release_post_approval_tasks)
                     .then(|| requires_effect_reconciliation_error(old_stage))
@@ -2166,18 +2199,6 @@ impl CommandHandler {
                 }
 
                 let new_stage = build_retry_stage_execution(c.run_id, old_stage, &matching_stages, StageStatus::Pending, "operator_retry".into(), now);
-                let next_attempt_number = new_stage.attempt_number;
-                let legacy_discovery_override_input = if let Some(requested_policy) = c.legacy_discovery_override_policy
-                {
-                    let reason = c.legacy_discovery_override_reason.clone().ok_or_else(|| {
-                            anyhow!("legacy_discovery_override_reason is required with legacy_discovery_override_policy")
-                        })?;
-                    Some(LegacyDiscoveryOverrideInput { run_id: c.run_id, stage_id: c.stage_id.clone(), workflow_id: run.workflow_id.clone(),
-                        target_stage_execution_id: new_stage.id, target_attempt_number: next_attempt_number,
-                        actor_id: caller.principal_id.clone(), reason, requested_policy, from_policy: frozen_legacy_broad_discovery_policy(&run)?,
-                        approval_source: caller.caller_tool.clone(), journal_id: journal_id.to_string(),
-                    })
-                } else { None };
                 let retry_advance_work_item_id = new_stage.id.to_string();
                 let retry_invoke_work_item_id = format!("p058-invoke:{}:0", new_stage.id);
                 let retry_authority_id = format!("p091-retry-authority:{}", new_stage.id);
@@ -2204,19 +2225,6 @@ impl CommandHandler {
                 self.maybe_inject_retry_stage_failure("update_run_for_retry")?;
                 supersede_current_workflow_conflict_for_stage_retry_tx(&mut retry_tx, c.run_id, &c.stage_id, now, journal_id).await?;
                 self.maybe_inject_retry_stage_failure("supersede_workflow_conflict")?;
-                let legacy_discovery_override_id = if let Some(input) = legacy_discovery_override_input.as_ref()
-                {
-                    let override_record = legacy_discovery_overrides::create_for_pending_retry_tx(&mut retry_tx, input).await?;
-                    // OPS-001 (P017 R2 audit): an operator-attested
-                    // legacy/external catalog override is the canonical
-                    // external-catalog warning decision point. Emit one
-                    // metric event per override so rollout dashboards can
-                    // track override volume + decision class.
-                    let _ = db::repos::workflow_conflicts::record_external_catalog_warning_tx(
-                        &mut retry_tx, &c.run_id.to_string(), "P017_PHASE_C_EXTERNAL_CATALOG_UNDISCOVERED", "enabled", "legacy_discovery_override", now,
-                    ).await;
-                    Some(override_record.override_id)
-                } else { None };
                 // P065: create parent binding for operator instruction (full-stage retry).
                 // Child delivery rows are deferred to the orchestrator's fanout.
                 let retry_instruction_binding_id = if let Some(ref instruction_text) = validated_instruction
@@ -2256,7 +2264,6 @@ impl CommandHandler {
                 if let (Some(ref req_id), Some(gen)) = (&c.request_id, p083_retry_active_gen) {
                     let outcome = serde_json::json!({ "command": "stages.retry", "run_id": c.run_id, "stage_id": c.stage_id,
                         "request_id": req_id, "journal_id": journal.id, "advance_work_item_id": retry_advance_work_item_id,
-                        "legacy_discovery_override_id": legacy_discovery_override_id,
                         "retry_instruction_binding_id": retry_instruction_binding_id});
                     let committed = command_idempotency::commit_tx(&mut retry_tx, &caller.principal_id, req_id, gen, &outcome.to_string()).await?;
                     anyhow::ensure!(committed, "retry lost its command lease");
@@ -2269,7 +2276,7 @@ impl CommandHandler {
                 db::pool::log_write_transaction("command.RetryStage", retry_tx_started);
                 self.work_queue.publish_scheduler_notification(scheduler_refresh);
 
-                Ok(CommandResult::StageRetryScheduled { run_id: c.run_id, stage_id: c.stage_id, legacy_discovery_override_id, retry_instruction_binding_id, })
+                Ok(CommandResult::StageRetryScheduled { run_id: c.run_id, stage_id: c.stage_id, retry_instruction_binding_id, })
             }
 
             Command::ResolveWorkflowConflictTransition(c) => {
@@ -2490,46 +2497,6 @@ impl CommandHandler {
                 projections::rebuild_all_for_run(&self.pool, run_id).await?;
 
                 Ok(CommandResult::CatalogSnapshotRetrofitted {run_id, previous_catalog_snapshot_hash, new_catalog_snapshot_hash, applied_policy_ids,})
-            }
-
-            Command::OverrideLegacyDiscoveryPolicy(c) => {
-                let run = runs::find_by_id(&self.pool, c.run_id).await?.ok_or_else(|| anyhow!("Run {} not found", c.run_id))?;
-                let target_stage = stages::find_by_id(&self.pool, c.target_stage_execution_id).await?
-                    .ok_or_else(|| {anyhow!("legacy discovery override target stage execution {} not found", c.target_stage_execution_id)})?;
-                if target_stage.run_id != c.run_id || target_stage.stage_id != c.stage_id {
-                    return Err(anyhow!("legacy discovery override target stage execution {} does not match run {} stage {}",
-                        c.target_stage_execution_id, c.run_id,
-                        c.stage_id
-                    ));
-                }
-                if target_stage.attempt_number != c.target_attempt_number {
-                    return Err(anyhow!("legacy discovery override target attempt mismatch: requested {}, found {}",
-                        c.target_attempt_number,
-                        target_stage.attempt_number
-                    ));
-                }
-                if target_stage.status != StageStatus::Pending {
-                    return Err(anyhow!("legacy discovery override target stage execution {} already started or settled with status {}",
-                        c.target_stage_execution_id,
-                        target_stage.status
-                    ));
-                }
-
-                let input = LegacyDiscoveryOverrideInput { run_id: c.run_id, stage_id: c.stage_id.clone(), workflow_id: run.workflow_id.clone(),
-                    target_stage_execution_id: c.target_stage_execution_id,
-                    target_attempt_number: c.target_attempt_number, actor_id: caller.principal_id.clone(),
-                    reason: c.legacy_discovery_override_reason, requested_policy: c.legacy_discovery_override_policy,
-                    from_policy: frozen_legacy_broad_discovery_policy(&run)?, approval_source: caller.caller_tool.clone(), journal_id: journal_id.to_string(),
-                };
-                let tx_started = Instant::now();
-                let mut tx = self.begin_command_transaction("command.OverrideLegacyDiscoveryPolicy", journal.id.clone()).await?;
-                record_command_journal_tx(&mut tx, journal).await?;
-                let created = legacy_discovery_overrides::create_for_pending_retry_tx(&mut tx, &input).await?;
-                complete_journal_and_commit_tx(tx, &journal.id, "command.OverrideLegacyDiscoveryPolicy", tx_started).await?;
-
-                projections::rebuild_all_for_run(&self.pool, c.run_id).await?;
-
-                Ok(CommandResult::LegacyDiscoveryOverrideCreated {override_id: created.override_id,})
             }
 
             Command::CancelRun(c) => {
@@ -2893,12 +2860,13 @@ impl CommandHandler {
                 let mut p083_active_gen = p083_generation;
 
                 let p039 = crate::run_carry_forward::approval::resolution_evidence(&self.pool, c.run_id, &c.stage_id).await?;
-                let post_approval = if decision == ApprovalDecision::Granted { self.inspect_post_approval_tasks(c.run_id, &c.stage_id).await } else {
+                let post_approval = if decision == ApprovalDecision::Granted { self.inspect_post_approval_tasks(c.run_id, &c.stage_id).await? } else {
                     PostApprovalInspection::default()
                 };
 
                 let tx_started = Instant::now();
-                let direct = if fresh_request && journal.mcp_idempotency_key.is_none() && journal.mcp_idempotency_request_hash.is_none() {
+                // The direct grant cannot check a continuation's approval binding.
+                let direct = if p039.is_none() && fresh_request && journal.mcp_idempotency_key.is_none() && journal.mcp_idempotency_request_hash.is_none() {
                     post_approval.prepared.as_ref().and_then(|plan| plan.plain_manual_gate(c.run_id, &c.stage_id))
                 } else { None };
                 if let Some((workflow, catalog, path)) = direct {
@@ -3013,7 +2981,6 @@ impl CommandHandler {
 
                 let mut stage_status_event = None;
                 let mut resumed_run = false;
-                let mut export_loopback_state = false;
                 let mut should_enqueue_advance = decision == ApprovalDecision::Granted;
 
                 if decision == ApprovalDecision::Granted {
@@ -3036,7 +3003,14 @@ impl CommandHandler {
                                 supersede_current_workflow_conflict_for_manual_release_rejection_tx(
                                     &mut tx, authoritative_run_id, &stage.stage_id, now, &journal.id,).await?;
                                 artifact_contracts::rebuild_run_state_projection_tx(&mut tx, authoritative_run_id).await?;
-                                export_loopback_state = true;
+                            } else {
+                                resumed_run = runs::resume_settled_gate_tx(
+                                    &mut tx,
+                                    authoritative_run_id,
+                                    stage.id,
+                                    approval.id,
+                                )
+                                .await?;
                             }
                         } else {
                             stages::update_status_tx(&mut tx, stage.id, StageStatus::Blocked).await?;
@@ -3103,13 +3077,6 @@ impl CommandHandler {
                 if let Some((stage_execution_id, status)) = stage_status_event { self.emit_stage_status(authoritative_run_id, stage_execution_id, status); }
                 if resumed_run { self.emit_run_status(authoritative_run_id, RunStatus::Running); }
                 let _ = self.events.send(DomainEvent::ApprovalResolved {approval_id: approval.id, decision,});
-                if export_loopback_state {
-                    // The loopback and its AdvanceRun wake are durable. A failed
-                    // diagnostic file mirror cannot undo the committed decision.
-                    if let Err(error) = artifact_contracts::export_projection_files(&self.pool, authoritative_run_id).await
-                    { tracing::warn!(run_id = % authoritative_run_id, % error, "Failed to export manual release loopback state"); }
-                }
-
                 let result = match c.decision { ApprovalResolutionDecision::Approved => CommandResult::StageApproved { approval_id: approval.id },
                     ApprovalResolutionDecision::Rejected => CommandResult::StageRejected { approval_id: approval.id }, };
                 Ok(result)
@@ -3319,7 +3286,6 @@ impl CommandHandler {
         { return Err(anyhow!("Stage {} latest attempt is {} and cannot be retried yet", stage_id, old_stage.status)); }
         let now = Utc::now();
         let new_stage = build_retry_stage_execution(run_id, old_stage, &matching_stages, StageStatus::Pending, retry_reason.into(), now);
-        let next_attempt_number = new_stage.attempt_number;
         let retry_advance_work_item_id = new_stage.id.to_string();
         let retry_invoke_work_item_id = format!("p058-invoke:{}:0", new_stage.id);
         let retry_authority_id = format!("p091-retry-authority:{}", new_stage.id);
@@ -3366,7 +3332,7 @@ impl CommandHandler {
         // Refresh projections so reads reflect the retry.
         projections::rebuild_all_for_run(&self.pool, run_id).await?;
 
-        Ok(CommandResult::StageRetryScheduled { run_id, stage_id: stage_id.to_string(), legacy_discovery_override_id: None, retry_instruction_binding_id, })
+        Ok(CommandResult::StageRetryScheduled { run_id, stage_id: stage_id.to_string(), retry_instruction_binding_id, })
     }
 
     async fn retry_agent_execution(&self, run_id: RunId, stage_id: &str, agent_execution_id: domain::ids::AgentExecutionId,
@@ -3456,12 +3422,10 @@ impl CommandHandler {
         };
         if retry_requires_effect_reconciliation(&old_stage, Some(&target_exec.agent_id), has_release_post_approval_tasks) {
             // The new attempt needs its own approval, which one agent cannot request.
-            let error = if run.uses_versioned_outputs() {
-                domain::side_effect::EffectRefusal::retry_whole_stage(format!(
-                    "requires_effect_reconciliation: agent {} belongs to release stage {}; retry the whole stage",
-                    target_exec.agent_id, old_stage.stage_id
-                )).into()
-            } else { requires_effect_reconciliation_error(&old_stage) };
+            let error: anyhow::Error = domain::side_effect::EffectRefusal::retry_whole_stage(format!(
+                "requires_effect_reconciliation: agent {} belongs to release stage {}; retry the whole stage",
+                target_exec.agent_id, old_stage.stage_id
+            )).into();
             self.record_retry_side_effect_rejection(journal, &error.to_string(), journal_id).await?;
             return Err(error);
         }
@@ -3496,8 +3460,17 @@ impl CommandHandler {
             &retry_payload,).await?;
         let p088_completion_retry_evidence = code_writer_completion_receipts::find_by_execution_id(&self.pool, agent_execution_id).await?
                 .and_then(| readback | {readback.receipt.failed_stage_evidence_path.clone().or(readback.receipt.receipt_artifact_path.clone())});
-        let provider_fallback = targeted_retry_catalog_profile_override(&run, &target_exec.agent_id, &retry_payload)
-                .or_else(|| {targeted_retry_provider_fallback(&run, &target_exec.agent_id, &retry_payload, runtime_facts.as_ref(),)});
+        let provider_fallback = targeted_retry_escalation_tier(
+            &run,
+            frozen_plan.as_ref(),
+            active_p058_escalation.as_ref(),
+            &retry_payload,
+        )?
+        .or_else(|| {
+            targeted_retry_catalog_profile_override(&run, &target_exec.agent_id, &retry_payload)
+        })
+        .or_else(|| {targeted_retry_provider_fallback(
+                run.catalog_snapshot_json.as_deref(), &target_exec.agent_id, &retry_payload, runtime_facts.as_ref(),)});
         let now = Utc::now();
         let new_stage = build_retry_stage_execution(run_id, &old_stage, &matching_stages, StageStatus::Running,
             format!("operator_targeted_retry:{}", target_exec.agent_id),
@@ -3524,9 +3497,12 @@ impl CommandHandler {
                 object.insert("backend_profile_id".into(), serde_json::json!(fallback.backend_profile_id.clone()));
                 object.insert("provider".into(), serde_json::json!(fallback.provider.clone()));
                 object.insert("model".into(), serde_json::json!(fallback.model.clone()));
-                if let Some(effort) = fallback.effort.clone() { object.insert("effort".into(), serde_json::json!(effort)); }
-                if let Some(max_turns) = fallback.max_turns { object.insert("max_turns".into(), serde_json::json!(max_turns)); }
-                if let Some(temperature) = fallback.temperature { object.insert("temperature".into(), serde_json::json!(temperature)); }
+                // An option missing on the new profile must not keep the previous value.
+                object.insert("effort".into(), serde_json::json!(fallback.effort));
+                object.insert("max_turns".into(), serde_json::json!(fallback.max_turns));
+                object.insert("temperature".into(), serde_json::json!(fallback.temperature));
+                // It explained the source's provider, not the one chosen here.
+                object.remove("provider_health_fallback");
                 if let Some(targeted_retry) = object.get_mut("targeted_retry").and_then(serde_json::Value::as_object_mut)
                 {
                     targeted_retry.insert("provider_fallback".into(),
@@ -3537,9 +3513,6 @@ impl CommandHandler {
                 }
             }
 
-            if let Some(plan) = frozen_plan.as_ref() {
-                crate::orchestrator::append_current_proposal_writer_backlog_context(plan, &run, &target_exec.agent_id, &mut retry_payload)?;
-            }
         } else { return Err(anyhow!("Source InvokeAgent work item {} payload is not a JSON object", source_item.id)); }
 
         // Rehydrate before the retry transaction, including pressure introduced
@@ -3550,9 +3523,7 @@ impl CommandHandler {
             let idea = ideas::find_by_id(&self.pool, run.idea_id).await?.ok_or_else(|| anyhow!("input_context_retry_idea_missing"))?;
             crate::orchestrator::Orchestrator::new(self.pool.clone(), self.events.clone(), self.work_queue.clone())
             .rehydrate_targeted_retry_prompt(plan, &run, &idea, &old_stage, &mut retry_payload).await?;
-            let mut projected_payload = retry_payload.clone();
-            crate::orchestrator::append_current_proposal_writer_backlog_context(plan, &run, &target_exec.agent_id, &mut projected_payload)?;
-            let projected_bytes = crate::executor::validate_rehydrated_retry_prompt_budget(&projected_payload, validated_instruction, &retry_work_item_id,)?;
+            let projected_bytes = crate::executor::validate_rehydrated_retry_prompt_budget(&retry_payload, validated_instruction)?;
             retry_payload["p049_prompt_rehydration"]["projected_final_prompt_bytes"] = serde_json::json!(projected_bytes);
         }
 
@@ -3630,7 +3601,7 @@ impl CommandHandler {
         self.emit_stage_status(run_id, new_stage.id, StageStatus::Running);
         self.emit_run_status(run_id, RunStatus::Running);
 
-        Ok(CommandResult::StageRetryScheduled { run_id, stage_id: stage_id.to_string(), legacy_discovery_override_id: None, retry_instruction_binding_id, })
+        Ok(CommandResult::StageRetryScheduled { run_id, stage_id: stage_id.to_string(), retry_instruction_binding_id, })
     }
 
     async fn finish_escalation_resume(&self,
@@ -3678,35 +3649,37 @@ impl CommandHandler {
 
     /// Prepare only immutable facts. Unsupported contexts retain the existing
     /// pre-transaction inspection and its false-on-error behavior.
-    async fn inspect_post_approval_tasks(&self, run_id: RunId, stage_id: &str) -> PostApprovalInspection {
+    async fn inspect_post_approval_tasks(&self, run_id: RunId, stage_id: &str) -> Result<PostApprovalInspection> {
         let run = match runs::find_by_id(&self.pool, run_id).await { Ok(Some(r)) => Arc::new(r),
-            _ => { warn!(run_id = %run_id, "check_has_post_approval_tasks: run not found"); return PostApprovalInspection::default(); }
+            _ => { warn!(run_id = %run_id, "check_has_post_approval_tasks: run not found"); return Ok(PostApprovalInspection::default()); }
         };
         let prepared = post_approval_preparation::prepare(Arc::clone(&run), stage_id).await;
-        let fallback = if prepared.is_none() { Self::has_post_approval_tasks_for_run(&run, stage_id) } else { false };
-        PostApprovalInspection { prepared, fallback }
+        let fallback = if prepared.is_none() { Self::has_post_approval_tasks_for_run(&run, stage_id)? } else { false };
+        Ok(PostApprovalInspection { prepared, fallback })
     }
 
-    async fn current_post_approval_tasks_tx(tx: &mut Transaction<'_, Postgres>, inspection: &PostApprovalInspection, run_id: RunId, stage_id: &str,) -> bool {
-        let Some(prepared) = inspection.prepared.as_ref() else { return inspection.fallback; };
+    async fn current_post_approval_tasks_tx(tx: &mut Transaction<'_, Postgres>, inspection: &PostApprovalInspection, run_id: RunId, stage_id: &str,) -> Result<bool> {
+        let Some(prepared) = inspection.prepared.as_ref() else { return Ok(inspection.fallback); };
         let run = match runs::find_by_id_tx(tx, run_id).await { Ok(Some(run)) => run,
-            _ => { warn!(run_id = %run_id, "check_has_post_approval_tasks: run not found"); return false; }
+            _ => { warn!(run_id = %run_id, "check_has_post_approval_tasks: run not found"); return Ok(false); }
         };
-        match prepared.facts_for(&run, stage_id) { Some(facts) => facts.any, None => Self::has_post_approval_tasks_for_run(&run, stage_id) }
+        match prepared.facts_for(&run, stage_id) { Some(facts) => Ok(facts.any), None => Self::has_post_approval_tasks_for_run(&run, stage_id) }
     }
 
     /// Preserve the canonical warning/false behavior for failures or a stale
     /// preparation. This function never downgrades an invalid frozen quartet.
-    fn has_post_approval_tasks_for_run(run: &Run, stage_id: &str) -> bool {
+    /// Only a file run is an error: no approval can move it forward.
+    fn has_post_approval_tasks_for_run(run: &Run, stage_id: &str) -> Result<bool> {
         let run_id = run.id;
-        let plan = match compile_run_plan_for_run(run) { Ok(Some(plan)) => plan, Ok(None) => return false,
-            Err(e) => { warn!(run_id = % run_id, stage_id = % stage_id, error = % e, "check_has_post_approval_tasks: failed to compile plan"); return false; }
+        let plan = match compile_run_plan_for_run(run) { Ok(Some(plan)) => plan, Ok(None) => return Ok(false),
+            Err(error) if is_file_transport_refusal(&error) => return Err(error),
+            Err(e) => { warn!(run_id = % run_id, stage_id = % stage_id, error = % e, "check_has_post_approval_tasks: failed to compile plan"); return Ok(false); }
         };
 
-        match plan.states.get(stage_id) {
+        Ok(match plan.states.get(stage_id) {
             Some(state) => !state.post_approval_tasks.is_empty(),
             None => { warn!(run_id = % run_id, stage_id = % stage_id, "check_has_post_approval_tasks: state not found in plan"); false }
-        }
+        })
     }
 
     // ── P083: lifecycle command handlers ────────────────────────────────
@@ -4182,6 +4155,11 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
                 &journal.id, &error.to_string(), "command.RetryRun", tx_started,).await?;
             return Err(error);
         }
+        if let Some(error) = compile_run_plan_for_run(&run).err().filter(is_file_transport_refusal) {
+            fail_lease_journal_and_commit_tx(tx, principal_id, &c.request_id, active_gen, "file_transport_removed",
+                &journal.id, &error.to_string(), "command.RetryRun", tx_started,).await?;
+            return Err(error);
+        }
 
         let work_item_id = uuid::Uuid::new_v4().to_string();
         work_items::enqueue_coupled(&mut tx,
@@ -4258,7 +4236,7 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
         if matches!(effect.effect_kind,
             domain::side_effect::EffectKind::GitPush
                 | domain::side_effect::EffectKind::ConnectUpload
-        ) && runs::find_by_id_tx(&mut tx, effect.run_id).await?.is_some_and(|run| run.uses_versioned_outputs())
+        )
         {
             let error: anyhow::Error = if effect.effect_kind == domain::side_effect::EffectKind::GitPush {
                     crate::release::git_recovery::GitReconciliationRequired.into()
@@ -4617,10 +4595,10 @@ async fn settle_granted_stage_after_approval_tx(tx: &mut Transaction<'_, Postgre
     if stage.stage_type.as_deref() == Some("manual_gate") {
         // P044 §3d: If post-approval tasks exist, set stage to Running
         // so the orchestrator can enqueue them. Otherwise settle as Completed.
-        let has_post_tasks = CommandHandler::current_post_approval_tasks_tx(tx, post_approval, run_id, &stage.stage_id).await;
+        let has_post_tasks = CommandHandler::current_post_approval_tasks_tx(tx, post_approval, run_id, &stage.stage_id).await?;
         if !has_post_tasks {
             stages::settle_tx(tx, stage.id, StageSettlementKind::Completed, now).await?;
-            let resumed = runs::resume_granted_gate_tx(tx, run_id, stage.id, approval_id).await?;
+            let resumed = runs::resume_settled_gate_tx(tx, run_id, stage.id, approval_id).await?;
             return Ok((Some((stage.id, StageStatus::Completed)), resumed));
         }
     }
@@ -4935,8 +4913,7 @@ reviewer_override:
         assert_eq!(snapshot.evidence_source, "p017-phase-b-dogfood-exit-2026-04-26");
     }
 
-    #[test]
-    fn compile_run_plan_prefers_frozen_snapshots_over_yaml_paths() {
+    fn frozen_approval_run() -> Run {
         let workflow_path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../examples/workflows/full-mvp-live.yaml");
         let catalog_path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../examples/agents/agents.yaml");
         let frozen = workflow::compiler::compile(workflow_path, catalog_path).expect("example workflow should compile for snapshot fixture");
@@ -4950,7 +4927,117 @@ reviewer_override:
         run.catalog_snapshot_hash = Some(frozen.catalog_snapshot_hash.clone());
         run.workflow_snapshot_json = Some(frozen.workflow_snapshot_json.clone());
         run.catalog_snapshot_json = Some(frozen.catalog_snapshot_json.clone());
+        run
+    }
 
+    #[tokio::test]
+    async fn p117_post_approval_absence_is_bound_to_both_verified_snapshots_and_stage() {
+        let simple = "state_6_implementation_approval";
+        let release = "state_11_manual_release";
+        let run = frozen_approval_run();
+        let plan = compile_run_plan_for_run(&run).unwrap().unwrap();
+        assert!(plan.states[simple].post_approval_tasks.is_empty());
+        assert_eq!(plan.states[release].post_approval_tasks.len(), 2);
+        let prepare = |run: &Run| post_approval_preparation::prepare(std::sync::Arc::new(run.clone()), simple);
+        let current = prepare(&run).await.unwrap();
+        assert!(!current.facts_for(&run, simple).unwrap().any);
+        assert!(current.facts_for(&run, release).is_none());
+        assert!(retry_state_has_release_post_approval_tasks(&run, release).unwrap());
+        assert!(!retry_state_has_release_post_approval_tasks(&run, simple).unwrap());
+        let mut invalid = run.clone();
+        let broken = r#"{"catalog_snapshot_format_version":2}"#;
+        invalid.catalog_snapshot_json = Some(broken.to_string());
+        invalid.catalog_snapshot_hash = Some(db::evidence_spool::sha256_hex(broken.as_bytes()));
+        assert!(current.facts_for(&invalid, simple).is_none());
+        for _ in 0..2 {
+            assert!(prepare(&invalid).await.is_none());
+            assert!(compile_run_plan_for_run(&invalid).is_err());
+        }
+        for catalog in [false, true] {
+            let mut stale = run.clone();
+            let body = if catalog { &mut stale.catalog_snapshot_json } else { &mut stale.workflow_snapshot_json };
+            body.as_mut().unwrap().push(' ');
+            assert!(current.facts_for(&stale, simple).is_none());
+            assert!(prepare(&stale).await.is_none());
+            assert!(compile_run_plan_for_run(&stale).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn p117_post_approval_legacy_file_run_never_reuses_snapshot_absence() {
+        let mut run = frozen_approval_run();
+        let simple = "state_3_initial_proposal_approval";
+        let prepared = post_approval_preparation::prepare(std::sync::Arc::new(run.clone()), simple).await.unwrap();
+        assert!(!prepared.facts_for(&run, simple).unwrap().any);
+        run.workflow_snapshot_hash = None;
+        run.catalog_snapshot_hash = None;
+        run.workflow_snapshot_json = None;
+        run.catalog_snapshot_json = None;
+        assert!(prepared.facts_for(&run, simple).is_none());
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples");
+        run.workflow_yaml_path = Some(examples.join("workflows/full-mvp-live.yaml").display().to_string());
+        run.agent_catalog_yaml_path = Some(examples.join("agents/agents.yaml").display().to_string());
+        for _ in 0..2 {
+            assert!(post_approval_preparation::prepare(std::sync::Arc::new(run.clone()), simple).await.is_none());
+            assert_file_transport_removed(compile_run_plan_for_run(&run));
+        }
+        assert_file_transport_removed(retry_state_has_release_post_approval_tasks(&run, "state_11_manual_release"));
+    }
+
+    fn assert_file_transport_removed<T: std::fmt::Debug>(result: Result<T>) {
+        let error = result.expect_err("a run that kept its results in files must be refused");
+        assert!(format!("{error:#}").contains(workflow::compiler::FILE_TRANSPORT_REMOVED), "{error:#}");
+    }
+
+    fn set_artifact_transport(run: &mut Run, transport: Option<&str>) {
+        let mut source: serde_json::Value = serde_json::from_str(run.workflow_snapshot_json.as_deref().unwrap()).unwrap();
+        let execution = source["workflow"]["execution"].as_object_mut().unwrap();
+        match transport { Some(value) => { execution.insert("artifact_transport".into(), value.into()); } None => { execution.remove("artifact_transport").unwrap(); } }
+        let body = source.to_string();
+        run.workflow_snapshot_hash = Some(db::evidence_spool::sha256_hex(body.as_bytes()));
+        run.workflow_snapshot_json = Some(body);
+    }
+
+    #[tokio::test]
+    async fn frozen_file_snapshots_are_refused_and_prepare_nothing() {
+        for transport in [None, Some("files")] {
+            let mut run = frozen_approval_run();
+            set_artifact_transport(&mut run, transport);
+            for _ in 0..2 {
+                assert!(post_approval_preparation::prepare(std::sync::Arc::new(run.clone()), "state_6_implementation_approval").await.is_none());
+                assert_file_transport_removed(compile_run_plan_for_run(&run));
+                assert_file_transport_removed(compile_run_plan_from_snapshot(&run));
+            }
+        }
+    }
+
+    #[test]
+    fn p117_post_approval_contention_and_eviction_use_the_compiler() {
+        let run = frozen_approval_run();
+        let stage = "state_11_manual_release";
+        let start = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    start.wait();
+                    assert!(retry_state_has_release_post_approval_tasks(&run, stage).unwrap());
+                });
+            }
+        });
+        // More distinct verified snapshots than the frozen compiler's 64 slots.
+        let mut next = run.clone();
+        for _ in 0..65 {
+            let text = next.workflow_snapshot_json.as_mut().unwrap();
+            text.push(' ');
+            next.workflow_snapshot_hash = Some(db::evidence_spool::sha256_hex(text.as_bytes()));
+            assert!(retry_state_has_release_post_approval_tasks(&next, stage).unwrap());
+        }
+        assert!(retry_state_has_release_post_approval_tasks(&run, stage).unwrap());
+    }
+
+    #[test]
+    fn compile_run_plan_prefers_frozen_snapshots_over_yaml_paths() {
+        let run = frozen_approval_run();
         let plan = compile_run_plan_for_run(&run).expect("snapshot-backed run should compile").expect("plan should exist");
         assert!(plan.states.get("state_11_manual_release").is_some_and(|state| !state.post_approval_tasks.is_empty()),
             "snapshot-backed compile should not depend on YAML paths once the run is frozen");
@@ -5113,6 +5200,51 @@ reviewer_override:
         assert_eq!(payload.pointer("/p088/preserved_historical_evidence_packet_path").and_then(serde_json::Value::as_str),
             Some(".chainworks/evidence/p088/failed-stage.json"));
         assert_eq!(payload.get("retry_reason").and_then(serde_json::Value::as_str), Some("operator_retry_completion_recovery"));
+    }
+
+    /// The compiled plan names the canonical family, while the frozen catalog keeps its alias.
+    #[test]
+    fn p117_targeted_retry_binding_uses_the_canonical_provider_family() {
+        let mut run = frozen_approval_run();
+        run.catalog_snapshot_json = Some(
+            serde_json::json!({
+                "agents": [{"id": "code_reviewer", "backend_profile": "codex_architect_high"}],
+                "backend_profiles": {
+                    "claude_orchestrator_high": {"provider": "claude_acp", "model": "opus"},
+                    "codex_orchestrator_high": {"provider": "codex_acp", "model": "gpt-5.6"},
+                    "codex_writer_high": {"provider": "codex_acp", "model": "gpt-5.6"},
+                    "codex_architect_high": {"provider": "codex_acp", "model": "gpt-5.6"}
+                }
+            })
+            .to_string(),
+        );
+        let payload = |provider: &str, profile: &str| {
+            serde_json::json!({"provider": provider, "backend_profile_id": profile,
+                "task_outputs": ["proposal_review_summary"]})
+        };
+
+        let changed = targeted_retry_catalog_profile_override(
+            &run,
+            "code_reviewer",
+            &payload("claude", "claude_orchestrator_high"),
+        )
+        .expect("the current binding differs");
+        assert_eq!(changed.provider, "codex");
+
+        let source = payload("claude", "claude_orchestrator_high");
+        let catalog = run.catalog_snapshot_json.as_deref();
+        let fallback = targeted_retry_provider_fallback(catalog, "lead_orchestrator", &source, None)
+            .expect("another provider can take over the aggregation");
+        assert_eq!(fallback.backend_profile_id, "codex_writer_high");
+        assert_eq!(fallback.provider, "codex");
+
+        // An alias is not another provider, whichever side spells it.
+        for provider in ["codex", "codex_acp"] {
+            let source = payload(provider, "codex_orchestrator_high");
+            let fallback =
+                targeted_retry_provider_fallback(catalog, "lead_orchestrator", &source, None);
+            assert!(fallback.is_none(), "{provider}");
+        }
     }
 
     #[test]

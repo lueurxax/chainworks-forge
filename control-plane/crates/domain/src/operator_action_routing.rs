@@ -77,14 +77,6 @@ const ROUTES: &[(&str, &str, Option<&str>, &str, Option<&str>, bool)] = &[
         None,
         false,
     ),
-    (
-        "override_legacy_discovery_policy",
-        "Override legacy discovery policy for a stage",
-        Some("overrideLegacyDiscoveryPolicy"),
-        "legacy_discovery_override_create",
-        None,
-        false,
-    ),
 ];
 
 impl OperatorActionRoutingRegistry {
@@ -137,7 +129,7 @@ mod tests {
     #[test]
     fn registry_builds_with_expected_entries() {
         let r = OperatorActionRoutingRegistry::build();
-        assert!(r.entries.len() >= 8 && r.schema_version == 1);
+        assert_eq!((r.entries.len(), r.schema_version), (7, 1));
     }
     #[test]
     fn ui_operator_allowed_mutations_are_exactly_two() {

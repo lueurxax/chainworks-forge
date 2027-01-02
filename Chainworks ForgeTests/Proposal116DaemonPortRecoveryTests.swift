@@ -241,7 +241,9 @@ final class Proposal116DaemonPortRecoveryTests: XCTestCase {
             XCTAssertEqual(workbench.freshnessAndHealth?.isReadinessDeferred, true)
             XCTAssertEqual(workbench.freshnessAndHealth?.isSystemReady, false)
         }
-        XCTAssertTrue(dashboard.runDetail?.artifactViewerRows.contains { $0.artifactID == previewID } == true)
+        // A refresh does not read machine artifacts. They load when Stages or Timeline opens.
+        let machineArtifacts = await dashboard.loadMachineArtifacts(context.runID, section: .stages)
+        XCTAssertTrue(machineArtifacts?.contains { $0.artifactID == previewID } == true)
         let recoveredPreview = await dashboard.loadArtifactPreview(artifactID: previewID)
         XCTAssertEqual(recoveredPreview?.preparedPreview?.content, renderedPreviewText)
         await restored.loadHistory(runID: context.runID)

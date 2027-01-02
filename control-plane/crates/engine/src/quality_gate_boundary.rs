@@ -2,8 +2,6 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
-pub(crate) const QUALITY_GATE_BLOCKER_ASSESSMENT_V1_CONTRACT_ID: &str = "quality_gate_blocker_assessment_v1";
-
 pub(crate) const QUALITY_GATE_BLOCKER_OWNER_CLASSES: &[&str] = &["output_settlement",
     "missing_required_outputs", "side_effect", "side_effect_reconciliation", "runtime_recovery", "provider_recovery", "review_refresh", "stale_review",
     "security_reviewer", "prepush_reviewer", "implementation_auditor", "unknown", "code_writer", "local_code", "docs_guardian", "test_owner", "implementation",

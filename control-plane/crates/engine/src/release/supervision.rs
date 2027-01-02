@@ -1,5 +1,5 @@
-//! A frozen sandbox delivery can opt the file control into receiver-backed
-//! publishing. An existing file snapshot with no declaration retains its adapter.
+//! A frozen sandbox delivery publishes through a receiver that confirms the
+//! effect. A snapshot without that declaration keeps the ordinary adapter.
 use super::ConnectPublishService;
 use crate::side_effects::{DurableEffectCoordinator, ExecutorLease};
 use anyhow::{bail, ensure, Context, Result};

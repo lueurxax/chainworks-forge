@@ -21,7 +21,7 @@ is_some () && facts.session_generation_id == request.session_generation_id && re
 (| id | id == &facts.stage_execution_id), "source_execution_binding_mismatch");
 // Manifest records are in-process host data; serde deliberately skips their bodies.
 // Match every delivered body separately and include all declared visible inputs in policy.
-let records = request.input_manifest.as_ref ().and_then (| m | m.workflow_records ()).context ("source_manifest_missing")?; for entry in records { ensure !(!
+let records = request.input_manifest.as_ref ().map (| m | m.workflow_records ()).context ("source_manifest_missing")?; for entry in records { ensure !(!
 entry.name.starts_with ("retained_draft/") && db::evidence_spool::sha256_hex (entry.content.as_bytes ()) == entry.sha256, "source_record_integrity"); let r =
 SourceReference { run_id : facts.run_id, name : entry.name.clone (), producing_generation : entry.generation, source_sha256 : entry.sha256.clone (), } ;
 ensure !(facts.visible_inputs.get (&r.name) == Some (&r) || sources.contains (&r), "source_record_not_bound"); if !sources.contains (&r) { sources.push (r); }

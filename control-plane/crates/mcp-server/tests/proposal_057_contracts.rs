@@ -8,6 +8,8 @@ use domain::run::{Run, RunStatus};
 use engine::command_handler::CommandHandler;
 use serde_json::{json, Value};
 
+#[path = "../../db/tests/fixtures/contract_import.rs"]
+mod contract_import;
 #[path = "../../domain/test-support/records.rs"]
 mod test_records;
 
@@ -123,7 +125,7 @@ async fn proposal_057_reports_get_exposes_canonical_statuses_and_overrides() {
 async fn proposal_057_runs_get_exposes_canonical_artifact_contract_parity() {
     let pool = test_pool().await;
     let run_id = fixtures::seed_run(&pool, Some("p094-mcp")).await;
-    artifact_contracts::upsert_generation_and_rebuild(
+    crate::contract_import::import(
         &pool,
         ActiveArtifactGenerationInput {
             run_id,
@@ -315,7 +317,7 @@ async fn artifacts_override_contract_attaches_ambient_mcp_request_id_to_journal(
 
     let pool = test_pool().await;
     let run_id = fixtures::seed_run(&pool, None).await;
-    artifact_contracts::upsert_generation_and_rebuild(
+    crate::contract_import::import(
         &pool,
         ActiveArtifactGenerationInput {
             run_id,

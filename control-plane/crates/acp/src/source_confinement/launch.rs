@@ -15,11 +15,11 @@ impl SourceProviderInstallation { pub(super) fn pin(path: &Path, expected: &str)
         matches!(req.provider.as_str(), "codex" | "claude" | "antigravity") && req.owner_kind == "stage_execution" && req.agent_execution_id.is_some() && req
                 .stage_execution_id.as_deref().is_some_and(|s| !s.is_empty()) && req.owner_id.as_ref()
                 .is_none_or(|id| Some(id) == req.stage_execution_id.as_ref()) && req.session_generation_id.as_deref().is_some_and(|s| !s.is_empty()) && req
-                .input_manifest.as_ref().is_some_and(|m| m.source_only_for_run(req.run_id)) && req.expected_outputs.is_empty()
-            && req.expected_output_paths.is_empty() && req.provider_runtime_home.is_none() && req.provider_session_id.is_none() && !req.reuse_existing_session
+                .input_manifest.as_ref().is_some_and(|m| m.source_only_for_run(req.run_id))
+            && req.provider_runtime_home.is_none() && req.provider_session_id.is_none() && !req.reuse_existing_session
             && req.p079_repair_canonical_paths.is_none() && req.worktree_strategy.is_none() && req.worktree_root.is_none() && !req.worktree_write_enabled
             && req.mcp_servers.is_empty() && !req.requires_xcode_host_execution && !req.xcode_shim_injection_signal && !req.toolchain_go_scope_enabled
-            && req.toolchain_home.is_none() && req.mediation_record_id.is_none() && !req.legacy_broad_discovery_policy.allows_broad_discovery(),
+            && req.toolchain_home.is_none() && req.mediation_record_id.is_none(),
         "source_request_outside_confined_contract"); crate::input_context::validate_request(req)?; for id in [&req.model, &req.effort].into_iter().flatten() {
         ensure!(!id.is_empty() && !id.starts_with('-') && id.len() <= 160 && id.bytes()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_' | b'/')), "source_invalid_model_option"); } Ok(()) }

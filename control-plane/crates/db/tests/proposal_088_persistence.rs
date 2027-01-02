@@ -346,23 +346,6 @@ async fn proposal_090_settlement_rows_are_receipt_linked_and_idempotent_by_candi
         Some("sha256:old-valid")
     );
 
-    let staged = domain::code_writer_completion::CodeWriterOutputSettlementRow {
-        id: "p090-row-staged-crash".into(), repair_attempt: 2, output_name: "tests_result".into(), contract_id: "tests_result".into(),
-        candidate_digest: Some("sha256:tests".into()), staging_path: Some(".chainworks/runs/r/repair-staging/tests.json".into()),
-        canonical_path: "implementation/tests.json".into(), canonical_before_sha256: Some("sha256:old-tests".into()),
-        canonical_after_sha256: None, materialization_state: "staged".into(), active_pointer_generation_id: Some("gen-tests".into()), created_at: Utc::now(),
-        committed_at: None,..accepted.clone()
-    };
-    upsert_settlement(&pool, &receipt, &[accepted.clone(), rejected.clone(), staged.clone()],).await.unwrap();
-    let recoverable = code_writer_completion_receipts::list_p090_recoverable_settlement_rows_by_run(&pool, run_id,).await.unwrap();
-    assert!(recoverable.iter().any(|row| row.id == staged.id));
-    code_writer_completion_receipts::update_p090_settlement_row_recovery_state(
-        &pool, &staged.id, "failed", Some("sha256:old-tests"), None, Some("startup_recovery_left_staged_output_unpromoted"),
-    ).await.unwrap();
-    let recovered = find_receipt(&pool, exec_id).await; let staged_after_recovery = recovered.settlement_rows.iter().find(|row|row.id == staged.id).unwrap();
-    assert_eq!(staged_after_recovery.materialization_state, "failed");
-    assert_eq!(staged_after_recovery.rejection_reason.as_deref(), Some("startup_recovery_left_staged_output_unpromoted"));
-
     let mut conflicting = accepted.clone(); conflicting.id = "p090-row-progress-conflict".into();
     conflicting.candidate_digest = Some("sha256:different".into());
     let error = upsert_settlement(&pool, &receipt, &[conflicting]).await.expect_err("different digest for same repair attempt/output should fail");

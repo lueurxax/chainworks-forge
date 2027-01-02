@@ -278,6 +278,14 @@ async fn require_operator_class<'a>(ctx: &'a Context<'_>) -> Result<&'a auth::Pr
     if principal.class == auth::PrincipalClass::Operator { Ok(principal) } else { Err(Error::new("not_found")) }
 }
 
+/// What the boundary policy says about this caller deciding an approval.
+fn approval_boundary(ctx: &Context<'_>) -> Option<(auth::CallerClass, auth::boundary::PolicyDecision)> {
+    let caller_class = auth::derive_caller_class(ctx.data::<auth::Principal>().ok()?);
+    let policy = ctx.data::<Arc<auth::boundary::BoundaryPolicy>>().ok()?;
+    let decision = policy.evaluate(caller_class.as_str(), "graphql_mutation", None);
+    Some((caller_class, decision))
+}
+
 async fn require_observer_opt_in_read(ctx: &Context<'_>) -> Result<GraphqlReadAuthorization> { let principal = ctx .data::<auth::Principal>()
         .map_err(|_| Error::new("unauthorized"))?; let caller_class = auth::derive_caller_class(principal);
     record_p081_caller_class_diagnostics(principal, &caller_class, "graphql_query");
@@ -372,8 +380,7 @@ async fn enrich_run_with_artifact_contracts(pool: &PgPool, run_id: RunId, gql: &
         gql.run_state_projection_json = Some(serde_json::to_string(&projection.run_state_json)?);
         let overrides = db::repos::artifact_contracts::list_overrides(pool, run_id).await?;
         gql.operator_overrides_json = Some(serde_json::to_string(&overrides)?); }
-    let legacy_overrides = db::repos::legacy_discovery_overrides::list_by_run(pool, run_id).await?;
-    gql.legacy_discovery_overrides_json = Some(serde_json::to_string(&legacy_overrides)?); gql.implementation_self_assessment_summary =
+    gql.implementation_self_assessment_summary =
         artifact_contracts::find_active_implementation_self_assessment_summary(pool, run_id) .await? .map(|stored| stored.summary.into()); let rollout_check =
         rollout_contract_checks::find_terminal_rollout_contract_check_for_run(pool, run_id.inner()) .await?;
     let live_readback = match engine::p114_rollout::readback(pool, run_id, "graphql").await? { Some(readback) => Some(readback),
@@ -616,10 +623,7 @@ async fn p080_authorize_scope_and_gate<'a>(ctx: &'a Context<'_>, pool: &PgPool, 
         let pool = ctx.data::<PgPool>()?; let items = projections::list_pending_inbox_projection(pool).await?;
         // P081 Phase 4: compute BoundaryPolicy actionability for this caller once
         // and apply it to every approval in the list.
-        let boundary_decision: Option<(auth::CallerClass, auth::boundary::PolicyDecision)> = if let Ok(principal) = ctx.data::<auth::Principal>() {
-                if let Ok(policy) = ctx.data::<Arc<auth::boundary::BoundaryPolicy>>() { let caller_class = auth::derive_caller_class(principal);
-                    let decision = policy.evaluate(caller_class.as_str(), "graphql_mutation", None); Some((caller_class, decision)) } else { None } } else {
-                None };
+        let boundary_decision = approval_boundary(ctx);
 
         let mut visible = Vec::new();
         for row in items .into_iter() .filter(|row| run_id.as_ref().is_none_or( |run| row.run_id == run.as_str())) {
@@ -628,6 +632,21 @@ async fn p080_authorize_scope_and_gate<'a>(ctx: &'a Context<'_>, pool: &PgPool, 
             visible.extend(approval.visible(ctx).await?);
         }
         Ok(visible)
+    }
+
+    /// One gate, pending or decided. A link to an approval has only this ID.
+    /// An unknown gate and one outside the caller's access look the same.
+    async fn approval(&self, ctx: &Context<'_>, approval_id: ID) -> Result<Option<GqlApproval>> {
+        require_operator_read(ctx).await?;
+        let Ok(id) = approval_id.parse::<domain::ids::ApprovalId>() else { return Ok(None) };
+        let Some(row) = db::repos::command_journal::approval(ctx.data::<PgPool>()?, id).await? else {
+            return Ok(None);
+        };
+        let mut approval = GqlApproval::from(row);
+        if let Some((caller_class, decision)) = approval_boundary(ctx) {
+            approval = approval.with_boundary_actionability(caller_class.as_str(), &decision);
+        }
+        approval.visible(ctx).await
     }
 
     /// Decided gates of one run with the version each decision was made on.
@@ -1471,7 +1490,7 @@ async fn attach_p031_artifact_payload_from_metadata( pool: &PgPool, authorizatio
         artifact, estimated_preview_bytes, *bulk_preview_budget_remaining, "before_read", ) { return; }
     let Some(run) = run else { warn!(artifact_id = %artifact.id.as_str(), "P031 artifact payload unavailable: missing run metadata");
         mark_payload_unavailable(artifact, "Run metadata was unavailable for artifact readback"); return; };
-    let preview = if file_path.starts_with("chainworks://") { match engine::workflow_bundle::read_artifact_uri(pool, run.id, file_path).await {
+    let preview = if file_path.starts_with("chainworks://") { match db::repos::workflow_outputs::read_artifact_uri(pool, run.id, file_path).await {
             Ok(row) => p031_artifact_payload_preview(row.content.as_bytes()), Err(error) => Err(io::Error::other(error.to_string())), } } else {
         match authorization.sources.first() { Some(db::repos::review_source_access::SourceProvenance::FileGeneration { generation_id, source_sha256, .. }) =>
                 verified_generation_preview(pool, run.id, generation_id, source_sha256, size_bytes).await,
@@ -1811,8 +1830,8 @@ async fn resolve_approval( ctx: &Context<'_>, approval_id: ID, rationale: Option
         let stage_execution_id_parsed: domain::ids::StageExecutionId = parse_id(&stage_execution_id)?;
         let stage = db::repos::command_journal::retry_target(pool, stage_execution_id_parsed).await?
             .ok_or_else(|| Error::new(format!("Stage execution {} not found", stage_execution_id.as_str())))?; let cmd = Command::RetryStage(RetryStageCmd {
-            run_id: stage.run_id, stage_id: stage.stage_id, consume_quota_budget_now: false, agent_execution_id: None, legacy_discovery_override_policy: None,
-            legacy_discovery_override_reason: None, operator_instruction: None, request_id: Some(request_id.clone()), });
+            run_id: stage.run_id, stage_id: stage.stage_id, consume_quota_budget_now: false, agent_execution_id: None,
+            operator_instruction: None, request_id: Some(request_id.clone()), });
         run_p083_command(&cmd_handler, cmd, caller, request_id, MutationName::StagesRetry, |res, journal_id, req_id| match res {
             engine::command_handler::CommandResult::StageRetryScheduled { stage_id, .. } => Some(GqlStagesRetryPayload::Success(GqlStagesRetrySuccess {
                     stage_execution_id: stage_execution_id.to_string(), stage_id, journal_id, request_id: req_id, })), _ => None, }).await }
@@ -2440,7 +2459,7 @@ fn runtime_event_id( run_id: &str, stage_id: &str, agent_id: &str, event_kind: &
     #[tokio::test] async fn graphql_mutation_root_exposes_only_approval_mutations() { let sdl = test_schema(&test_pool().await).sdl();
         for present in ["approveApproval(", "rejectApproval(", "approvalsResolve(", "enum ApprovalResolution"] {
             assert!(sdl.contains(present), "missing {present}"); }
-        for absent in ["startRun(", "approveStage(", "rejectStage(", "retryStage(", "overrideLegacyDiscoveryPolicy(", "cancelRun("] {
+        for absent in ["startRun(", "approveStage(", "rejectStage(", "retryStage(", "cancelRun("] {
             assert!(!sdl.contains(absent), "{absent} must not be present on GraphQL MutationRoot"); } }
     #[tokio::test] async fn p083_graphql_sdl_exposes_caller_request_id_scalar_and_identity_hold_query() { let sdl = test_schema(&test_pool().await).sdl();
         for frag in [ "scalar CallerRequestId", "type DenialPayload", "enum DenialReason", "union RunsCancelPayload = RunsCancelSuccess | DenialPayload",

@@ -6,7 +6,7 @@ REPORT_DIR="${CHAINWORKS_GATE_REPORT_DIR:-${TMPDIR:-/tmp}/chainworks-test-gates}
 mkdir -p "$REPORT_DIR"
 RUNTIME_REPORT_DIR="${CHAINWORKS_REVIEW_CONTEXT_RUNTIME_REPORT:-$(mktemp -d "$REPORT_DIR/runtime.XXXXXXXX")}"
 mkdir -p "$RUNTIME_REPORT_DIR"
-if [[ -e "$RUNTIME_REPORT_DIR/daemon.json" || -e "$RUNTIME_REPORT_DIR/files.json" || -e "$RUNTIME_REPORT_DIR/versioned_api.json" ]]; then
+if [[ -e "$RUNTIME_REPORT_DIR/daemon.json" || -e "$RUNTIME_REPORT_DIR/versioned_api.json" ]]; then
     printf 'Runtime proof directory must be empty before this gate\n' >&2
     exit 1
 fi
@@ -79,7 +79,7 @@ run_tests native-receipt -p engine --test release review_context_native_ -- --te
 export CHAINWORKS_VALIDATE_RUNTIME_EXPORTS=1
 run_tests runtime-proof -p engine --lib review_context_activation::tests::validate_runtime_reports_from_environment -- --exact
 unset CHAINWORKS_VALIDATE_RUNTIME_EXPORTS
-# This file-backed regression builds the same small final target twice, sharing
+# This regression builds the same small final target twice, sharing
 # its library dependencies and changing only final-target debug assertions.
 if ! "$ROOT_DIR/scripts/tests/review-context-deployment.sh" > "$REPORT_DIR/deployment-replacement.log" 2>&1; then
     tail -n 40 "$REPORT_DIR/deployment-replacement.log" >&2
@@ -91,7 +91,7 @@ run_tests access -p db --test review_source_access
 run_tests evidence-api -p mcp-server --test review_evidence
 run_tests attach-readback -p mcp-server --lib attach_receipt_get
 run_tests attach-contract -p graphql-server --test proposal_086_continuation_readback p086_graphql_attach_receipt
-run_tests side-effect-readback -p mcp-server --test proposal_078_effects_tools proposal_078_effects_reconcile
+run_tests side-effect-readback -p mcp-server --test proposal_078_effects_tools versioned_reconciliation
 run_tests side-effect-receipt -p mcp-server --test proposal_078_effects_tools native_git_recovery
 run_tests timeline -p graphql-server --lib runtime_timeline_p093
 run_tests routing-regression -p engine --test integration p060 -- --test-threads=1

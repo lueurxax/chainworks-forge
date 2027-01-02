@@ -18,14 +18,7 @@ use std::{
 use uuid::Uuid;
 
 use super::{
-    budget::Deadline,
-    manifest::{self, FileBindingV1, InputProvenanceV1, ManifestV1, WorkspaceMaterialV1},
-    materialize::copy_verified_input,
-    preview::{CanonicalSourceInput, CarryForwardPlan, InputReference, PreparedPlan},
-    safe_files::{validate_relative, SafeRoot},
-    MaterializationReceiptV1, PreparationContext, PreparationFinalizer, PreparedManifest,
-    WorkspacePreview,
-};
+    budget::Deadline, manifest::{ self, FileBindingV1, InputProvenanceV1, ManifestV1, WorkspaceMaterialV1, }, preview::{ CanonicalSourceInput, CarryForwardPlan, InputReference, PreparedPlan, }, records, safe_files::{ validate_relative, SafeRoot, }, MaterializationReceiptV1, PreparationContext, PreparationFinalizer, PreparedManifest, WorkspacePreview, };
 use workflow::carry_forward::ContinuationTargetV1;
 
 pub struct CarryForwardFinalizer {
@@ -123,16 +116,6 @@ impl PreparationFinalizer for CarryForwardFinalizer {
         let mut provenance = Vec::new();
         for (ordinal, input) in self.inputs.iter().enumerate() {
             context.check_current().await?;
-            let source_directory = SafeRoot::open(input.source_root())?.file.metadata()?;
-            ensure!(
-                self.plan
-                    .summary
-                    .source_witness
-                    .directory_identities
-                    .get("metadata")
-                    == Some(&(source_directory.dev(), source_directory.ino())),
-                "source_changed: selected input root"
-            );
             let input_id = Uuid::new_v4();
             let target_relative_path = match input.role {
                 EntryRole::ExecutionSeed => {
@@ -146,19 +129,7 @@ impl PreparationFinalizer for CarryForwardFinalizer {
                 EntryRole::ReferenceOnly => format!("carry-forward/references/{input_id}/content"),
                 _ => anyhow::bail!("artifact_provenance_invalid: input role"),
             };
-            let key = format!("selected_input_{ordinal}");
-            context.begin_step(&key, &json!({"input_id":input_id,"source":input,"target_relative_path":target_relative_path}), &metadata_path.join(&target_relative_path)).await?;
-            copy_verified_input(
-                input.source_root(),
-                &input.source_relative_path,
-                &metadata_path,
-                &target_relative_path,
-                &input.sha256,
-                input.bytes,
-                input.mode,
-                context,
-            )
-            .await?;
+            // An accepted version is carried by reference and leaves no file.
             let (kind, source_id) = match input.reference {
                 InputReference::Artifact { id } => ("artifact", id),
                 InputReference::CarriedInput { id } => ("carried_input", id),
@@ -171,7 +142,8 @@ impl PreparationFinalizer for CarryForwardFinalizer {
                 source_id,
                 source_run_id: input.immediate_source_run_id,
                 original_artifact_id: input.original_artifact_id.into(),
-                source_schema: input.source_schema_version.clone(),
+                // The label of a historical reader is not the document's contract.
+                source_schema: input.source_contract.clone(),
                 content_sha256: input.sha256.clone(),
                 target_logical_name: input.target_logical_name.clone(),
                 target_relative_path,
@@ -188,10 +160,9 @@ impl PreparationFinalizer for CarryForwardFinalizer {
                 content_sha256: input.sha256.clone(),
                 bytes: input.bytes,
                 source_mode: input.mode,
-                installed_mode: 0o600,
+                installed_mode: records::MODE,
                 mandatory: input.mandatory,
             });
-            context.finish_step(&key, &input.sha256).await?;
         }
         let plan = serde_json::to_value(&self.plan)?;
         let published = [

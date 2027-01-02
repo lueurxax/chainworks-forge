@@ -278,6 +278,7 @@ final class P116HumanMaterialsModel: ObservableObject {
             }
         } catch {
             guard epoch == openEpoch else { return }
+            if displayedMaterial?.versionID != versionID { displayedMaterial = nil }
             if let current { verification.failLoading(current) }
             materialError = P031ReadErrorPresenter.description(for: error)
         }

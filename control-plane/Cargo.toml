@@ -35,3 +35,8 @@ toml = { version = "1.1", features = ["parse"] }
 sha2 = "0.10"
 subtle = "2"
 base64 = "0.22"
+
+# Procedural macros run on the build host. Stripping them on macOS 27 leaves a
+# misaligned string table that dyld refuses, so a release build cannot load SQLx.
+[profile.release.build-override]
+strip = "none"

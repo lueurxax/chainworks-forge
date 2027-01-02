@@ -124,7 +124,9 @@ async fn open_backup_session(connections: PgPoolOptions, probe_override: bool,) 
     if binding.username != BACKUP_IDENTITY || password.0.is_empty() || password.0.len() > 4096 { return Err(ReviewStorageError::CredentialUnavailable); }
     let options = binding.provider_options()?.password(std::str::from_utf8(&password.0).map_err(|_| ReviewStorageError::CredentialUnavailable)?,);
     let id=binding.execution_store_id.ok_or(ReviewStorageError::ServerBinding)?; let options=options.options([("chainworks.store_id",id.to_string())]);
-    let pool = tokio::time::timeout(DEADLINE, connections.max_connections(2).acquire_timeout(DEADLINE).connect_with(options),).await
+    let pool = tokio::time::timeout(DEADLINE,
+        db::session_store::lease::settled(connections)
+            .max_connections(2).acquire_timeout(DEADLINE).connect_with(options),).await
     .map_err(|_| ReviewStorageError::Unavailable)?.map_err(|_| ReviewStorageError::Unavailable)?; verify_backup_role(&pool).await?;
     db::review_storage::backend::BackupSession::native(pool).map_err(|_| ReviewStorageError::CredentialUnavailable) }
 async fn verify_backup_role(pool: &PgPool) -> Result<(), ReviewStorageError> { verify_storage_role(pool, BACKUP_IDENTITY).await }

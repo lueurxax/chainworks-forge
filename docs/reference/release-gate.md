@@ -46,7 +46,7 @@ It does not replace:
 
 When the command handler processes a granted approval on a `manual_gate`:
 
-- **With `post_approval_tasks`**: the stage transitions to `Running` instead of immediately settling as `Completed`. The orchestrator then enqueues phase 0 of the effective (post-approval) task list. The run leaves `waiting_approval` when those tasks are queued, because only a `running` run can have its tasks claimed. Another open approval keeps it waiting.
+- **With `post_approval_tasks`**: the stage transitions to `Running` instead of immediately settling as `Completed`. The orchestrator then returns the run from `waiting_approval` to `running` and enqueues phase 0 of the effective (post-approval) task list, because only a `running` run can have its tasks claimed. While another approval is open, the run keeps waiting and those tasks are not queued yet.
 - **Without `post_approval_tasks`** (simple gates): the stage settles as `Completed` and transitions evaluate normally.
 
 ### Post-approval task ownership
@@ -185,7 +185,7 @@ The new attempt records a new effect for the released step. Steps that an earlie
 
 An effect of any kind that was [never dispatched](execution-truth-and-recovery.md#never-dispatched-release-effects) needs no decision. Recovery releases it after its lease expires, and steps 3 and 4 then apply to a push or an upload as well.
 
-`not_performed` is refused for a push, an upload and every effect of a file run. `effects.mark_conflict` and `effects.mark_unrecoverable` refuse it too, because it resolves the effect.
+`not_performed` is refused for a push and an upload. `effects.mark_conflict` and `effects.mark_unrecoverable` refuse it too, because it resolves the effect.
 
 Before every versioned release commit, Forge searches the branch for a commit whose message names the same run and stage. If there is one, or if the search fails, it writes nothing. The new effect moves to `needs_reconciliation`, its `last_error` names the commit it found, and the run stays held. A wrong `not_performed` therefore cannot add a second commit while the first one is on the branch, even if the worktree has changed since. A commit that was removed from the branch, for example by a reset, is not found and can be made again.
 

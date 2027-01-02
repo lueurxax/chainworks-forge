@@ -77,7 +77,7 @@ The implemented `Runs` pane contract is:
 - handoff trail,
 - loop/iteration telemetry,
 - focused timeline entry,
-- the machine artifact list with authorized preview state.
+- the machine artifact list with authorized preview state, loaded when the pane opens.
 
 `Files` lists the material published for people, one row per publication. It does not list machine artifacts. A row opens one saved version. The [saved material contract](immutable-human-approval-presentations.md#files-and-approval-ui) owns this pane and the decision flow of immutable approvals. The code keeps the tab identifier `artifacts`.
 

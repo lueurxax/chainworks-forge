@@ -13,7 +13,6 @@ use std::sync::{
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 
 pub(crate) mod claim;
-pub(crate) mod discovery;
 pub(crate) mod enqueue;
 pub(crate) mod grant;
 pub(crate) mod idea;
@@ -69,7 +68,14 @@ pub(crate) struct Tx {
     passive: Option<tokio::sync::OwnedMutexGuard<()>>,
 }
 
-pub(crate) async fn begin(pool: &PgPool) -> Result<Option<Tx>> {
+/// A place behind every writer that queued earlier. It holds no connection, so
+/// a caller may give up the wait for it without any effect on the store.
+pub(crate) struct Turn {
+    store: Arc<Store>,
+    guard: OwnedRwLockReadGuard<()>,
+}
+
+pub(crate) async fn turn(pool: &PgPool) -> Result<Option<Turn>> {
     let Some(store) = get(pool) else {
         ensure!(
             !crate::session_store::bound(pool).await?,
@@ -78,9 +84,22 @@ pub(crate) async fn begin(pool: &PgPool) -> Result<Option<Tx>> {
         return Ok(None);
     };
     let guard = store.authority.native.access.clone().read_owned().await;
-    require_known(&store)?;
-    super::confirm(pool).await?;
-    Ok(Some(open(store, guard).await?))
+    Ok(Some(Turn { store, guard }))
+}
+
+impl Turn {
+    pub(crate) async fn begin(self, pool: &PgPool) -> Result<Tx> {
+        require_known(&self.store)?;
+        super::confirm(pool).await?;
+        open(self.store, self.guard).await
+    }
+}
+
+pub(crate) async fn begin(pool: &PgPool) -> Result<Option<Tx>> {
+    match turn(pool).await? {
+        Some(turn) => Ok(Some(turn.begin(pool).await?)),
+        None => Ok(None),
+    }
 }
 
 pub(crate) async fn standalone(store: &Arc<Store>) -> Result<Tx> {

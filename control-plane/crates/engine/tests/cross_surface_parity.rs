@@ -124,7 +124,7 @@ async fn test_graphql_and_mcp_produce_identical_run_for_start_run() {
             "base_branch":"main",
             "worktree_base_path":"{}",
             "target_branch":"cw/parity",
-            "release_target_id":"sandbox-target",
+            "release_target_id":"http://127.0.0.1:8123/upload",
             "release_mode":"sandbox"
         }}"#,
         repo.path().display(),

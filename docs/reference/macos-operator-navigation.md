@@ -38,6 +38,8 @@ Legacy routes remain compatibility inputs, not top-level destinations:
 
 The same mapping applies to `CHAINWORKS_UI_TEST_INITIAL_TAB`, `chainworksSelectTab` notifications, and `chainworks://` deep links. The `chainworks://approvals` path posts the waiting-approval focus request before Runs renders so the selected lane survives the tab-switch render cycle.
 
+`chainworks://approvals/<approval id>` opens the saved material of that approval. Older material is saved under the approval's own ID. Otherwise the app asks `approval(approvalId:)` for the saved version and opens that one.
+
 ## Surface Responsibilities
 
 ### Runs
@@ -81,6 +83,8 @@ An immutable approval has no inline buttons. The operator [opens the current sav
 Redacted approval rows suppress body text, copy items, follow-up identifiers, and upstream accessibility labels that may contain sensitive detail. VoiceOver receives a generic restricted label instead of the raw server text.
 
 Artifact and report rendering follows server payload availability and authorized detail reads. Metadata-only, deferred, unauthorized, redacted, stale, and schema-mismatch states fail closed and do not fall back to filename extension or filesystem probing.
+
+Stages, Timeline and Reports read their rows only while they are open. A run update reads the open section again. The rows on screen stay until the new ones arrive, and also when that read fails.
 
 ## Timeline
 

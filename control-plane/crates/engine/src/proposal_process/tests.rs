@@ -70,9 +70,9 @@ staged ().await?; let manager = acp::AcpRuntimeManager::new_with_adapters (vec !
 agent : f.agent.clone (), } )]); let req = acp::ExecutionRequest { run_id : f.run, stage_execution_id : Some (f.stage.clone ()), agent_execution_id : Some (f.
 agent.parse ()?), stage_id : "refine".into (), attempt_number : 1, agent_id : "proposal_writer".into (), provider : "fixture".into (), model : None, effort :
 None, workspace_root : temp.path ().display ().to_string (), approved_metadata_root : None, prompt : "verify recorded process binding".into (), worktree_root
-: None, worktree_write_enabled : false, worktree_strategy : None, expected_output_paths : vec ![], expected_outputs : vec ![], keep_session_alive : false,
+: None, worktree_write_enabled : false, worktree_strategy : None, keep_session_alive : false,
 reuse_existing_session : false, session_generation_id : None, provider_session_id : None, provider_runtime_home : None, mcp_servers : vec ![],
-chainworks_meta_root : None, legacy_broad_discovery_policy : domain::discovery::LegacyBroadDiscoveryPolicy::Disabled, xcode_shim_injection_signal : false,
+chainworks_meta_root : None, xcode_shim_injection_signal : false,
 requires_xcode_host_execution : false, owner_kind : "stage_execution".into (), owner_id : Some (f.stage.clone ()), origin_stage_id : None,
 origin_stage_execution_id : None, mediation_record_id : None, toolchain_home : None, toolchain_go_scope_enabled : false, p079_repair_canonical_paths : Some (
 vec ![]), input_manifest : None, } ; let observer = Arc::new (LaunchObserver::new (f.pool.clone (), f.run, f.stage.clone (), f.agent.clone (), "primary", ));

@@ -170,7 +170,8 @@ async fn resume_escalation_tx(tx: &mut Transaction<'_, Postgres>,
     let profile = catalog.get("backend_profiles").and_then(|profiles| profiles.get(&backend_profile_id)).and_then(serde_json::Value::as_object)
         .context("P058_RESUME_PROFILE_MISSING: backend profile is absent from frozen catalog")?;
     let provider = profile.get("provider").and_then(serde_json::Value::as_str).filter(|provider| !provider.trim().is_empty())
-        .context("P058_RESUME_PROFILE_INVALID: backend profile has no provider")?.to_string();
+        .map(crate::provider_health_fallback::canonical_provider)
+        .context("P058_RESUME_PROFILE_INVALID: backend profile has no provider")?;
 
     let (source_agent_execution_id, source_stage_execution_id, source_agent_id) = latest_failed_execution_for_ledger(tx, &ledger.id).await?;
     if source_agent_id != ledger.agent_id { bail!("P058_RESUME_EXECUTION_MISMATCH: failed execution agent does not match ledger"); }
@@ -235,8 +236,6 @@ async fn resume_escalation_tx(tx: &mut Transaction<'_, Postgres>,
             "provider_fallback": { "reason": request.provider_fallback_reason(),
                 "from_backend_profile_id": source_backend_profile_id, "from_provider": source_provider, "to_backend_profile_id": backend_profile_id,
                 "to_provider": provider, }}),);
-
-    crate::orchestrator::append_current_proposal_writer_backlog_context(&plan, &run, &ledger.agent_id, &mut retry_payload,)?;
 
     let previous_window = escalation::find_latest_deadline_window_by_ledger_tx(tx, &ledger.id).await?;
     let wall_clock_seconds = i64::try_from(policy.max_chain_wall_clock_seconds)

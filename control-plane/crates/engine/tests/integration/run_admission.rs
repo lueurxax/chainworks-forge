@@ -27,12 +27,15 @@ async fn governed_catalog_snapshot_retrofit_updates_blocked_run_escalation_polic
     let CommandResult::CatalogSnapshotRetrofitted { previous_catalog_snapshot_hash, new_catalog_snapshot_hash, applied_policy_ids,.. } = commanded.result
     else { panic!("unexpected command result"); };
     assert_eq!(previous_catalog_snapshot_hash, old_catalog_snapshot_hash); assert_eq!(new_catalog_snapshot_hash, current_plan.catalog_snapshot_hash);
-    assert_eq!(applied_policy_ids, vec!["lead_implementation_start_quota_escalation".to_string()]);
+    let mut applied_policy_ids = applied_policy_ids; applied_policy_ids.sort();
+    assert_eq!(applied_policy_ids, ["implementation_start_code_writer_escalation", "lead_implementation_start_quota_escalation"]);
     let loaded = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
     assert_eq!(loaded.catalog_snapshot_hash.as_deref(), Some(current_plan.catalog_snapshot_hash.as_str()));
     let updated_plan = workflow::compiler::compile_from_snapshot_json(loaded.workflow_snapshot_json.as_deref().unwrap(),
         loaded.catalog_snapshot_json.as_deref().unwrap(), loaded.agent_catalog_yaml_path.as_deref().unwrap(),).unwrap();
-    assert_eq!(updated_plan.escalation_policies.len(), 1);
+    let policy_ids = |plan: &workflow::plan::RunPlan| plan.escalation_policies.iter().map(|policy| policy.policy_id.clone()).collect::<Vec<_>>();
+    assert!(!updated_plan.escalation_policies.is_empty());
+    assert_eq!(policy_ids(&updated_plan), policy_ids(&current_plan));
 }
 
 /// Starting a run must persist the frozen delivery configuration JSON on the
@@ -53,7 +56,8 @@ fn delivery_config_json(repo_root: &std::path::Path, worktrees_root: &std::path:
             "base_branch":"main",
             "worktree_base_path":"{}",
             "target_branch":"cw/release",
-            "release_target_id":"app-store"
+            "release_target_id":"http://127.0.0.1:8123/upload",
+            "release_mode":"sandbox"
         }}"#,
         repo_root.display(),
         worktrees_root.display()
@@ -77,6 +81,7 @@ async fn test_start_run_persists_delivery_configuration_json() {
                 blocked.delivery_preflight.checks) }
         _ => panic!("unexpected command result"), };
     let run = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
+    engine::command_handler::compile_run_plan_for_run(&run).unwrap().expect("a new run starts with a frozen API snapshot");
     assert_eq!(run.delivery_configuration_json, delivery_configuration_json);
     let meta_root = run.chainworks_meta_root.as_deref().expect("StartRun derives a per-run meta root");
     let absolute_meta_root = workspace.path().join(meta_root);
@@ -115,8 +120,10 @@ async fn p060_legacy_and_shadow_modes_dispatch_fixed_quartet_on_dynamic_workflow
         run.artifact_root = artifact_root.to_string_lossy().into_owned();
         run.workflow_yaml_path = Some(test_workflow_yaml_path());
         run.agent_catalog_yaml_path = Some(test_agent_catalog_yaml_path());
+        complete_fixture_snapshot_quartet(&mut run);
         run.review_routing_json = routing_options.as_ref().map(|options| serde_json::to_string(options).unwrap());
         runs::insert(&pool, &run).await.unwrap();
+        insert_handoff_proposal(&pool, run_id, "# Draft recovery\n\nRestore a draft after a restart.\n").await;
         let stage_execution_id = StageExecutionId::new(); let mut stage = make_stage(stage_execution_id, run_id, StageStatus::Pending);
         stage.stage_id = "state_4_proposal_reviewed".into();
         stage.label = "Proposal reviewed".into();
@@ -139,14 +146,11 @@ async fn p060_legacy_and_shadow_modes_dispatch_fixed_quartet_on_dynamic_workflow
                 Some("legacy_fixed"),
                 "{mode_label} fixed-quartet dispatch must carry legacy dispatch-mode truth");
         }
-        let plan_path = artifact_root.join("routing/agent-selection-plan.v1.json");
-        assert!(plan_path.exists(),
-            "{mode_label} must emit a plan/readback artifact for audit");
-        let plan: domain::routing::AgentSelectionPlanV1 = serde_json::from_slice(&std::fs::read(&plan_path).unwrap()).unwrap();
+        let plan = accepted_record(&pool, run_id, "agent_selection_plan_v1").await.unwrap_or_else(|| panic!("{mode_label} must record a plan for audit"));
+        let plan: domain::routing::AgentSelectionPlanV1 = serde_json::from_value(plan).unwrap();
         assert_eq!(plan.mode, domain::routing::ReviewRoutingMode::LegacyFixed);
         if expect_shadow_plan {
-            let shadow_plan_path = artifact_root.join("routing/agent-selection-plan.shadow.v1.json");
-            assert!(shadow_plan_path.exists(),
+            assert!(accepted_record(&pool, run_id, "agent_selection_plan_shadow_v1").await.is_some(),
                 "shadow_dynamic must preserve the observed dynamic plan separately from fixed dispatch");
         }
     }
@@ -181,6 +185,7 @@ async fn delivery_preflight_success_persists_run_owned_result() {
     let run = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
     let preflight = run.delivery_preflight_json.as_deref().expect("delivery preflight should persist");
     assert!(preflight.contains(r#""passed":true"#)); assert!(preflight.contains("repo_root_exists"));
+    assert!(preflight.contains("verified_connect_receiver"));
 }
 
 #[tokio::test]

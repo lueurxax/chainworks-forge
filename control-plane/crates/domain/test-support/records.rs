@@ -15,7 +15,7 @@ use domain::approval::Approval;
 use domain::artifact::Artifact;
 use domain::artifact_contracts::ActiveArtifactGenerationInput;
 use domain::code_writer_completion::CodeWriterCompletionReceiptRecord;
-use domain::discovery::{ExpectedOutputSpec, OutputDiscoveryDecision};
+use domain::discovery::OutputDiscoveryDecision;
 use domain::escalation::{EscalationEvent, EscalationExecutionMetadata, EscalationLedger};
 use domain::idea::{Idea, IdeaStatus};
 use domain::ids::{AgentExecutionId, ApprovalId, ArtifactId, IdeaId, RunId, StageExecutionId};
@@ -200,18 +200,6 @@ pub(crate) fn test_lineage(run_id: String) -> SessionLineage {
         lineage_id: "proposal-loop".into(),
         session_reuse_scope: "same_agent_family_within_run".into(),
         created_at: Utc::now(),
-        ..Default::default()
-    }
-}
-
-pub(crate) fn test_expected_output() -> ExpectedOutputSpec {
-    ExpectedOutputSpec {
-        output_name: "proposal_review".into(),
-        target_path: "/tmp/run/implementation/tests-result.json".into(),
-        display_label: "Proposal review".into(),
-        required: true,
-        max_bytes: 10 * 1024 * 1024,
-        aggregate_acceptance_cap_bytes: 64 * 1024 * 1024,
         ..Default::default()
     }
 }

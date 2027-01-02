@@ -37,7 +37,7 @@ Command::$ variant ($ data) => Self { name : stringify !($ variant), run_id : $ 
 ; } policies ! { Command { CreateIdea (_) => None, &[]; StartRun (_) => None, &["delivery_configuration_json"]; ApproveStage (c) => Some (c.run_id), &[
 "comment"]; RejectStage (c) => Some (c.run_id), &["comment"]; RetryStage (c) => Some (c.run_id), &["operator_instruction"]; ConsumeProviderQuotaHold (c) =>
 Some (c.run_id), &[]; ResolveWorkflowConflictTransition (c) => Some (c.run_id), &["operator_instruction"]; ExtendWorkflowLoopBudget (c) => Some (c.run_id), &[
-]; OverrideLegacyDiscoveryPolicy (c) => Some (c.run_id), &[]; MainSyncRequest (c) => Some (c.run_id), &[]; MainSyncRetry (c) => Some (c.run_id), &[];
+]; MainSyncRequest (c) => Some (c.run_id), &[]; MainSyncRetry (c) => Some (c.run_id), &[];
 MainSyncSetRunOverride (c) => Some (c.run_id), &[]; MainSyncRepairState (c) => Some (c.run_id), &[]; MainSyncRecordRecoveryDecision (c) => Some (c.run_id), &[
 ]; KnowledgeCapsuleIgnore (c) => Some (c.run_id), &[]; RetrofitCatalogSnapshot (c) => Some (c.run_id), &[]; ResumeEscalationDeadline (c) => Some (c.run_id), &
 ["reason"]; ResumeEscalationChain (c) => Some (c.run_id), &["reason", "operator_instruction"]; CancelRun (c) => Some (c.run_id), &[]; RetryRun (c) => Some (c.
@@ -69,10 +69,9 @@ if !existing.is_null () { obj.insert (field.to_string (), Value::String (REDACTE
 // ───────────────────────────────────────────────────────────────────────
 #[cfg (test)] mod tests { use super::*; use domain::commands::{ ApprovalResolutionDecision, ApproveStageCmd, CancelRunCmd, Command,
 ConsumeProviderQuotaHoldCmd, ExtendWorkflowLoopBudgetCmd, KnowledgeCapsuleIgnoreCmd, MainSyncMode, MainSyncRecordRecoveryDecisionCmd, MainSyncRecoveryDecision
-, MainSyncRepairStateCmd, MainSyncRequestCmd, MainSyncRetryCmd, MainSyncSetRunOverrideCmd, MainSyncTriggerReason, OverrideLegacyDiscoveryPolicyCmd,
+, MainSyncRepairStateCmd, MainSyncRequestCmd, MainSyncRetryCmd, MainSyncSetRunOverrideCmd, MainSyncTriggerReason,
 RejectStageCmd, ResetSessionCmd, ResolveApprovalCmd, ResolveLeadMediationConfirmationCmd, ResolveWorkflowConflictTransitionCmd, ResumeEscalationChainCmd,
-ResumeEscalationDeadlineCmd, RetrofitCatalogSnapshotCmd, RetryStageCmd, RunStewardAnalysisCmd, StartRunCmd, WorkflowLoopBudgetExtensionCmd, } ; use domain::
-discovery::LegacyBroadDiscoveryPolicy; use domain::ids::{ IdeaId, RunId, StageExecutionId } ; use domain::mediation::MediationConfirmationDecision; use
+ResumeEscalationDeadlineCmd, RetrofitCatalogSnapshotCmd, RetryStageCmd, RunStewardAnalysisCmd, StartRunCmd, WorkflowLoopBudgetExtensionCmd, } ; use domain::ids::{ IdeaId, RunId } ; use domain::mediation::MediationConfirmationDecision; use
 serde_json::Value; fn round_trip (cmd : &Command) -> Value { let raw = serde_json::to_string (cmd).expect ("command serializes"); serde_json::from_str (&
 redact_for_journal (cmd, &raw)).expect ("redacted output is valid json") } fn inner < 'a > (v : &'a Value) -> &'a Value { v.as_object ().expect (
 "command json is an object").values ().next ().expect ("single-variant object") } fn assert_unchanged (cmd : &Command, msg : &str) { let original : Value =
@@ -83,7 +82,7 @@ r#"{"repo_identifier":"acme/secret","repo_root":"/srv/repos/acme","target_branch
 .into (), agent_catalog_yaml_path : "examples/agents/a.yaml".into (), review_routing_json : None, rollout_contract_preflight_policy_json : None,
 closeout_readiness_mode : None, } ) } fn sample_retry (run_id : RunId, stage_id : &str, consume_quota_budget_now : bool, operator_instruction : Option < &str
 >) -> Command { Command::RetryStage (RetryStageCmd { run_id, stage_id : stage_id.into (), consume_quota_budget_now, agent_execution_id : None,
-legacy_discovery_override_policy : None, legacy_discovery_override_reason : None, operator_instruction : operator_instruction.map (Into::into), request_id :
+operator_instruction : operator_instruction.map (Into::into), request_id :
 None, } ) }
 // ── StartRun ─────────────────────────────────────────────────────
 #[test] fn test_redact_start_run_redacts_delivery_configuration_json () { let v = round_trip (&sample_start_run (true)); assert_eq !(inner (&v) [
@@ -177,9 +176,7 @@ ResolveWorkflowConflictTransition (ResolveWorkflowConflictTransitionCmd { run_id
 "review__to__refine__0".into (), resolution_reason : "operator selected loop-budget continuation".into (), operator_instruction : Some (
 "Focus on the requested blocker only".into ()), loop_budget_extension : None, } ), Command::ExtendWorkflowLoopBudget (ExtendWorkflowLoopBudgetCmd { run_id :
 RunId::new (), extension : WorkflowLoopBudgetExtensionCmd { counter : "implementation_revision_cycles".into (), additional_cycles : 20, reason :
-"operator granted more refinement cycles".into (), target_conflict_id : Some ("conflict-1".into ()), } , } ), Command::OverrideLegacyDiscoveryPolicy (
-OverrideLegacyDiscoveryPolicyCmd { run_id : RunId::new (), stage_id : "s".into (), target_stage_execution_id : StageExecutionId::new (), target_attempt_number
-: 2, legacy_discovery_override_policy : LegacyBroadDiscoveryPolicy::WorkflowOptIn, legacy_discovery_override_reason : "operator override".into (), } ),
+"operator granted more refinement cycles".into (), target_conflict_id : Some ("conflict-1".into ()), } , } ),
 Command::MainSyncRequest (MainSyncRequestCmd { run_id : RunId::new (), trigger_reason : MainSyncTriggerReason::BeforeReview, idempotency_key :
 "run-1:before-review".into (), requested_by_stage_id : Some ("state_8".into ()), requested_by_work_item_id : Some ("work-item-1".into ()), } ), Command::
 MainSyncRetry (MainSyncRetryCmd { run_id : RunId::new (), idempotency_key : "run-1:retry".into (), failed_attempt_id : Some ("attempt-1".into ()), reason :
@@ -204,10 +201,10 @@ std::collections::HashSet::new (); for cmd in &samples { let actual = round_trip
 ShutdownProviderSession (_) | Command::P083RollbackExecution (_) | Command::P083SetEnforcementMode (_) => &["reason"], Command::ResumeEscalationChain (_) => &
 ["reason", "operator_instruction"], Command::ResolveApproval (_) => &["rationale"], Command::SettleProposalGate (_) => &["reason", "receipt_json"], Command::
 ForceReconcileSideEffect (_) => &["decision_json"], Command::CreateIdea (_) | Command::ConsumeProviderQuotaHold (_) | Command::ExtendWorkflowLoopBudget (_) |
-Command::OverrideLegacyDiscoveryPolicy (_) | Command::MainSyncRequest (_) | Command::MainSyncRetry (_) | Command::MainSyncSetRunOverride (_) | Command::
+Command::MainSyncRequest (_) | Command::MainSyncRetry (_) | Command::MainSyncSetRunOverride (_) | Command::
 MainSyncRepairState (_) | Command::MainSyncRecordRecoveryDecision (_) | Command::KnowledgeCapsuleIgnore (_) | Command::RetrofitCatalogSnapshot (_) | Command::
 CancelRun (_) | Command::RetryRun (_) | Command::ResetSession (_) | Command::RunStewardAnalysis (_) | Command::OverrideArtifactContract (_) | Command::
 MarkProviderSessionProcessAbsent (_) => &[], } ; let mut expected = serde_json::to_value (cmd).unwrap (); let (variant, payload) = expected.as_object_mut ().
 unwrap ().iter_mut ().next ().unwrap (); seen.insert (variant.clone ()); for &field in private_fields { if !payload [field].is_null () { payload [field] =
-serde_json::json !("[REDACTED]"); } } assert_eq !(actual, expected, "only sensitive fields may change for {cmd:?}"); } assert_eq !(seen.len (), 31,
+serde_json::json !("[REDACTED]"); } } assert_eq !(actual, expected, "only sensitive fields may change for {cmd:?}"); } assert_eq !(seen.len (), 30,
 "each command variant needs a runtime sample"); } }

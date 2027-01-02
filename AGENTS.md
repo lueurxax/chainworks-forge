@@ -25,7 +25,7 @@ Engine integration scenarios live under `control-plane/crates/engine/tests/integ
 ## Runtime contracts
 
 - Freeze workflow, catalog, provider bindings and path templates at run start. Preserve the explicit drift decision on resume. Keep one active run per idea and create live runs through the daemon start command. [Architecture decisions](docs/reference/architecture-decisions.md)
-- Read accepted versions and the active artifact index from PostgreSQL. For file-backed outputs, resolve paths against the frozen artifact map. Treat exported indexes as projections. [Workflow execution](docs/reference/workflow-execution-engine.md)
+- Read accepted versions and the active artifact index from PostgreSQL. Never hand workflow data over in files. [Workflow execution](docs/reference/workflow-execution-engine.md)
 - Handle ACP permission requests by method before matching terminal response IDs. Preserve the transport's permission policy, including selection of the first permitted `allow_once` option. Codex uses an isolated runtime home. Goose remains a migration concern. [ACP transport](docs/reference/acp-runtime-transport.md)
 - SwiftUI reads and subscribes through GraphQL. Its mutations are `approveApproval` and `rejectApproval`. Other operator commands use external MCP. [UI action boundary](docs/reference/ui-action-boundary.md)
 - Keep same-session output repair fail-closed for advisory-only production providers. Preserve historical evidence, bounded recovery and redaction. [Output repair and recovery](docs/reference/output-contracts-failure-evidence-and-recovery.md)

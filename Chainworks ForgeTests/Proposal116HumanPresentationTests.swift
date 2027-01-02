@@ -182,6 +182,32 @@ final class Proposal116HumanPresentationTests: XCTestCase {
         XCTAssertTrue(model.canDecide(b, action: "approve"))
     }
 
+    func testAWithdrawnFileNeverLeavesAnotherFilesTextOnScreen() async throws {
+        let transport = ScriptedTransport()
+        let endpoint = DaemonClientEndpoint(baseURL: URL(string: "http://127.0.0.1:4000")!, bearerToken: "fixture")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = P116HumanMaterialsModel(endpoint: endpoint, decisions: P116DecisionStore(directory: directory), graphQLTransport: transport)
+        model.observe(runID: "run", rows: [], fresh: true)
+        transport.responses["P116ApprovalHistory"] = #"{"data":{"approvalHistory":[]}}"#
+        transport.responses["P116HumanFiles"] = """
+        {"data":{"humanFiles":[
+        {"versionId":"kept","title":"Kept","publishedAt":"2026-12-10T12:00:00Z","mimeType":"text/plain","sha256":"aa","byteLength":4},
+        {"versionId":"withdrawn","title":"Withdrawn","publishedAt":"2026-12-09T12:00:00Z","mimeType":"text/plain","sha256":"bb","byteLength":4}]}}
+        """
+        await model.loadList(runID: "run")
+        XCTAssertEqual(model.files.map(\.versionId), ["kept", "withdrawn"])
+        transport.responses["P116HumanFile"] = #"{"data":{"humanFile":{"versionId":"kept","contentText":"Kept text","components":[]}}}"#
+        await model.openFile(model.files[0], runID: "run")
+        XCTAssertEqual(model.displayedText, "Kept text")
+
+        transport.responses["P116HumanFile"] = #"{"data":{"humanFile":null}}"#
+        await model.openFile(model.files[1], runID: "run")
+        XCTAssertNotNil(model.materialError)
+        XCTAssertNil(model.displayedText, "The text of another file must not stand under this file's error")
+        XCTAssertNil(model.displayedVersionID)
+    }
+
     func testChangingRunDiscardsALateMaterialLoadFromThePreviousRun() async throws {
         let first = try material(vectors()[0])
         let a = try XCTUnwrap(first.approvalContext)
@@ -447,6 +473,24 @@ final class Proposal116HumanPresentationTests: XCTestCase {
         XCTAssertEqual(script.requests.count, 3)
         _ = try await connection.send(try query("P031DaemonStatus"))
         XCTAssertEqual(script.requests.last?.operationName, "P031DaemonStatus", "Public lifecycle state stays readable")
+    }
+
+    func testSavedMaterialIsNeverReadFromAnUnrecordedDaemon() async throws {
+        let daemon = try P116PackagedDaemonFixture()
+        defer { daemon.close() }
+        var destination = P116DecisionDestination(
+            endpoint: DaemonClientEndpoint(baseURL: URL(string: "http://127.0.0.1:4000")!, bearerToken: "fixture"),
+            record: daemon.directory.appendingPathComponent("missing-record"))
+        let script = ScriptedTransport()
+        script.responses["P116ApprovalIdentity"] = identityJSON()
+        script.responses["P117HumanFile"] = #"{"data":{"humanFile":null}}"#
+        let connection = P116OperatorConnection(discover: { destination }, transport: { _ in script })
+        let open = try query("P117HumanFile")
+        do { _ = try await connection.send(open); XCTFail("Saved material needs a daemon the discovery record names") } catch {}
+        XCTAssertTrue(script.requests.isEmpty)
+        destination = try daemon.restart()
+        _ = try await connection.send(open)
+        XCTAssertEqual(script.requests.map(\.operationName), ["P116ApprovalIdentity", "P117HumanFile"])
     }
 
     private func subscriptionDashboardFixture() throws -> (ScriptedTransport, P116DashboardSubscriptions, P031ThinReadDashboardModel) {

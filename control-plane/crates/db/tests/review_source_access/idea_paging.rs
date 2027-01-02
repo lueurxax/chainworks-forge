@@ -106,6 +106,10 @@ async fn legacy_diagnostic_records_one_receipt_with_a_single_binding_check() -> 
     let read =
         DiagnosticRead::capture(&mut *pool.acquire().await?, run, "reader", &|_| true).await?;
     let visits=Visits(Default::default(),true);
+    // While only one dispatcher exists, tracing takes the interest of a new
+    // callsite from the current thread. A pool task that releases a session
+    // outside the scope would then disable the callsite for this test too.
+    let _second=tracing::Dispatch::new(Visits::default());
     read.admit(&pool,&[],|_|true).with_subscriber(visits.clone()).await?;
     let observed=visits.take();
     assert!(

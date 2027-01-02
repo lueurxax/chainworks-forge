@@ -2,6 +2,7 @@ pub mod adapters;
 pub mod input_context;
 pub mod manager;
 pub mod prompt_observation;
+mod provider_process;
 pub mod session;
 pub mod storage_credentials;
 pub mod source_confinement;
@@ -38,8 +39,7 @@ pub use xcode_shim::{ dispatch_xcode_shim_request, dispatch_xcode_shim_socket_re
     XcodeShimGrantRecord, XcodeShimGrantStore, XcodeShimProcessBinding, XcodeShimRouteDecision, XcodeShimSocketDispatchRequest, }; pub use xcode_target::{
     HostProbeContext, XcodeProcessCandidate, XcodeTargetSelectionConfidence, XcodeTargetSelectionInput, XcodeTargetSnapshot, };
 pub mod execution_root;
-use std::collections::BTreeMap; use anyhow::Result; use domain::agent::AgentStatus; use domain::discovery::{
-    ExpectedOutputSpec, LegacyBroadDiscoveryPolicy, LegacyBroadDiscoverySnapshot, PrePromptExpectedOutputMetadata, };
+use std::collections::BTreeMap; use anyhow::Result; use domain::agent::AgentStatus;
 use domain::ids::{AgentExecutionId, RunId}; use domain::xcode_runtime::{XcodeRuntimeObservationUpdate, XcodeShimWarningEvent};
 use serde::{Deserialize, Serialize};
 /// In-process launch authority minted only after the engine verifies activated
@@ -51,18 +51,14 @@ use serde::{Deserialize, Serialize};
     #[serde(default)] pub agent_execution_id: Option<AgentExecutionId>, pub run_id: RunId,
     /// Durable stage execution UUID (legacy requests fall back to `stage_id`).
     #[serde(default)] pub stage_execution_id: Option<String>, pub stage_id: String,
-    /// Stage execution attempt number for P053 pre-prompt discovery baselines.
+    /// Stage execution attempt number.
     #[serde(default = "default_attempt_number")] pub attempt_number: u32, pub agent_id: String, pub provider: String, pub model: Option<String>,
     pub effort: Option<String>, pub workspace_root: String, pub prompt: String,
     /// Lossless input binding retained when repair/continuation replaces prompt text.
     #[serde(default)] pub input_manifest: Option<input_context::InputManifest>,
     /// Provisioned worktree root for write-enabled or explicit worktree strategies.
     #[serde(default)] pub worktree_root: Option<String>, #[serde(default)] pub worktree_write_enabled: bool, #[serde(default)]
-    pub worktree_strategy: Option<String>,
-    /// Canonical output paths declared by the compiled workflow task.
-    #[serde(default)] pub expected_output_paths: Vec<String>,
-    /// Typed P053 discovery specs (preferred over `expected_output_paths`).
-    #[serde(default)] pub expected_outputs: Vec<ExpectedOutputSpec>, #[serde(default)] pub keep_session_alive: bool, #[serde(default)]
+    pub worktree_strategy: Option<String>, #[serde(default)] pub keep_session_alive: bool, #[serde(default)]
     pub reuse_existing_session: bool, #[serde(default)] pub session_generation_id: Option<String>, #[serde(default)] pub provider_session_id: Option<String>,
     /// Provider-local runtime home (e.g. CODEX_HOME) for exact session-store monitoring.
     #[serde(default)] pub provider_runtime_home: Option<String>,
@@ -72,8 +68,6 @@ use serde::{Deserialize, Serialize};
     #[serde(default)] pub chainworks_meta_root: Option<String>,
     /// Engine-approved external metadata root (never restored from JSON/env).
     #[serde(skip)] pub approved_metadata_root: Option<ApprovedMetadataRoot>,
-    /// P053 compatibility escape hatch for broad workspace/worktree diffing.
-    #[serde(default)] pub legacy_broad_discovery_policy: LegacyBroadDiscoveryPolicy,
     /// P051: Inject session-scoped PATH shims and dispatch credentials.
     #[serde(default)] pub xcode_shim_injection_signal: bool,
     /// P051: Host execution policy bit included in shim credential & reuse decisions.
@@ -86,8 +80,7 @@ use serde::{Deserialize, Serialize};
     #[serde(default)] pub toolchain_home: Option<String>, #[serde(default)] pub toolchain_go_scope_enabled: bool,
     /// P079: Contract-repair canonical paths; grants only exact `fs.write` matches and denies all else.
     #[serde(default)] pub p079_repair_canonical_paths: Option<Vec<String>>, } fn default_owner_kind() -> String { "stage_execution".to_string() }
-fn default_attempt_number() -> u32 { 1 } impl ExecutionRequest { pub(crate) fn uses_workflow_records(&self) -> bool { self.input_manifest.as_ref()
-            .and_then(input_context::InputManifest::workflow_records).is_some() } pub fn execution_root(&self) -> Result<&str> {
+fn default_attempt_number() -> u32 { 1 } impl ExecutionRequest { pub(crate) fn uses_workflow_records(&self) -> bool { self.input_manifest.is_some() } pub fn execution_root(&self) -> Result<&str> {
         Ok(domain::execution_root::select_execution_root(&self.workspace_root, self.worktree_root.as_deref(), self.worktree_write_enabled,
             self.worktree_strategy.as_deref(),)?) } pub fn brokered_xcode_intents(&self) -> Vec<&BrokeredXcodeMcpIntent> { self.mcp_servers.iter()
             .filter_map(|server| match &server.transport { ResolvedMcpServerTransport::XcodeBrokerIntent { intent } if intent.provider_http_required => {
@@ -104,15 +97,42 @@ pub struct NoopXcodeRuntimeObservationSink; #[async_trait::async_trait] impl Xco
     pub provider: String, pub session_generation_id: Option<String>, pub provider_session_id: String, pub kind: AcpPromptProgressKind, #[serde(default)]
     pub title: Option<String>, #[serde(default)] pub detail: Option<String>, #[serde(default)] pub surface_label: Option<String>, }
 #[async_trait::async_trait] pub trait AcpPromptProgressSink: Send + Sync {
-    /// Fail before the final source release if the session cannot be bound.
-    async fn prepare_prompt(&self, _request: &ExecutionRequest, _session_id: &str) -> Result<()> { Ok(()) }
-    async fn record_acp_prompt_progress(&self, update: AcpPromptProgressUpdate) -> Result<()>; } pub struct NoopAcpPromptProgressSink;
+    /// Fail before the final source release if the session cannot be bound
+    /// to the agent process that serves it.
+    async fn prepare_prompt(&self, _request: &ExecutionRequest, _session_id: &str,
+        _process_id: Option<u32>,
+    ) -> Result<()> { Ok(()) }
+    async fn record_acp_prompt_progress(&self, update: AcpPromptProgressUpdate) -> Result<()>;
+
+    /// Called once for every agent process that was sent a prompt, however its
+    /// session ended. Repeated after an error.
+    async fn record_provider_exit(&self, _exit: AcpProviderExit) -> Result<()> {
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AcpProviderEnd {
+    /// The process exited on its own.
+    SelfExit,
+    /// The process exited after its session was closed.
+    Closed,
+    /// The process was terminated by signals.
+    Killed,
+}
+
+/// Nothing is left of an agent process or of its process group.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AcpProviderExit {
+    pub run_id: RunId,
+    pub provider_session_id: String,
+    pub process_id: u32,
+    pub end: AcpProviderEnd,
+} pub struct NoopAcpPromptProgressSink;
 #[async_trait::async_trait] impl AcpPromptProgressSink for NoopAcpPromptProgressSink {
     async fn record_acp_prompt_progress(&self, _update: AcpPromptProgressUpdate) -> Result<()> { Ok(()) }} #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct ExecutionResult { pub agent_execution_id: AgentExecutionId, pub status: AgentStatus, pub artifact_paths: Vec<String>, #[serde(default)]
-    pub discovered_artifacts: Vec<DiscoveredArtifact>,
-    /// P053 pre-prompt expected-output baseline metadata.
-    #[serde(default)] pub pre_prompt_expected_outputs: Vec<PrePromptExpectedOutputMetadata>, #[serde(default)] pub transcript_text: Option<String>,
+pub struct ExecutionResult { pub agent_execution_id: AgentExecutionId, pub status: AgentStatus, #[serde(default)]
+    pub discovered_artifacts: Vec<DiscoveredArtifact>, #[serde(default)] pub transcript_text: Option<String>,
     #[serde(default)] pub completion_text_capture: AcpCompletionTextCaptureMetadata, pub cost_cents: Option<i64>, #[serde(default)]
     pub usage: Option<UsageSnapshot>, #[serde(default)] pub provider_session_id: Option<String>, #[serde(default)] pub reused_existing_session: bool,
     #[serde(default)] pub session_generation_id: Option<String>, #[serde(default)] pub mcp_observation: Option<McpActualObservation>, #[serde(default)]
@@ -123,9 +143,7 @@ pub struct ExecutionResult { pub agent_execution_id: AgentExecutionId, pub statu
     #[serde(default)] pub provider_session_store_capture: Option<ProviderSessionStoreCapture>, #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_session_store_recovery: Option<ProviderSessionStoreRecoveryMetadata>, #[serde(default)] pub acp_pre_initialize_local_latency_ms: Option<u64>,
     #[serde(default)] pub acp_initialize_latency_ms: Option<u64>, #[serde(default)] pub acp_session_new_latency_ms: Option<u64>, #[serde(default)]
-    pub acp_prompt_duration_ms: Option<u64>, #[serde(default)] pub acp_pre_prompt_metadata_latency_ms: Option<u64>, #[serde(default)]
-    pub acp_pre_prompt_metadata_timeout: bool, #[serde(default)] pub acp_pre_prompt_metadata_digest_bytes: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")] pub legacy_broad_discovery_snapshot: Option<LegacyBroadDiscoverySnapshot>,
+    pub acp_prompt_duration_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub runtime_receipt: Option<AcpRuntimeReceipt>,
     /// P090 launch preflight diagnostics for tool-path remediation readback.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub runtime_tool_path_preflight_json: Option<String>, } impl ExecutionResult {
@@ -133,14 +151,13 @@ pub struct ExecutionResult { pub agent_execution_id: AgentExecutionId, pub statu
     pub fn from_durable_submission(agent_execution_id: AgentExecutionId) -> Self { Self::completed_without_provider_session(agent_execution_id) }
     pub(crate) fn completed_without_provider_session(agent_execution_id: AgentExecutionId) -> Self { Self::new(agent_execution_id, AgentStatus::Completed) }
     /// Starts a result with an explicit execution identity and status, before attaching evidence.
-    pub fn new(agent_execution_id: AgentExecutionId, status: AgentStatus) -> Self { Self { agent_execution_id, status, artifact_paths: Vec::new(),
-            discovered_artifacts: Vec::new(), pre_prompt_expected_outputs: Vec::new(), transcript_text: None, completion_text_capture: Default::default(),
+    pub fn new(agent_execution_id: AgentExecutionId, status: AgentStatus) -> Self { Self { agent_execution_id, status,
+            discovered_artifacts: Vec::new(), transcript_text: None, completion_text_capture: Default::default(),
             cost_cents: None, usage: None, provider_session_id: None, reused_existing_session: false, session_generation_id: None, mcp_observation: None,
             actual_mcp_extensions: Vec::new(), actual_mcp_runtime_ids: Vec::new(), mcp_session_startup_latency_ms: None,
             xcode_shim_warning_events: Vec::new(), close_diagnostic: None, provider_session_store_capture: None, provider_session_store_recovery: None,
             acp_pre_initialize_local_latency_ms: None, acp_initialize_latency_ms: None, acp_session_new_latency_ms: None, acp_prompt_duration_ms: None,
-            acp_pre_prompt_metadata_latency_ms: None, acp_pre_prompt_metadata_timeout: false, acp_pre_prompt_metadata_digest_bytes: 0,
-            legacy_broad_discovery_snapshot: None, runtime_receipt: None, runtime_tool_path_preflight_json: None, }}}
+            runtime_receipt: None, runtime_tool_path_preflight_json: None, }}}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)] pub struct ProviderSessionStoreCapture { pub provider: String, pub staging_root: String,
     #[serde(default)] pub captured_subdirs: Vec<String>, } #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderSessionStoreRecoveryMetadata { pub result: String, #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -224,9 +241,7 @@ pub struct McpActualObservation { pub source: String, pub trust_level: String, p
     #[serde(default)] pub notes: Vec<String>, } #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)] pub struct UsageSnapshot {
     pub cost_cents: Option<i64>, pub input_tokens: Option<i64>, pub cached_input_tokens: Option<i64>, pub output_tokens: Option<i64>,
     pub model_context_window: Option<i64>, } #[derive(Clone, Debug, Serialize, Deserialize)] pub struct DiscoveredArtifact { pub name: String,
-    pub content: Vec<u8>, #[serde(default)] pub source_path: Option<String>, #[serde(default)] pub source_kind: DiscoveredArtifactSourceKind, }
+    pub content: Vec<u8>, #[serde(default)] pub source_kind: DiscoveredArtifactSourceKind, }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "snake_case")] pub enum DiscoveredArtifactSourceKind {
-    #[default] ProviderEnvelope, ChainworksOutput, ExactPath, } #[cfg(test)] #[path = "../test-support/request.rs"]
+    #[default] ProviderEnvelope, ChainworksOutput, } #[cfg(test)] #[path = "../test-support/request.rs"]
 mod test_requests;
-#[cfg(test)] #[path = "../../domain/test-support/records.rs"]
-mod test_records;

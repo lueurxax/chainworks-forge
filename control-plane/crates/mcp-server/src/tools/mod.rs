@@ -20,7 +20,7 @@ pub mod temp_artifacts;
 pub mod workflow_outputs;
 use crate::protocol::McpTool; use domain::CapabilityToolId; macro_rules! define_mcp_tools { (
         $( $id:path => ($name:literal, $module:ident $(, alias: $alias:literal )? ) ),+ $(,)?) => {
-        pub fn all_capability_tool_ids() -> [CapabilityToolId; 72] { [$( $id, )+ CapabilityToolId::WorkflowOutputsSubmit,
+        pub fn all_capability_tool_ids() -> [CapabilityToolId; 71] { [$( $id, )+ CapabilityToolId::WorkflowOutputsSubmit,
                 CapabilityToolId::ReviewEvidenceRead, CapabilityToolId::ReviewContextGet, CapabilityToolId::ReviewHistorySearch,
                 CapabilityToolId::ReviewStorageRead, CapabilityToolId::ReviewStorageManage, CapabilityToolId::P114RolloutManage,
                 CapabilityToolId::ReviewSourceAccessConfigure, CapabilityToolId::ReviewContextAdmissionConfigure,] }
@@ -90,7 +90,6 @@ use crate::protocol::McpTool; use domain::CapabilityToolId; macro_rules! define_
     CapabilityToolId::StagesConsumeProviderQuotaHold => ("stages.consume_provider_quota_hold", stages, alias: "stages_consume_provider_quota_hold"),
     CapabilityToolId::WorkflowConflictsResolve => ("workflow_conflicts.resolve", stages, alias: "workflow_conflicts_resolve"),
     CapabilityToolId::WorkflowLoopBudgetExtend => ("workflow_loop_budget.extend", stages, alias: "workflow_loop_budget_extend"),
-    CapabilityToolId::LegacyDiscoveryOverrideCreate => ("legacy_discovery_override_create", stages),
     CapabilityToolId::ReportsGet => ("reports.get", reports, alias: "reports_get"),
     CapabilityToolId::ArtifactsOverrideContract => ("artifacts.override_contract", artifacts, alias: "artifacts_override_contract"),
     CapabilityToolId::StewardRunAnalysis => ("steward.run_analysis", steward, alias: "steward_run_analysis"),
@@ -173,15 +172,14 @@ pub(crate) fn req_str<'a>(params: &'a serde_json::Value, key: &str) -> anyhow::R
         for (name, expected) in [("runs.start", Some(CapabilityToolId::RunsStart)), ("steward.run_analysis", Some(CapabilityToolId::StewardRunAnalysis),), (
                 "runs.main_sync.request", Some(CapabilityToolId::RunsMainSyncRequest),), ("runs_resume_escalation_deadline",
                 Some(CapabilityToolId::RunsResumeEscalationDeadline),), ("runs_resume_escalation_chain", Some(CapabilityToolId::RunsResumeEscalationChain),),
-            ("legacy_discovery_override_create", Some(CapabilityToolId::LegacyDiscoveryOverrideCreate),), ("workflow_conflicts.resolve",
+            ("workflow_conflicts.resolve",
                 Some(CapabilityToolId::WorkflowConflictsResolve),), ("workflow_loop_budget.extend", Some(CapabilityToolId::WorkflowLoopBudgetExtend),), (
                 "workflow_conflicts_resolve", Some(CapabilityToolId::WorkflowConflictsResolve),), ("workflow_loop_budget_extend",
                 Some(CapabilityToolId::WorkflowLoopBudgetExtend),), ("runs_list", Some(CapabilityToolId::RunsList)), ("storage.maintenance.repair_slot",
                 Some(CapabilityToolId::StorageMaintenanceRepairSlot),), ("storage_maintenance_repair_slot",
                 Some(CapabilityToolId::StorageMaintenanceRepairSlot),), ("missing.tool", None),] {
             assert_eq!(super::capability_id_for(name), expected, "name={name}"); } for (id, expected_name) in [(CapabilityToolId::RunsKnowledgeCapsuleIgnore,
-                "runs.knowledge_capsule.ignore",), (CapabilityToolId::StewardGetAnalysis, "steward.get_analysis"), (
-                CapabilityToolId::LegacyDiscoveryOverrideCreate, "legacy_discovery_override_create",), (CapabilityToolId::WorkflowConflictsResolve,
+                "runs.knowledge_capsule.ignore",), (CapabilityToolId::StewardGetAnalysis, "steward.get_analysis"), (CapabilityToolId::WorkflowConflictsResolve,
                 "workflow_conflicts.resolve",), (CapabilityToolId::WorkflowLoopBudgetExtend, "workflow_loop_budget.extend",),] {
             assert_eq!(super::mcp_tool_for(id).name, expected_name); } for (id, expected_name) in [(CapabilityToolId::RunsResumeEscalationDeadline,
                 "runs.resume_escalation_deadline",), (CapabilityToolId::RunsResumeEscalationChain, "runs.resume_escalation_chain",),] {

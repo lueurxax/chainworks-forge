@@ -12,6 +12,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{mpsc, Condvar, Mutex, MutexGuard, OnceLock};
 use tokio::sync::Notify;
 
+mod retry_restart;
+
 fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> { value.lock().unwrap_or_else(|error| error.into_inner()) }
 
 #[derive(Default)]
@@ -165,9 +167,13 @@ impl Fixture {
                 "done": {"type": "end", "label": "Done", "owner": "worker"}
             }});
         if let Some(agent) = task_agent {
-            workflow["states"]["gate"]["run_after_approval"] = serde_json::json!({ "sequence": [{"agent": agent, "task": "after_approval_fixture"}] });
+            // The native release handler accepts only a task that declares its two records.
+            let outputs: &[&str] = if agent == "commit_and_push_to_github" { &["release_manifest", "git_push_receipt"] } else { &[] };
+            workflow["states"]["gate"]["run_after_approval"] =
+                serde_json::json!({ "sequence": [{"agent": agent, "task": "after_approval_fixture", "outputs": outputs}] });
         }
         let mut catalog = serde_json::json!({ "schema_version": 1,
+            "artifacts": {"release_manifest": "release/manifest.json", "git_push_receipt": "release/push.json"},
             "backend_profiles": {"worker": {"provider": "claude", "model": "fixture"}}, "permission_profiles": {"ORCH": {}},
             "contracts": {"LeadResolutionContract": {"format": "json", "required_fields": ["resolution_mode"]}},
             "agents": [{"id": "worker", "backend_profile": "worker", "system_role": "lead",
@@ -224,8 +230,7 @@ impl Fixture {
 
     fn retry(&self) -> Command {
         Command::RetryStage(RetryStageCmd { run_id: self.run_id,
-            stage_id: "gate".into(), consume_quota_budget_now: false, agent_execution_id: None, legacy_discovery_override_policy: None,
-            legacy_discovery_override_reason: None, operator_instruction: None, request_id: Some(uuid::Uuid::new_v4().to_string()),
+            stage_id: "gate".into(), consume_quota_budget_now: false, agent_execution_id: None, operator_instruction: None, request_id: Some(uuid::Uuid::new_v4().to_string()),
         })
     }
 
@@ -435,7 +440,8 @@ async fn retry_cancelled_caller_retains_two_physical_preparation_slots() {
 
 async fn run_retry_drift(corrupt_hash: bool) {
     let _serial = test_serial().lock().await;
-    let fixture = Fixture::new().await;
+    // A gate with its own post-approval task takes the canonical route; a plain gate retries directly.
+    let fixture = Fixture::with_task_agent(Some("worker")).await;
     let original = fixture.old_stage_id;
     let before = runs::find_by_id(&fixture.pool, fixture.run_id).await.unwrap().unwrap();
     let replacement = Fixture::with_task_agent(Some("commit_and_push_to_github")).await;
@@ -482,20 +488,13 @@ async fn run_retry_drift(corrupt_hash: bool) {
     assert_eq!(state.run.workflow_snapshot_hash, changed.workflow_snapshot_hash);
     assert_eq!(state.run.catalog_snapshot_hash, catalog_hash);
     assert_eq!(state.run.agent_catalog_yaml_path, changed.agent_catalog_yaml_path);
-    if corrupt_hash {
-        assert!(verified_run_snapshot_pair(&state.run).is_err());
-        assert!(matches!(command.unwrap().unwrap().result, CommandResult::StageRetryScheduled { .. }));
-        assert_retry_published(&state, original);
-    } else {
-        assert!(verified_run_snapshot_pair(&state.run).unwrap().is_some());
-        let error = command.unwrap().err().unwrap().to_string();
-        assert!(error.to_lowercase().contains("requires_effect_reconciliation"), "unexpected canonical release guard: {error}");
-        assert_eq!(state.stages.len(), 1);
-        assert_eq!(state.stages[0].id, original);
-        assert_eq!(state.stages[0].status, StageStatus::Failed);
-        assert!(state.authorities.is_empty() && state.work.is_empty());
-        assert_eq!(state.run.status, RunStatus::Blocked);
+    match verified_run_snapshot_pair(&state.run) {
+        Ok(pair) => assert!(!corrupt_hash && pair.is_some()),
+        Err(_) => assert!(corrupt_hash),
     }
+    // The effect ledger decides whether a release may run again, and this stage has no effect.
+    assert!(matches!(command.unwrap().unwrap().result, CommandResult::StageRetryScheduled { .. }));
+    assert_retry_published(&state, original);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -566,6 +565,25 @@ async fn grant_waiting_gate(resolve: bool, post_tasks: bool, other_wait: bool) {
         if matches!(event, DomainEvent::RunStatusChanged { run_id: id, status: RunStatus::Running } if id == run_id)
         { resumed += 1; }
     }
+    if post_tasks {
+        let orchestrator = crate::orchestrator::Orchestrator::new(
+            fixture.pool.clone(),
+            fixture.handler.events.clone(),
+            fixture.handler.work_queue.clone(),
+        );
+        orchestrator.advance_run(run_id).await.unwrap();
+        orchestrator.advance_run(run_id).await.unwrap();
+        let advanced = durable(&fixture).await.unwrap();
+        assert_eq!(
+            advanced.run.status,
+            if other_wait { RunStatus::WaitingApproval } else { RunStatus::Running }
+        );
+        assert_eq!(
+            advanced.work.iter().filter(|w| w.kind == WorkItemKind::InvokeAgent).count(),
+            usize::from(!other_wait),
+        );
+        assert_eq!(advanced.approvals.len(), after.approvals.len());
+    }
     fixture.close().await;
     let resume = !post_tasks && !other_wait;
     assert_eq!(initial.run.status, if resume { RunStatus::Running } else { RunStatus::WaitingApproval });
@@ -587,7 +605,12 @@ async fn manual_grant_resumes_with_stage_approval() { grant_waiting_gate(false, 
 #[tokio::test]
 async fn manual_grant_preserves_other_waits_and_post_approval_tasks() {
     grant_waiting_gate(true, false, true).await;
+}
+
+#[tokio::test]
+async fn p117_resume_post_approval_tasks_only_after_the_last_wait() {
     grant_waiting_gate(true, true, false).await;
+    grant_waiting_gate(true, true, true).await;
 }
 
 #[tokio::test]
@@ -599,7 +622,7 @@ async fn manual_grant_requires_live_attempt_and_rolls_back_with_decision() {
     let mut tx = db::writer::begin_repository_transaction(&fixture.pool, "test.post_approval_preparation.live_grant").await.unwrap();
     let now = Utc::now();
     approvals::resolve_tx(&mut tx, approval, ApprovalDecision::Granted, now, None).await.unwrap();
-    assert!(!runs::resume_granted_gate_tx(&mut tx, run, stage, approval).await.unwrap());
+    assert!(!runs::resume_settled_gate_tx(&mut tx, run, stage, approval).await.unwrap());
     stages::settle_tx(&mut tx, stage, StageSettlementKind::Completed, now).await.unwrap();
     for change in ["UPDATE runs SET current_state = 'other' WHERE id=$1",
         "UPDATE runs SET cancellation_requested_at = started_at WHERE id=$1", "UPDATE runs SET status = 'blocked' WHERE id=$1",
@@ -607,20 +630,20 @@ async fn manual_grant_requires_live_attempt_and_rolls_back_with_decision() {
     ] {
         let mut nested = sqlx::Acquire::begin(&mut *tx).await.unwrap();
         sqlx::query(sqlx::AssertSqlSafe(change)).bind(run.to_string()).execute(&mut *nested).await.unwrap();
-        assert!(!runs::resume_granted_gate_tx(&mut nested, run, stage, approval).await.unwrap());
+        assert!(!runs::resume_settled_gate_tx(&mut nested, run, stage, approval).await.unwrap());
         nested.rollback().await.unwrap();
     }
     let mut other = stages::list_by_run_tx(&mut tx, run).await.unwrap().remove(0);
     other.id = StageExecutionId::new();
     other.stage_id = "earlier".to_string();
     stages::insert_tx(&mut tx, &other).await.unwrap();
-    sqlx::query("INSERT INTO workflow_gate_approval_attempts(approval_id,stage_execution_id) VALUES($1,$2)")
-        .bind(approval.to_string()).bind(other.id.to_string()).execute(&mut **tx).await.unwrap();
-    assert!(!runs::resume_granted_gate_tx(&mut tx, run, stage, approval).await.unwrap());
-    sqlx::query("UPDATE workflow_gate_approval_attempts SET stage_execution_id=$1 WHERE approval_id=$2")
-        .bind(stage.to_string()).bind(approval.to_string()).execute(&mut **tx).await.unwrap();
-    assert!(runs::resume_granted_gate_tx(&mut tx, run, stage, approval).await.unwrap());
-    assert!(!runs::resume_granted_gate_tx(&mut tx, run, stage, approval).await.unwrap());
+    let link = |attempt: StageExecutionId| sqlx::query("UPDATE workflow_gate_approval_attempts SET stage_execution_id=$1 WHERE approval_id=$2")
+        .bind(attempt.to_string()).bind(approval.to_string());
+    assert_eq!(link(other.id).execute(&mut **tx).await.unwrap().rows_affected(), 1);
+    assert!(!runs::resume_settled_gate_tx(&mut tx, run, stage, approval).await.unwrap());
+    link(stage).execute(&mut **tx).await.unwrap();
+    assert!(runs::resume_settled_gate_tx(&mut tx, run, stage, approval).await.unwrap());
+    assert!(!runs::resume_settled_gate_tx(&mut tx, run, stage, approval).await.unwrap());
     tx.rollback().await.unwrap();
     let state = durable(&fixture).await.unwrap();
     fixture.close().await;
@@ -961,6 +984,12 @@ struct AtomicAdvanceObservation { fault: AtomicAdvanceFault,
 async fn observe_atomic_advance(fixture: &Fixture,
     executor: &crate::executor::BackgroundExecutor, fault: AtomicAdvanceFault,
 ) -> Result<AtomicAdvanceObservation> {
+    if matches!(fault, AtomicAdvanceFault::BareEnd) {
+        // An override that ends at `done` leaves work for the advance that follows the transition.
+        sqlx::query("INSERT INTO artifact_contract_overrides(override_id,run_id,contract_id,override_type,from_status,to_status,reason,owner,expires_at_stage,journal_id,created_at) \
+             VALUES ('bare-end',$1,'blocker_boundary_status_v1','status','prior','first','test','operator','done','journal',$2)")
+            .bind(fixture.run_id.to_string()).bind(Utc::now().to_rfc3339()).execute(&fixture.pool).await?;
+    }
     fixture.request_approval().await?;
     fixture.handler.handle(approve_cmd(fixture.run_id, None), CallerContext::test_fixture()).await?;
     if matches!(fault, AtomicAdvanceFault::BareEnd) { anyhow::ensure!(executor.process_next_item().await?, "first AdvanceRun not processed"); }

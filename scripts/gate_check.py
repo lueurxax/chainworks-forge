@@ -1217,22 +1217,16 @@ def check_p087(root: Path, _args: list[str]) -> None:
     print("P087 DB migration versions verified")
 
 
-def check_p088(root: Path, args: list[str]) -> None:
+def check_p088(root: Path, _args: list[str]) -> None:
     pfx = "proposal-088"
     sess_terms = ["CodeWriterCompletionStarted", "CodeWriterCompletionSucceeded", "CodeWriterCompletionFailed", "code_writer_completion_started", "code_writer_completion_succeeded", "code_writer_completion_failed"]
     require_file_terms(pfx, root, {
-        "docs/reference/output-contracts-failure-evidence-and-recovery.md": ["code_writer_completion_repair_v1", "worktree_fingerprint_v1", "terminal_response_capture_truncated_before_output", "extraction_input_truncated", "current_attempt_diff", "preexisting_dirty_work"],
-        "docs/reference/test-gates.md": ["### `proposal-088|p088`", "worktree_fingerprint_v1", "70c9", "implementationCompletion", "closed vocabularies", "prompt-level runtime receipt persistence"],
-        "control-plane/crates/db/src/repos/code_writer_completion_receipts.rs": ["upsert_with_runtime_receipts", "list_canonical_by_run", "completion_receipt_conflict", "code_writer_completion_receipt_links"],
-        "control-plane/crates/engine/src/executor.rs": ["mod output_repair;", "p037_idle_terminalization", "upsert_with_runtime_receipts", "completion_receipt_partial_write", "storage_write_failed"],
-        "control-plane/crates/engine/src/executor/output_repair.rs": ["skipped_no_live_session", "CodeWriterCompletionStarted", "CodeWriterCompletionSucceeded", "CodeWriterCompletionFailed"],
+        "docs/reference/output-contracts-failure-evidence-and-recovery.md": ["code_writer_completion_receipt_v1", "implementationCompletion"],
+        "docs/reference/test-gates.md": ["### `proposal-088|p088`", "implementationCompletion", "closed vocabularies"],
+        "control-plane/crates/db/src/repos/code_writer_completion_receipts.rs": ["list_canonical_by_run", "completion_receipt_conflict", "code_writer_completion_receipt_links"],
         "control-plane/crates/domain/src/session.rs": sess_terms,
         "control-plane/crates/db/src/repos/sessions.rs": sess_terms,
     })
-    require_terms(pfx, engine_integration_text(root, args[0] if args else None), [
-        "proposal_088_code_writer_stale_implementation_active_enters_receipt_path_not_auto_requeue",
-        "p088_stale_implementation_active", "acp_active_prompt_recovery",
-    ], "engine integration tests")
     print("proposal-088 static fixture checks passed")
 
 

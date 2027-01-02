@@ -25,7 +25,7 @@ pub async fn read(
         .context("transition_inputs_timeout")?
         .context("transition_store_lost")?;
     Ok(Some(
-        snapshot(&store.pg, &store, run, state, uses_approval, None, false).await?,
+        snapshot(&store.pg, &store, run, state, uses_approval, None).await?,
     ))
 }
 
@@ -40,7 +40,7 @@ pub(crate) async fn check(
     approval: Option<Option<&str>>,
 ) -> Result<()> {
     let (head, decision) =
-        snapshot(conn, store, run, state, approval.is_some(), None, false).await?;
+        snapshot(conn, store, run, state, approval.is_some(), None).await?;
     ensure!(head == generation, "transition_generation_changed");
     ensure!(
         approval.is_none_or(|expected| expected == decision.as_deref()),
@@ -54,12 +54,11 @@ pub(crate) async fn decision(
     run: RunId,
     state: &str,
     attempt: Option<domain::ids::StageExecutionId>,
-    legacy_files: bool,
 ) -> Result<Option<String>> {
     let _admission = tokio::time::timeout(REMOTE_DEADLINE, store.publication_read())
         .await
         .context("approval_owner_timeout")?;
-    let (_, decision) = snapshot(&store.pg, store, run, state, true, attempt, legacy_files).await?;
+    let (_, decision) = snapshot(&store.pg, store, run, state, true, attempt).await?;
     Ok(decision)
 }
 
@@ -70,11 +69,10 @@ async fn snapshot<'e>(
     state: &str,
     uses_approval: bool,
     attempt: Option<domain::ids::StageExecutionId>,
-    legacy_files: bool,
 ) -> Result<(i64, Option<String>)> {
     native::require_confirmed(store)?;
     let frontier = store.execution_confirmed();
-    // decision_for_attempt(..., None, false) orders both attempts and requests
+    // decision_for_attempt(..., None) orders both attempts and requests
     // by insertion, not timestamps. Pair both images before applying LIMIT
     // so a missing or moved guard cannot expose an older decision.
     let pinned = bounded(
@@ -104,19 +102,7 @@ async fn snapshot<'e>(
                                 WHERE store_id=$1 AND run_id=$4),0),
                       (SELECT a.facts->>'decision' FROM paired a CROSS JOIN target st
                        WHERE a.relation='approvals' AND (
-                         a.link->>'stage_execution_id'=st.identity
-                         OR CASE WHEN $8 AND a.link IS NULL THEN
-                           (st.body->>'started_at')::timestamptz <= (a.body->>'requested_at')::timestamptz
-                           AND (st.body->>'completed_at' IS NULL
-                             OR (a.body->>'requested_at')::timestamptz <= (st.body->>'completed_at')::timestamptz)
-                           AND NOT EXISTS (
-                               SELECT 1 FROM paired other
-                               WHERE other.relation='stage_executions' AND other.identity<>st.identity
-                                 AND (other.body->>'started_at' IS NULL OR
-                                   ((other.body->>'started_at')::timestamptz <= (a.body->>'requested_at')::timestamptz
-                                    AND (other.body->>'completed_at' IS NULL
-                                      OR (other.body->>'completed_at')::timestamptz >= (a.body->>'requested_at')::timestamptz))))
-                         ELSE FALSE END)
+                         a.link->>'stage_execution_id'=st.identity)
                        ORDER BY a.insertion_order DESC LIMIT 1)
                FROM public.session_stores s JOIN public.execution_frontiers f USING(store_id)
                JOIN public.publication_guards r
@@ -159,7 +145,6 @@ async fn snapshot<'e>(
         .bind(state)
         .bind(uses_approval)
         .bind(attempt.map(|id| id.to_string()))
-        .bind(legacy_files)
         .fetch_one(executor),
     )
     .await

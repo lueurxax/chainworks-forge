@@ -92,6 +92,7 @@ The client must not infer:
 | Approval inbox | `approvalInbox` | `db::repos::projections::list_pending_inbox_projection` | Implemented | Render pending approvals from projection truth. Resolution is supported via governed GraphQL mutations or operator-side MCP action (`approvals.resolve`). |
 | Files | `humanFiles(runId:)`, `humanFile(versionId:)` | `db::repos::human_files`, `db::repos::human_presentations` | Implemented | List the material published for people. Load a body only when the operator opens a row. |
 | Decision history | `approvalHistory(runId:)` | `approvals` with their saved decision and version | Implemented | Show the decided version. A legacy row says that the presented version was not saved. |
+| One approval | `approval(approvalId:)` | `approvals` with the saved version | Implemented | Find the saved material behind a `chainworks://approvals/<approval id>` link. |
 | Current diagnostic summary | `runDiagnosticSummary(runId:)` | Live run, approval and stage rows | Implemented | Load only when the operator asks. Show `formedAt`. |
 | Artifact viewer | `artifacts(runId:, stageId:)` | artifact index projection / `db::repos::projections::list_artifacts_projection` | Implemented | Browse the server artifact hierarchy in Stages; direct file open/export may happen only after server selection. `stageId` is optional. |
 | Side-effect ledger | `unresolvedSideEffects` | `db::repos::side_effects::list_unresolved` | Implemented | Render unresolved side effects from projection truth. Resolution is MCP-only. |

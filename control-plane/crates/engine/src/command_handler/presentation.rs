@@ -190,7 +190,7 @@ impl CommandHandler {
             StageStatus::Running
         } else {
             stages::settle_tx(&mut tx, stage, StageSettlementKind::Completed, now).await?;
-            if approved { resumed_run = runs::resume_granted_gate_tx(&mut tx, c.run_id, stage, approval_id).await?; }
+            resumed_run = runs::resume_settled_gate_tx(&mut tx, c.run_id, stage, approval_id).await?;
             StageStatus::Completed
         };
 

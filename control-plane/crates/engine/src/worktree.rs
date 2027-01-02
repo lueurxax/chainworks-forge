@@ -59,19 +59,6 @@ exists () { info !(worktree_root = % worktree_root, "Worktree already removed �
 "Worktree removed successfully"); Ok (()) } Err (e) => { warn !(worktree_root = % worktree_root, error = % e,
 "Worktree cleanup failed — manual removal may be needed"); Err (e) } } } }
 // ---------------------------------------------------------------------------
-// SourceContextBuilder — gathers changed files manifest from worktree.
-// Matches Swift `SourceContextBuilder`.
-// ---------------------------------------------------------------------------
-/// Source context gathered from the worktree for implementation agents.
-pub struct SourceContext { pub changed_files : Vec < String >, pub diff_summary : String, }
-/// Build source context from the current worktree state.
-/// Returns changed files and diff summary relative to the base branch.
-pub async fn build_source_context (worktree_root : &str, base_branch : &str) -> Result < SourceContext > { let wt = Path::new (worktree_root); let
-changed_files_output = run_git (&["--no-optional-locks", "-c", "diff.autoRefreshIndex=false", "diff", "--name-only", base_branch, ], wt, ).await.
-unwrap_or_default (); let changed_files : Vec < String > = changed_files_output.lines ().filter (| l | !l.is_empty ()).map (| l | l.to_string ()).collect ();
-let diff_summary = run_git (&["--no-optional-locks", "-c", "diff.autoRefreshIndex=false", "diff", "--stat", base_branch, ], wt, ).await.unwrap_or_default ().
-trim ().to_string (); Ok (SourceContext { changed_files, diff_summary, } ) }
-// ---------------------------------------------------------------------------
 // RepoSafetyGuard — validates worktree readiness and path boundaries.
 // Matches Swift `RepoSafetyGuard` (Proposal 007 §7.7).
 // ---------------------------------------------------------------------------

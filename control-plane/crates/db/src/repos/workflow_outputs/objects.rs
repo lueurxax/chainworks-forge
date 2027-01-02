@@ -56,13 +56,30 @@ impl<'a> Objects<'a> { pub fn new(root: Option<PathBuf>, values: &'a BTreeMap<St
     pub async fn register_partitioned( &self, conn: &mut PgConnection, remote: &BTreeSet<String>, ) -> Result<()> { anyhow::ensure!(
             object_root(conn).await? == self.root, "workflow object store changed" ); for (name, hash) in &self.hashes {
             let bytes = self.values[*name].as_bytes(); let inline = (!remote.contains(*name) && (self.root.is_none()
-                    || (bytes.len() <= INLINE_BYTES && !self.force_external.contains(*name)))) .then_some(bytes); sqlx::query( "WITH proposed AS MATERIALIZED (
+                    || (bytes.len() <= INLINE_BYTES && !self.force_external.contains(*name)))) .then_some(bytes);
+            let added = sqlx::query( "WITH proposed AS MATERIALIZED (
     SELECT ($1)::text AS sha256, ($2)::bigint AS size_bytes, ($3)::bytea AS inline_body
 )
 INSERT INTO workflow_output_objects (sha256,size_bytes,inline_body)
     SELECT excluded.sha256,excluded.size_bytes,excluded.inline_body FROM proposed excluded
     WHERE NOT EXISTS (SELECT 1 FROM workflow_output_objects WHERE (workflow_output_objects.sha256=excluded.sha256))",
-            ) .bind(hash) .bind(bytes.len() as i64) .bind(inline) .execute(&mut *conn) .await?; } Ok(()) } }
+            ) .bind(hash) .bind(bytes.len() as i64) .bind(inline) .execute(&mut *conn) .await?
+            .rows_affected();
+            // A review keeps its bytes in its own table and leaves this shared
+            // row empty. Nothing else holds a small ordinary body with the same
+            // digest, so give the row the bytes instead of assuming a file.
+            if let (0, Some(body)) = (added, inline) {
+                sqlx::query(
+                    "UPDATE workflow_output_objects SET inline_body=$1
+                     WHERE sha256=$2 AND size_bytes=$3 AND inline_body IS NULL",
+                )
+                .bind(body)
+                .bind(hash)
+                .bind(bytes.len() as i64)
+                .execute(&mut *conn)
+                .await?;
+            }
+        } Ok(()) } }
 use tokio::sync::{Semaphore, SemaphorePermit};
 struct FileReadBudget { readers: Semaphore, waiting: Semaphore, }
 impl FileReadBudget { const fn new() -> Self { Self { readers: Semaphore::const_new(4), waiting: Semaphore::const_new(1), } }

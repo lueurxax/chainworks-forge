@@ -113,7 +113,7 @@ def event(kind, fields):
             raise RuntimeError("private fixture bootstrap missing")
         SEQUENCE += 1
         binding = SCOPE['binding']
-        context = {'mode':'api','label':SCOPE['label'],'scope_id':SCOPE['scope_id'],
+        context = {'label':SCOPE['label'],'scope_id':SCOPE['scope_id'],
             'stage':binding['stage_id'],'task':binding['task_name'],'provider':SCOPE['provider'],
             **{k:binding[k] for k in ('run_id','stage_execution_id','agent_execution_id')}}
         raw = json.dumps({**fields, **context, 'type':kind, 'mono':stamp/1e9,
@@ -162,7 +162,6 @@ def prompt_result(req, session, cwd):
         wait_while(session, lambda: not boot.exists(), timeout=12)
         SCOPE = json.loads(boot.read_bytes())
         label = SCOPE['label']
-        plan = {'mode':'api'}
     else:
         explicit = next((p for p in (ROOT / 'fixture-plans').glob('*.json') if '/' + p.stem + '/' in prompt), None)
         plan_path = (ROOT / 'fixture-plans' / (cwd.name + '.json')) if cwd else None
@@ -185,7 +184,7 @@ def prompt_result(req, session, cwd):
             raise RuntimeError("private fixture prompt binding differs")
     task = binding.get('task_name', task)
     state = binding.get('stage_id', state)
-    if not state:
+    if not state and not CONFINED:
         state = next((key for key in plan['stages'] if key in prompt), '')
     rid = binding.get('run_id', field('Run id'))
     stage_exec = binding.get('stage_execution_id', field('Stage execution id'))
@@ -193,10 +192,10 @@ def prompt_result(req, session, cwd):
     spec = SCOPE['spec'] if CONFINED else plan['stages'].get(state, {})
     if 'tasks' in spec:
         spec = spec['tasks'].get(task, {})
-    # Files outside the disposable workspaces are the private source pack and harness observations only.
+    # An output is declared by name in the binding. A filesystem path for one is a fault to report.
     paths = {k: v for k, v in files.items() if not v.startswith('chainworks:')}
     common = {'label': label, 'stage': state, 'task': task, 'run_id': rid,
-              'stage_execution_id': stage_exec, 'agent_execution_id': aid, 'mode': plan['mode']}
+              'stage_execution_id': stage_exec, 'agent_execution_id': aid}
     if CONFINED and spec.get('skip_archived_review'):
         event('archive_boundary',{**common,'reason':'No historical review for this new candidate'})
         return {'stopReason':'end_turn','sessionId':session}
@@ -213,13 +212,6 @@ def prompt_result(req, session, cwd):
             event('archive_boundary',{**common,'reason':'No historical review for this new candidate'})
             return {'stopReason':'end_turn','sessionId':session}
     input_binding = []
-    file_inputs={}
-    if plan['mode']=='files' and '### Input Artifacts\n' in prompt:
-        section=prompt.split('### Input Artifacts\n',1)[1].split('\n\n',1)[0]
-        for name,location in re.findall(r'^- `([^`]+)` → `([^`]+)`',section,re.M):
-            source=Path(location)
-            if source.is_absolute() and source.resolve().is_relative_to((ROOT/'workspaces').resolve()):
-                file_inputs[name]=hashlib.sha256(source.read_bytes()).hexdigest() if source.is_file() else None
     for part in req['params']['prompt']:
         try:
             given = json.loads(part.get('text', '')).get('forge_workflow_input')
@@ -230,8 +222,7 @@ def prompt_result(req, session, cwd):
             evidence['received_content_sha256']=hashlib.sha256(given['content'].encode('utf-8')).hexdigest()
             input_binding.append(evidence)
     event('begin', {**common, 'file_outputs_declared': sorted(paths), 'versioned_inputs': input_binding,
-                    'file_input_readback':file_inputs,
-                    'base': binding.get('expected_generation'), 'declared_names': binding.get('outputs', sorted(paths)),
+                    'base': binding.get('expected_generation'), 'declared_names': binding.get('outputs', []),
                     'prompt_sha256': hashlib.sha256(prompt.encode()).hexdigest()})
     if not CONFINED:
         (ROOT / 'tmp' / f'private-prompt-{aid or uuid.uuid4()}.txt').write_text(prompt)
@@ -247,7 +238,7 @@ def prompt_result(req, session, cwd):
     if not retry.is_file() and spec.get('first_outputs') is not None:
         out = spec['first_outputs']
     if spec.get('declared_only'):
-        accepted = binding.get('outputs', paths)
+        accepted = binding.get('outputs', [])
         out = {k:v for k,v in out.items() if k in accepted}
     if spec.get('pause_first') and not retry.is_file():
         wait_while(session, lambda: not (ROOT / ('unpause-' + label)).exists())
@@ -257,9 +248,7 @@ def prompt_result(req, session, cwd):
             raise RuntimeError('private fixture output checksum differs')
     else:
         payload = {name: (ROOT / 'payloads' / digest).read_bytes() for name, digest in out.items()}
-    written = {}
-    stage_args = None
-    if plan['mode'] == 'api' and spec.get('submit') and payload:
+    if spec.get('submit') and payload:
         # The base is the generation supplied by the executor at invocation assignment.
         expected = binding.get('expected_generation')
         if expected is None:
@@ -299,23 +288,9 @@ def prompt_result(req, session, cwd):
             wait_while(session, lambda: not (ROOT / ('unpause-' + label)).exists())
         if spec.get('wait_after_submit'):
             wait_while(session, lambda: not (ROOT / ('return-' + task)).exists())
-    elif plan['mode'] == 'api':
-        if payload:
-            update(session, json.dumps({'CHAINWORKS_OUTPUT': {k: v.decode() for k, v in payload.items()}}, ensure_ascii=False))
-    else:
-        for key, data in payload.items():
-            if key not in paths:
-                continue
-            dest = Path(paths[key])
-            if not dest.is_absolute() or not dest.resolve().is_relative_to((ROOT / 'workspaces').resolve()):
-                raise RuntimeError('target outside disposable workspace')
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(data)
-            written[key] = {'path': str(dest.relative_to(ROOT)), 'sha256': hashlib.sha256(dest.read_bytes()).hexdigest()}
-        if spec.get('crash_after_stage') and not retry.is_file():
-            event('file_checkpoint',{**common,'hashes':out,'written_file_readback':written})
-            wait_while(session, lambda: not (ROOT / ('unpause-' + label)).exists())
-    event('finish', {**common, 'hashes': out, 'written_files': sorted(written), 'written_file_readback': written})
+    elif payload:
+        update(session, json.dumps({'CHAINWORKS_OUTPUT': {k: v.decode() for k, v in payload.items()}}, ensure_ascii=False))
+    event('finish', {**common, 'hashes': out})
     return {'stopReason': 'end_turn', 'sessionId': session}
 
 

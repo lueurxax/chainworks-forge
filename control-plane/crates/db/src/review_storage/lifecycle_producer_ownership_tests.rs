@@ -213,9 +213,7 @@ async fn cancelled_commit(large: bool) -> Result<()> {
            END $$;
         CREATE CONSTRAINT TRIGGER wait_{suffix} AFTER INSERT ON review_storage_candidates
         DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.run_id='{run}') EXECUTE FUNCTION wait_{suffix}()");
-    sqlx::raw_sql(sqlx::AssertSqlSafe(ddl.as_str()))
-        .execute(&pg)
-        .await?;
+    crate::pg_fixture::change_shared_table(&pg, &ddl).await?;
     let mut blocker = pg.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(115,$1)")
         .bind(lock)
@@ -271,9 +269,7 @@ async fn cancelled_commit(large: bool) -> Result<()> {
     let cleanup_ddl = format!(
         "DROP TRIGGER wait_{suffix} ON review_storage_candidates; DROP FUNCTION wait_{suffix}()"
     );
-    sqlx::raw_sql(sqlx::AssertSqlSafe(cleanup_ddl.as_str()))
-        .execute(&pg)
-        .await?;
+    crate::pg_fixture::change_shared_table(&pg, &cleanup_ddl).await?;
     eprintln!("oversized={large} cancelled_inside_server_commit=true gc_waited_for_actual_committer={waiting} early_terminal={early_terminal} obsolete_pg={remains}");
     assert_eq!((waiting, early_terminal, remains), (true, false, 0));
     assert_eq!(
@@ -318,12 +314,12 @@ async fn rel008_physical_readback_rejects_an_extra_body_and_retries_the_reservat
          CREATE TRIGGER extra_{suffix} AFTER INSERT ON public.review_storage_candidates
          FOR EACH ROW WHEN (NEW.run_id='{run}') EXECUTE FUNCTION extra_{suffix}()"
     );
-    sqlx::raw_sql(sqlx::AssertSqlSafe(ddl.as_str())).execute(&pg).await?;
+    crate::pg_fixture::change_shared_table(&pg, &ddl).await?;
     let result = attempt(&pool, run, &stage_id, name, &body, false).await;
     let cleanup = format!(
         "DROP TRIGGER extra_{suffix} ON public.review_storage_candidates; DROP FUNCTION extra_{suffix}()"
     );
-    sqlx::raw_sql(sqlx::AssertSqlSafe(cleanup.as_str())).execute(&pg).await?;
+    crate::pg_fixture::change_shared_table(&pg, &cleanup).await?;
     assert!(result.is_err(), "unexpected physical body was accepted");
     let id: String = sqlx::query_scalar(
         "SELECT candidate_id FROM public.publication_candidates WHERE run_id=$1 AND state='reserved'",

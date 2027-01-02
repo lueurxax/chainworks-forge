@@ -5,7 +5,6 @@ use anyhow::{Context, Result};
 use chrono::Utc;
 use serde_json::{json, Value};
 use sqlx::PgPool;
-use std::path::Path;
 
 use db::repos::runs;
 use db::repos::side_effects::{self, apply_operator_disposition_tx, DispositionOutcome};
@@ -25,111 +24,29 @@ fn redact_last_error(raw: Option<&str>) -> Option<String> { Some(domain::error_s
 
 struct ReconciliationReadback { readback_source: String, report_details: Value, report_path: Option<String>, }
 
-struct ReadbackProbeSpec { matched_evidence_kind: &'static str, relative_paths: &'static[&'static str], }
-
-fn parse_json_or_string(raw: &str) -> Value { serde_json::from_str(raw).unwrap_or_else(|_| Value::String(raw.to_string())) }
-
 fn require_str_arg<'a>(params: &'a Value, key: &str, err: &str) -> Result<&'a str> {
     params.get(key).and_then(Value::as_str).ok_or_else(|| anyhow::anyhow!("{err}"))
 }
 
-fn canonicalize_under_root(canonical_root: &Path, path: &str, label: &str,) -> Result<std::path::PathBuf> {
-    let canonical = std::fs::canonicalize(path).with_context(|| format!("cannot canonicalize {label}: {path}"))?;
-    if !canonical.starts_with(canonical_root) { anyhow::bail!("{label} escapes artifact_root containment"); }
-    Ok(canonical)
-}
-
-fn readback_probe_spec(effect_kind: &EffectKind) -> ReadbackProbeSpec {
-    let (matched_evidence_kind, relative_paths): (&'static str, &'static [&'static str]) = match effect_kind {
-            EffectKind::GitCommit => ("git_commit_receipt", &["git-commit.json", "release/git-commit.json", "commit.json"]),
-            EffectKind::GitPush => ("git_push_receipt", &["git-push.json", "release/git-push.json"]),
-            EffectKind::BuildArchive => ("release_manifest", &["manifest.json", "release/manifest.json"]),
-            EffectKind::ConnectUpload => ("connect_upload_receipt", &["connect-upload.json", "release/connect-upload.json"]),
-            EffectKind::TagCreate => ("tag_create_receipt", &["tag-create.json", "release/tag-create.json"]),
-            EffectKind::ArtifactPublish => ("artifact_publish_receipt", &["artifact-publish.json", "release/artifact-publish.json"]),
-        };
-    ReadbackProbeSpec { matched_evidence_kind, relative_paths }
-}
-
-fn candidate_probe_paths(effect: &SideEffect, artifact_root: &str) -> Vec<String> {
-    let spec = readback_probe_spec(&effect.effect_kind);
-    let mut candidates = Vec::new();
-    let roots = effect.evidence_root.as_deref().filter(|r| !r.trim().is_empty()).into_iter().chain(std::iter::once(artifact_root));
-    for root in roots {
-        for relative in spec.relative_paths {
-            let value = Path::new(root).join(relative).to_string_lossy().into_owned();
-            if !candidates.contains(&value) { candidates.push(value); }
-        }
-    }
-    candidates
-}
-
 async fn build_reconciliation_readback(pool: &PgPool, effect: &SideEffect,) -> Result<ReconciliationReadback> {
-    let run = runs::find_by_id(pool, effect.run_id).await?.ok_or_else(|| anyhow::anyhow!("effect {} references missing run", effect.id))?;
-    if run.uses_versioned_outputs() {
-        let receipt = engine::release::versioned_effect_receipt(pool, effect).await?;
-        let probe = if receipt.is_none() && effect.effect_kind == EffectKind::GitPush {
-            Some(engine::release::git_recovery::observe(pool, effect).await.report,)
-        } else if receipt.is_none() && effect.effect_kind == EffectKind::ConnectUpload {
-            Some(engine::release::connect_recovery::observe(pool,effect).await.report)
-        } else {None};
-        let source = if receipt.is_some() { "verified_workflow_receipt" } else if probe.as_ref().is_some_and(|p| p["status"] != "unavailable") {
-            if effect.effect_kind==EffectKind::GitPush {"git_receiver"} else {"connect_receiver"}
-        } else { "side_effects_ledger" };
-        return Ok(ReconciliationReadback {
-            readback_source: source.to_owned(),
-            report_details: serde_json::json!({
-                "schema_version": RECONCILIATION_REPORT_SCHEMA_VERSION,
-                "effect_kind": effect.effect_kind.to_string(), "report_scope": "versioned_api",
-                "receipt": receipt, "receiver_verification": probe, "last_error_kind": effect.last_error_kind,
-            }),
-            report_path: None,});
-    }
-    let probe_spec = readback_probe_spec(&effect.effect_kind);
-    let candidate_paths = candidate_probe_paths(effect, &run.artifact_root);
-    let matched_path = candidate_paths.iter().find(|path| Path::new(path).is_file()).cloned();
-    let canonical_artifact_root = std::fs::canonicalize(&run.artifact_root)
-        .with_context(|| format!("cannot canonicalize artifact_root: {}", run.artifact_root))?;
-    const MAX_EVIDENCE_BYTES: u64 = 1_048_576;
-    let matched_payload = matched_path.as_ref().map(|path| -> Result<Value> {
-            let canonical_path = canonicalize_under_root(&canonical_artifact_root, path, "evidence path")?;
-            let meta = std::fs::metadata(&canonical_path).with_context(|| format!("stat evidence path: {path}"))?;
-            if meta.len() > MAX_EVIDENCE_BYTES { anyhow::bail!("evidence file exceeds {} byte limit ({} bytes)", MAX_EVIDENCE_BYTES, meta.len()); }
-            let raw = std::fs::read_to_string(&canonical_path).with_context(|| format!("read reconciliation evidence {path}"))?;
-            Ok(parse_json_or_string(&raw))
-        }).transpose()?;
-
-    let report_scope = match effect.evidence_root.as_deref() { Some(root) if !root.trim().is_empty() => "evidence_root", _ => "effect_scoped_fallback", };
-    let readback_source = if matched_path.is_some() { "filesystem_receipt_probe" } else if report_scope == "evidence_root" {
-        "evidence_root_scan"
-    } else { "effect_scoped_reconciliation_report" };
-
-    let report_details = json!({
-        "effect_kind": effect.effect_kind.to_string(),
-        "matched_evidence_kind": matched_path.as_ref().map(|_| probe_spec.matched_evidence_kind),
-        "matched_path": matched_path, "matched_payload": matched_payload,
-        "candidate_paths": candidate_paths, "report_scope": report_scope,
-        "evidence_root": effect.evidence_root, "artifact_root": run.artifact_root,
-        "observed_evidence_summary": effect.observed_evidence_summary_json.as_deref().map(parse_json_or_string),
-        "last_error_kind": effect.last_error_kind,
-        "schema_version": RECONCILIATION_REPORT_SCHEMA_VERSION,
-        "generated_at": Utc::now().to_rfc3339(),});
-
-    let report_dir = match effect.evidence_root.as_deref().filter(|root| !root.trim().is_empty())
-    {
-        Some(root) => { canonicalize_under_root(&canonical_artifact_root, root, "evidence_root")?.join("reconciliation") }
-        None => canonical_artifact_root.join("side-effects").join(effect.id.to_string()).join("reconciliation"),
-    };
-    std::fs::create_dir_all(&report_dir).with_context(|| format!("create reconciliation report dir {}", report_dir.display()))?;
-    let report_path = report_dir.join("reconciliation-report.json");
-    let report_payload = json!({
-        "schema_version": RECONCILIATION_REPORT_SCHEMA_VERSION,
-        "effect_id": effect.id.to_string(), "effect_kind": effect.effect_kind.to_string(),
-        "readback_source": readback_source, "report_details": report_details,});
-    std::fs::write(&report_path, serde_json::to_vec_pretty(&report_payload).context("serialize reconciliation report")?,)
-    .with_context(|| format!("write reconciliation report {}", report_path.display()))?;
-
-    Ok(ReconciliationReadback {readback_source: readback_source.to_string(), report_details, report_path: Some(report_path.to_string_lossy().into_owned()),})
+    runs::find_by_id(pool, effect.run_id).await?.ok_or_else(|| anyhow::anyhow!("effect {} references missing run", effect.id))?;
+    let receipt = engine::release::versioned_effect_receipt(pool, effect).await?;
+    let probe = if receipt.is_none() && effect.effect_kind == EffectKind::GitPush {
+        Some(engine::release::git_recovery::observe(pool, effect).await.report,)
+    } else if receipt.is_none() && effect.effect_kind == EffectKind::ConnectUpload {
+        Some(engine::release::connect_recovery::observe(pool,effect).await.report)
+    } else {None};
+    let source = if receipt.is_some() { "verified_workflow_receipt" } else if probe.as_ref().is_some_and(|p| p["status"] != "unavailable") {
+        if effect.effect_kind==EffectKind::GitPush {"git_receiver"} else {"connect_receiver"}
+    } else { "side_effects_ledger" };
+    Ok(ReconciliationReadback {
+        readback_source: source.to_owned(),
+        report_details: serde_json::json!({
+            "schema_version": RECONCILIATION_REPORT_SCHEMA_VERSION,
+            "effect_kind": effect.effect_kind.to_string(), "report_scope": "versioned_api",
+            "receipt": receipt, "receiver_verification": probe, "last_error_kind": effect.last_error_kind,
+        }),
+        report_path: None,})
 }
 
 fn disposition_tool_spec(name: &str, desc: &str, decision_desc: &str) -> McpTool {
@@ -494,8 +411,7 @@ pub async fn handle_effects_mark_unrecoverable(pool: &PgPool, params: &Value, pr
 pub async fn handle_effects_clear_after_manual_verification(pool: &PgPool, params: &Value, principal: &auth::Principal,) -> Result<Value> {
     let (effect_id_str, effect_id, disposition_id, decision_json, decision_hash) = parse_disposition_args(params)?;
     let effect = visible_effect(pool, params, principal).await?;
-    let native_delivery = matches!(effect.effect_kind, EffectKind::GitPush | EffectKind::ConnectUpload) && runs::find_by_id(pool, effect.run_id).await?
-            .is_some_and(|run| run.uses_versioned_outputs());
+    let native_delivery = matches!(effect.effect_kind, EffectKind::GitPush | EffectKind::ConnectUpload);
     if !native_delivery && !effect.status.is_unresolved() {
         return Err(invalid_transition(&effect.id, format!("effect {effect_id_str} is already in terminal status {}", effect.status),));
     }

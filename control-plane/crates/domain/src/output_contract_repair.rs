@@ -172,8 +172,6 @@ impl Default for OutputContractBudget {
 
 impl OutputContractRepairEvidence {
     pub const SCHEMA_VERSION: &'static str = "output_contract_repair.v1";
-    pub const REPAIR_PROMPT_TEMPLATE_VERSION: &'static str = "p079_repair_v1";
-    pub const RECOVERY_PARSER_VERSION: &'static str = "p079_recovery_v1";
 }
 
 impl OutputContractFallbackPacket {
@@ -258,9 +256,7 @@ pub const RECOMMENDED_NEXT_ACTION_RETRY_AFTER_TRANSPORT_RESTORED: &str =
     "retry_after_transport_restored";
 pub const RECOMMENDED_NEXT_ACTION_CANCEL_ACKNOWLEDGED: &str = "cancel_acknowledged";
 pub const RECOMMENDED_NEXT_ACTION_MANUAL_INVESTIGATION: &str = "manual_investigation";
-pub const ENGINE_REPAIR_SYSTEM_PRINCIPAL: &str = "system:engine:p079_repair_v1";
 pub const FLAG_PROVIDER_FALLBACK_ENABLED: &str = "CHAINWORKS_P079_PROVIDER_FALLBACK_ENABLED";
-pub const DEFAULT_REPAIR_LEASE_SECONDS: i64 = 180;
 pub const DEFAULT_FALLBACK_LEASE_SECONDS: i64 = 1200;
 pub const FALLBACK_POLICY_MAX_CAP_SECONDS: u32 = 900;
 pub const INFRA_RETRY_MAX: i64 = 2;

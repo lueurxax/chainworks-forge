@@ -356,6 +356,33 @@ fn decode_response(bytes: &[u8], id: u64) -> Result<Option<Value>> {
 
 #[cfg(test)]
 mod tests {
+    /// Inspect an already permitted service. Never start a service, open a
+    /// project, read workspace content or change any consent setting.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    #[ignore = "requires an already running operator-approved Xcode Service"]
+    async fn live_compatible_service_handshake_only() -> Result<()> {
+        use crate::xcode_headless_host::{HeadlessHostInspector, LocalHeadlessHostInspector};
+
+        let host = LocalHeadlessHostInspector::new();
+        let before = host.inspect().await?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut peer = ProcessHeadlessPeerFactory
+            .connect(&before, deadline)
+            .await?;
+        let negotiation = peer.initialize().await;
+        drop(peer);
+        negotiation?;
+        let after = host.inspect().await?;
+        ensure!(before.generation == after.generation, "generation changed");
+        println!(
+            "Xcode {} service {} protocol 2025-06-18 open/read definitions matched",
+            before.generation.xcode_build, before.generation.build
+        );
+        Ok(())
+    }
+
+
     use super::*;
     use serde_json::json;
 

@@ -383,7 +383,7 @@ enum IdentityVerificationResult { Match, Mismatch, Unverifiable, }
 /// SEC-P083-HIGH-001: PID 0 targets the process group; negative PIDs target
 /// process groups by PGID. Both are forbidden — only positive PIDs are valid
 /// provider process identifiers. Invalid PIDs return false (treated as absent).
-fn check_process_alive(pid: i64) -> bool {
+pub(crate) fn check_process_alive(pid: i64) -> bool {
     if pid <= 0 { return false; }
     #[cfg(unix)]
     {
@@ -429,6 +429,12 @@ fn get_process_start_identity_from_os(_pid: i64) -> Option<String> {
         }
     }
     None
+}
+
+/// The running process with this number, or `None` if it cannot be identified.
+pub(crate) fn process_identity(pid: i64) -> Option<db::session_store::ProcessIdentity> {
+    let start = get_process_start_identity_from_os(pid)?;
+    Some(db::session_store::ProcessIdentity { id: pid, start })
 }
 
 fn verify_process_identity(pid: i64, stored_identity: &str) -> IdentityVerificationResult {

@@ -36,10 +36,8 @@ workflow_outputs::CommitOutputs < '_ >, mut delivery : DeliveryReceipt, ) -> Res
 "SELECT COALESCE(MAX(generation),0) FROM workflow_output_generations WHERE run_id=$1", ).bind (req.run_id.to_string ()).fetch_one (&mut * * tx).await?; let
 generation = head.checked_add (1).context ("generation overflow")?; let system = delivery.review_context.is_some (); let (base, accepted) = if system { (
 generation, generation.checked_add (1).context ("generation overflow")?, ) } else { (req.expected_generation, generation) } ; let readback = delivery.
-rollout_contract_readback.get_or_insert_with (|| json !({ } )); let atomic : bool = sqlx::query_scalar (
-"SELECT COALESCE(forge.field(workflow_snapshot_json,'$.workflow.execution.proposal_file_control')='atomic_v1',false) FROM runs WHERE id=$1", ).bind (req.
-run_id.to_string ()).fetch_one (&mut * * tx).await?; let transport = if atomic { "p114_atomic_file_control" } else { "versioned_api" } ; crate::p117_readback
-::set_fields (readback, "release_receipt", transport, base, accepted)?; let body = serde_json::to_string_pretty (&delivery)?; let mut values = req.outputs.
+rollout_contract_readback.get_or_insert_with (|| json !({ } )); crate::p117_readback
+::set_fields (readback, "release_receipt", base, accepted)?; let body = serde_json::to_string_pretty (&delivery)?; let mut values = req.outputs.
 clone (); if !system { values.insert ("delivery_receipt".into (), body.clone ()); } let first = workflow_outputs::CommitOutputs { outputs : &values, .. * req
 } ; ensure !(workflow_outputs::commit_tx (tx, &first).await? == generation, "native bundle generation changed"); record_evidence::index_release_outputs (tx, &
 first, generation).await?; if system { let sources = crate::executor::review_context_receipt::receipt_sources (tx, req.run_id, &delivery).await?; let values =

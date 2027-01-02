@@ -80,7 +80,7 @@ async fn create_checked(
     let mut tx =
         crate::writer::begin_repository_transaction(pool, "run_continuation_approvals.create")
             .await?;
-    let ownership:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM run_continuations c JOIN runs r ON r.id=c.successor_run_id JOIN stage_executions s ON s.run_id=r.id WHERE c.phase='activated' AND c.source_run_id=$1 AND c.successor_run_id=$2 AND c.manifest_sha256=$3 AND r.workflow_snapshot_hash=$4 AND r.catalog_snapshot_hash=$5 AND s.id=$6 AND s.stage_id=$7 AND s.status='waiting_approval')")
+    let ownership:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM run_continuations c JOIN runs r ON r.id=c.successor_run_id JOIN stage_executions s ON s.run_id=r.id WHERE c.phase='activated' AND c.source_run_id=$1 AND c.successor_run_id=$2 AND c.manifest_sha256=$3 AND r.workflow_snapshot_hash=$4 AND r.catalog_snapshot_hash=$5 AND s.id=$6 AND s.stage_id=$7 AND s.status='waiting_approval' AND r.current_state=s.stage_id AND r.cancellation_requested_at IS NULL AND r.status IN ('running','waiting_approval'))")
         .bind(evidence.source_run_id.to_string()).bind(evidence.successor_run_id.to_string()).bind(hex(&evidence.manifest_sha256))
         .bind(hex(&evidence.workflow_snapshot_hash)).bind(hex(&evidence.catalog_snapshot_hash)).bind(stage.to_string()).bind(&approval.stage_id).fetch_one(&mut **tx).await?;
     ensure!(ownership, "stale_approval_binding");
@@ -143,6 +143,18 @@ async fn create_checked(
     sqlx::query("INSERT INTO run_continuation_approval_bindings(approval_id,successor_run_id,stage_execution_id,logical_stage_id,evidence_json,evidence_sha256,generation,status) VALUES ($1,$2,$3,$4,$5,$6,$7,'current')")
         .bind(approval.id.to_string()).bind(approval.run_id.to_string()).bind(stage.to_string()).bind(&approval.stage_id)
         .bind(evidence_json).bind(hex(&digest)).bind(generation).execute(&mut **tx).await?;
+    // The versioned insert hook supplies this link for API snapshots.
+    // Bind file snapshots as well, including on recovery of a waiting stage.
+    sqlx::query("INSERT INTO workflow_gate_approval_attempts(approval_id,stage_execution_id)
+                 SELECT $1,$2 WHERE NOT EXISTS (SELECT 1 FROM workflow_gate_approval_attempts
+                   WHERE approval_id=$1 AND stage_execution_id=$2)")
+        .bind(approval.id.to_string()).bind(stage.to_string()).execute(&mut **tx).await?;
+    super::runs::update_status_tx(
+        &mut tx, approval.run_id, domain::run::RunStatus::WaitingApproval,
+    ).await?;
+    super::projections::refresh_approval_resolution_tx(
+        &mut tx, approval.run_id, &approval.stage_id, approval.requested_at,
+    ).await?;
     tx.commit().await?;
     Ok(true)
 }
@@ -270,6 +282,13 @@ pub async fn consume(
     Ok(())
 }
 
+/// The control plane freezes the approved version in the workflow output store.
+macro_rules! snapshot_producer {
+    () => {
+        "(p.agent_id='system' AND p.provider='control_plane' AND p.file_path LIKE 'chainworks://%/workflow-outputs/%')"
+    };
+}
+
 /// Pin the engine snapshot once, before queue publication. The engine verifies
 /// the no-follow bytes; this transaction binds their durable artifact identity.
 pub async fn pin_snapshot(
@@ -286,7 +305,7 @@ pub async fn pin_snapshot(
     .await?;
     let binding = consumed_binding_tx(&mut tx, approval, entry).await?;
     let evidence: ApprovalEvidenceV1 = serde_json::from_str(&binding.evidence_json)?;
-    let valid: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM artifacts WHERE id=$1 AND run_id=$2 AND stage_id=$3 AND name='approved_proposal' AND contract_id='approved_proposal' AND is_pinned=1 AND agent_id='engine' AND provider='engine' AND agent_execution_id IS NULL AND checksum_sha256=$4)")
+    let valid: bool = sqlx::query_scalar(concat!("SELECT EXISTS(SELECT 1 FROM artifacts p WHERE p.id=$1 AND p.run_id=$2 AND p.stage_id=$3 AND p.name='approved_proposal' AND p.contract_id='approved_proposal' AND p.is_pinned=1 AND ", snapshot_producer!(), " AND p.agent_execution_id IS NULL AND p.checksum_sha256=$4)"))
         .bind(snapshot).bind(&binding.successor_run_id).bind(preparation).bind(hex(&evidence.proposal_sha256)).fetch_one(&mut **tx).await?;
     ensure!(
         valid
@@ -331,7 +350,7 @@ pub async fn admit_execution(
         canonical_digest(&original)? == canonical_digest(evidence)?,
         "stale_approval_binding"
     );
-    let valid: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_executions a JOIN stage_executions s ON s.id=a.stage_execution_id JOIN runs r ON r.id=s.run_id JOIN artifacts p ON p.id=$1 AND p.run_id=s.run_id AND p.stage_id=s.stage_id WHERE a.id=$2 AND a.status='running' AND s.id=$3 AND s.run_id=$4 AND s.stage_id=r.current_state AND s.status='running' AND p.name='approved_proposal' AND p.contract_id='approved_proposal' AND p.is_pinned=1 AND p.agent_id='engine' AND p.provider='engine' AND p.agent_execution_id IS NULL AND p.checksum_sha256=$5)")
+    let valid: bool = sqlx::query_scalar(concat!("SELECT EXISTS(SELECT 1 FROM agent_executions a JOIN stage_executions s ON s.id=a.stage_execution_id JOIN runs r ON r.id=s.run_id JOIN artifacts p ON p.id=$1 AND p.run_id=s.run_id AND p.stage_id=s.stage_id WHERE a.id=$2 AND a.status='running' AND s.id=$3 AND s.run_id=$4 AND s.stage_id=r.current_state AND s.status='running' AND p.name='approved_proposal' AND p.contract_id='approved_proposal' AND p.is_pinned=1 AND ", snapshot_producer!(), " AND p.agent_execution_id IS NULL AND p.checksum_sha256=$5)"))
         .bind(snapshot).bind(execution.to_string()).bind(stage.to_string()).bind(&binding.successor_run_id).bind(hex(&evidence.proposal_sha256)).fetch_one(&mut **tx).await?;
     ensure!(valid, "stale_approval_binding: execution owner");
     if binding.first_execution_started_at.is_none() {

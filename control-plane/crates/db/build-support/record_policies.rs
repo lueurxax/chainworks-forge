@@ -485,21 +485,6 @@ pub fn records() -> Vec<Record> {
             )
         },
         Record {
-            flat_ids: true,
-            codecs: &[
-                ("requested_policy", Codec::BorrowedHelper("parse_policy")),
-                ("from_policy", Codec::BorrowedHelper("parse_policy")),
-                ("status", Codec::BorrowedHelper("parse_status")),
-            ],
-            ..Record::new(
-                "../domain/src/discovery.rs",
-                "LegacyDiscoveryOverride",
-                "legacy_discovery_overrides",
-                "parse_row",
-                "158ff9b376161fced2b0a83aedcad58190875fdf6ff788f442354424310aaecd",
-            )
-        },
-        Record {
             owned: true,
             writes: vec![Write {
                 conflict: &["scope", "scope_id"],

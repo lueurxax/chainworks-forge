@@ -29,7 +29,7 @@ pub(crate) async fn paired(
     let item = super::PARENT
         .try_with(Clone::clone)
         .context("stage_parent_required")?;
-    if !item.id.starts_with(START) {
+    if !item.id.starts_with(START) || super::gate::needs_proposal_pin(&store, run).await? {
         return Ok(None);
     }
     request(
@@ -95,7 +95,6 @@ pub(crate) async fn request(
             && item.stage_id.is_none()
             && run.status == RunStatus::Pending
             && run.current_state.as_ref() == Some(&pending.stage_id)
-            && run.uses_versioned_outputs()
             && run.cancellation_requested_at.is_none()
             && frozen["initial_state"] == pending.stage_id
             && state["type"] == "manual_gate"

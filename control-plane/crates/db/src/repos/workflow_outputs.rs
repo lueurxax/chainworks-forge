@@ -3,7 +3,9 @@
 pub mod approval_link; pub mod scoped_body_read; #[cfg(test)] mod crash_tests; mod diagnostics; pub mod drafts; mod input_provenance; pub mod native;
 mod native_read; pub(crate) use native_read::exact as exact_version; pub(super) mod objects; mod patch; pub mod proofs;
 pub use diagnostics::{read_diagnostic, store_diagnostic}; pub(crate) mod response; mod submissions; pub(crate) use submissions::verify_private_submission;
-pub use submissions::{ current_submission, interrupted_submission, latest_submission_for_task, read_submission, submit, OutputSubmission, };
+pub use submissions::{
+    accepted_submission_generation,
+    current_submission, interrupted_submission, latest_submission_for_task, read_submission, submit, OutputSubmission, };
 use std::collections::{BTreeMap, BTreeSet};
 use anyhow::Result; use chrono::Utc; use domain::ids::RunId; use serde::Serialize; use sqlx::{Connection, Row, PgConnection, PgPool};
 use crate::evidence_spool::sha256_hex; use crate::review_storage::{self, bodies, candidates, routes, PreparedCandidate, StorageError};
@@ -151,6 +153,13 @@ pub async fn prepare<'a>( pool: &PgPool, req: &'a CommitOutputs<'a>, ) -> Result
     // Fresh preparation materializes this request without scanning unrelated versions.
     let candidate = match reservation { Some(tx) => candidates::reserve_postgres( tx, &route, manifest, req.idempotency_key, &prepared.request_hash, ).await?,
         None => candidates::reserve( pool, &route, manifest, req.idempotency_key, &prepared.request_hash, ).await?, };
+    // A PostgreSQL review object can own the shared digest row without an
+    // inline value. An ordinary output with the same bytes must remain readable
+    // from its own spool, independently of registration order and body cache.
+    let remote_hashes = candidate.manifest.remote_outputs.iter()
+        .map(|name| prepared.objects.hashes[name.as_str()].clone())
+        .collect();
+    prepared.objects.require_private_spool(&remote_hashes);
     // Reservation is durably committed before either body producer starts.
     prepared .objects .make_durable_except(&candidate.manifest.remote_outputs) .await?; if candidate.manifest.requires_postgres_bodies() {
         let remote = candidates::publish_postgres(pool, &candidate, req.outputs); let published = if owner.is_some() {

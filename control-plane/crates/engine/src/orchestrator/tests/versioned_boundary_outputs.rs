@@ -2,7 +2,7 @@
 
 use super::*;
 
-async fn claim_agent_output(pool: &sqlx::PgPool, run: RunId, stage: StageExecutionId, output: &str, generation: i64,) -> String {
+pub(super) async fn claim_agent_output(pool: &sqlx::PgPool, run: RunId, stage: StageExecutionId, output: &str, generation: i64,) -> String {
     let agent = AgentExecutionId::new().to_string();
     let state: String = sqlx::query_scalar("SELECT stage_id FROM stage_executions WHERE id=$1").bind(stage.to_string()).fetch_one(pool).await.unwrap();
     runs::update_current_state(pool, run, &state).await.unwrap();
@@ -48,8 +48,7 @@ async fn p117_boundary_approval_uses_exact_versions_without_workflow_files() {
         r#"{"agents":[{"id":"lead_orchestrator"}]}"#,);
     ideas::insert(&pool, &test_idea(run.idea_id)).await.unwrap();
     runs::insert(&pool, &run).await.unwrap();
-    let mut plan = test_plan();
-    plan.versioned_outputs = true;
+    let plan = test_plan();
     let source = StageExecutionId::new();
     let evaluating = StageExecutionId::new();
     let gate = StageExecutionId::new();
@@ -82,7 +81,7 @@ async fn p117_boundary_approval_uses_exact_versions_without_workflow_files() {
     ).await.unwrap();
     let stage = stages::find_by_id(&pool, evaluating).await.unwrap().unwrap();
     runs::update_current_state(&pool, run.id, &stage.stage_id).await.unwrap();
-    orchestrator.execute_quality_gate_boundary_evaluator(run.id, &run, &stage, &plan).await.unwrap();
+    orchestrator.execute_quality_gate_boundary_evaluator(run.id, &stage, &plan).await.unwrap();
     let head = workflow_outputs::current_generation(&pool, run.id).await.unwrap();
     let status = workflow_outputs::read_at(&pool, run.id, "blocker_boundary_status", head).await.unwrap().unwrap();
     assert_eq!(status.stage_execution_id, evaluating.to_string());
@@ -94,7 +93,7 @@ async fn p117_boundary_approval_uses_exact_versions_without_workflow_files() {
     assert_eq!(readback["blocker_boundary_approval_request"]["blocker_boundary_status_sha256"], status.sha256);
     assert_eq!(readback["blocker_boundary_approval_request"]["blocker_boundary_status_generation_id"], status.generation.to_string());
     assert_eq!(stages::find_by_id(&pool, evaluating).await.unwrap().unwrap().status, StageStatus::Completed);
-    orchestrator.execute_quality_gate_boundary_evaluator(run.id, &run, &stage, &plan).await.unwrap();
+    orchestrator.execute_quality_gate_boundary_evaluator(run.id, &stage, &plan).await.unwrap();
     assert_eq!(workflow_outputs::current_generation(&pool, run.id).await.unwrap(), head);
     let replayed = workflow_outputs::read_at(&pool, run.id, "blocker_boundary_status", head).await.unwrap().unwrap();
     assert_eq!(replayed.generation, status.generation);
@@ -103,7 +102,7 @@ async fn p117_boundary_approval_uses_exact_versions_without_workflow_files() {
     // A conflicting publication cannot be treated as a completed replay while
     // the stage is active, even if an old status row exists under the key.
     stages::update_status(&pool, evaluating, StageStatus::Running).await.unwrap();
-    let conflict = orchestrator.execute_quality_gate_boundary_evaluator(run.id, &run, &stage, &plan).await
+    let conflict = orchestrator.execute_quality_gate_boundary_evaluator(run.id, &stage, &plan).await
         .expect_err("an active evaluator must retain its conflicting publication error");
     assert!(matches!(conflict.downcast_ref::<workflow_outputs::OutputError>(), Some(workflow_outputs::OutputError::IdempotencyConflict)));
     assert_eq!(workflow_outputs::current_generation(&pool, run.id).await.unwrap(), head);
@@ -185,9 +184,9 @@ async fn boundary_assessment_with_legacy_file(outage: bool) {
     runs::insert(&pool, &run).await.unwrap();
     let path = temp.path().join("old-assessment.json");
     std::fs::write(&path, r#"{"schema_version":"quality_gate_blocker_assessment_v1","blockers":[]}"#,).unwrap();
-    artifact_contracts::upsert_verified_generation_and_rebuild(&pool,
+    crate::contract_import::import(&pool,
         domain::artifact_contracts::ActiveArtifactGenerationInput { run_id: run.id,
-            artifact_id: ArtifactId::new(), contract_id: "quality_gate_blocker_assessment_v1".into(), canonical_path: path.to_str().unwrap().to_owned(),
+            artifact_id: domain::ids::ArtifactId::new(), contract_id: "quality_gate_blocker_assessment_v1".into(), canonical_path: path.to_str().unwrap().to_owned(),
             raw_path: path.to_str().unwrap().to_owned(), raw_status: "accepted".into(), generation_id: "old-file".into(), source_agent_execution_id: None,
             source_stage_execution_id: None, source_session_generation_id: None, source_work_item_id: None, supersedes_generation_id: None,
             output_settlement: AgentOutputSettlement::ValidOutputsFromCompletedExecution, partial: false, warnings: vec![], },
@@ -196,8 +195,7 @@ async fn boundary_assessment_with_legacy_file(outage: bool) {
     sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,'evaluate','Evaluate','running',$3)")
         .bind(stage.to_string()).bind(run.id.to_string()).bind(Utc::now().to_rfc3339()).execute(&pool).await.unwrap();
     let stage = stages::find_by_id(&pool, stage).await.unwrap().unwrap();
-    let mut plan = test_plan();
-    plan.versioned_outputs = true;
+    let plan = test_plan();
     if outage {
         use db::repos::workflow_outputs::{self, CommitOutputs};
         let name = "quality_gate_blocker_assessment";
@@ -220,14 +218,22 @@ async fn boundary_assessment_with_legacy_file(outage: bool) {
                 .bind(run.id.to_string()).fetch_one(&pool).await.unwrap()
         };
         let before = counts().await;
-        sqlx::query("ALTER TABLE workflow_output_versions RENAME TO unavailable_versions").execute(&pool).await.unwrap();
-        let failure = orchestrator.execute_quality_gate_boundary_evaluator(run.id, &run, &stage, &plan).await.unwrap_err();
-        assert!(format!("{failure:#}").contains("no such table"), "{failure:#}");
+        // Preserve the generation, receipt and source metadata. Make only the
+        // required object unreadable in this store, never rename a shared view.
+        let replace_body = "UPDATE public.workflow_output_objects SET inline_body=encode($1,'hex')
+            WHERE store_id=current_setting('chainworks.store_id') AND sha256=$2 AND inline_body IS NOT NULL";
+        let damaged = vec![0_u8; accepted.content.len()];
+        assert_eq!(sqlx::query(replace_body).bind(&damaged).bind(&accepted.sha256)
+            .execute(&pool).await.unwrap().rows_affected(), 1);
+        assert!(workflow_outputs::read_at(&pool,run.id,name,4).await.is_err());
+        let failure = orchestrator.execute_quality_gate_boundary_evaluator(run.id, &stage, &plan).await.unwrap_err();
+        assert!(format!("{failure:#}").contains("workflow output integrity check failed"), "{failure:#}");
         assert_eq!(counts().await,before);
         assert_eq!(runs::find_by_id(&pool,run.id).await.unwrap().unwrap().current_state.as_deref(),Some("evaluate"));
         assert_eq!(stages::find_by_id(&pool,stage.id).await.unwrap().unwrap().status,stage.status);
         assert_eq!(workflow_outputs::current_generation(&pool,run.id).await.unwrap(),4);
-        sqlx::query("ALTER TABLE unavailable_versions RENAME TO workflow_output_versions").execute(&pool).await.unwrap();
+        assert_eq!(sqlx::query(replace_body).bind(accepted.content.as_bytes()).bind(&accepted.sha256)
+            .execute(&pool).await.unwrap().rows_affected(), 1);
         let recovered = workflow_outputs::read_at(&pool,run.id,name,4).await.unwrap().unwrap();
         assert_eq!((recovered.generation,recovered.sha256,recovered.content,recovered.agent_execution_id),
             (accepted.generation,accepted.sha256,accepted.content,accepted.agent_execution_id));
@@ -235,11 +241,102 @@ async fn boundary_assessment_with_legacy_file(outage: bool) {
         assert_eq!(std::fs::read_to_string(path).unwrap(),r#"{"schema_version":"quality_gate_blocker_assessment_v1","blockers":[]}"#);
         return;
     }
-    orchestrator.execute_quality_gate_boundary_evaluator(run.id, &run, &stage, &plan).await.unwrap();
+    orchestrator.execute_quality_gate_boundary_evaluator(run.id, &stage, &plan).await.unwrap();
     let view = artifact_contracts::p094_readback_json(&pool, run.id).await.unwrap();
     assert!(view["quality_gate_blocker_assessment"].is_null());
     assert_eq!(view["blocker_boundary_status"]["status"], "output_settlement_required");
     assert!(view["blocker_boundary_approval_request"].is_null());
+}
+
+/// The engine itself holds a release while verification is not green. In a
+/// versioned run both the assessment it reads and the review it writes are
+/// accepted records, and no workflow file appears.
+#[tokio::test]
+async fn p117_blocked_review_is_synthesized_from_the_exact_accepted_assessment() {
+    use db::repos::workflow_outputs::{self, CommitOutputs};
+
+    let pool = test_pool().await;
+    let orchestrator = Orchestrator::new(
+        pool.clone(),
+        crate::event_bus::new_bus(16),
+        WorkQueue::new(pool.clone()),
+    );
+    let repo = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let plan = workflow::compiler::compile(
+        repo.join("examples/workflows/workflow.yaml").to_str().unwrap(),
+        repo.join("examples/agents/agents.yaml").to_str().unwrap(),
+    )
+    .unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let mut run = test_run(RunId::new());
+    run.workspace_root = temp.path().to_str().unwrap().into();
+    run.artifact_root = temp.path().join("artifacts").to_str().unwrap().into();
+    set_snapshot_quartet(&mut run, &plan.workflow_snapshot_json, &plan.catalog_snapshot_json);
+    ideas::insert(&pool, &test_idea(run.idea_id)).await.unwrap();
+    runs::insert(&pool, &run).await.unwrap();
+
+    let (name, refined) = ("implementation_self_assessment", "state_10_implementation_refined");
+    let source = StageExecutionId::new();
+    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,$3,'Refined','running',$4)")
+        .bind(source.to_string()).bind(run.id.to_string()).bind(refined).bind(Utc::now().to_rfc3339())
+        .execute(&pool).await.unwrap();
+    let declared: Vec<_> = plan.states[refined]
+        .tasks
+        .iter()
+        .flat_map(|task| build_declared_outputs(task, &plan))
+        .filter(|output| output.output_name == name)
+        .take(1)
+        .collect();
+    assert_eq!(declared.len(), 1);
+    let agent = claim_agent_output(&pool, run.id, source, name, 0).await;
+    let assessment = serde_json::json!({
+        "contract_id": "implementation_self_assessment_v2",
+        "implementation_complete": true, "verification_green": false,
+        "remaining_code_tasks": [], "handoff_tasks": [], "known_risks": [],
+        "tests_run": ["cargo test: blocked"], "docs_impacted": []
+    });
+    let (stage_id, outputs) = (
+        source.to_string(),
+        std::collections::BTreeMap::from([(name.to_owned(), assessment.to_string())]),
+    );
+    let request = CommitOutputs {
+        run_id: run.id, stage_execution_id: &stage_id, agent_execution_id: Some(&agent),
+        expected_generation: 0, idempotency_key: "assessment", inputs: &[], outputs: &outputs,
+    };
+    let prepared = workflow_outputs::prepare(&pool, &request).await.unwrap();
+    let mut tx = db::writer::begin_repository_transaction(&pool, "workflow_outputs.commit").await.unwrap();
+    let generation = workflow_outputs::commit_prepared_tx(&mut tx, &prepared).await.unwrap();
+    crate::workflow_records::index_accepted(&mut tx, &request, generation, &declared).await.unwrap();
+    tx.commit().await.unwrap();
+
+    let review = StageExecutionId::new();
+    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,'state_9_implementation_reviewed','Review','running',$3)")
+        .bind(review.to_string()).bind(run.id.to_string()).bind(Utc::now().to_rfc3339()).execute(&pool).await.unwrap();
+    let stage = stages::find_by_id(&pool, review).await.unwrap().unwrap();
+    let state = &plan.states["state_9_implementation_reviewed"];
+    assert!(orchestrator
+        .synthesize_blocked_implementation_review_if_needed(run.id, &stage, state, &plan)
+        .await
+        .unwrap());
+
+    let output = "implementation_review_summary";
+    let artifact = artifacts::list_by_run(&pool, run.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|artifact| artifact.name == output)
+        .expect("engine review is indexed");
+    assert_eq!(
+        artifact.file_path,
+        format!("chainworks://runs/{}/workflow-outputs/{}/{output}", run.id, generation + 1)
+    );
+    let record = workflow_outputs::read_artifact_uri(&pool, run.id, &artifact.file_path).await.unwrap();
+    let body: serde_json::Value = serde_json::from_str(&record.content).unwrap();
+    assert_eq!(body["status"], "release_evidence_blocked");
+    assert_eq!(body["implementation_self_assessment_status"], "blocked");
+    assert_eq!(body["tests_run"], assessment["tests_run"]);
+    assert_eq!(record.agent_execution_id, None);
+    assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 0, "no workflow file or directory");
 }
 
 #[tokio::test]

@@ -78,43 +78,26 @@ pub(super) async fn fixture(
     (root, pool, writer, executor, runs)
 }
 
-/// Hold the real per-run file export lock while its preceding exporter waits
-/// for a PostgreSQL reader. The callback runs after the exporter acquires the lock.
+/// Lock the run's durable progress row from another database session. Its
+/// advance commits the domain change first and then waits for this row, outside
+/// the writer lane. Aborting the returned task rolls the lock back.
 pub(super) async fn hold_checkpoint_export(run: RunId) -> tokio::task::JoinHandle<()> {
-    let entered = Arc::new(tokio::sync::Notify::new());
-    let signal = entered.clone();
-    let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let hook_armed = armed.clone();
-    // Hold only the exporter's reader. The authority's independent
-    // startup pin and snapshot must both be able to acquire a connection.
-    let blocked_pool = crate::pg_fixture::configured("", 4, |options|
-        options.min_connections(2)
-            .acquire_timeout(Duration::from_secs(120))
-            .before_acquire(move |_, _| {
-                let signal = signal.clone();
-                let hold = hook_armed.load(std::sync::atomic::Ordering::Acquire);
-                Box::pin(async move {
-                    if hold {
-                        signal.notify_one();
-                        std::future::pending().await
-                    } else {
-                        Ok(true)
-                    }
-                })
-            })
+    let mut held = crate::pg_fixture::server().await.unwrap().begin().await.unwrap();
+    let locked = sqlx::query(
+        "INSERT INTO public.run_progress AS p(store_id,run_id,revision,run_status,published_at)
+         SELECT store_id,identity,1,facts->>'status','fixture' FROM public.publication_guards
+         WHERE relation='control_runs' AND identity=$1
+         ON CONFLICT(store_id,run_id) DO UPDATE SET revision=p.revision",
     )
+    .bind(run.to_string())
+    .execute(&mut *held)
     .await
     .unwrap();
-    armed.store(true, std::sync::atomic::Ordering::Release);
-    let holder = tokio::spawn(async move {
-        artifact_contracts::export_projection_files(&blocked_pool, run)
-            .await
-            .unwrap();
-    });
-    tokio::time::timeout(Duration::from_secs(30), entered.notified())
-        .await
-        .expect("the first exporter must own the real file checkpoint");
-    holder
+    assert_eq!(locked.rows_affected(), 1, "the run must have one progress row to hold");
+    tokio::spawn(async move {
+        let _held = held;
+        std::future::pending().await
+    })
 }
 
 pub(super) async fn wait_for_checkpoint(pool: &PgPool, run: RunId) {
@@ -122,10 +105,8 @@ pub(super) async fn wait_for_checkpoint(pool: &PgPool, run: RunId) {
         loop {
             let pending: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM runs r JOIN work_items w ON w.run_id = r.id
-                   JOIN projection_invalidation_log i ON i.primary_key = r.id
                  WHERE r.id = $1 AND r.status = 'failed' AND w.kind = 'advance_run'
-                   AND w.status = 'running' AND i.projection_name = 'run_state_projections'
-                   AND i.is_consumed = 0)",
+                   AND w.status = 'running')",
             )
             .bind(run.to_string())
             .fetch_one(pool)
@@ -138,7 +119,7 @@ pub(super) async fn wait_for_checkpoint(pool: &PgPool, run: RunId) {
         }
     })
     .await
-    .expect("the running owner must reach its committed, unexported file checkpoint");
+    .expect("the running owner must commit its domain change and then wait for the checkpoint");
 }
 
 async fn wait_for_completion(pool: &PgPool, id: &str) {
@@ -166,6 +147,8 @@ async fn native_advance_loop_claims_another_run_while_first_waits_for_checkpoint
     let (_root, pool, writer, executor, runs) = fixture(2).await;
     let first = runs[0];
     let unrelated = runs[1];
+    // A run with published progress may retry a delayed publication.
+    projections::publish_run_progress(&pool, first).await.unwrap();
     let holder = hold_checkpoint_export(first).await;
     // The global rollup is deliberately unavailable throughout both advances.
     let _reject_derived_flush=crate::pg_fixture::WriteProbe::install(&pool,"publication_guards","UPDATE",
@@ -241,6 +224,7 @@ async fn watchdog_cannot_release(process_next: bool) {
     let (_root, pool, writer, executor, runs) = fixture(1).await;
     let run = runs[0];
     let id = format!("advance-{run}");
+    projections::publish_run_progress(&pool, run).await.unwrap();
     let holder = hold_checkpoint_export(run).await;
     let runner = {
         let executor = executor.clone();

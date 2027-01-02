@@ -3,7 +3,7 @@ use super::*;
 pub(super) fn snapshots(name: &str) -> (String, String) {
     let workflow = serde_json::json!({
         "schema_version": 1,
-        "workflow": {"id": name},
+        "workflow": {"id": name, "execution": {"artifact_transport": "versioned_api"}},
         "initial_state": "approve",
         "states": {
             "approve": {"type":"manual_gate", "label":"Approve", "owner":"worker", "approval":"required",
@@ -65,6 +65,26 @@ fn invalid_frozen_contract_still_fails_after_a_valid_plan_was_compiled() {
     }
     let restored = compile_from_snapshot_json(&workflow, &catalog, "/missing/cache-invalid/agents.yaml").unwrap();
     assert_eq!(restored.states["approve"].label, "Approve");
+}
+
+#[test]
+fn a_snapshot_of_a_file_run_is_refused_and_never_cached() {
+    let (workflow, catalog) = snapshots("file-run-frozen-plan-cache");
+    let path = "/missing/cache-file-run/agents.yaml";
+    let mut unnamed: serde_json::Value = serde_json::from_str(&workflow).unwrap();
+    unnamed["workflow"].as_object_mut().unwrap().remove("execution").unwrap();
+    let files = workflow.replace("versioned_api", "files");
+    assert_ne!(files, workflow);
+    compile_from_snapshot_json(&workflow, &catalog, path).unwrap();
+    SNAPSHOT_COMPILER_SPAWNS.with(|count| count.set(0));
+    for (calls, old) in [unnamed.to_string(), files].iter().flat_map(|old| [old, old]).enumerate() {
+        let error = compile_from_snapshot_json(old, &catalog, path).unwrap_err();
+        assert!(format!("{error:#}").contains(FILE_TRANSPORT_REMOVED), "{error:#}");
+        SNAPSHOT_COMPILER_SPAWNS.with(|count| assert_eq!(count.get(), calls + 1, "a refused snapshot is compiled again"));
+    }
+    // The accepted plan of the same workflow stays cached.
+    compile_from_snapshot_json(&workflow, &catalog, path).unwrap();
+    SNAPSHOT_COMPILER_SPAWNS.with(|count| assert_eq!(count.get(), 4));
 }
 
 #[test]

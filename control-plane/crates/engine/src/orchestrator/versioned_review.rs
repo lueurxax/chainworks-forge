@@ -1,15 +1,18 @@
 //! P060 routing and review fan-in over accepted workflow output versions.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{ensure, Context, Result};
+use db::repos::review_context::reviewer_assignments::routed_work_conn;
 use db::repos::workflow_outputs::CommitOutputs;
-use db::repos::{routing_receipts, system_executions, workflow_outputs};
+use db::repos::{routing_receipts, stages, system_executions, workflow_outputs};
 use domain::routing::{
     AgentSelectionPlanV1, ReviewCorpusBundleV2, ReviewRoutingMode, RoutingReceipt, SystemExecution,
 };
 use domain::stage::StageExecution;
 use sqlx::PgPool;
-use workflow::plan::{CompiledDynamicParallel, CompiledSelectedOutputsFrom};
+use workflow::plan::{
+    CompiledDynamicParallel, CompiledSelectedOutputsFrom, CompiledState, RunPlan,
+};
 
 use super::{p060_dynamic_review_output_name, Orchestrator};
 
@@ -39,6 +42,72 @@ pub(super) async fn selection_at(
         "P060: empty accepted reviewer selection"
     );
     Ok(Some((selection, record.generation)))
+}
+
+/// The attempt that routed the reviewers of `stage`. A targeted retry runs one
+/// agent of its source attempt again, so the accepted selection and reviews
+/// stay with the earlier attempts. Only a retry authority proves such a step.
+/// The review contract binds a pass to one attempt and never borrows another.
+async fn routing_attempt(
+    pool: &PgPool,
+    plan: &RunPlan,
+    stage: &StageExecution,
+) -> Result<StageExecution> {
+    let mut routed = stage.clone();
+    while !crate::review_context_handoff::enabled(plan) {
+        let source: Option<String> = sqlx::query_scalar(
+            "SELECT s.id FROM retry_stage_execution_authorities a
+             JOIN stage_executions t ON t.id=a.target_stage_execution_id AND t.run_id=a.run_id
+             JOIN agent_executions e ON e.id=a.source_agent_execution_id
+             JOIN stage_executions s ON s.id=e.stage_execution_id AND s.run_id=a.run_id
+              AND s.stage_id=t.stage_id AND s.iteration=t.iteration
+              AND s.attempt_number<t.attempt_number
+             WHERE a.run_id=$1 AND a.target_stage_execution_id=$2
+               AND a.stage_id=t.stage_id AND a.entry_kind='targeted_agent_retry'",
+        )
+        .bind(routed.run_id.to_string())
+        .bind(routed.id.to_string())
+        .fetch_optional(pool)
+        .await?;
+        let Some(source) = source else { break };
+        routed = stages::find_by_id(pool, source.parse()?)
+            .await?
+            .context("P060: retried stage attempt disappeared")?;
+    }
+    Ok(routed)
+}
+
+/// Reviewers of an earlier routing attempt that no attempt has completed yet.
+pub(super) async fn unfinished_reviewers(
+    pool: &PgPool,
+    plan: &RunPlan,
+    state: &CompiledState,
+    stage: &StageExecution,
+) -> Result<Option<(StageExecution, BTreeSet<String>)>> {
+    let Some(dynamic) = &state.dynamic_parallel else {
+        return Ok(None);
+    };
+    let routed = routing_attempt(pool, plan, stage).await?;
+    if routed.id == stage.id {
+        return Ok(None);
+    }
+    let head = workflow_outputs::current_generation(pool, stage.run_id).await?;
+    let Some((selection, generation)) =
+        selection_at(pool, &routed, &dynamic.selector_artifact, head).await?
+    else {
+        return Ok(None);
+    };
+    let mut unfinished = BTreeSet::new();
+    for selected in selection.selected_agents {
+        let name = p060_dynamic_review_output_name(&selected.agent_id);
+        let accepted = workflow_outputs::read_at(pool, stage.run_id, &name, head)
+            .await?
+            .is_some_and(|record| record.base_generation == generation);
+        if !accepted {
+            unfinished.insert(selected.agent_id);
+        }
+    }
+    Ok((!unfinished.is_empty()).then_some((routed, unfinished)))
 }
 
 pub(super) async fn publish_selection(
@@ -102,13 +171,14 @@ pub(super) struct ReviewInputs {
 
 pub(super) async fn collect_inputs(
     orchestrator: &Orchestrator,
+    run_plan: &RunPlan,
     stage: &StageExecution,
     from: &CompiledSelectedOutputsFrom,
     dynamic: Option<&CompiledDynamicParallel>,
     task_inputs: &[String],
-    context_v1: bool,
 ) -> Result<ReviewInputs> {
     let pool = &orchestrator.pool;
+    let context_v1 = crate::review_context_handoff::enabled(run_plan);
     let dynamic = dynamic.context("P060: selected review inputs require dynamic_parallel")?;
     ensure!(
         from.source_plan == dynamic.selector_artifact
@@ -148,8 +218,9 @@ pub(super) async fn collect_inputs(
     let frontier = previous
         .as_ref()
         .map_or(head, |record| record.base_generation);
-    let snapshot = crate::workflow_records::ReadSnapshot::at(pool, stage.run_id, frontier).await?;
-    let (plan, selection_generation) = selection_at(pool, stage, &from.source_plan, frontier)
+    let snapshot = crate::workflow_records::ReadSnapshot::at(stage.run_id, frontier);
+    let routed = routing_attempt(pool, run_plan, stage).await?;
+    let (plan, selection_generation) = selection_at(pool, &routed, &from.source_plan, frontier)
         .await?
         .context("P060: no accepted selection for the current stage attempt")?;
     let mut names = vec![from.source_plan.clone()];
@@ -166,34 +237,24 @@ pub(super) async fn collect_inputs(
             .read(pool, &name)
             .await?
             .with_context(|| format!("P060: missing selected reviewer output {name}"))?;
+        // The base generation is the selection that this review was routed by.
         ensure!(
-            record.stage_execution_id == stage_key
-                && record.base_generation == selection_generation,
+            record.base_generation == selection_generation
+                && (!context_v1 || record.stage_execution_id == stage_key),
             "P060: reviewer output {name} belongs to another stage attempt or selection"
         );
         let execution = record
             .agent_execution_id
             .as_deref()
             .context("P060: missing reviewer execution")?;
-        let work_item = format!("p060-dynamic:{}:{}:{index}", stage.id, plan.plan_hash);
-        let matches: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM agent_executions a JOIN work_items w
-             ON forge.field(w.payload_json,'$.p058_claimed.agent_execution_id')=a.id
-             WHERE w.id=$1 AND w.run_id=$2 AND w.kind='invoke_agent' AND w.status='completed'
-             AND a.id=$3 AND a.stage_execution_id=$4
-             AND a.agent_id=$5 AND a.status='completed'
-             AND forge.field(w.payload_json,'$.p060_binding_id')=$6)",
-        )
-        .bind(work_item)
-        .bind(stage.run_id.to_string())
-        .bind(execution)
-        .bind(&stage_key)
-        .bind(&selected.agent_id)
-        .bind(&selected.materialization_binding_id)
-        .fetch_one(pool)
-        .await?;
+        let work = routed_work_conn(&mut *pool.acquire().await?, stage.run_id, execution)
+            .await
+            .with_context(|| format!("P060: reviewer output {name} has no routed work"))?;
         ensure!(
-            matches,
+            work.id == format!("p060-dynamic:{}:{}:{index}", routed.id, plan.plan_hash)
+                && work.stage_execution_id == record.stage_execution_id
+                && work.payload["agent_id"] == selected.agent_id
+                && work.payload["p060_binding_id"] == selected.materialization_binding_id,
             "P060: reviewer output {name} is not from its selected execution"
         );
         let reference = crate::review_context_handoff::InputRef::from(&record);

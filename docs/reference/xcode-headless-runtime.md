@@ -1,32 +1,34 @@
 # Headless Xcode Runtime
 
-This guide describes the implemented daemon, invocation, shim, and operator CLI
-paths as of 2026-09-21. Offline fixtures cover their admission and failure
-behavior. **Live acceptance of this combined runtime, including native cold
-startup, has not yet been executed.** Historical Apple schema captures are
-contract inputs, not evidence that the current deployment has passed acceptance.
+Forge uses the dedicated **Xcode Service**. A new Xcode build can qualify by
+negotiating the supported MCP contract with the selected service. The historical
+Apple capture remains a regression fixture. Successful negotiation alone proves
+neither native cold startup nor a complete workflow run.
 
 ## Supported Host and Trust Boundary
 
-The production route uses the dedicated **Xcode Service**, never the Xcode IDE.
-Admission currently pins all of the following:
-
-| Identity | Required value |
+| Identity | Admission rule |
 | --- | --- |
-| Xcode product build | `27A266a` |
-| Service bundle ID | `com.apple.dt.mcp-server` |
-| Service bundle version | `1.0` |
-| Service source version | `25317000000000000` |
-| Upstream MCP server | `xcode-tools`, version `25317` |
-| Upstream MCP protocol | `2025-06-18` |
+| Xcode product build | Record the installed build, up to 64 ASCII alphanumerics including a digit and an uppercase letter |
+| Service bundle and executable | `com.apple.dt.mcp-server` and `Xcode Service` from the selected installation |
+| Service bundle version and source version | Record both as decimal components separated by dots, up to 64 bytes each |
+| Upstream MCP server | `xcode-tools` with its own decimal or dotted decimal version, up to 64 bytes |
+| Upstream MCP protocol | `2025-06-18` with the supported tools capability and exact open and read definitions |
 | Trust policy | `trusted_local_project_v1` |
 
 The selected developer directory comes from the host's `DEVELOPER_DIR` or
-`xcode-select -p`. Native process metadata pins the effective UID, executable,
-PID, start time, boot identity, installation, and service generation. Missing,
-ambiguous, changed, or unsupported identities fail closed; another installation
-or an open IDE is not a fallback. A version upgrade needs a reviewed contract
-update, not an environment override that bypasses the pin.
+`xcode-select -p`. The runtime binds the effective UID, executable, PID, start
+time, boot identity and installation to the observed service generation. A
+change to the build or the service invalidates that binding. Missing or
+ambiguous identities stop preparation. The runtime cannot switch to another
+installation or the IDE.
+
+The v1 capture records Xcode `27A266a` with server version `25317`. Live
+negotiation checks the structure of the reported version alongside the protocol,
+server identity, capabilities and tool definitions. Each prepared target binds
+the live initialization policy digest as well as the original manifest digest.
+The immutable v1 capture and the result schemas for earlier attempts stay intact.
+A change to the protocol or to the required tools still needs contract review.
 
 Chainworks project trust and Apple's consent are separate prerequisites.
 Runtime execution does not enable headless access, approve an agent or folder,

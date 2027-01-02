@@ -21,6 +21,9 @@ use crate::direct_command::DirectCommandScan;
 use crate::plan::*;
 use crate::skill_bundle::{load_skill_bundle, validate_embedded_skill_bundle, EmbeddedSkillBundle};
 
+/// A workflow or frozen run that still asks for the exchange of files is refused.
+pub const FILE_TRANSPORT_REMOVED: &str =
+    "file_transport_removed: workflow results are handed over through the API and stored in the database";
 const WORKFLOW_COMPILE_STACK_BYTES: usize = 16 * 1024 * 1024;
 const MAX_NEW_RUN_WORKFLOW_YAML_BYTES_V1: usize = 4 * 1024 * 1024;
 const MAX_NEW_RUN_CATALOG_YAML_BYTES_V1: usize = 8 * 1024 * 1024;
@@ -41,16 +44,10 @@ mod snapshot_plan_cache_tests;
 /// Both paths must be readable files. The compiler validates that every
 /// agent referenced by the workflow exists in the catalog and has a
 /// resolvable backend profile.
-pub fn compile(workflow_path: &str, catalog_path: &str) -> Result<RunPlan> { compile_file_sources(workflow_path, catalog_path, false) }
-
-/// Runs predating frozen snapshots can load their historical graph by path,
-/// but cannot acquire a newly authored transport or API-only repair policy.
-pub fn compile_legacy_file_run(workflow_path: &str, catalog_path: &str) -> Result<RunPlan> { compile_file_sources(workflow_path, catalog_path, true) }
-
-fn compile_file_sources(workflow_path: &str, catalog_path: &str, legacy_files: bool,) -> Result<RunPlan> {
+pub fn compile(workflow_path: &str, catalog_path: &str) -> Result<RunPlan> {
     let workflow_path = workflow_path.to_string();
     let catalog_path = catalog_path.to_string();
-    compile_on_dedicated_stack(move || {compile_on_current_thread(&workflow_path, &catalog_path, legacy_files)})
+    compile_on_dedicated_stack(move || {compile_on_current_thread(&workflow_path, &catalog_path)})
 }
 
 #[derive(Debug)]
@@ -90,7 +87,7 @@ where
     let plan = compile_loaded(wf, &cat, wf_raw, cat_raw, &cat_base, opts)?;
     validate_resolved_codex_matrix(&plan, &policy)?;
     validate_new_run_providers(&plan, &cat)?;
-    if !plan.versioned_outputs { crate::versioned_admission::validate_new_file_profiles(&plan)?; }
+    crate::versioned_admission::validate_new_run_profiles(&plan)?;
     Ok(plan)
 }
 
@@ -116,19 +113,8 @@ fn parse_bounded_admission_yaml_v1(bytes: &[u8]) -> Result<serde_yaml::Value> {
     parse_duplicate_aware_yaml_with_budget_v1(bytes, MAX_NEW_RUN_YAML_DEPTH_V1, MAX_NEW_RUN_YAML_NODES_V1,)
 }
 
-fn compile_on_current_thread(workflow_path: &str, catalog_path: &str, legacy_files: bool,) -> Result<RunPlan> {
-    let mut workflow_raw = load_raw_yaml_value(workflow_path).context("loading raw workflow YAML for P051 lint")?;
-    if legacy_files {
-        if let Some(execution) = workflow_raw.get_mut("workflow").and_then(|workflow| workflow.get_mut("execution")).and_then(serde_yaml::Value::as_mapping_mut)
-        {
-            execution.insert("artifact_transport".into(), "files".into());
-            for key in ["proposal_repair", "proposal_file_control", "proposal_repair_budget", "proposal_repair_backend_profile",] { execution.remove(key); }
-        }
-        // A run without a snapshot is older than saved presentations.
-        for (_, state) in workflow_raw.get_mut("states").and_then(serde_yaml::Value::as_mapping_mut).into_iter().flatten() {
-            if let Some(state) = state.as_mapping_mut() { state.remove("presentation_contract"); }
-        }
-    }
+fn compile_on_current_thread(workflow_path: &str, catalog_path: &str,) -> Result<RunPlan> {
+    let workflow_raw = load_raw_yaml_value(workflow_path).context("loading raw workflow YAML for P051 lint")?;
     let wf = serde_yaml::from_value(workflow_raw.clone()).context("loading workflow definition")?;
     let cat = catalog::load(catalog_path).context("loading agent catalog")?;
     let catalog_raw = load_raw_yaml_value(catalog_path).context("loading raw catalog YAML for P051 lint")?;
@@ -272,6 +258,21 @@ impl ProposalRepairBudget {
     }
 }
 
+/// Workflow results live in the database. A new snapshot always names that transport, so a
+/// frozen snapshot without it belongs to a run that kept its results in files.
+fn record_transport(wf: &mut WorkflowFile, frozen: bool) -> Result<()> {
+    let Some(meta) = wf.workflow.as_mut() else { return Ok(()); };
+    let execution = meta.execution.get_or_insert_with(|| serde_yaml::Value::Mapping(Default::default()));
+    match execution.get("artifact_transport").map(serde_yaml::Value::as_str) {
+        Some(Some("versioned_api")) => (),
+        None if !frozen => { execution.as_mapping_mut().context("workflow.execution must be a mapping")?
+            .insert("artifact_transport".into(), "versioned_api".into()); }
+        None | Some(Some("files")) => bail!("{FILE_TRANSPORT_REMOVED}"),
+        Some(_) => bail!("workflow.execution.artifact_transport must be versioned_api"),
+    }
+    Ok(())
+}
+
 fn compile_loaded(mut wf: WorkflowFile, cat: &AgentCatalogFile, wf_raw: serde_yaml::Value,
     cat_raw: serde_yaml::Value, cat_base: &Path, opts: CompileOptions,
 ) -> Result<RunPlan> {
@@ -279,35 +280,27 @@ fn compile_loaded(mut wf: WorkflowFile, cat: &AgentCatalogFile, wf_raw: serde_ya
     catalog::validate_toolchain_cache_policies(cat)?;
     let scan = crate::direct_command::scan_catalog(cat, &wf, &wf_raw, &cat_raw);
     scan.ensure_no_errors()?;
+    record_transport(&mut wf, opts.snapshots.is_some())?;
 
     let meta = wf.workflow.as_ref();
     let workflow_family = meta.and_then(|m| m.family.clone().or_else(|| m.id.clone())).ok_or_else(|| anyhow!("workflow.family or workflow.id is required"))?;
     let risk_class = Some(meta.and_then(|m| m.risk_class.clone()).unwrap_or_else(|| "standard".into()),);
     let stack = Some(meta.and_then(|m| m.stack.clone()).unwrap_or_else(|| "unknown".into()),);
-    let legacy_broad_discovery_policy = match wf.discovery.as_ref().and_then(|d| d.legacy_broad_discovery_policy)
-    {
-        Some(definition::LegacyBroadDiscoveryPolicyDef::WorkflowOptIn) => { LegacyBroadDiscoveryPolicy::WorkflowOptIn }
-        _ => LegacyBroadDiscoveryPolicy::Disabled, };
     let closeout_readiness_mode = meta.and_then(|m| m.closeout_readiness_mode.clone());
     let review_ctx_ver = meta.and_then(|m| m.review_context_contract_version.clone());
     ensure!(review_ctx_ver.as_deref().is_none_or(|v| v == "v1"), "unsupported review_context_contract_version");
 
     let exec = meta.and_then(|m| m.execution.as_ref());
-    let versioned_outputs = match exec.and_then(|e| e.get("artifact_transport")).map(serde_yaml::Value::as_str)
-    { None | Some(Some("files")) => false, Some(Some("versioned_api")) => true,
-        Some(_) => bail!("workflow.execution.artifact_transport must be files or versioned_api"), };
+    ensure!(exec.and_then(|e| e.get("proposal_file_control")).is_none(), "{FILE_TRANSPORT_REMOVED}");
     let targeted = match exec.and_then(|e| e.get("proposal_repair")).map(serde_yaml::Value::as_str)
     { None => false, Some(Some("targeted_v1")) => true, Some(_) => bail!("workflow.execution.proposal_repair must be targeted_v1 when set"), };
-    ensure!(!targeted || versioned_outputs, "workflow.execution.proposal_repair targeted_v1 requires artifact_transport versioned_api");
-    let file_control = match exec.and_then(|e| e.get("proposal_file_control")) { None => false, Some(v) if v.as_str() == Some("atomic_v1") => true,
-        Some(_) => bail!("workflow.execution.proposal_file_control must be atomic_v1"), };
     let declared_budget = exec.and_then(|e| e.get("proposal_repair_budget"));
     let repair_bp = exec.and_then(|e| e.get("proposal_repair_backend_profile")).map(|v| {
             v.as_str().filter(|id| !id.is_empty() && id.len() <= 128).map(str::to_owned)
                 .context("proposal_repair_backend_profile must name a catalog backend profile")
         }).transpose()?;
-    ensure!(targeted || (!file_control && declared_budget.is_none() && repair_bp.is_none()),
-        "proposal_file_control, proposal_repair_budget and proposal_repair_backend_profile require targeted_v1");
+    ensure!(targeted || (declared_budget.is_none() && repair_bp.is_none()),
+        "proposal_repair_budget and proposal_repair_backend_profile require targeted_v1");
     let budget = ProposalRepairBudget::from_execution(declared_budget)?;
     if targeted && opts.snapshots.is_none() {
         let m = wf.workflow.as_mut().and_then(|m| m.execution.as_mut()).and_then(serde_yaml::Value::as_mapping_mut)
@@ -322,6 +315,7 @@ fn compile_loaded(mut wf: WorkflowFile, cat: &AgentCatalogFile, wf_raw: serde_ya
         m.review_obligation_schema_version
     } else { None };
 
+    let frozen = opts.snapshots.is_some();
     let (workflow_snapshot_json, catalog_snapshot_json) = match opts.snapshots { Some(s) => (s.wf, s.cat),
         None => {
             let wj = canonical_json_string(&wf).context("serializing canonical workflow snapshot")?;
@@ -336,21 +330,20 @@ fn compile_loaded(mut wf: WorkflowFile, cat: &AgentCatalogFile, wf_raw: serde_ya
     let agent_lookup = build_agent_lookup(cat, cat_base, &scan, opts.bundles.as_ref())?;
     let contract_lookup = build_contract_lookup(cat);
     let mut variables: HashMap<String, serde_json::Value> = wf.variables.take().unwrap_or_default().into_iter().map(|(k, v)| (k, yaml_to_json(&v))).collect();
-    for k in ["p114_targeted_repair", "p114_proposal_file_control", "p114_repair_budget",] { variables.remove(k); }
+    for k in ["p114_targeted_repair", "p114_repair_budget",] { variables.remove(k); }
     if targeted {
         variables.insert("p114_targeted_repair".into(), serde_json::Value::Bool(true));
         variables.insert("p114_repair_budget".into(), serde_json::to_value(&budget)?);
     }
-    if file_control { variables.insert("p114_proposal_file_control".into(), serde_json::Value::Bool(true),); }
 
     let mut states = HashMap::new();
-    for (sid, sdef) in &wf.states { check_presentation_contract(sid, sdef, versioned_outputs)?; }
+    for (sid, sdef) in &wf.states { check_presentation_contract(sid, sdef)?; }
     for (sid, sdef) in &wf.states { states.insert(sid.clone(), compile_state(sid, sdef, &agent_lookup, &contract_lookup, &variables)?,); }
     if targeted {
         let mut bound_repair_profile = false;
         for state in states.values_mut() {
             for task in state.tasks.iter_mut().chain(&mut state.post_approval_tasks) {
-                if task.agent.agent_id == "proposal_writer" && task.task_name == "refine_proposal" {
+                if crate::versioned_admission::is_repair_task(task) {
                     bind_repair_agent(&state.id, &mut task.agent, &cat, repair_bp.as_deref(),)?;
                     bound_repair_profile = true;
                 }
@@ -369,16 +362,15 @@ fn compile_loaded(mut wf: WorkflowFile, cat: &AgentCatalogFile, wf_raw: serde_ya
         .any(|s| {s.owner.toolchain_cache_policy.is_some() || s.tasks.iter().any(|t| t.agent.toolchain_cache_policy.is_some())})
         .then_some(catalog::CATALOG_SNAPSHOT_FORMAT_VERSION);
 
-    if versioned_outputs { apply_versioned_outputs(&mut states); }
+    bind_engine_published_outputs(&mut states);
     if review_ctx_ver.as_deref() == Some("v1") { apply_review_context_v1(&mut states, review_ob_ver.is_some())?; }
     let plan = RunPlan { review_context_contract_version: review_ctx_ver, review_obligation_schema_version: review_ob_ver,
-        versioned_outputs, initial_state: wf.initial_state, states, variables, artifact_paths: cat.artifacts.clone().unwrap_or_default(),
-        workflow_family: Some(workflow_family), risk_class, stack, legacy_broad_discovery_policy, workflow_snapshot_hash, catalog_snapshot_hash,
+        initial_state: wf.initial_state, states, variables, artifact_paths: cat.artifacts.clone().unwrap_or_default(),
+        workflow_family: Some(workflow_family), risk_class, stack, legacy_broad_discovery_policy: Default::default(), workflow_snapshot_hash, catalog_snapshot_hash,
         workflow_snapshot_json, catalog_snapshot_json, mission_context_version: opts.mission_ver, dynamic_candidate_bindings, run_plan_snapshot_format_version,
         closeout_readiness_mode, escalation_policies, };
-    // Frozen P114 controls use their independently admitted atomic file exchange.
-    if file_control { crate::versioned_admission::validate_bindings(&plan, false)?; } else { crate::versioned_admission::validate(&plan)?; }
-    // Keep catalog validation for unused agents and historical file plans.
+    crate::versioned_admission::validate_bindings(&plan, frozen)?;
+    // Keep catalog validation for unused agents.
     // Selected API bindings above report the actual stage and profile first.
     for profile in cat.agents.iter().flatten().filter_map(|agent| {cat.backend_profiles.as_ref()?.get(&agent.backend_profile)}) {
         validate_bounded_text_profile(profile)?;
@@ -386,7 +378,7 @@ fn compile_loaded(mut wf: WorkflowFile, cat: &AgentCatalogFile, wf_raw: serde_ya
     Ok(plan)
 }
 
-fn apply_versioned_outputs(states: &mut HashMap<String, CompiledState>) {
+fn bind_engine_published_outputs(states: &mut HashMap<String, CompiledState>) {
     for state in states.values_mut() {
         for task in state.tasks.iter_mut().chain(&mut state.post_approval_tasks) {
             for name in ["approved_proposal", "delivery_receipt"] {
@@ -719,12 +711,9 @@ fn build_agent_lookup(cat: &AgentCatalogFile, cat_base: &Path, scan: &DirectComm
     Ok(lookup)
 }
 
-/// An immutable approval saves its material in Forge records, so a workflow
-/// that exchanges files cannot declare it.
-fn check_presentation_contract(state_id: &str, s: &definition::WorkflowState, versioned_outputs: bool) -> Result<()> {
+fn check_presentation_contract(state_id: &str, s: &definition::WorkflowState) -> Result<()> {
     let Some(contract) = s.presentation_contract.as_deref() else { return Ok(()); };
     ensure!(contract == "immutable_v1", "unsupported presentation_contract: {contract}");
-    ensure!(versioned_outputs, "presentation_contract immutable_v1 requires artifact_transport versioned_api");
     ensure!(state_id == domain::human_presentations::IMMUTABLE_GATE && s.is_manual_gate(),
         "immutable_v1 is supported only at the implementation approval gate");
     domain::human_presentations::validate_immutable_inputs(&s.inputs)?;

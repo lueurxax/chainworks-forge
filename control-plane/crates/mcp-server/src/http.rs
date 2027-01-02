@@ -20,6 +20,8 @@ use crate::request_context; use crate::server::McpServer; pub const MCP_HTTP_BOD
 pub fn routes(mcp: Arc<McpServer>) -> Router { Router::new().route("/mcp", post(handle_mcp_post)).layer(DefaultBodyLimit::max(MCP_HTTP_BODY_LIMIT_BYTES))
         .route("/mcp/runs/{run}/workflow-proofs/{stage}/{execution}/{base}/{name}/{digest}", axum::routing::put(crate::server::workflow_proofs::upload))
         .route("/mcp/runs/{run}/workflow-outputs/{generation}/{name}/proofs/{digest}", axum::routing::get(crate::server::workflow_proofs::download))
+        .route("/mcp/runs/{run}/workflow-outputs/{generation}/{name}/proofs/{digest}/present",
+            post(crate::server::workflow_proofs::present))
         .with_state(mcp) } fn p080_parser_error_response(code: &str, message: &str, detail: serde_json::Value) -> Response {
     db::metrics::increment_counter_with_label("p080_mcp_parser_rejected_total", code); let resp = crate::protocol::JsonRpcResponse {
         jsonrpc: "2.0".to_string(), id: None, result: Some(serde_json::json!({ "schema_version": "p080_error_response_v1", "code": code, "message": message,

@@ -302,7 +302,7 @@ fn new_run_admission_rejects_retired_enabled_escalation_tier() {
 #[test]
 fn new_run_admission_rejects_retired_dynamic_reviewer() {
     let cat = with_additional_backend(CATALOG, "junie_acp")
-        + "  - {id: old_reviewer, backend_profile: extra_backend, permission_profile: TEST, routing: {routing_id: old_reviewer, family: proposal_reviewer, capabilities: [review], stacks: [rust], surfaces: [], risks: [], enabled_for_proposal_review: true, rollout_wave: phase_3_core}}\n";
+        + "  - {id: old_reviewer, backend_profile: extra_backend, permission_profile: TEST, output_contract: proposal_review_v1, routing: {routing_id: old_reviewer, family: proposal_reviewer, capabilities: [review], stacks: [rust], surfaces: [], risks: [], enabled_for_proposal_review: true, rollout_wave: phase_3_core}}\nartifacts: {agent_selection_plan_v1: .chainworks/reviews/selection.json}\n";
     assert!(compile(&cat).is_ok(), "unused dynamic declaration");
     let (_root, wf, cat_p) = write_sources(&cat);
     let dp_wf = WORKFLOW.replace("    run:\n", "    run:\n      dynamic_parallel: {selector_artifact: agent_selection_plan_v1, output_contract: proposal_review_v1}\n");

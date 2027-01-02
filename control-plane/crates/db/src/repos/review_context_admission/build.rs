@@ -170,7 +170,7 @@ impl NativeBuild {
     }
 
     pub fn verify_lanes(&self, lanes: &[RuntimeLaneProof]) -> Result<()> {
-        if lanes.len() != 2
+        if lanes.is_empty()
             || !super::gate::digest(&self.process_image)
             || !super::gate::digest(&self.shared_build_sha256)
             || !super::gate::digest(&self.linked_program_sha256)
@@ -182,7 +182,7 @@ impl NativeBuild {
             .tested_build
             .as_ref()
             .ok_or(AdmissionError::InvalidProof)?;
-        if lanes[1].tested_build.as_ref() != Some(tested)
+        if lanes.iter().any(|lane| lane.tested_build.as_ref() != Some(tested))
             || !super::gate::digest(&tested.process_image)
             || !super::gate::digest(&tested.linked_program_sha256)
             || tested.source_tree_sha256 != self.source_tree_sha256

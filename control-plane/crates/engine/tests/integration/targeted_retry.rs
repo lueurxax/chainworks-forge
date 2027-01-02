@@ -50,13 +50,10 @@ async fn tr_seed_blocked_review(pool: &sqlx::PgPool,
 }
 
 async fn enqueue_completed_invoke(pool: &sqlx::PgPool, id: String, run_id: RunId, stage_id: &str, payload: serde_json::Value,) {
-    let now = Utc::now(); let mut history = db::writer::begin_repository_transaction(pool, "test.targeted_retry.completed_invoke").await.unwrap();
-    work_items::enqueue_tx(&mut history,
-        &db::work_item::WorkItem { id,
-            kind: WorkItemKind::InvokeAgent, payload_json: payload.to_string(), status: WorkItemStatus::Completed, run_id: Some(run_id),
-            stage_id: Some(stage_id.into()), created_at: now, scheduled_at: now, attempt_count: 1, last_error: None, },
-    ).await.unwrap();
-    history.commit().await.unwrap();
+    let now = Utc::now();
+    enqueue_history(pool, &db::work_item::WorkItem { id,
+        kind: WorkItemKind::InvokeAgent, payload_json: payload.to_string(), status: WorkItemStatus::Completed, run_id: Some(run_id),
+        stage_id: Some(stage_id.into()), created_at: now, scheduled_at: now, attempt_count: 1, last_error: None, }).await;
 }
 
 async fn pending_run_work_items(pool: &sqlx::PgPool, run_id: RunId,) -> Vec<db::work_item::WorkItem> {
@@ -160,20 +157,6 @@ async fn test_retry_stage_creates_missing_run_meta_root_before_new_attempt() {
 }
 
 #[tokio::test]
-async fn test_retry_stage_legacy_discovery_override_validation_failure_leaves_no_journal() {
-    let (pool, run_id, _) = tr_seed_stage_run(RunStatus::Running, None, "retry_stage", StageStatus::Failed, 1).await;
-    let error = tr_retry_err(&pool,
-        Command::RetryStage(RetryStageCmd { legacy_discovery_override_policy: Some(LegacyBroadDiscoveryPolicy::WorkflowOptIn),
-            ..retry_stage_command(run_id, "retry_stage".into()) }),
-        "invalid legacy discovery override retry should fail before journaling",).await;
-    assert!(error.contains("legacy_discovery_override_reason is required"), "unexpected retry validation error: {error}");
-    assert_eq!(tr_scalar_i64(&pool, "SELECT COUNT(*) FROM command_journal WHERE command_type = 'RetryStage'").await,
-        0,
-        "failed retry override validation must not leave a dangling command journal row");
-    assert_eq!(tr_scalar_i64(&pool, "SELECT COUNT(*) FROM legacy_discovery_overrides").await, 0);
-}
-
-#[tokio::test]
 async fn p082_retry_stage_rejects_stage_execution_uuid_stage_id_before_mutation() {
     let (pool, run_id, stage_execution_id) = tr_seed_stage_run(RunStatus::Running, None, "implementation", StageStatus::Failed, 2).await;
     let error = tr_retry_err(&pool,
@@ -198,23 +181,6 @@ async fn p082_retry_stage_rejects_stage_execution_uuid_agent_execution_id_before
     assert!(error.contains("received stage_execution_uuid"), "error must name the received identifier kind: {error}");
     assert!(error.contains("stage_id 'audit'"), "error must guide the operator to the logical stage_id: {error}");
     tr_assert_p082_r08_journal(&pool, run_id, "stage_execution_uuid", &valid_agent_execution_id.to_string()).await;
-}
-
-#[tokio::test]
-async fn test_override_legacy_discovery_policy_rolls_back_journal_on_duplicate_failure() {
-    let (pool, run_id, stage_exec_id) = tr_seed_stage_run(RunStatus::Running, None, "retry_stage", StageStatus::Pending, 2).await;
-    let handler = make_command_handler(pool.clone());
-    let cmd = OverrideLegacyDiscoveryPolicyCmd { run_id,
-        stage_id: "retry_stage".into(), target_stage_execution_id: stage_exec_id, target_attempt_number: 2,
-        legacy_discovery_override_policy: LegacyBroadDiscoveryPolicy::WorkflowOptIn, legacy_discovery_override_reason: "legacy workflow fallback".into(), };
-    fixture_command(&handler, Command::OverrideLegacyDiscoveryPolicy(cmd.clone())).await.unwrap();
-    let duplicate = tr_retry_err(&pool,
-        Command::OverrideLegacyDiscoveryPolicy(cmd), "duplicate legacy discovery override should fail",).await;
-    assert!(duplicate.contains("already exists"), "unexpected duplicate override error: {duplicate}");
-    assert_eq!(tr_scalar_i64(&pool, "SELECT COUNT(*) FROM command_journal WHERE command_type = 'OverrideLegacyDiscoveryPolicy'").await,
-        1,
-        "failed duplicate override must not leave a dangling command journal row");
-    assert_eq!(tr_scalar_i64(&pool, "SELECT COUNT(*) FROM legacy_discovery_overrides").await, 1);
 }
 
 #[tokio::test]
@@ -317,17 +283,18 @@ async fn tr_seed_blocked_review_retry(pool: &sqlx::PgPool,
     stage_status: StageStatus, attempt: i64, failed_agent: &str, task_name: &str, task_index: u64, output_contract: Option<&str>,
 ) -> (RunId, StageExecutionId, AgentExecutionId, String) {
     let seeded = tr_seed_blocked_review(pool, stage_status, attempt, failed_agent, task_name, task_index, output_contract).await;
-    tr_retry_stage(pool, seeded.0, "state_9_implementation_reviewed").await;
+    fixture_command(&make_command_handler(pool.clone()), Command::RetryStage(RetryStageCmd { agent_execution_id: Some(seeded.2),
+        ..retry_stage_command(seeded.0, "state_9_implementation_reviewed".into()) }),).await.unwrap();
     seeded
 }
 
 #[tokio::test]
-async fn test_retry_stage_on_blocked_implementation_review_targets_single_failed_agent_by_default() {
+async fn test_retry_stage_on_blocked_implementation_review_targets_the_named_failed_agent() {
     let pool = test_pool().await;
     let (run_id, old_stage_exec_id, failed_auditor_id, source_work_item_id) = tr_seed_blocked_review_retry(&pool,
         StageStatus::Failed, 3, "proposal_implementation_auditor", "audit_implementation", 2, None,).await;
     assert_review_targeted_retry(&pool,
-        run_id, old_stage_exec_id, failed_auditor_id, &source_work_item_id, "implicit",).await;
+        run_id, old_stage_exec_id, failed_auditor_id, &source_work_item_id, "explicit",).await;
 }
 
 #[tokio::test]
@@ -392,7 +359,7 @@ async fn replay_targeted_retry(mut case: TargetedRetryCase) -> serde_json::Value
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
     let mut run = make_run(run_id, idea_id, RunStatus::Blocked);
     run.current_state = Some(case.stage_id.into());
-    let workflow_snapshot = case.workflow_snapshot.unwrap_or_else(|| {
+    let mut workflow_snapshot = case.workflow_snapshot.unwrap_or_else(|| {
         let agents = case.catalog_snapshot.as_object_mut().expect("fixture catalog object").entry("agents").or_insert_with(|| serde_json::json!([]))
             .as_array_mut().expect("fixture agent list");
         agents.push(serde_json::json!({ "id": "fixture_lead",
@@ -405,6 +372,7 @@ async fn replay_targeted_retry(mut case: TargetedRetryCase) -> serde_json::Value
             "initial_state": case.stage_id,
             "states": { (case.stage_id): {"label": "Targeted retry", "owner": "fixture_lead", "type": "end"} } })
     });
+    workflow_snapshot["workflow"]["execution"] = serde_json::json!({"artifact_transport": "versioned_api"});
     set_frozen_inputs(&mut run, workflow_snapshot.to_string(), case.catalog_snapshot.to_string());
     runs::insert(&pool, &run).await.unwrap();
     tr_insert_stage(&pool, stage_execution_id, run_id, case.stage_id, StageStatus::Failed, 1, None, None).await;
@@ -494,7 +462,7 @@ async fn test_targeted_retry_uses_current_catalog_binding_when_agent_profile_cha
             c["agents"] = serde_json::json!([{"id":"lead_orchestrator","backend_profile":"codex_reasoning_high"}]);
         },
     ).await;
-    tr_assert_route(&payload, "codex_acp", "codex_reasoning_high");
+    tr_assert_route(&payload, "codex", "codex_reasoning_high");
     assert_eq!((&payload["model"], &payload["effort"], &payload["temperature"], payload.pointer("/targeted_retry/provider_fallback/reason")),
         (&serde_json::json!("gpt-6-sol"), &serde_json::json!("high"), &serde_json::json!(0.1), Some(&serde_json::json!("current_catalog_binding_changed"))),);
 }
@@ -507,7 +475,7 @@ async fn test_targeted_retry_falls_back_from_claude_security_checker_backend() {
         "claude_acp", serde_json::json!({"output_contract":"security_report_v1","task_outputs":["security_report"]}), None, |_| {},
     ).await;
     assert_eq!(payload["agent_id"], serde_json::json!("security_checker"));
-    tr_assert_route(&payload, "codex_acp", "codex_architect_high");
+    tr_assert_route(&payload, "codex", "codex_architect_high");
     assert_eq!(payload.pointer("/targeted_retry/provider_fallback/from_provider"), Some(&serde_json::json!("claude_acp")));
 }
 
@@ -517,7 +485,7 @@ async fn test_targeted_retry_falls_back_from_claude_quota_proposal_reviewer_back
         ("claude_product_high", "claude", "opus", "high", 14), ("codex_architect_high", "codex_acp", "gpt-5.6", Some("xhigh"), 16),
         "claude", serde_json::json!({"output_contract":"proposal_review_v1"}), None, |_| {},
     ).await;
-    tr_assert_route(&payload, "codex_acp", "codex_architect_high");
+    tr_assert_route(&payload, "codex", "codex_architect_high");
     assert_eq!(payload.pointer("/targeted_retry/provider_fallback/from_provider"), Some(&serde_json::json!("claude")));
 }
 
@@ -542,10 +510,10 @@ async fn test_targeted_retry_falls_back_from_junie_code_writer_quota_to_sonnet()
         },
     ).await;
     assert_eq!(payload["agent_id"], serde_json::json!("code_writer"));
-    tr_assert_route(&payload, "claude_acp", "claude_builder_high");
+    tr_assert_route(&payload, "claude", "claude_builder_high");
     assert_eq!(
         (&payload["model"], payload.pointer("/targeted_retry/provider_fallback/from_provider"), payload.pointer("/targeted_retry/provider_fallback/to_provider")),
-        (&serde_json::json!("sonnet"), Some(&serde_json::json!("junie")), Some(&serde_json::json!("claude_acp"))),);
+        (&serde_json::json!("sonnet"), Some(&serde_json::json!("junie")), Some(&serde_json::json!("claude"))),);
 }
 
 #[tokio::test]
@@ -565,7 +533,7 @@ async fn test_targeted_retry_falls_back_from_codex_timeout_proposal_writer_backe
         serde_json::json!({"task_name":"refine_proposal","task_outputs":["proposal_current","proposal_revision_summary","proposal_feedback_coverage"]}),
         None, |_| {},
     ).await;
-    tr_assert_route(&payload, "claude_acp", "claude_writer_high");
+    tr_assert_route(&payload, "claude", "claude_writer_high");
 }
 
 #[tokio::test]
@@ -577,7 +545,7 @@ async fn test_targeted_retry_falls_back_from_claude_quota_proposal_aggregation_b
         None, |_| {},
     ).await;
     assert_eq!(payload["agent_id"], serde_json::json!("lead_orchestrator"));
-    tr_assert_route(&payload, "codex_acp", "codex_writer_high");
+    tr_assert_route(&payload, "codex", "codex_writer_high");
     assert_eq!(payload.pointer("/targeted_retry/provider_fallback/from_provider"), Some(&serde_json::json!("claude")));
 }
 
@@ -589,6 +557,7 @@ async fn test_advance_run_rebuilds_projection_after_blocking_run() {
     run.current_state = Some("state_4_proposal_reviewed".into());
     run.workflow_yaml_path = Some(test_workflow_yaml_path());
     run.agent_catalog_yaml_path = Some(test_agent_catalog_yaml_path());
+    complete_fixture_snapshot_quartet(&mut run);
     runs::insert(&pool, &run).await.unwrap();
     tr_insert_stage(&pool, stage_exec_id, run_id, "state_4_proposal_reviewed", StageStatus::Failed, 1, Some("Proposal reviewed"), None).await;
     db::repos::projections::rebuild_all_for_run(&pool, run_id).await.unwrap();

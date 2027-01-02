@@ -6,9 +6,10 @@ use std::{env, fs, os::unix::fs::PermissionsExt, path::PathBuf, process::Command
 
 use acp::{
     adapters::{
-        claude::ClaudeAgentAdapter, codex::CodexAdapter, antigravity::AntigravityAdapter, AcpAdapter,
+        antigravity::AntigravityAdapter, claude::ClaudeAgentAdapter, codex::CodexAdapter,
+        AcpAdapter,
     },
-    input_context::{bind_request_manifest, InputManifest, WorkflowInput},
+    input_context::{validate_request, InputManifest, WorkflowInput},
     DiscoveredArtifactSourceKind, ExecutionRequest,
 };
 use anyhow::{ensure, Context, Result};
@@ -36,16 +37,26 @@ for line in sys.stdin:
     if method == "initialize":
         result = {"protocolVersion": 1}
     elif method == "session/new":
-        model = params["model"]
+        # Antigravity applies its model after session creation via ACP.
+        if sys.argv[1:] == ["acp"]:
+            assert "model" not in params and "mode" not in params
+            model = None
+        else:
+            model = params["model"]
         result = {"sessionId":session}
     elif method == "session/set_mode":
         result = {}
     elif method == "session/set_config_option":
         configs.append([params["configId"], params["value"]])
+        if params["configId"] == "model" and model is None:
+            model = params["value"]
         result = {}
     elif method == "session/prompt":
         instruction, block = params["prompt"]
         record = json.loads(block["text"])["forge_workflow_input"]
+        if record['content'].startswith('refuse/'):
+            send({"id":msg["id"],"error":{"code":-32603,"message":record["content"]}})
+            continue
         observed = {"model":model, "configs":configs, "record":record, "argv":sys.argv[1:]}
         body = json.dumps({"CHAINWORKS_OUTPUT":{"profile_probe":observed}})
         send({"method":"session/update","params":{"sessionId":session,"update":{
@@ -110,7 +121,6 @@ async fn p117_all_shipped_profiles_exchange_versioned_records_through_real_adapt
         examples.join("agents/agents.yaml").to_str().unwrap(),
     )?
     .into_plan();
-    ensure!(plan.versioned_outputs);
     let catalog: Value = serde_json::from_str(&plan.catalog_snapshot_json)?;
     let profiles = catalog["backend_profiles"]
         .as_object()
@@ -146,11 +156,42 @@ async fn p117_all_shipped_profiles_exchange_versioned_records_through_real_adapt
             sha256: format!("{:x}", Sha256::digest(&content)),
             content,
         };
+        // A refusal must survive the real handshake. A fresh call on the same
+        // run must recover without carrying a terminal result from the refused one.
+        let mut rejected = request.clone();
+        let refused = AgentExecutionId::new();
+        rejected.agent_execution_id = Some(refused);
+        let challenge = format!("refuse/{id}/{run}");
+        let failure = WorkflowInput {
+            content: challenge.clone(),
+            sha256: format!("{:x}", Sha256::digest(&challenge)),
+            ..input.clone()
+        };
+        rejected.input_manifest = Some(InputManifest::from_workflow_records(run, vec![failure]));
+        validate_request(&rejected)?;
+        let rejection = tokio::time::timeout(Duration::from_secs(15), adapter.execute(rejected))
+            .await
+            .with_context(|| format!("adapter refusal timeout for {id}"))??;
+        ensure!(
+            rejection.status == AgentStatus::Failed
+                && rejection.discovered_artifacts.is_empty()
+                && rejection
+                    .transcript_text
+                    .as_deref()
+                    .is_some_and(|t| t.contains(&challenge)),
+            "missing supplier refusal or unexpected publication for {id}"
+        );
+        let failure_receipt = rejection
+            .runtime_receipt
+            .context("missing failure receipt")?;
+        ensure!(failure_receipt.provider == family.as_str());
+        let approved = request.agent_execution_id.context("missing execution id")?;
+        ensure!(approved != refused);
         request.input_manifest = Some(InputManifest::from_workflow_records(
             run,
             vec![input.clone()],
         ));
-        bind_request_manifest(&mut request)?;
+        validate_request(&request)?;
         let result = tokio::time::timeout(Duration::from_secs(15), adapter.execute(request))
             .await
             .with_context(|| format!("adapter timeout for {id}"))?
@@ -162,7 +203,6 @@ async fn p117_all_shipped_profiles_exchange_versioned_records_through_real_adapt
         let artifact = &result.discovered_artifacts[0];
         ensure!(
             artifact.name == "profile_probe"
-                && artifact.source_path.is_none()
                 && artifact.source_kind == DiscoveredArtifactSourceKind::ChainworksOutput
         );
         let observed: Value = serde_json::from_slice(&artifact.content)?;
@@ -196,7 +236,10 @@ async fn p117_all_shipped_profiles_exchange_versioned_records_through_real_adapt
         );
         println!(
             "P117 adapter {}",
-            json!({"trial":input.content,"adapter":family,"observed":observed})
+            json!({"trial":input.content,"adapter":family,"observed":observed,
+                "run_id":run, "refused":refused, "recovered":approved,
+                "refusal_sha256":format!("{:x}", Sha256::digest(&challenge)),
+                "catalog_snapshot_sha256":plan.catalog_snapshot_hash})
         );
     }
     println!(

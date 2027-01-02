@@ -159,11 +159,14 @@ async fn select_input(
             .bind(&tx.id).bind(run.to_string()).bind(generation).bind(name)
             .fetch_optional(&mut *tx.pg).await?.context(OutputError::Scope)?;
         if source != stage {
-            ensure!(
-                name == "agent_selection_plan_v1" && p["targeted_retry"].is_object(),
-                OutputError::Scope
-            );
-            reviewer_assignments::verify_retry(&mut tx.pg, &tx.id, run, item, p, &source).await?;
+            ensure!(p["targeted_retry"].is_object(), OutputError::Scope);
+            let (pg, store) = (&mut *tx.pg, tx.id.as_str());
+            if name == "agent_selection_plan_v1" {
+                reviewer_assignments::verify_retry(pg, store, run, item, p, &source).await?;
+            } else {
+                reviewer_assignments::verify_aggregator_retry(pg, store, run, item, p, &source)
+                    .await?;
+            }
         }
         selected = Some(generation);
     }

@@ -29,7 +29,6 @@ pub enum CapabilityToolId {
     StagesConsumeProviderQuotaHold,
     WorkflowConflictsResolve,
     WorkflowLoopBudgetExtend,
-    LegacyDiscoveryOverrideCreate,
     ReportsGet,
     ArtifactsOverrideContract,
     WorkflowOutputsSubmit,

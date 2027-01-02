@@ -340,6 +340,9 @@ informational; actual enforcement is controlled by the stored enforcement mode, 
 - `readback_fixture` and every value under `negative_fixtures` must resolve under
   `control-plane/contracts/rollout/`. The linter rejects anything outside that root,
   including symlinks whose canonical target escapes it.
+- These fixtures must exist in the repository before the proposal is submitted.
+  Forge does not create placeholders: a missing fixture is reported to the author as
+  `missing_fixture_path` and stops the freeze.
 
 ### Safe commands
 

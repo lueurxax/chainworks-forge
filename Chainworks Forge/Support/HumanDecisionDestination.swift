@@ -88,7 +88,7 @@ final class P116OperatorConnection {
 
     func send(_ request: P031GraphQLReadRequest) async throws -> Data {
         if request.operationName == "P031DaemonStatus" { return try await transport(lifecycleEndpoint()).send(request) }
-        let destination = try await readable()
+        let destination = request.operationName == "P117HumanFile" ? try await resolve().destination : try await readable()
         let data = try await transport(destination.endpoint).send(request)
         guard discover() == destination else { throw P116PresentationError.unverifiedServer }
         return data

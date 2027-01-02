@@ -175,7 +175,7 @@ fn projection(obligations: Vec<Value>, sources: Vec<SourceReference>, summary: &
 }
 
 fn project_delivery(request: &acp::ExecutionRequest, expected: &Expected) -> Result<Value> {
-    let records = request.input_manifest.as_ref().and_then(|m| m.workflow_records()).context("actual workflow records missing")?;
+    let records = request.input_manifest.as_ref().map(|m| m.workflow_records()).context("actual workflow records missing")?;
     let mut inputs = BTreeMap::new();
     let mut sources = BTreeMap::new();
     for record in records.iter().filter(|r| !r.name.starts_with("retained_draft/"))
@@ -293,7 +293,11 @@ mod tests {
                 outputs: &values, },).await
     }
 
-    async fn fixture() -> Result<(PgPool, acp::ExecutionRequest, Value, String)> { fixture_in(crate::pg_fixture::open("").await?, false).await }
+    async fn fixture() -> Result<(PgPool, acp::ExecutionRequest, Value, String)> {
+        let pool = crate::pg_fixture::open("").await?;
+        db::writer::register_shared_writer(&pool, std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()))).await?;
+        fixture_in(pool, false).await
+    }
 
     async fn fixture_in(pool: PgPool, historical: bool,) -> Result<(PgPool, acp::ExecutionRequest, Value, String)> {
         let run = RunId::new();
@@ -441,29 +445,23 @@ mod tests {
         let expected_hash = backlog.sha256.clone();
         let view = review_context::readback(&pool, request.run_id).await?;
         assert!(view.passes[0].scope_plan.items[0].obligation.is_none());
-        for (index, manifest) in [acp::input_context::InputManifest::from_workflow_records(request.run_id, records.clone(),),
-            acp::input_context::InputManifest::from_workflow_records_for_file_outputs(request.run_id, records, &[], &[],),
-        ].into_iter().enumerate()
-        {
-            request.input_manifest = Some(manifest);
-            let result = observe_delivery(&pool, &request, &payload, true).await?.unwrap();
-            let item = &result.actual_projection["obligations"][0];
-            assert_eq!(item["required"], Value::Null);
-            assert!(item["owner_class"].is_null() && item["status"].is_null());
-            assert_eq!(item["historical_backlog_evidence"]["source"]["source_sha256"], expected_hash);
-            if index == 0 { continue; }
-            let error = enable_after_observation(&pool, &request, &result).await.unwrap_err();
-            assert!(error.downcast_ref::<admission::AdmissionError>().is_some_and(|e| matches!(e, admission::AdmissionError::InvalidProof)));
-            let lane = admission::RuntimeLaneProof { tested_build: None,
-                schema_version: "review_context_gate_runtime_v1".into(), transport: "files".into(), status: "pass".into(), decision: "release".into(),
-                run_id: result.run_id, review_pass_id: result.review_pass_id.clone(), shadow_id: result.shadow_id.clone(),
-                shadow_sha256: result.shadow_sha256.clone(), admission_revision: result.admission_revision, ordinary_input_count: 7, split_input_count: 8,
-                initial_normalizer: true, source_restored: false, scope_count: 1,
-                source_refs: serde_json::from_value(result.expected_projection["sources"].clone())?, shadow_result: result.clone(),
-                shadow_results: vec![result], };
-            lane.validate()?;
-            assert!(!lane.supports_current_obligations(), "an old role cannot qualify native cutover evidence");
-        }
+        request.input_manifest = Some(acp::input_context::InputManifest::from_workflow_records(request.run_id, records));
+        let result = observe_delivery(&pool, &request, &payload, true).await?.unwrap();
+        let item = &result.actual_projection["obligations"][0];
+        assert_eq!(item["required"], Value::Null);
+        assert!(item["owner_class"].is_null() && item["status"].is_null());
+        assert_eq!(item["historical_backlog_evidence"]["source"]["source_sha256"], expected_hash);
+        let error = enable_after_observation(&pool, &request, &result).await.unwrap_err();
+        assert!(error.downcast_ref::<admission::AdmissionError>().is_some_and(|e| matches!(e, admission::AdmissionError::InvalidProof)));
+        let lane = admission::RuntimeLaneProof { tested_build: None,
+            schema_version: "review_context_gate_runtime_v1".into(), transport: "versioned_api".into(), status: "pass".into(), decision: "release".into(),
+            run_id: result.run_id, review_pass_id: result.review_pass_id.clone(), shadow_id: result.shadow_id.clone(),
+            shadow_sha256: result.shadow_sha256.clone(), admission_revision: result.admission_revision, ordinary_input_count: 7, split_input_count: 8,
+            initial_normalizer: true, source_restored: true, scope_count: 1,
+            source_refs: serde_json::from_value(result.expected_projection["sources"].clone())?, shadow_result: result.clone(),
+            shadow_results: vec![result], };
+        lane.validate()?;
+        assert!(!lane.supports_current_obligations(), "an old role cannot qualify native cutover evidence");
         Ok(())
     }
 
@@ -473,8 +471,15 @@ mod tests {
         let mut tx = pool.begin().await?;
         // Simulate unavailable historical storage on this connection only.
         // Any statement reading history fails regardless of SQL column projection.
-        sqlx::query("CREATE TEMP VIEW review_item_decisions AS SELECT * FROM unavailable_history").execute(&mut *tx).await?;
-        sqlx::query("CREATE TEMP VIEW review_item_events AS SELECT * FROM unavailable_history").execute(&mut *tx).await?;
+        sqlx::query("CREATE FUNCTION pg_temp.unavailable_history() RETURNS SETOF integer LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''unavailable history''; END'").execute(&mut *tx).await?;
+        sqlx::query("CREATE TEMP VIEW review_item_decisions AS SELECT * FROM pg_temp.unavailable_history()").execute(&mut *tx).await?;
+        sqlx::query("CREATE TEMP VIEW review_item_events AS SELECT * FROM pg_temp.unavailable_history()").execute(&mut *tx).await?;
+        for read in ["SELECT COUNT(*) FROM review_item_decisions", "SELECT COUNT(*) FROM review_item_events"] {
+            let mut probe = sqlx::Connection::begin(&mut *tx).await?;
+            let error = sqlx::query_scalar::<_, i64>(read).fetch_one(&mut *probe).await.unwrap_err();
+            assert!(error.to_string().contains("unavailable history"), "{error}");
+            probe.rollback().await?;
+        }
         let handoff: WriterHandoff = serde_json::from_value(payload["p113_review_context"].clone())?;
         let backlog = required(&mut tx, request.run_id, "score_lift_backlog", handoff.accepted_generation,).await?;
         let outputs = BTreeMap::from([("score_lift_backlog".into(), backlog.content)]);
@@ -498,7 +503,7 @@ mod tests {
         assert_eq!(observe_delivery(&pool, &request, &payload, true).await?, Some(good.clone()));
         enable_after_observation(&pool, &request, &good).await?;
         let mut broken = request.clone();
-        let mut records = broken.input_manifest.as_ref().unwrap().workflow_records().unwrap().to_vec();
+        let mut records = broken.input_manifest.as_ref().unwrap().workflow_records().to_vec();
         let backlog = records.iter_mut().find(|r| r.name == "score_lift_backlog").unwrap();
         let mut value: Value = serde_json::from_str(&backlog.content)?;
         value["items"][0]["source_issue_ids"] = json!(["one", "two"]);

@@ -29,11 +29,29 @@ stage/agent/session owners, pending approvals and unsettled provider, repair,
 release, cancellation or headless effects prevent admission. Unknown ownership
 is not absence. The same idea cannot acquire a second runnable head.
 
-Legacy provider records without a verified process fate and unsettled escalation
-ownership remain admission holds even when the live session manager is empty.
-A blocked run status or terminal stage does not by itself reconcile those
-records. Preserve the source and establish lifecycle evidence before re-preview;
-do not clear historical statuses through bulk SQL or infer missing process IDs.
+Every agent process of the source must have a recorded end. The daemon records
+it when the process and its process group are gone; see
+[Agent process end](execution-truth-and-recovery.md#agent-process-end). Provider
+records without that proof remain admission holds even when the live session
+manager is empty: records made before the daemon stored process numbers, a
+process that is still running, and an `identity_ambiguous` fate. A blocked run
+status or terminal stage does not reconcile them. Preserve the source and
+establish lifecycle evidence before re-preview; do not clear historical statuses
+through bulk SQL or infer missing process IDs.
+
+An agent session that can be reused stays open after its turn. Preview accepts
+such a session of the source if this daemon holds it and no prompt is open.
+Prepare closes it after the plan hash is confirmed and before the reservation.
+Reservation, the end of preparation and activation accept no open session. If the
+end is not recorded in time, prepare returns `source_busy`; repeat it with a new
+`caller_request_id`. An idle session of another run on the same checkout still
+holds the source.
+
+An escalation record stays `active` after its agent succeeds. It does not hold
+the source once its stage has ended (`completed`, `failed`, `cancelled`,
+`blocked` or `skipped`): a transfer can only start work through its stage, and
+the same check covers stages, agent executions and queued work. A record without
+a known stage, or with an unknown status, still holds.
 
 Persisted source fences protect ordinary command, dispatch, recovery and SQL
 write paths. Activation makes the original run historical without rewriting its
@@ -91,6 +109,22 @@ does not fabricate successful provider artifact rows. Fresh outputs require the
 exact frozen producer and settled output evidence; fallback outputs also require
 their bound authorized fallback decision.
 
+The successor reads its inputs from the workflow output store. The first review transition commits the verified seed there once, as a
+system record rather than a provider output. Altered seed bytes stop the
+transition. Agents receive current records and the historical references as
+separate, labelled inputs. An input that only states before the review produce,
+such as `idea_brief`, is reported as absent instead of blocking the agent.
+
+A source run is continued from its accepted versions. The store never changes a version, so the manifest
+carries its `chainworks://` address, digest and size, and nothing is copied: the
+successor's metadata root receives no input files. Selection proves that the
+version belongs to the run and matches the indexed name, producer, digest and
+size. Every later read checks the digest and size again. A version that is
+carried through several successors stays at its original address. Content that
+does not match its index entry returns an `artifact_provenance_invalid` hold. A
+source run that kept its results in files cannot be continued: preview returns
+`artifact_provenance_invalid` with the reason `file_transport_removed`.
+
 Historical structured declarations resolve through retained, hash-verified
 original catalogs, not the current catalog or a hash of a schema name. Removed
 current declarations do not redefine stored inputs. Missing mandatory older
@@ -131,6 +165,11 @@ Legitimate later implementation writes do not retroactively invalidate that
 started entry. A later review/gate requires a new binding, not reuse of the old
 grant. Engine-owned preparation snapshots are recognized only through the exact
 activated profile and pinned artifact identity, never by task name alone.
+
+In API mode the frozen proposal must have the same content hash that the
+operator approved. A continued run never uses the direct grant path of ordinary
+API runs, because that path does not check this binding: a grant given before
+the reviewed code changed is refused.
 
 Headless project trust and native consent remain separate requirements. There is
 no copied trust, implicit native consent or IDE fallback. See

@@ -202,12 +202,12 @@ def manual(lab, label):
                    "transitions": [{"to": "done", "when": "true"}]},
         "done": {"type": "end", "label": "Done", "owner": "alpha"},
     }
-    workflow = load.frozen_mode({"schema_version": 1, "workflow": {"id": "session-recovery", "name": label},
-                                 "initial_state": "ready", "states": states}, "api")
+    workflow = load.versioned_workflow({"schema_version": 1, "workflow": {"id": "session-recovery", "name": label},
+                                        "initial_state": "ready", "states": states})
     body = {"review_pass_id": "pass-0", "score": 8.0,
             "items": [{"id": "item-0", "item_revision": 1, "summary": "Session restart readback"}]}
     work = {"outputs": {name: lab.put(json.dumps(body).encode())}, "submit": True}
-    plan = {"mode": "api", "stages": {"review": {"tasks": {"review": work}}}}
+    plan = {"stages": {"review": {"tasks": {"review": work}}}}
     result, _ = lab.spawn(label, workflow, catalog, plan, "Exercise session storage recovery")
     run = result["id"]
     requested = load.wait_for(

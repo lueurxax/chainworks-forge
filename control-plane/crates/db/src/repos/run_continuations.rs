@@ -41,6 +41,16 @@ fn check_disposition(disposition: Option<&str>) -> Result<()> { if disposition.i
 /// Rechecked under the same writer lock as reservation/activation. Session rows
 /// alone do not prove a live process; canonical process fate must be settled.
 pub async fn ensure_quiescent_tx(tx: &mut Transaction<'_, Postgres>, source: &str) -> Result<()> {
+    ensure_quiescent_except_idle_tx(tx, source, &[]).await
+}
+
+/// Admission for a read-only preview: the source may still have the live
+/// provider sessions `idle`, which its caller closes before it reserves.
+pub async fn ensure_quiescent_except_idle_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    source: &str,
+    idle: &[String],
+) -> Result<()> {
     // Resolve indirect owners and effective resources under the reservation's
     // writer lock. Unknown lifecycle/process ownership is not proof of absence.
     // boundary-no-op: PostgreSQL CTE ordering and COUNT(*) FILTER fixes; no boundary contract change
@@ -145,7 +155,11 @@ pub async fn ensure_quiescent_tx(tx: &mut Transaction<'_, Postgres>, source: &st
             AND decision NOT IN ('granted','rejected','expired')) OR
         EXISTS(SELECT 1 FROM escalation_ledger WHERE (run_id IN (SELECT run_id FROM owners)
             OR stage_execution_id IN (SELECT id FROM stages))
-            AND status_raw NOT IN ('paused','exhausted','cancelled')) OR
+            AND status_raw NOT IN ('paused','exhausted','cancelled')
+            -- Every attempt opens an active ledger and a successful one leaves it so.
+            -- It can only start work through its stage, which is checked above.
+            AND (status_raw='active' AND stage_execution_id IN (SELECT id FROM stage_executions
+                WHERE status IN ('completed','failed','cancelled','blocked','skipped'))) IS NOT TRUE) OR
         EXISTS(SELECT 1 FROM agent_work_continuations WHERE id IN (SELECT id FROM continuations) AND (
             status NOT IN ('succeeded','no_progress','failed','cancelled') OR reconciliation_status IS NOT NULL)) OR
         EXISTS(SELECT 1 FROM agent_external_side_effect_ledger WHERE continuation_id IN (SELECT id FROM continuations)
@@ -168,7 +182,8 @@ pub async fn ensure_quiescent_tx(tx: &mut Transaction<'_, Postgres>, source: &st
             OR (run_id IS NULL AND worktree_resource_key IS NULL))) OR
         EXISTS(SELECT 1 FROM provider_sessions WHERE provider_session_id IN (SELECT id FROM providers) AND (
             process_fate<>'absent_verified' OR lifecycle_state NOT IN
-            ('spawn_error_no_child','self_exit_observed','terminated_graceful','terminated_by_kill','orphan_settled'))) OR
+            ('spawn_error_no_child','self_exit_observed','terminated_graceful','terminated_by_kill','orphan_settled'))
+            AND NOT (run_id=$1 AND provider_session_id=ANY($2) AND process_fate='running' AND lifecycle_state='live')) OR
         EXISTS(SELECT 1 FROM provider_cancellation_intents i WHERE i.intent_state<>'settled' AND (
             i.provider_session_id IN (SELECT id FROM providers) OR NOT EXISTS
             (SELECT 1 FROM provider_sessions p WHERE p.provider_session_id=i.provider_session_id))) OR
@@ -197,7 +212,7 @@ pub async fn ensure_quiescent_tx(tx: &mut Transaction<'_, Postgres>, source: &st
                     forge.field(prior.project_key,'$.canonical_path')=forge.field(x.project_key,'$.canonical_path') OR (
                     forge.field(prior.project_key,'$.device')=forge.field(x.project_key,'$.device') AND
                     forge.field(prior.project_key,'$.inode')=forge.field(x.project_key,'$.inode'))))))
-        "#).bind(source).fetch_one(&mut **tx).await.context("continuation quiescence")?;
+        "#).bind(source).bind(idle).fetch_one(&mut **tx).await.context("continuation quiescence")?;
     ensure!(!busy, "source_busy"); Ok(()) }
 /// The caller supplies a freshly observed, authorized plan. Reservation is the
 /// durable admission barrier, not permission to activate or to repeat an effect.

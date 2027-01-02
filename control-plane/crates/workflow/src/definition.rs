@@ -8,8 +8,6 @@ pub struct WorkflowFile {
     pub schema_version: Option<u32>,
     pub workflow: Option<WorkflowMeta>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub discovery: Option<DiscoveryDef>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked_run_continuation: Option<serde_json::Value>,
     pub variables: Option<HashMap<String, serde_yaml::Value>>,
     pub initial_state: String,
@@ -36,19 +34,6 @@ pub struct WorkflowMeta {
     pub idea_input: Option<serde_yaml::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closeout_readiness_mode: Option<String>,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-pub struct DiscoveryDef {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub legacy_broad_discovery_policy: Option<LegacyBroadDiscoveryPolicyDef>,
-}
-
-#[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum LegacyBroadDiscoveryPolicyDef {
-    Disabled,
-    WorkflowOptIn,
 }
 
 #[derive(Debug, Deserialize, Serialize)]

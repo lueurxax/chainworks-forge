@@ -1,7 +1,6 @@
 use super::*;
 use domain::artifact::Artifact;
 use sqlx::Row;
-use std::os::unix::fs::MetadataExt;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CanonicalSourceInput {
@@ -63,7 +62,7 @@ fn mandatory_contract(contract: &str) -> bool {
 }
 
 pub(super) async fn resolve(pool: &PgPool,
-    source: &Run, plan: &RunPlan, roots: &Roots, selection: &PreviewSelection, deadline: Deadline,
+    source: &Run, plan: &RunPlan, selection: &PreviewSelection, deadline: Deadline,
 ) -> anyhow::Result<Vec<CanonicalSourceInput>> {
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM artifacts WHERE run_id=$1").bind(source.id.to_string()).fetch_one(pool).await?;
     ensure!(count <= 50_000, "continuation_budget_exceeded: artifacts");
@@ -101,7 +100,6 @@ pub(super) async fn resolve(pool: &PgPool,
     selected.remove(&selection.proposal_input);
     ensure!(selected.len() <= MAX_REFERENCE_ARTIFACTS, "continuation_budget_exceeded: mandatory references");
     let ancestors = lineage(pool, source.id).await?;
-    let generations = super::generations::resolve(pool, source, plan, roots, &artifacts, &selected).await?;
     let catalog: Value = serde_json::from_str(&plan.catalog_snapshot_json)?;
     let mut result = Vec::new();
     for (reference, role, mandatory) in std::iter::once((selection.proposal_input.clone(), EntryRole::ExecutionSeed, false,))
@@ -110,10 +108,9 @@ pub(super) async fn resolve(pool: &PgPool,
         let descriptor = match &reference {
             InputReference::Artifact { id } => {
                 let artifact = artifacts.iter().find(|a| a.id.0 == *id).context("artifact_provenance_invalid: immediate source artifact")?;
-                from_artifact(pool,
-                    source, roots, plan, &catalog, artifact, generations.get(id), reference.clone(), role, mandatory, ancestors.clone(), deadline,).await?
+                from_artifact(pool, source, &catalog, artifact, reference.clone(), role, mandatory, ancestors.clone()).await?
             }
-            InputReference::CarriedInput { id } => { from_carried(pool, source, roots, *id, role, mandatory, ancestors.clone(), deadline,).await? }
+            InputReference::CarriedInput { id } => { from_carried(pool, source, *id, role, mandatory, ancestors.clone(), deadline,).await? }
         };
         if role == EntryRole::ExecutionSeed {
             ensure!(
@@ -127,77 +124,102 @@ pub(super) async fn resolve(pool: &PgPool,
     Ok(result)
 }
 
-async fn from_artifact(pool: &PgPool,
-    source: &Run, roots: &Roots, plan: &RunPlan, catalog: &Value, artifact: &Artifact, generation: Option<&super::generations::GenerationRead>,
-    reference: InputReference, role: EntryRole, mandatory: bool, ancestors: Vec<ContentDigest>, deadline: Deadline,
-) -> anyhow::Result<CanonicalSourceInput> {
-    ensure!(artifact.run_id == source.id, "artifact_provenance_invalid: run owner");
-    if artifact.checksum_sha256.is_none() && generation.is_none() {
-        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM artifacts WHERE run_id=$1 AND name=$2 AND file_path=$3",).bind(source.id.to_string())
-        .bind(&artifact.name).bind(&artifact.file_path).fetch_one(pool).await?;
-        ensure!(count == 1, "artifact_provenance_invalid: checksumless canonical generation unproven");
-    }
-    let mut proof = if let Some(generation) = generation { Some(generation.proof.clone()) } else if artifact.checksum_sha256.is_none()
-        || artifact.contract_id.ends_with(".output")
-        || !plan.artifact_paths.contains_key(&artifact.name)
-        || ["implementation_backlog", "implementation_plan"].contains(&artifact.name.as_str())
-    { Some(super::provenance::declared_output(pool, source, plan, artifact, false).await?) } else { None };
-    let relative = if let Some(expected) = plan.artifact_paths.get(&artifact.name) {
-        expected.strip_prefix("${CHAINWORKS_META_ROOT:-.chainworks}/").context("artifact_provenance_invalid: unsupported artifact path template")?.to_string()
-    } else {
-        let path = proof.as_ref().and_then(|proof| proof["dynamic_canonical_path"].as_str()).context("artifact_provenance_invalid: unknown logical path")?;
-        Path::new(path).strip_prefix(&roots.metadata).context("artifact_provenance_invalid: dynamic output outside metadata root")?.to_str()
-            .context("unsafe_path: dynamic output path")?.to_string()
-    };
-    validate_relative(&relative)?;
-    ensure!(Path::new(&artifact.file_path) == roots.metadata.join(&relative), "artifact_provenance_invalid: noncanonical artifact path");
-    let relative = generation.map(|g| g.relative.as_str()).unwrap_or(&relative);
-    let root = SafeRoot::open(&roots.metadata)?;
-    let bytes = read_regular(&root, relative, InventoryLimits::default().max_file_bytes, deadline,)?;
-    let hash = ContentDigest::of(&bytes);
+/// Where one selected document lives, with the evidence of its producer.
+struct Body {
+    root: PathBuf,
+    relative: String,
+    bytes: Vec<u8>,
+    proof: Value,
+}
+
+/// The store admits only settled outputs and never changes them, so the
+/// generation that accepted a version is the evidence of its producer.
+async fn accepted_body(pool: &PgPool, owner: &Run, artifact: &Artifact) -> anyhow::Result<Body> {
+    // A source that kept its documents in files has nothing to carry.
     ensure!(
-        artifact.checksum_sha256.as_deref().map_or(proof.is_some(), |h| snapshot_hash(h).ok().as_ref() == Some(&hash))
-            && artifact.size_bytes == Some(bytes.len() as i64),
-        "artifact_provenance_invalid: source artifact bytes");
-    let schema = source_schema(artifact, &bytes, catalog, proof.as_ref())?;
-    let mut relation = json!({"authority":"none", "binding":"unproven", "fresh_review_required":true});
-    if let Some(proof) = proof.as_mut() {
-        proof.as_object_mut().unwrap().remove("declared_output_schema");
-        proof["content_binding"] = json!(if artifact.checksum_sha256.is_some() { "historical_checksum" } else { "fresh_observation_only" });
-        proof["reader"] = json!(schema);
-        relation["provenance"] = proof.clone();
-        relation["fresh_approval_required"] = json!(true);
-    }
-    let metadata = root.open_file(relative)?.metadata()?;
-    let original = artifact.id.0;
-    Ok(CanonicalSourceInput { reference,
-        immediate_source_run_id: source.id, original_artifact_id: original, original_run_id: source.id, ancestor_manifest_sha256: ancestors,
-        source_relative_path: relative.into(), logical_name: artifact.name.clone(), source_contract: artifact.contract_id.clone(),
-        source_schema_version: schema.into(),
-        target_logical_name: if role == EntryRole::ExecutionSeed { "proposal_current".into() } else { artifact.name.clone() }, role, sha256: hash,
-        bytes: bytes.len() as u64, mode: metadata.mode(), mandatory, historical_approval_relation: relation, source_root: roots.metadata.clone(),
+        records::is_record(Path::new(&artifact.file_path)),
+        "artifact_provenance_invalid: {}",
+        workflow::compiler::FILE_TRANSPORT_REMOVED
+    );
+    let hash = snapshot_hash(
+        artifact
+            .checksum_sha256
+            .as_deref()
+            .context("artifact_provenance_invalid: version digest")?,
+    )?;
+    let size = artifact
+        .size_bytes
+        .and_then(|size| u64::try_from(size).ok())
+        .context("artifact_provenance_invalid: version size")?;
+    let root = records::root(owner.id);
+    let relative = artifact
+        .file_path
+        .strip_prefix(&format!("{}/", root.display()))
+        .context("artifact_provenance_invalid: foreign version")?
+        .to_owned();
+    validate_relative(&relative)?;
+    let version =
+        records::read(pool, owner.id, Path::new(&artifact.file_path), &hash, size).await?;
+    ensure!(
+        version.name == artifact.name
+            && version.stage_id == artifact.stage_id
+            && version.agent_execution_id == artifact.agent_execution_id,
+        "artifact_provenance_invalid: version producer"
+    );
+    Ok(Body {
+        root,
+        relative,
+        proof: json!({"generation":version.generation,"stage_execution_id":version.stage_execution_id,
+            "agent_execution_id":version.agent_execution_id,"iteration":version.iteration,
+            "attempt_number":version.attempt_number,"source_catalog_sha256":owner.catalog_snapshot_hash}),
+        bytes: version.content.into_bytes(),
     })
 }
 
-fn source_schema(artifact: &Artifact, bytes: &[u8], catalog: &Value, proof: Option<&Value>,) -> anyhow::Result<String> {
-    if let Some(schema) = proof.and_then(|p| p.get("declared_output_schema")).filter(|v| !v.is_null())
-    {
-        let schema: workflow::plan::OutputSchema = serde_json::from_value(schema.clone())?;
-        ensure!(
-            crate::contracts::validate_output(&artifact.name, bytes, Some(&schema)).status
-                == domain::validation::ValidationStatus::Passed,
-            "artifact_provenance_invalid: historical per-output validation");
-    }
-    let reader = if proof.is_some() && artifact.name == "implementation_backlog" {
+async fn from_artifact(
+    pool: &PgPool,
+    source: &Run,
+    catalog: &Value,
+    artifact: &Artifact,
+    reference: InputReference,
+    role: EntryRole,
+    mandatory: bool,
+    ancestors: Vec<ContentDigest>,
+) -> anyhow::Result<CanonicalSourceInput> {
+    ensure!(
+        artifact.run_id == source.id,
+        "artifact_provenance_invalid: run owner"
+    );
+    let Body {
+        root,
+        relative,
+        bytes,
+        mut proof,
+    } = accepted_body(pool, source, artifact).await?;
+    let schema = source_schema(artifact, &bytes, catalog)?;
+    proof["content_binding"] = json!("historical_checksum");
+    proof["reader"] = json!(schema);
+    let relation = json!({"authority":"none", "binding":"unproven", "fresh_review_required":true,
+        "provenance":proof, "fresh_approval_required":true});
+    let original = artifact.id.0;
+    Ok(CanonicalSourceInput { reference,
+        immediate_source_run_id: source.id, original_artifact_id: original, original_run_id: source.id, ancestor_manifest_sha256: ancestors,
+        source_relative_path: relative, logical_name: artifact.name.clone(), source_contract: artifact.contract_id.clone(),
+        source_schema_version: schema,
+        target_logical_name: if role == EntryRole::ExecutionSeed { "proposal_current".into() } else { artifact.name.clone() }, role, sha256: ContentDigest::of(&bytes),
+        bytes: bytes.len() as u64, mode: records::MODE, mandatory, historical_approval_relation: relation, source_root: root,
+    })
+}
+
+fn source_schema(artifact: &Artifact, bytes: &[u8], catalog: &Value) -> anyhow::Result<String> {
+    let reader = if artifact.name == "implementation_backlog" {
         super::historical::backlog(bytes)?;
         "legacy_implementation_backlog_v1"
-    } else if proof.is_some() && artifact.name == "implementation_plan" {
+    } else if artifact.name == "implementation_plan" {
         let text = std::str::from_utf8(bytes).context("artifact_provenance_invalid: historical plan UTF8")?;
         ensure!(!text.trim().is_empty(), "artifact_provenance_invalid: empty historical plan");
         "legacy_implementation_plan_v1"
-    } else if proof.is_some()
-        && artifact.name == "proposal_current"
-        && artifact.contract_id == format!("{}.output", artifact.provider)
+    } else if artifact.name == "proposal_current" && artifact.contract_id == format!("{}.output", artifact.provider)
     { validate_schema("proposal_current", &artifact.name, bytes, Some(catalog))?; "legacy_plain_proposal_v1" } else {
         validate_schema(&artifact.contract_id, &artifact.name, bytes, Some(catalog))?;
         &artifact.contract_id
@@ -291,19 +313,26 @@ async fn carried(pool: &PgPool, id: &str, owner: &str) -> anyhow::Result<Carried
 }
 
 async fn from_carried(pool: &PgPool,
-    source: &Run, roots: &Roots, id: Uuid, role: EntryRole, mandatory: bool, ancestors: Vec<ContentDigest>, deadline: Deadline,
+    source: &Run, id: Uuid, role: EntryRole, mandatory: bool, ancestors: Vec<ContentDigest>, deadline: Deadline,
 ) -> anyhow::Result<CanonicalSourceInput> {
     let first = carried(pool, &id.to_string(), &source.id.to_string()).await?;
     ensure!(role != EntryRole::ExecutionSeed || first.role == "execution_seed", "artifact_provenance_invalid: reference cannot seed");
     validate_relative(&first.target_relative_path)?;
     let hash = snapshot_hash(&first.content_sha256)?;
-    let root = SafeRoot::open(&roots.metadata)?;
-    let bytes = read_regular(&root, &first.target_relative_path, InventoryLimits::default().max_file_bytes, deadline,)?;
-    ensure!(ContentDigest::of(&bytes) == hash, "artifact_provenance_invalid: carried bytes");
-    let metadata = root.open_file(&first.target_relative_path)?.metadata()?;
+    let artifact = db::repos::artifacts::find_by_id(pool, first.original_artifact_id.parse()?)
+        .await?
+        .context("artifact_provenance_invalid: origin missing")?;
+    let origin_run = db::repos::runs::find_by_id(pool, artifact.run_id)
+        .await?
+        .context("artifact_provenance_invalid")?;
+    // A version stays where it was accepted, however often it is carried.
+    let body = accepted_body(pool, &origin_run, &artifact).await?;
+    ensure!(
+        ContentDigest::of(&body.bytes) == hash,
+        "artifact_provenance_invalid: carried bytes"
+    );
     let mut cursor = carried(pool, &id.to_string(), &source.id.to_string()).await?;
     let mut seen = BTreeSet::new();
-    let original;
     let schema;
     let mut relations = Vec::new();
     loop {
@@ -320,8 +349,6 @@ async fn from_carried(pool: &PgPool,
         match cursor.source_kind.as_str() {
             "carried_input" => { cursor = carried(pool, &cursor.source_id, &cursor.source_run_id).await?; }
             "artifact" => {
-                let artifact_id = Uuid::parse_str(&cursor.source_id).context("artifact_provenance_invalid")?;
-                let artifact = db::repos::artifacts::find_by_id(pool, artifact_id.into()).await?.context("artifact_provenance_invalid: origin missing")?;
                 ensure!(
                     cursor.source_id == first.original_artifact_id
                         && artifact.run_id.to_string() == cursor.source_run_id
@@ -329,55 +356,21 @@ async fn from_carried(pool: &PgPool,
                         && artifact.name == first.target_logical_name
                         && artifact.checksum_sha256.as_deref().is_none_or(|h| h == first.content_sha256),
                     "artifact_provenance_invalid: origin mismatch");
-                let origin_run = db::repos::runs::find_by_id(pool, artifact.run_id).await?.context("artifact_provenance_invalid")?;
                 let origin_plan = super::legacy::compile_source(&origin_run)?;
                 let catalog: Value = serde_json::from_str(&origin_plan.catalog_snapshot_json)?;
-                let proof = if artifact.checksum_sha256.is_none()
-                    || artifact.contract_id.ends_with(".output")
-                    || !origin_plan.artifact_paths.contains_key(&artifact.name)
-                    || ["implementation_backlog", "implementation_plan"].contains(&artifact.name.as_str())
-                { Some(super::provenance::declared_output(pool, &origin_run, &origin_plan, &artifact, true,).await?,) } else { None };
-                if artifact.checksum_sha256.is_none() {
-                    ensure!(
-                        proof.is_some()
-                            && relations.iter().all(|relation| relation["authority"] == "none"
-                                    && relation["binding"] == "unproven"
-                                    && relation["fresh_review_required"] == true
-                                    && relation["provenance"]["content_binding"]
-                                        == "fresh_observation_only"
-                                    && relation["provenance"]["agent_execution_id"].as_str()
-                                        == artifact.agent_execution_id.as_deref()),
-                        "artifact_provenance_invalid: unproven original content binding");
-                }
-                schema = source_schema(&artifact, &bytes, &catalog, proof.as_ref())?;
-                original = artifact;
+                schema = source_schema(&artifact, &body.bytes, &catalog)?;
                 break;
             }
             _ => anyhow::bail!("artifact_provenance_invalid: unknown origin"), }
     }
     Ok(CanonicalSourceInput { reference: InputReference::CarriedInput { id },
-        immediate_source_run_id: source.id, original_artifact_id: original.id.0, original_run_id: original.run_id, ancestor_manifest_sha256: ancestors,
-        source_relative_path: first.target_relative_path, logical_name: first.target_logical_name.clone(), source_contract: first.source_schema.clone(),
-        source_schema_version: schema, target_logical_name: first.target_logical_name, role, sha256: hash, bytes: bytes.len() as u64, mode: metadata.mode(),
+        immediate_source_run_id: source.id, original_artifact_id: artifact.id.0, original_run_id: artifact.run_id, ancestor_manifest_sha256: ancestors,
+        source_relative_path: body.relative, logical_name: first.target_logical_name.clone(), source_contract: first.source_schema.clone(),
+        source_schema_version: schema, target_logical_name: first.target_logical_name, role, sha256: hash, bytes: body.bytes.len() as u64, mode: records::MODE,
         mandatory,
         historical_approval_relation: if relations[0].get("provenance").is_some() { relations[0].clone() } else {
             json!({"authority":"none", "binding":"unproven", "fresh_review_required":true})
         },
-        source_root: roots.metadata.clone(),
+        source_root: body.root,
     })
-}
-
-pub(super) fn verify_inputs(inputs: &[CanonicalSourceInput], deadline: Deadline,) -> anyhow::Result<()> {
-    for input in inputs {
-        let root = SafeRoot::open(&input.source_root)?;
-        let bytes = read_regular(&root, &input.source_relative_path, InventoryLimits::default().max_file_bytes, deadline,)?;
-        let metadata = root.open_file(&input.source_relative_path)?.metadata()?;
-        ensure!(
-            ContentDigest::of(&bytes) == input.sha256
-                && bytes.len() as u64 == input.bytes
-                && metadata.mode() == input.mode,
-            "source_changed: selected input");
-        root.verify_path(&input.source_root)?;
-    }
-    Ok(())
 }

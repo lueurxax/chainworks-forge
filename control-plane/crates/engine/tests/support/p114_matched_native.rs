@@ -5,8 +5,7 @@ use super::*; use anyhow::ensure; use std::time::Instant; struct ExperimentAdapt
 BTreeMap < String, String >, calls : AtomicUsize, } #[async_trait::async_trait] impl acp::adapters::AcpAdapter for ExperimentAdapter { fn provider_name (&self
 ) -> &str { "fixture" } fn is_in_process_fixture (&self) -> bool { true } async fn execute (&self, request : ExecutionRequest) -> Result < ExecutionResult > {
 let sequence = self.calls.fetch_add (1, Ordering::SeqCst); let execution = request.agent_execution_id.context ("missing execution")?; let mut result =
-ExecutionResult::from_durable_submission (execution); let started = chrono::Utc::now (); let records = request.input_manifest.as_ref ().and_then (| manifest |
-manifest.workflow_records ()).context ("missing pinned request records")?; let inputs_seen : BTreeMap < _, _ > = records.iter ().filter (| record | !record.
+ExecutionResult::from_durable_submission (execution); let started = chrono::Utc::now (); let records = request.input_manifest.as_ref ().context ("missing pinned request records")?.workflow_records (); let inputs_seen : BTreeMap < _, _ > = records.iter ().filter (| record | !record.
 name.starts_with ("retained_draft/")).map (| record | (record.name.clone (), record.sha256.clone ())).collect (); ensure !(inputs_seen == self.input_sha256,
 "native provider readset differs from frozen source"); let values = if sequence == 0 { self.seed.clone () } else { ensure !(sequence <= 2 && request.prompt.
 contains ("AMENDMENT_RESPONSE_TEMPLATE\n"), "unexpected or over-budget provider retry"); let send = self.wire.join (format !("send-{sequence}.json")); ensure
@@ -18,7 +17,7 @@ NotFound => { tokio::time::sleep (Duration::from_millis (25)).await } Err (error
 "external provider response outcome unknown")??; let response : Value = serde_json::from_slice (&body)?; ensure !(response ["outcome"] != "unknown",
 "external provider response outcome unknown"); if let Some (amendment) = response.get ("amendment") { BTreeMap::from ([("proposal_draft_amendment".into (),
 serde_json::to_string (amendment)?, )]) } else { BTreeMap::new () } } ; result.discovered_artifacts = values.into_iter ().map (| (name, body) | acp::
-DiscoveredArtifact { name, content : body.into_bytes (), source_path : None, source_kind : acp::DiscoveredArtifactSourceKind::ProviderEnvelope, } ).collect ()
+DiscoveredArtifact { name, content : body.into_bytes (), source_kind : acp::DiscoveredArtifactSourceKind::ProviderEnvelope, } ).collect ()
 ; crate::parity_control::write_atomic_json (&self.wire.join (format !("fixture-return-{sequence}.json")), &json !({ "engine_adapter_begin_utc" : started,
 "engine_adapter_return_utc" : chrono::Utc::now () } ), )?; Ok (result) } } async fn execute_arm (request : &Value, wire : &Path) -> Result < Value > { let
 setup = Instant::now (); let targeted = request ["targeted"].as_bool ().context ("missing targeted flag")?; let inputs : BTreeMap < String, String > =

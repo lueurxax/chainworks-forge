@@ -169,7 +169,9 @@ struct Driver { reuse_mapping: bool, host: Arc<dyn HeadlessHostInspector>, peers
             ServicePreparation::Warm(snapshot, _) => &snapshot.generation, ServicePreparation::Cold(plan) => &plan.installation, };
         let cold = matches!(&service, ServicePreparation::Cold(_)); let mut target = json!({ "root": self.project.root(), "project": self.project.key(),
             "generation": installation, "trust_policy_id": self.request.trust_policy_id, "trust_policy_digest": contract::trust_policy_digest()?,
-            "permission_policy_digest": self.request.permission_policy_digest, "manifest_digest": contract::manifest_digest()?, });
+            "permission_policy_digest": self.request.permission_policy_digest, "manifest_digest": contract::manifest_digest()?,
+            "live_initialize_digest": contract::live_initialize_digest()?,
+        });
         let generation = contract::canonical_digest("cw.xcode.binding.v1", &serde_json::to_value(installation)?,)?; if self.reuse_mapping && !cold {
             let cached = self.mappings.lock().await.iter().find(|((observed, _), mapping)| { observed == &generation && &mapping.project == self.project.key()
                 }).map(|((_, id), mapping)| (id.clone(), mapping.valid.clone())); if let Some((upstream_id, mapping_valid)) = cached {

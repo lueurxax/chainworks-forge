@@ -15,6 +15,43 @@ struct Attempt<'a> {
 }
 
 impl Attempt<'_> {
+    // The locked, superseded claim and the replacement share the same work item.
+    // Copy only bindings whose descriptor is in the submitted receipt. A body
+    // digest or a staged upload alone never grants access to the replacement.
+    async fn transfer_proofs(
+        &self,
+        tx: &mut authority::Tx,
+        source: &str,
+        hashes: &BTreeMap<String, String>,
+    ) -> Result<()> {
+        let run = self.run.to_string();
+        let proofs: Vec<(String, String, i64)> = sqlx::query_as(
+            "SELECT name, sha256, byte_length FROM public.workflow_output_proofs
+             WHERE store_id=$1 AND run_id=$2 AND stage_execution_id=$3 AND agent_execution_id=$4
+               AND base_generation=$5 AND accepted_generation IS NULL FOR UPDATE",
+        )
+        .bind(&tx.id).bind(&run).bind(self.stage).bind(source).bind(self.generation)
+        .fetch_all(&mut *tx.pg).await?;
+        for (name, sha256, size) in proofs {
+            let proof = crate::repos::workflow_outputs::proofs::Proof {
+                sha256,
+                byte_length: size.try_into()?,
+            };
+            if hashes.get(&name) != Some(&sha256_hex(proof.descriptor().as_bytes())) {
+                continue;
+            }
+            sqlx::query(
+                "INSERT INTO public.workflow_output_proofs
+                 (store_id,run_id,stage_execution_id,agent_execution_id,base_generation,name,
+                  sha256,byte_length,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+            )
+            .bind(&tx.id).bind(&run).bind(self.stage).bind(self.agent).bind(self.generation)
+            .bind(name).bind(proof.sha256).bind(size).bind(Utc::now().to_rfc3339())
+            .execute(&mut *tx.pg).await?;
+        }
+        Ok(())
+    }
+
     async fn previous(
         &self,
         tx: &mut authority::Tx,
@@ -159,6 +196,7 @@ impl Attempt<'_> {
                 .bind(&tx.id).bind(&run).bind(self.agent).bind(self.stage).bind(self.item).bind(&source).bind(self.generation)
                 .execute(&mut *tx.pg).await?;
             if linked.rows_affected() == 1 {
+                self.transfer_proofs(&mut tx, &source, &hashes).await?;
                 tx.commit(None).await?;
             } else {
                 sqlx::query("SELECT 1 FROM public.workflow_output_recovery_sources

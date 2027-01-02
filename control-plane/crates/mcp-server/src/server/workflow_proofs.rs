@@ -204,5 +204,37 @@ pub(crate) async fn download(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
+pub(crate) async fn present(
+    State(server): State<Arc<McpServer>>,
+    headers: HeaderMap,
+    Path((run, generation, name, digest)): Path<(RunId, i64, String, String)>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let read = caller(&server, &headers, run, false).await?;
+    let write = caller(&server, &headers, run, true).await?;
+    if read.principal != write.principal {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let _permit = READERS
+        .try_acquire()
+        .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+    let recipient = Recipient::Principal {
+        run_id: run,
+        principal_id: read.principal.id.clone(),
+    };
+    let id = db::repos::human_files::present_proof(
+        &server.pool,
+        &recipient,
+        generation,
+        &name,
+        &digest,
+        || read.current(),
+    )
+    .await
+    .map_err(|_| StatusCode::NOT_FOUND)?;
+    Ok(Json(
+        serde_json::json!({"schema_version":1,"version_id":id}),
+    ))
+}
+
 #[cfg(test)]
 mod tests;

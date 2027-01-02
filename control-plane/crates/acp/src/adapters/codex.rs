@@ -264,7 +264,6 @@ fn split_codex_model_effort(model: &str) -> (String, Option<String>) { let lower
 mod tests { use super::*; fn request_with_model_and_effort(model: Option<&str>, effort: Option<&str>) -> ExecutionRequest { ExecutionRequest {
             run_id: domain::ids::RunId::new(), stage_id: "stage_codex".into(), attempt_number: 1, agent_id: "agent_codex".into(), provider: "codex".into(),
             model: model.map(ToOwned::to_owned), effort: effort.map(ToOwned::to_owned), workspace_root: String::new(), prompt: "prompt".into(),
-            legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
             owner_kind: "stage_execution".into(),..crate::test_requests::execution_request() }}
     fn env_val<'a>(env: &'a [(String, String)], key: &str) -> &'a str {
         env.iter().find_map(|(k, v)| (k == key).then_some(v.as_str())).unwrap_or_else(|| panic!("missing env key {key}")) }

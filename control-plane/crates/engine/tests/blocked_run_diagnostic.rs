@@ -106,45 +106,5 @@ async fn diagnose_saved_p070_admission_and_escalation() {
         assert_eq!(error.to_string(), "project_trust_required");
         assert!(!trust_path.exists());
     }
-    let green: domain::ids::RunId = "0edb8156-f269-4920-bb26-543ceadde858".parse().unwrap();
-    let run = db::repos::runs::find_by_id(&pool, green)
-        .await
-        .unwrap()
-        .unwrap();
-    // Match the production resolver, which currently uses the shared artifact root.
-    let selection_path =
-        std::path::Path::new(&run.artifact_root).join("routing/agent-selection-plan.v1.json");
-    let selection: domain::routing::AgentSelectionPlanV1 =
-        serde_json::from_slice(&std::fs::read(selection_path).unwrap()).unwrap();
-    let artifacts = db::repos::artifacts::list_by_stage(&pool, green, "state_4_proposal_reviewed")
-        .await
-        .unwrap();
-    let available: Vec<_> = artifacts
-        .iter()
-        .map(|a| engine::proposal_review_router::AvailableArtifact {
-            artifact_id: a.id.to_string(),
-            agent_id: a.agent_id.clone(),
-            contract_id: a.contract_id.clone(),
-            file_path: a.file_path.clone(),
-        })
-        .collect();
-    let selected = engine::proposal_review_router::resolve_selected_outputs(
-        &selection,
-        &available,
-        "proposal_review_v1",
-    );
-    let paths: std::collections::BTreeSet<_> = selected
-        .selected_review_artifacts
-        .iter()
-        .map(|a| &a.file_path)
-        .collect();
-    println!(
-        "Green main: selected {} artifact identities from {} reviewers, but only {} mutable paths",
-        selected.selected_review_artifacts.len(),
-        selected.reviewer_count,
-        paths.len()
-    );
-    assert!(selected.selected_review_artifacts.len() > paths.len());
-    assert_eq!(paths.len(), 5);
     pool.close().await;
 }

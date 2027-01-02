@@ -35,10 +35,15 @@ pub(super) async fn observe(
     Ok(observation)
 }
 
-pub(super) async fn check_admission(pool: &PgPool, source: &Run) -> anyhow::Result<()> {
+pub(super) async fn check_admission(
+    pool: &PgPool,
+    source: &Run,
+    idle: &BTreeSet<String>,
+) -> anyhow::Result<()> {
     let id = source.id.to_string();
     let mut transaction = pool.begin().await?;
-    db::repos::run_continuations::ensure_quiescent_tx(&mut transaction, &id).await?;
+    let idle: Vec<String> = idle.iter().cloned().collect();
+    db::repos::run_continuations::ensure_quiescent_except_idle_tx(&mut transaction, &id, &idle).await?;
     transaction.rollback().await?;
     let outgoing: Option<String> = sqlx::query_scalar(
         "SELECT phase FROM run_continuations WHERE source_run_id=$1 AND phase<>'aborted'",
@@ -64,12 +69,13 @@ pub(super) async fn check_admission(pool: &PgPool, source: &Run) -> anyhow::Resu
         EXISTS(SELECT 1 FROM output_contract_repair_leases WHERE run_id=$1 AND lease_state<>'settled') OR
         EXISTS(SELECT 1 FROM main_sync_attempts WHERE run_id=$1 AND status NOT IN ('succeeded','no_op','conflicted','failed')) OR
         EXISTS(SELECT 1 FROM worktree_mutation_barriers WHERE run_id=$1 AND status IN ('pending','active')) OR
-        EXISTS(SELECT 1 FROM provider_sessions WHERE run_id=$1 AND process_fate<>'absent_verified' AND lifecycle_state<>'spawn_error_no_child') OR
+        EXISTS(SELECT 1 FROM provider_sessions WHERE run_id=$1 AND process_fate<>'absent_verified' AND lifecycle_state<>'spawn_error_no_child'
+            AND NOT (provider_session_id=ANY($2) AND process_fate='running' AND lifecycle_state='live')) OR
         EXISTS(SELECT 1 FROM provider_cancellation_intents WHERE provider_session_id IN (SELECT provider_session_id FROM provider_sessions WHERE run_id=$1) AND intent_state<>'settled') OR
         EXISTS(SELECT 1 FROM shutdown_signal_side_effects WHERE provider_session_id IN (SELECT provider_session_id FROM provider_sessions WHERE run_id=$1) AND intent_state NOT IN ('observed','suppressed')) OR
         EXISTS(SELECT 1 FROM shutdown_interrupted_receipts WHERE provider_session_id IN (SELECT provider_session_id FROM provider_sessions WHERE run_id=$1) AND recovered_at IS NULL) OR
         EXISTS(SELECT 1 FROM side_effects WHERE run_id=$1 AND status NOT IN ('settled','reconciled'))
-        "#).bind(&id).fetch_one(pool).await?;
+        "#).bind(&id).bind(&idle).fetch_one(pool).await?;
     ensure!(!busy, "source_busy");
     let headless: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM xcode_effect_attempts WHERE (owner_lineage=$1 OR forge.field(project_key,'$.canonical_path')=$2 OR substr(forge.field(project_key,'$.canonical_path'),1,length($2)+1)=$2||'/') AND state IN ('prepared','dispatched','unknown')) OR EXISTS(SELECT 1 FROM xcode_project_holds WHERE canonical_path=$2 OR substr(canonical_path,1,length($2)+1)=$2||'/')")
         .bind(&id).bind(source.worktree_root.as_deref().unwrap_or(&source.workspace_root)).fetch_one(pool).await?;

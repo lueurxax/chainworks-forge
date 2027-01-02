@@ -67,6 +67,9 @@ async fn stage(pool: &PgPool, run: RunId) -> StageExecutionId {
     let id = StageExecutionId::new();
     sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES ($1,$2,'implementation_gate','Gate','waiting_approval',$3)")
         .bind(id.to_string()).bind(run.to_string()).bind(Utc::now().to_rfc3339()).execute(pool).await.unwrap();
+    // A request is bound only while its run is active at this very gate.
+    sqlx::query("UPDATE runs SET current_state='implementation_gate',status='running' WHERE id=$1")
+        .bind(run.to_string()).execute(pool).await.unwrap();
     id
 }
 

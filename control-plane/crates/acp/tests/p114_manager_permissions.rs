@@ -140,11 +140,7 @@ async fn run_manager(file_mode: bool, ambient_proxy: &str, prompt_error: bool) -
         "stage_execution_id": StageExecutionId::new().to_string(),
         "stage_id": "state_5_proposal_refined", "agent_id": "proposal_writer", "provider": "codex",
         "workspace_root": workspace, "prompt": "Run the local permission fixture.",
-        "worktree_write_enabled": false, "expected_output_paths": writable,
-        "expected_outputs": [{"output_name":"fixture_output","output_role":"machine",
-            "target_path":declared,"display_label":"fixture","required":true,
-            "reuse_policy":"must_produce","max_bytes":1048576,"aggregate_acceptance_cap_bytes":1048576,
-            "authorized_roots":[],"source_generation_owner":"agent"}],
+        "worktree_write_enabled": false,
         "p079_repair_canonical_paths": writable, "keep_session_alive": false,
     }))?;
     let manager = AcpRuntimeManager::new_with_adapters(vec![Arc::new(CodexAdapter::new_with_binary(peer.to_string_lossy()))]);

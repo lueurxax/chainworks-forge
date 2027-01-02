@@ -3,20 +3,17 @@ use db::repos::{review_context, workflow_outputs};
 use domain::{ids::StageExecutionId, review_context::*};
 use serde_json::{json, Value};
 
-async fn fixture(
-    transport: &str,
-) -> Result<(
+async fn fixture() -> Result<(
     PgPool,
     tempfile::TempDir,
     domain::run::Run,
     String,
     DeliveryConfiguration,
 )> {
-    fixture_db(transport, false).await
+    fixture_db(false).await
 }
 
 async fn fixture_db(
-    transport: &str,
     persisted: bool,
 ) -> Result<(
     PgPool,
@@ -31,24 +28,21 @@ async fn fixture_db(
     } else {
         "".into()
     };
-    let pool = crate::pg_fixture::open(&url).await?;
-    db::writer::register_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone()))).await?;
-    let definition = format!(
-        r#"schema_version: 1
+    let pool = crate::pg_fixture::registered(&url).await?;
+    let definition = r#"schema_version: 1
 workflow:
   id: receipt_parity
   name: Receipt parity
   review_context_contract_version: v1
   execution:
-    artifact_transport: {transport}
+    artifact_transport: versioned_api
 initial_state: release
 states:
   release:
     label: Release
     type: end
     owner: system_delivery
-"#
-    );
+"#;
     let workflow_path = dir.path().join("workflow.yaml");
     let catalog_path = dir.path().join("agents.yaml");
     std::fs::write(&workflow_path, definition)?;
@@ -209,25 +203,44 @@ fn ok_release() -> ReleaseResult {
     }
 }
 
-async fn prepare_receipt(
+/// Publish the receipt the way a settled Connect step does.
+async fn publish_receipt(
     executor: &BackgroundExecutor,
     run: &domain::run::Run,
+    stage: &str,
     config: &DeliveryConfiguration,
-    release: &ReleaseResult,
     title: &str,
-) -> Result<(String, Option<String>)> {
-    let record = executor
-        .prepare_delivery_receipt_artifact_if_absent(
-            run, config, release, title, None, "release", "native", None,
-        )
+) -> Result<workflow_outputs::OutputVersion> {
+    let receipt = executor
+        .build_release_delivery_receipt(run, config, &ok_release(), title, None)
         .await?
         .context("native receipt was not prepared")?;
-    Ok((record.file_path, record.checksum_sha256))
+    let pool = &executor.pool;
+    let outputs = BTreeMap::from([
+        ("connect_upload_receipt".into(), "{}".into()),
+        ("release_bundle_manifest".into(), "{}".into()),
+    ]);
+    let request = workflow_outputs::CommitOutputs {
+        run_id: run.id,
+        stage_execution_id: stage,
+        agent_execution_id: None,
+        expected_generation: workflow_outputs::current_generation(pool, run.id).await?,
+        idempotency_key: "release:fixture",
+        inputs: &[],
+        outputs: &outputs,
+    };
+    let mut tx = db::writer::begin_repository_transaction(pool, "workflow_outputs.commit").await?;
+    crate::release::connect_recovery::publish_tx(&mut tx, &request, receipt).await?;
+    tx.commit().await?;
+    let head = workflow_outputs::current_generation(pool, run.id).await?;
+    workflow_outputs::read_at(pool, run.id, "delivery_receipt", head)
+        .await?
+        .context("accepted receipt is missing")
 }
 
 #[tokio::test]
 async fn review_context_native_receipt_builder_freezes_shared_readback() -> Result<()> {
-    let (pool, _dir, run, _stage, config) = fixture("files").await?;
+    let (pool, _dir, run, _stage, config) = fixture().await?;
     let executor = new_executor(&pool);
     let before = review_context::readback_json(&pool, run.id).await?;
     let release = ok_release();
@@ -249,27 +262,30 @@ async fn review_context_native_receipt_builder_freezes_shared_readback() -> Resu
 }
 
 #[tokio::test]
-async fn review_context_native_file_receipt_preserves_snapshot_and_original_source_authorization(
+async fn review_context_native_receipt_preserves_snapshot_and_original_source_authorization(
 ) -> Result<()> {
     use db::repos::review_source_access::{self, PolicyRule, Recipient, SourceProvenance};
-    use std::os::unix::fs::PermissionsExt;
-    let (pool, _dir, run, stage, config) = fixture("files").await?;
+    let (pool, _dir, run, stage, config) = fixture().await?;
     let executor = new_executor(&pool);
     let before = review_context::readback_json(&pool, run.id).await?;
-    let release = ok_release();
-    let (first_path, first_sha) =
-        prepare_receipt(&executor, &run, &config, &release, "Receipt parity").await?;
-    let accepted = workflow_outputs::read_artifact_uri(&pool, run.id, &first_path).await?;
+    let accepted = publish_receipt(&executor, &run, &stage, &config, "Receipt parity").await?;
     assert!(accepted.agent_execution_id.is_none());
     assert_eq!(accepted.stage_execution_id, stage);
     let receipt: Value = serde_json::from_str(&accepted.content)?;
     assert_eq!(receipt["review_context"], before);
-    assert_eq!(first_sha.as_deref(), Some(accepted.sha256.as_str()));
-    let canonical = executor.resolve_release_artifact_path(&run, "delivery_receipt");
-    assert_eq!(std::fs::read(&canonical)?, accepted.content.as_bytes());
-    assert_eq!(std::fs::metadata(&canonical)?.permissions().mode() & 0o777, 0o600);
-    // The accepted snapshot survives an interrupted artifact-index write and
-    // subsequent live package changes without rebuilding or replacing bytes.
+    let uri = format!(
+        "chainworks://runs/{}/workflow-outputs/{}/delivery_receipt",
+        run.id, accepted.generation
+    );
+    let indexed: Option<String> = sqlx::query_scalar(
+        "SELECT checksum_sha256 FROM artifacts WHERE run_id=$1 AND name='delivery_receipt' AND file_path=$2",
+    )
+    .bind(run.id.to_string())
+    .bind(&uri)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(indexed.as_deref(), Some(accepted.sha256.as_str()));
+    // Later live package changes must not alter the accepted snapshot.
     crate::review_context_handoff::observe_package_phase(
         &pool,
         run.id,
@@ -280,18 +296,9 @@ async fn review_context_native_file_receipt_preserves_snapshot_and_original_sour
     )
     .await?;
     assert_ne!(review_context::readback_json(&pool, run.id).await?, before);
-    let replay = prepare_receipt(&executor, &run, &config, &release, "Receipt parity").await?;
-    assert_eq!(replay, (first_path.clone(), first_sha.clone()));
-    assert_eq!(std::fs::read(&canonical)?, accepted.content.as_bytes());
-    let persisted = executor
-        .persist_delivery_receipt_if_absent(
-            &run, &config, &release, "Receipt parity", None, "release", "native", None,
-        )
-        .await?
-        .unwrap();
-    assert_eq!(persisted, first_path);
-    let reference =
-        review_source_access::workflow_reference_for_uri(&pool, run.id, &persisted).await?;
+    let reread = workflow_outputs::read_artifact_uri(&pool, run.id, &uri).await?;
+    assert_eq!((reread.content, reread.sha256), (accepted.content, accepted.sha256.clone()));
+    let reference = review_source_access::workflow_reference_for_uri(&pool, run.id, &uri).await?;
     let recipient = Recipient::Principal {
         run_id: run.id,
         principal_id: "receipt-reader".into(),
@@ -351,96 +358,34 @@ async fn review_context_native_file_receipt_preserves_snapshot_and_original_sour
 }
 
 #[tokio::test]
-async fn review_context_native_receipt_projection_uses_frozen_catalog_path_on_prepare_and_replay(
-) -> Result<()> {
-    let (pool, dir, run, _stage, config) = fixture("files").await?;
+async fn review_context_native_receipt_uses_the_frozen_catalog() -> Result<()> {
+    let (pool, _dir, run, _stage, config) = fixture().await?;
     let executor = new_executor(&pool);
-    let catalog = run.agent_catalog_yaml_path.as_deref().unwrap();
-    let frozen = std::fs::read_to_string(catalog)?;
-    std::fs::write(catalog, frozen.replace("frozen-delivery", "live-delivery"))?;
-    let old = dir.path().join("frozen-delivery/delivery-receipt.json");
-    let new = dir.path().join("live-delivery/delivery-receipt.json");
-    assert_eq!(
-        executor.resolve_release_artifact_path(&run, "delivery_receipt"),
-        new.display().to_string(),
-        "the compatibility resolver should still observe the live catalog"
-    );
     let release = ok_release();
-    let first = prepare_receipt(&executor, &run, &config, &release, "Receipt parity").await?;
-    let accepted = workflow_outputs::read_artifact_uri(&pool, run.id, &first.0).await?;
-    assert!(old.exists(), "native receipt must use its frozen projection path");
-    assert_eq!(std::fs::read(&old)?, accepted.content.as_bytes());
-    assert!(!new.exists());
-    std::fs::remove_file(&old)?;
-    std::fs::write(catalog, frozen.replace("frozen-delivery", "later-live-delivery"))?;
-    let replay = prepare_receipt(&executor, &run, &config, &release, "Receipt parity").await?;
-    assert_eq!(replay, first);
-    assert_eq!(std::fs::read(&old)?, accepted.content.as_bytes());
-    assert!(!dir.path().join("later-live-delivery/delivery-receipt.json").exists());
-    let mut invalid = run.clone();
+    let build = |run: domain::run::Run| {
+        let (executor, config, release) = (&executor, &config, &release);
+        async move {
+            let receipt = executor
+                .build_release_delivery_receipt(&run, config, release, "Receipt parity", None)
+                .await?
+                .context("native receipt was not prepared")?;
+            anyhow::Ok(serde_json::to_value(receipt)?["review_context"].clone())
+        }
+    };
+    let original = build(run.clone()).await?;
+    std::fs::write(run.agent_catalog_yaml_path.as_deref().unwrap(), "agents: changed")?;
+    assert_eq!(build(run.clone()).await?, original);
+    let mut invalid = run;
     invalid.catalog_snapshot_hash = Some("0".repeat(64));
-    assert!(executor
-        .prepare_review_context_delivery_artifact(&invalid, &config, &release, "Receipt parity", None, "release")
-        .await
-        .is_err());
-    assert_eq!(std::fs::read(&old)?, accepted.content.as_bytes());
-    assert_eq!(
-        workflow_outputs::current_generation(&pool, run.id).await?,
-        accepted.generation
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn review_context_native_receipt_partial_projection_failure_replays_accepted_bytes(
-) -> Result<()> {
-    use std::io::Write;
-    let (pool, _dir, run, _stage, config) = fixture("files").await?;
-    let executor = new_executor(&pool);
-    let release = ok_release();
-    let first = prepare_receipt(&executor, &run, &config, &release, "Receipt parity").await?;
-    let accepted = workflow_outputs::read_artifact_uri(&pool, run.id, &first.0).await?;
-    let path = executor.resolve_release_artifact_path(&run, "delivery_receipt");
-    std::fs::remove_file(&path)?;
-    let failure = super::review_context_receipt::write_projection_with(
-        &path,
-        &accepted.content,
-        |file, bytes| {
-            file.write_all(&bytes[..bytes.len() / 2])?;
-            Err(std::io::Error::other("injected receipt write interruption"))
-        },
-    );
-    assert!(failure.is_err());
-    assert!(
-        !Path::new(&path).exists(),
-        "interrupted receipt write must not expose a partial final projection"
-    );
-    let replay = prepare_receipt(&executor, &run, &config, &release, "Receipt parity").await?;
-    assert_eq!(replay, first);
-    assert_eq!(std::fs::read(&path)?, accepted.content.as_bytes());
-    std::fs::write(&path, b"foreign incomplete receipt")?;
-    assert!(executor
-        .prepare_delivery_receipt_artifact_if_absent(
-            &run, &config, &release, "Receipt parity", None, "release", "native", None,
-        )
-        .await
-        .is_err());
-    assert_eq!(std::fs::read(&path)?, b"foreign incomplete receipt");
-    assert_eq!(
-        workflow_outputs::current_generation(&pool, run.id).await?,
-        accepted.generation
-    );
+    assert!(build(invalid).await.is_err());
     Ok(())
 }
 
 #[tokio::test]
 async fn review_context_large_and_accumulated_decisions_freeze_complete_native_receipts(
 ) -> Result<()> {
-    for (transport, count, basis_bytes) in [
-        ("files", 5usize, 220 * 1024usize),
-        ("versioned_api", 40, 28 * 1024),
-    ] {
-        let (pool, dir, run, stage, config) = fixture_db(transport, true).await?;
+    for (count, basis_bytes) in [(5usize, 220 * 1024usize), (40, 28 * 1024)] {
+        let (pool, dir, run, stage, config) = fixture_db(true).await?;
         let mut plan = review_context::readback(&pool, run.id)
             .await?
             .passes
@@ -459,8 +404,12 @@ async fn review_context_large_and_accumulated_decisions_freeze_complete_native_r
             let payload = json!({"task_name":format!("reviewer{n}"),"agent_id":format!("reviewer{n}"),
                 "stage_execution_id":stage,"task_inputs":[],"task_outputs":[format!("reviewer_{n}")],
                 "workflow_output_generation":0,"workflow_output_execution":id,
-                "workflow_data_plane":"forge_api_v1","p058_claimed":{"agent_execution_id":id}});
-            sqlx::query("INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at) VALUES($1,'invoke_agent',$2,'running',$3,'release','now','now')")
+                "workflow_data_plane":"forge_api_v1","run_id":run.id,"stage_id":"release",
+                "p058_claimed":{"agent_execution_id":id,"artifact_claim_key":{
+                    "run_id":run.id,"stage_execution_id":stage,"owner_kind":"stage_execution",
+                    "owner_id":stage,"agent_execution_id":id,"source_work_item_id":id
+                }}});
+            sqlx::query("INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,attempt_count,created_at,scheduled_at) VALUES($1,'invoke_agent',$2,'running',$3,'release',1,'now','now')")
                 .bind(&id).bind(payload.to_string()).bind(run.id.to_string()).execute(&pool).await?;
             sqlx::query("INSERT INTO artifact_source_generation_claims(run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at) VALUES($1,$2,$2,$3,$3,'now','now')")
                 .bind(run.id.to_string()).bind(&stage).bind(&id).execute(&pool).await?;
@@ -506,23 +455,23 @@ async fn review_context_large_and_accumulated_decisions_freeze_complete_native_r
             let name = format!("reviewer_{}", n % 5);
             let body = json!({"review_item_decisions":[decision]}).to_string();
             let outputs = BTreeMap::from([(name.clone(), body.clone())]);
+            // Match normal publication. The routing decision must see the
+            // committed claim, then acceptance and its receipt share a writer.
+            sqlx::query("UPDATE work_items SET payload_json=(payload_json::jsonb||jsonb_build_object('workflow_output_generation',$1::bigint))::text WHERE id=$2")
+                .bind(n as i64+1).bind(agent_execution_id).execute(&pool).await?;
+            let request = workflow_outputs::CommitOutputs {
+                run_id: run.id,
+                stage_execution_id: &stage,
+                agent_execution_id: Some(agent_execution_id),
+                expected_generation: n as i64 + 1,
+                idempotency_key: &format!("decision-{n}"),
+                inputs: &[],
+                outputs: &outputs,
+            };
+            let prepared = workflow_outputs::prepare(&pool, &request).await?;
             let mut tx =
                 db::writer::begin_repository_transaction(&pool, "workflow_outputs.commit").await?;
-            sqlx::query("UPDATE work_items SET payload_json=(payload_json::jsonb||jsonb_build_object('workflow_output_generation',$1::text))::text WHERE id=$2")
-                .bind(n as i64+1).bind(agent_execution_id).execute(&mut **tx).await?;
-            let generation = workflow_outputs::commit_tx(
-                &mut tx,
-                &workflow_outputs::CommitOutputs {
-                    run_id: run.id,
-                    stage_execution_id: &stage,
-                    agent_execution_id: Some(agent_execution_id),
-                    expected_generation: n as i64 + 1,
-                    idempotency_key: &format!("decision-{n}"),
-                    inputs: &[],
-                    outputs: &outputs,
-                },
-            )
-            .await?;
+            let generation = workflow_outputs::commit_prepared_tx(&mut tx, &prepared).await?;
             let source = SourceReference {
                 run_id: run.id,
                 name,
@@ -553,20 +502,15 @@ async fn review_context_large_and_accumulated_decisions_freeze_complete_native_r
             db::evidence_spool::sha256_hex(&serde_json::to_vec(&expected)?)
         );
         assert!(serde_json::to_vec(&receipt)?.len() < 1024 * 1024);
-        if transport == "files" {
-            let (file_path, _) =
-                prepare_receipt(&executor, &run, &config, &release, "large history").await?;
-            let accepted =
-                workflow_outputs::read_artifact_uri(&pool, run.id, &file_path).await?;
-            assert_eq!(
-                serde_json::from_str::<Value>(&accepted.content)?["review_context"],
-                *manifest
-            );
-        }
+        let accepted = publish_receipt(&executor, &run, &stage, &config, "large history").await?;
+        assert_eq!(
+            serde_json::from_str::<Value>(&accepted.content)?["review_context"],
+            *manifest
+        );
         let digest = manifest["snapshot_sha256"].as_str().unwrap();
         drop(executor);
         pool.close().await;
-        let reopened = crate::pg_fixture::open(&format!(
+        let reopened = crate::pg_fixture::registered(&format!(
             "{}",
             dir.path().join("control.db").display()
         ))
@@ -583,6 +527,73 @@ async fn review_context_large_and_accumulated_decisions_freeze_complete_native_r
                     .await?;
             assert_eq!(part["page_sha256"], db::evidence_spool::sha256_hex(chunk));
         }
+    }
+    Ok(())
+}
+
+/// A refinement that returned nothing has no coverage to compare with the
+/// backlog. Its missing output must keep the provider failure that caused it.
+#[tokio::test]
+async fn refinement_without_output_keeps_its_provider_quota_failure() -> Result<()> {
+    let (pool, _dir, run, _stage, _config) = fixture().await?;
+    let executor = new_executor(&pool);
+    let declared = |name: &str| DeclaredOutput {
+        output_name: name.into(),
+        target_path: name.into(),
+        companion_output_name: None,
+        companion_path: None,
+        schema: None,
+        reuse_policy: None,
+    };
+    let capture = |body: Option<&str>| {
+        ["proposal_current", "proposal_feedback_coverage"].map(|name| CapturedOutput {
+            declared: declared(name),
+            machine_bytes: body.map(|b| b.as_bytes().to_vec()),
+            companion_bytes: None,
+        })
+    };
+    let summary = |captured: Vec<CapturedOutput>| {
+        let (executor, run) = (&executor, run.id);
+        async move {
+            executor
+                .validate_task_outputs_with_conflict_resolution_context(
+                    run,
+                    "state_5_proposal_refined",
+                    "proposal_writer",
+                    &captured,
+                    Some(0),
+                )
+                .await
+        }
+    };
+    let empty = summary(capture(None).into()).await?;
+    assert_eq!(
+        empty.failure_class,
+        Some(domain::validation::ValidationFailureClass::NoOutputProduced)
+    );
+    let facts = runtime_facts_for_execution_result(
+        domain::ids::AgentExecutionId::new(),
+        AgentStatus::Failed,
+        Some(&empty),
+        Some(classify_observation(
+            crate::failure_classifier::RuntimeFailureObservation::ProviderQuota {
+                retry_after: None,
+            },
+        )),
+        chrono::Utc::now(),
+        None,
+        None,
+        None,
+    );
+    assert_eq!(facts.failure_kind, Some(AgentFailureKind::ProviderQuota));
+    // Any produced output is still compared with the pinned backlog.
+    let mut partial = capture(None);
+    partial[0].machine_bytes = Some(b"proposal".to_vec());
+    for produced in [partial, capture(Some("{}"))] {
+        assert_eq!(
+            summary(produced.into()).await?.failure_class,
+            Some(domain::validation::ValidationFailureClass::OutputContractMismatch)
+        );
     }
     Ok(())
 }

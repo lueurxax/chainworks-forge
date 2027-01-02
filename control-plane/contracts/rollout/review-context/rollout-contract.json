@@ -112,10 +112,10 @@
     "mode": "stop_new_admissions_preserve_frozen_runs",
     "data_loss_risk": "none",
     "steps": [
-      "Disable review-context admission for new runs and retain their prior default mode.",
+      "Disable review-context admission for new runs.",
       "Keep accepted generations, source references, decisions and compatible readers for existing runs.",
       "Hold an existing writer when its pinned package cannot be verified or authorized; persist the affected generation and reason before dispatch.",
-      "Resume an existing run through its frozen transport after validation and authorization succeed; do not convert it to another mode automatically."
+      "Resume an existing run after validation and authorization succeed."
     ]
   },
   "decision_vocabulary": [

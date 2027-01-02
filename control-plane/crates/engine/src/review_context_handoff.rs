@@ -380,7 +380,7 @@ fn validate_split(content: &str) -> Result<()> {
 pub(crate) async fn conditional_writer_input(pool: &PgPool,
     run: RunId, stage: &StageExecution, plan: &RunPlan, task: &CompiledTask,
 ) -> Result<Option<(i64, InputRef)>> {
-    if !plan.versioned_outputs || enabled(plan) || task.conditional_inputs.is_empty() { return Ok(None); }
+    if enabled(plan) || task.conditional_inputs.is_empty() { return Ok(None); }
     let Some(cursor) = workflow_conflicts::get_transition_cursor(pool, run).await? else {
         ensure!(stage.stage_id == plan.initial_state && stage.iteration <= 1, "writer transition cursor missing");
         return Ok(None);
@@ -435,7 +435,6 @@ pub(crate) async fn pin_writer_transition(pool: &PgPool, run: RunId, from: &str,
 }
 
 pub(crate) async fn writer_transition(pool: &PgPool, run: RunId, from: &str, to: &str, selected: &str, plan: &RunPlan,) -> Result<Option<Value>> {
-    if !plan.versioned_outputs && !enabled(plan) { return Ok(None); }
     let Some(task) = plan.states.get(to).and_then(|state| { state.tasks.iter().find(|task| task.task_name == "refine_proposal") }) else { return Ok(None); };
     let binding = task.conditional_inputs.iter().find(|binding| {
         binding.from_state == from

@@ -37,7 +37,7 @@ async fn exercise_deployment() -> Result<()> {
             stderr_sha256: "d".repeat(64),
             started_at: now.clone(),
             completed_at: now,
-            runtime_proof: vec![fixture::lane("files"), fixture::lane("versioned_api")],
+            runtime_proof: vec![fixture::lane("versioned_api")],
         };
         admission::attest_gate_and_enable(&pool, 0, &receipt).await?;
         admission::check_admission(&pool, Some(1)).await?;

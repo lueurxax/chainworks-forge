@@ -1213,6 +1213,9 @@ protocol P031WorkflowReadStore: Sendable {
   func fetchArtifacts(runID: String) async throws -> [P031ArtifactReadModel]
   func fetchArtifactPayload(artifactID: String) async throws -> P031ArtifactReadModel
   func fetchTimelineRawDetail(handle: String) async throws -> P031TimelineRawDetailReadModel
+  func fetchHumanFile(versionID: String) async throws -> P117HumanFile?
+  /// The saved version of one approval. `nil` while it has none to open.
+  func fetchApprovalMaterialVersion(approvalID: String) async throws -> String?
   func fetchReportMetadata(runID: String) async throws -> [P031ReportMetadataReadModel]
   func fetchDaemonStatus() async throws -> P031DaemonStatusReadModel
   nonisolated func subscribeToRunStatus(runID: String) throws -> AsyncThrowingStream<P031RunStatusChangedReadModel, Error>
@@ -1221,12 +1224,20 @@ protocol P031WorkflowReadStore: Sendable {
   nonisolated func subscribeToRuntimeTimelineStream(runID: String) throws -> AsyncThrowingStream<P031RuntimeTimelineStreamItem, Error>
   nonisolated func subscribeToDaemonStatus() throws -> AsyncThrowingStream<P031DaemonStatusReadModel, Error>
 }
+extension P031WorkflowReadStore {
+  func fetchHumanFile(versionID: String) async throws -> P117HumanFile? {
+    throw P031GraphQLReadBoundaryError.missingData("P117HumanFile")
+  }
+  func fetchApprovalMaterialVersion(approvalID: String) async throws -> String? { nil }
+}
+
 
 enum P031RuntimeTimelineStreamItem: Sendable { case ready, event(P031RuntimeTimelineEventPresentation) }
 
 struct P031GraphQLDocumentSet: Equatable, Sendable {
   let ideas: String, runsHome: String, runDetail: String, stageDetail: String, stages: String
   let approvalInbox: String, artifacts: String, artifactPayload: String, timelineRawDetail: String
+  let humanFile: String, approvalMaterial: String
   let reportMetadata: String, daemonStatus: String, ideaTitle: String
   let runStatusChanged: String, runtimeStatusChanged: String, daemonStatusChanged: String
 }
@@ -1344,7 +1355,6 @@ enum P031GraphQLDocuments {
           executionMetas { agentExecutionId escalationLedgerId tierId tierKindRaw tierAttemptIndex triggerRaw digestVersion capacityProbeCounter createdAt updatedAt }
         }
       }
-      artifacts(runId: $runId) { id runId stageId sourceStageExecutionId sourceAgentExecutionId \(artifactMetadataFields) diagnosticId serverDebugDetail }
       approvalInbox(runId: $runId) { \(approvalFields) }
     }
     """
@@ -1365,16 +1375,42 @@ enum P031GraphQLDocuments {
     "mutation P072RejectApproval($approvalId: ID!, $reason: String!, $requestId: String!, $requestVersion: Int, $bundleSha256: String) { rejectApproval(approvalId: $approvalId, reason: $reason, requestId: $requestId, requestVersion: $requestVersion, bundleSha256: $bundleSha256) { approval { \(approvalFields) } journalId conflictResultCode } }"
 
   nonisolated static let artifacts =
-    "query P031Artifacts($runId: ID!) { artifacts(runId: $runId) { id runId stageId sourceStageExecutionId \(artifactMetadataFields) diagnosticId serverDebugDetail } }"
+    "query P031Artifacts($runId: ID!) { artifacts(runId: $runId) { id runId stageId sourceStageExecutionId sourceAgentExecutionId \(artifactMetadataFields) diagnosticId serverDebugDetail } }"
 
   nonisolated static let artifactPayload =
-    "query P031ArtifactPayload($artifactId: ID!) { artifact(id: $artifactId) { id runId stageId sourceStageExecutionId \(artifactMetadataFields) payloadText diagnosticId serverDebugDetail } }"
+    "query P031ArtifactPayload($artifactId: ID!) { artifact(id: $artifactId) { id runId stageId sourceStageExecutionId sourceAgentExecutionId \(artifactMetadataFields) payloadText diagnosticId serverDebugDetail } }"
 
   nonisolated static let timelineRawDetail =
     "query P031TimelineRawDetail($handle: ID!) { timelineRawDetail(handle: $handle) { status rawDetail rawDetailBytes rawDetailDigest errorReason } }"
 
+  nonisolated static let approvalMaterial =
+    "query P117ApprovalMaterial($approvalId: ID!) { approval(approvalId: $approvalId) { humanFileVersionId } }"
+
+  nonisolated static let humanFile = """
+    query P117HumanFile($versionId: ID!) {
+      humanFile(versionId: $versionId) {
+        versionId
+        title
+        publishedAt
+        approvalId
+        mimeType
+        sha256
+        byteLength
+        contentText
+        components {
+          componentId
+          title
+          mimeType
+          sha256
+          byteLength
+          streamUrl
+        }
+      }
+    }
+    """
+
   nonisolated static let reportMetadata =
-    "query P031ReportMetadata($runId: ID!) { artifacts: reportMetadata(runId: $runId) { id name format reportKind reportVersion freshnessState payloadAvailabilityState payloadUnavailableReasonCode diagnosticId serverDebugDetail } }"
+    "query P031ReportMetadata($runId: ID!) { reportMetadata(runId: $runId) { id name format reportKind reportVersion freshnessState payloadAvailabilityState payloadUnavailableReasonCode diagnosticId serverDebugDetail } }"
 
   nonisolated static let runStatusChanged =
     "subscription P031RunStatusChanged($runId: ID) { runStatusChanged(runId: $runId) { id status freshnessState projectionUpdatedAt projectionLag } }"
@@ -1398,7 +1434,8 @@ enum P031GraphQLDocuments {
   nonisolated static let defaultSet = P031GraphQLDocumentSet(
     ideas: ideas, runsHome: runsHome, runDetail: runDetail, stageDetail: stageDetail, stages: stages,
     approvalInbox: approvalInbox, artifacts: artifacts, artifactPayload: artifactPayload,
-    timelineRawDetail: timelineRawDetail, reportMetadata: reportMetadata, daemonStatus: daemonStatus,
+    timelineRawDetail: timelineRawDetail, humanFile: humanFile, approvalMaterial: approvalMaterial,
+    reportMetadata: reportMetadata, daemonStatus: daemonStatus,
     ideaTitle: ideaTitle, runStatusChanged: runStatusChanged, runtimeStatusChanged: runtimeStatusChanged,
     daemonStatusChanged: daemonStatusChanged
   )
@@ -1468,8 +1505,32 @@ struct P031GraphQLWorkflowReadStore<ReadTransport: P031GraphQLReadTransport, Sub
     try await readClient.executeField(P031TimelineRawDetailReadModel.self, field: "timelineRawDetail", operationName: "P031TimelineRawDetail", document: documents.timelineRawDetail, variables: ["handle": .string(handle)])
   }
 
+  func fetchHumanFile(versionID: String) async throws -> P117HumanFile? {
+    try await readClient.execute(HumanFilePayload.self, operationName: "P117HumanFile", document: documents.humanFile, variables: ["versionId": .string(versionID)]).humanFile
+  }
+
+  func fetchApprovalMaterialVersion(approvalID: String) async throws -> String? {
+    try await readClient.executeOptionalField(ApprovalMaterial.self, field: "approval", operationName: "P117ApprovalMaterial", document: documents.approvalMaterial, variables: ["approvalId": .string(approvalID)])?.humanFileVersionId
+  }
+
+  private struct ApprovalMaterial: Decodable { let humanFileVersionId: String? }
+
+  private struct HumanFilePayload: Decodable {
+    let humanFile: P117HumanFile?
+
+    private enum CodingKeys: String, CodingKey {
+      case humanFile
+    }
+
+    init(from decoder: Decoder) throws {
+      let container = try decoder.container(keyedBy: CodingKeys.self)
+      humanFile = try container.decode(P117HumanFile?.self, forKey: .humanFile)
+    }
+  }
+
   func fetchReportMetadata(runID: String) async throws -> [P031ReportMetadataReadModel] {
-    try await readClient.executeField([P031ReportMetadataReadModel].self, field: "artifacts", operationName: "P031ReportMetadata", document: documents.reportMetadata, variables: ["runId": .string(runID)]).filter(\.isReportMetadata)
+    // The dedicated reportMetadata field also returns JSON records with no reportKind.
+    try await readClient.executeField([P031ReportMetadataReadModel].self, field: "reportMetadata", operationName: "P031ReportMetadata", document: documents.reportMetadata, variables: ["runId": .string(runID)])
   }
 
   func fetchDaemonStatus() async throws -> P031DaemonStatusReadModel {
@@ -2536,12 +2597,7 @@ enum P031RunDetailPresenter {
     let run = detail.run
     let runRow = run.map(P031RunsHomePresenter.rowPresentation)
     let stageByExecutionID = Dictionary(uniqueKeysWithValues: detail.stages.map { ($0.id, $0) })
-    let stageWindowsByStageID = stageExecutionWindowsByStageID(detail.stages)
-    let artifactViewerRows = detail.ordinaryArtifacts.map { artifact in
-      let stage = artifact.sourceStageExecutionID.flatMap { stageByExecutionID[$0] }
-        ?? stageExecution(for: artifact, windowsByStageID: stageWindowsByStageID)
-      return P031ArtifactViewerPresenter.presentation(for: artifact, stage: stage)
-    }
+    let artifactViewerRows = artifactViewerRows(for: detail.ordinaryArtifacts, stages: detail.stages)
     return P031RunDetailPresentation(
       title: runRow?.title ?? "Run unavailable",
       runID: run?.id,
@@ -2645,6 +2701,21 @@ enum P031RunDetailPresenter {
       refreshFeedbackText: P031ReadRefreshPresenter.feedbackText(for: .runDetail),
       emptyStateTitle: nil, errorDescription: desc, rawStatus: "unavailable", failedStages: 0
     )
+  }
+
+  nonisolated static func artifactViewerRows(
+    for artifacts: [P031ArtifactReadModel], stages: [P031StageReadModel]
+  ) -> [P031ArtifactViewerPresentation] {
+    guard !artifacts.isEmpty else { return [] }
+    let stageByExecutionID = Dictionary(uniqueKeysWithValues: stages.map { ($0.id, $0) })
+    let stageWindows = stageExecutionWindowsByStageID(stages)
+    return artifacts.map { artifact in
+      let sourceStage = artifact.sourceStageExecutionID.flatMap { stageByExecutionID[$0] }
+      return P031ArtifactViewerPresenter.presentation(
+        for: artifact,
+        stage: sourceStage ?? stageExecution(for: artifact, windowsByStageID: stageWindows)
+      )
+    }
   }
 
   private nonisolated static func stageExecutionWindowsByStageID(_ stages: [P031StageReadModel]) -> [String: [P031StageExecutionWindow]] {
@@ -2994,6 +3065,17 @@ struct P031ThinWorkflowScreenCoordinator<Store: P031WorkflowReadStore>: Sendable
     await load(currentFreshness: currentFreshness, checkedAt: checkedAt, { try await store.fetchArtifacts(runID: runID) }, present: P031ArtifactListPresenter.presentation, onError: P031ArtifactListPresenter.errorPresentation)
   }
 
+  nonisolated func loadTimelineArtifactRows(runID: String) async -> [P031ArtifactViewerPresentation]? {
+    do {
+      let artifacts = try await store.fetchArtifacts(runID: runID).filter { !$0.isReportMetadata }
+      guard !artifacts.isEmpty else { return [] }
+      let stages = try await store.fetchStages(runID: runID)
+      return P031RunDetailPresenter.artifactViewerRows(for: artifacts, stages: stages)
+    } catch {
+      return nil
+    }
+  }
+
   nonisolated func loadArtifactPreview(artifactID: String) async -> P031ArtifactViewerPresentation? {
     ForgeLogger.ui.info("P031 artifact preview load start artifactID=\(artifactID)")
     do {
@@ -3009,6 +3091,22 @@ struct P031ThinWorkflowScreenCoordinator<Store: P031WorkflowReadStore>: Sendable
   nonisolated func resolveTimelineRawDetail(handle: String) async -> P031TimelineRawDetailReadModel {
     (try? await store.fetchTimelineRawDetail(handle: handle))
       ?? P031TimelineRawDetailReadModel(status: .unavailable, rawDetail: nil, rawDetailBytes: nil, rawDetailDigest: nil, errorReason: .storageUnavailable)
+  }
+
+  nonisolated func loadHumanFile(_ reference: P117HumanFileReference) async -> P117HumanReadResult<P117HumanFile> {
+    do {
+      if let file = try await store.fetchHumanFile(versionID: reference.versionID) {
+        return file.metadata.versionID == reference.versionID ? .value(file) : .failed
+      }
+      // Older material has the ID of its approval. Newer material has its own, which only the approval names.
+      guard case .approval(let approvalID) = reference,
+            let versionID = try await store.fetchApprovalMaterialVersion(approvalID: approvalID),
+            let file = try await store.fetchHumanFile(versionID: versionID) else { return .unavailable }
+      guard file.metadata.versionID == versionID, file.metadata.approvalID == approvalID else { return .failed }
+      return .value(file)
+    } catch {
+      return .failure(for: error)
+    }
   }
 
   nonisolated func loadReportMetadata(runID: String, currentFreshness: P031FreshnessSnapshot, checkedAt: Date = Date()) async -> P031ReportMetadataListPresentation {

@@ -22,6 +22,7 @@ async fn rar_seed_workflow_run(pool: &sqlx::PgPool, idea_id: IdeaId, run_id: Run
     run.current_state = Some(state_id.into());
     run.workflow_yaml_path = Some(test_workflow_yaml_path());
     run.agent_catalog_yaml_path = Some(test_agent_catalog_yaml_path());
+    complete_fixture_snapshot_quartet(&mut run);
     runs::insert(pool, &run).await.unwrap();
 }
 
@@ -44,10 +45,7 @@ async fn rar_enqueue_work(pool: &sqlx::PgPool, id: String, kind: WorkItemKind, r
 ) {
     let item = db::work_item::WorkItem { id, kind, payload_json: payload.to_string(), status, run_id: Some(run_id),
         stage_id: Some(stage_id.into()), created_at: now, scheduled_at: now, attempt_count, last_error, };
-    if item.kind == WorkItemKind::InvokeAgent && (item.status != WorkItemStatus::Pending || item.attempt_count != 0) {
-        let mut history = db::writer::begin_repository_transaction(pool, "test.retry_authority.historical_invoke").await.unwrap();
-        work_items::enqueue_tx(&mut history, &item).await.unwrap(); history.commit().await.unwrap();
-    } else { work_items::enqueue(pool, &item).await.unwrap(); }
+    enqueue_history(pool, &item).await;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -81,8 +79,6 @@ async fn p091_startup_orphan_repair_enforce_settles_retry_with_recovered_authori
 async fn targeted_blocked_review_synthesis_reuses_retry_stage() {
     use domain::artifact_contracts::IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID;
     let pool = test_pool().await; let tmp = tempfile::tempdir().unwrap(); let artifact_root = tmp.path().join(".chainworks");
-    let implementation_dir = artifact_root.join("implementation");
-    std::fs::create_dir_all(&implementation_dir).unwrap();
     let (idea_id, run_id, retry_stage_id) = new_stage_ids();
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
     let frozen = workflow::compiler::compile(&test_workflow_yaml_path(), &test_agent_catalog_yaml_path()).unwrap();
@@ -105,17 +101,12 @@ async fn targeted_blocked_review_synthesis_reuses_retry_stage() {
     rar_seed_active_authority(&pool, authority_id.clone(), run_id, "state_9_implementation_reviewed", retry_stage_id,
         RetryAuthorityEntryKind::FullStageRetry, Some("journal-targeted-review"), Some(&retry_stage_id.to_string()), None, Utc::now(),
     ).await;
-    let raw_path = implementation_dir.join("self-assessment.json");
     let raw = serde_json::json!({ "contract_id": IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID, "implementation_complete": true,
         "verification_green": false, "remaining_code_tasks": [], "handoff_tasks": [], "known_risks": [],
         "tests_run": [], "docs_impacted": []
     });
-    std::fs::write(&raw_path, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
-    let artifact = Artifact { stage_id: "state_10_implementation_refined".into(), agent_id: "code_writer".into(),
-        name: "implementation_self_assessment".into(), contract_id: IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID.into(),
-        file_path: raw_path.to_string_lossy().into_owned(), provider: "test".into(), ..crate::test_records::test_artifact(run_id) };
-    artifacts::insert(&pool, &artifact).await.unwrap();
-    activate_transition_assessment(&pool, &artifact, &raw).await;
+    let writer_stage = wt_writer_stage(&pool, run_id, "state_10_implementation_refined").await;
+    wt_accept_assessment(&pool, run_id, writer_stage, &raw).await;
     let payload = p091_advance_payload(run_id, "state_9_implementation_reviewed", retry_stage_id, &authority_id);
     make_retry_orchestrator(pool.clone(), 16).advance_run_from_payload(&payload).await.unwrap();
     let same_state = stages::list_by_run(&pool, run_id).await.unwrap().into_iter().filter(|s| s.stage_id == "state_9_implementation_reviewed").count();
@@ -235,7 +226,6 @@ async fn auto_contract_retry_authority_gap_recovery_completes_valid_legacy_invok
     seed_run_at(&pool, idea_id, run_id, RunStatus::Running, "stage_test").await;
     rar_seed_stage(&pool, stage_id, run_id, "stage_test", StageStatus::Running, 1, None, None, Some("auto_contract_output_retry:security_checker")).await;
     rar_insert_completed_exec(&pool, retry_exec_id, stage_id, "security_checker", "claude_acp", "claude", "sonnet", now).await;
-    seed_valid_output_facts(&pool, retry_exec_id, now).await;
     rar_enqueue_work(&pool, work_item_id.clone(), WorkItemKind::InvokeAgent, run_id, "stage_test", WorkItemStatus::Running, 1,
         serde_json::json!({ "run_id":run_id.to_string(),"stage_id":"stage_test","stage_execution_id":stage_id.to_string(),
             "agent_id":"security_checker","provider":"claude_acp", "p058_claimed":{"agent_execution_id":retry_exec_id.to_string()},
@@ -243,6 +233,7 @@ async fn auto_contract_retry_authority_gap_recovery_completes_valid_legacy_invok
         }),
         None, now,
     ).await;
+    seed_completed_retry_output(&pool, run_id, stage_id, retry_exec_id, &work_item_id, now).await;
     test_recovery_service(&pool, 8).run_startup_repair().await.unwrap();
     let authority = retry_stage_execution_authorities::find_active_by_target(&pool, stage_id).await.unwrap().expect("recovery should create missing authority");
     let item = stored_work_item(&pool, &work_item_id).await; let payload: serde_json::Value = serde_json::from_str(&item.payload_json).unwrap();
@@ -295,13 +286,14 @@ async fn check_stale_authority_recovery(has_source_claim: bool) {
 async fn terminal_targeted_advance_recovery_terminalizes_authority_and_clears_failure() {
     let pool = test_pool().await; let (idea_id, run_id, stage_id) = new_stage_ids();
     let (authority_id, advance_id) = (format!("p091-retry-authority:{stage_id}"), format!("advance-after-invoke:auto-contract-output-retry:{stage_id}:source"));
-    seed_run_at(&pool, idea_id, run_id, RunStatus::Blocked, "stage_test").await;
+    seed_run_at(&pool, idea_id, run_id, RunStatus::Running, "stage_test").await;
     rar_seed_stage(&pool, stage_id, run_id, "stage_test", StageStatus::Blocked, 1, None, None, Some("auto_contract_output_retry:security_checker")).await;
     insert_p091_authority_row(&pool, &authority_id, run_id, "stage_test", stage_id, "targeted_agent_retry", "active", Some("auto-contract-output-retry:legacy")).await;
     rar_enqueue_work(&pool, advance_id.clone(), WorkItemKind::AdvanceRun, run_id, "stage_test", WorkItemStatus::Failed, 1,
-        serde_json::json!({"schema_version":"advance_run_payload.v1","run_id":run_id.to_string(),"stage_id":"stage_test","target_stage_execution_id":stage_id.to_string(),"retry_authority_id":authority_id.clone(),"enqueue_reason":"post_invoke","reason":"invoke_agent_completed"}),
+        serde_json::json!({"schema_version":"advance_run_payload.v1","run_id":run_id.to_string(),"stage_id":"stage_test","target_stage_execution_id":stage_id.to_string(),"retry_authority_id":authority_id.clone(),"source_stage_execution_id":stage_id.to_string(),"source_invoke_work_item_id":format!("auto-contract-output-retry:{stage_id}:source"),"enqueue_reason":"post_invoke_completion","reason":"invoke_agent_completed"}),
         Some(format!("advance_run_target_unexpected_terminal: target stage {stage_id} is blocked while authority {authority_id} is active")), Utc::now(),
     ).await;
+    pg_test_support::execute!(&pool, "UPDATE runs SET status = 'blocked' WHERE id = $1", run_id.to_string());
     test_recovery_service(&pool, 8).run_startup_repair().await.unwrap();
     let authority = retry_stage_execution_authorities::find_by_id(&pool, &authority_id).await.unwrap().unwrap();
     let item = stored_work_item(&pool, &advance_id).await;
@@ -338,10 +330,12 @@ async fn p091_targeted_advance_uses_explicit_stage_execution_under_sibling_press
 async fn p091_completed_targeted_retry_advances_the_workflow() {
     let pool = test_pool().await; let (idea_id, run_id, target_id) = new_stage_ids(); let now = Utc::now();
     rar_seed_workflow_run(&pool, idea_id, run_id, "state_6_implementation_approval").await;
-    rar_seed_stage(&pool, target_id, run_id, "state_6_implementation_approval", StageStatus::Completed, 2, Some(now), Some("manual_gate"), None).await;
-    let mut approval = make_approval(run_id, "state_6_implementation_approval", ApprovalDecision::Granted);
-    approval.decided_at = Some(now);
+    rar_seed_stage(&pool, target_id, run_id, "state_6_implementation_approval", StageStatus::WaitingApproval, 2, Some(now), Some("manual_gate"), None).await;
+    insert_handoff_proposal(&pool, run_id, "# Proposal\n").await;
+    let approval = make_approval(run_id, "state_6_implementation_approval", ApprovalDecision::Requested);
     approvals::insert(&pool, &approval).await.unwrap();
+    approvals::resolve(&pool, approval.id, ApprovalDecision::Granted, now, None).await.unwrap();
+    stages::settle(&pool, target_id, StageSettlementKind::Completed, now).await.unwrap();
     let authority_id = "p091-completed-target-authority";
     rar_seed_active_authority(&pool, authority_id.into(), run_id, "state_6_implementation_approval", target_id, RetryAuthorityEntryKind::FullStageRetry, None, Some("advance-completed-target"), Some("invoke-completed-target"), now).await;
     let payload = domain::retry_authority::AdvanceRunPayloadV1::parse_value(&serde_json::json!({

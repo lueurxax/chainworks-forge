@@ -41,7 +41,7 @@ pub(crate) async fn approval(
     stage: StageExecutionId,
 ) -> Result<Option<String>> {
     let (manual, grant): (bool, Option<String>) = sqlx::query_as(
-        "SELECT COALESCE(s.stage_type='manual_gate',0),
+        "SELECT COALESCE(s.stage_type='manual_gate',false),
                 (SELECT p.id FROM approvals p JOIN workflow_gate_approval_attempts g ON g.approval_id=p.id
                  WHERE g.stage_execution_id=s.id AND p.run_id=r.id AND p.stage_id=s.stage_id
                    AND p.decision='granted' AND p.decided_at IS NOT NULL AND p.rowid=(

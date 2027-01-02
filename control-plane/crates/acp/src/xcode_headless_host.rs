@@ -117,9 +117,12 @@ fn select_service(expected: &ServiceGeneration, candidates: &[ServiceGeneration]
             && uuid::Uuid::parse_str(&candidate.boot_id).is_ok() && candidate.pid > 0 && candidate.start_sec > 0 && candidate.start_usec < 1_000_000,
         "headless_service_identity_unknown"); Ok(candidate.clone()) }
 fn confirm_generation(before: &ServiceGeneration, after: &ServiceGeneration) -> Result<()> { ensure!(before == after, "headless_service_generation_changed");
-    Ok(()) } fn tested_build(xcode: &str, bundle: &str, source: &str) -> Result<String> { ensure!(
-        xcode == "27A266a" && bundle == "1.0" && source == "25317000000000000",
-        "headless_unsupported_installation: update the tested contract before admission"); Ok(format!("{bundle}/{source}")) }
+    Ok(()) } fn observed_service_build(xcode: &str, bundle: &str, source: &str) -> Result<String> { ensure!(
+        domain::xcode_contract::valid_xcode_build(xcode)
+            && domain::xcode_contract::valid_service_version(bundle)
+            && domain::xcode_contract::valid_service_version(source),
+        "headless_installation_metadata_unknown"
+    ); Ok(format!("{bundle}/{source}")) }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)] struct CommandEnvironment { home: PathBuf, account: String, tmpdir: PathBuf, developer: Option<PathBuf>, }
 async fn metadata(environment: &CommandEnvironment, path: &Path, args: &[&std::ffi::OsStr],) -> Result<(bool, Vec<u8>, Vec<u8>)> {
     use std::{ process::Stdio, sync::atomic::{AtomicUsize, Ordering}, time::Duration, }; use tokio::io::{AsyncRead, AsyncReadExt};
@@ -197,7 +200,7 @@ async fn metadata(environment: &CommandEnvironment, path: &Path, args: &[&std::f
         ensure!(bundle_id == SERVICE_BUNDLE_ID && executable_name == "Xcode Service", "headless_service_bundle_identity");
         let source = plist(environment, &service.join("version.plist"), "SourceVersion").await?;
         let xcode_build = plist(environment, &developer.parent().context("headless_developer_unknown")?.join("version.plist"), "ProductBuildVersion",).await?;
-        let build = tested_build(&xcode_build, &bundle_version, &source)?; let executable = service.join("MacOS/Xcode Service").canonicalize()?;
+        let build = observed_service_build(&xcode_build, &bundle_version, &source)?; let executable = service.join("MacOS/Xcode Service").canonicalize()?;
         ensure!(executable.starts_with(developer) && executable.is_file(), "headless_service_executable"); Ok(ServiceGeneration {
             uid: unsafe { libc::geteuid() }, pid: 0, start_sec: 0, start_usec: 0, boot_id: boot_identity()?, developer_dir: developer.clone(),
             executable, bundle_id, build, xcode_build, }) } async fn selected_environment() -> Result<CommandEnvironment> {
@@ -349,9 +352,25 @@ async fn metadata(environment: &CommandEnvironment, path: &Path, args: &[&std::f
             std::future::pending::<Result<ServiceStartupObservation>>() }).await.unwrap_err();
         assert_eq!((error.to_string().as_str(), tokio::time::Instant::now(), calls), ("headless_service_startup_outcome_unknown", deadline, 1)); } #[test]
     fn observed_bundle_version_is_not_mcp_server_version() {
-        assert_eq!(tested_build("27A266a", "1.0", "25317000000000000").unwrap(), "1.0/25317000000000000"); for (xcode, bundle, source) in [
-            ("future", "1.0", "25317000000000000"), ("27A266a", "25317", "25317000000000000"), ("27A266a", "1.0", "25318000000000000"),
-        ] { assert!(tested_build(xcode, bundle, source).is_err()); }} #[test] fn observed_status_uses_nested_flags_and_paths_not_workspace_ids() {
+        for (xcode, bundle, source) in [
+            ("27A266a", "1.0", "25317000000000000"),
+            ("27B52", "1.0", "25464000000000000"),
+            ("35F201b", "8.3.2", "123456700000000"),
+        ] {
+            assert_eq!(
+                observed_service_build(xcode, bundle, source).unwrap(),
+                format!("{bundle}/{source}")
+            );
+        }
+        for (xcode, bundle, source) in [
+            ("future", "1.0", "25317000000000000"), ("", "1.0", "123"),
+            ("27B52 ", "1.0", "123"),
+            ("27B52", "", "123"),
+            ("27B52", "1/2", "123"),
+            ("27B52", "1.0", "unknown"),
+            ("27B52", "1.0", "12\n"),
+            ("27B52", "1.0", ""),
+        ] { assert!(observed_service_build(xcode, bundle, source).is_err()); }} #[test] fn observed_status_uses_nested_flags_and_paths_not_workspace_ids() {
         assert!(status_projects(&serde_json::to_vec(&status()).unwrap()).unwrap().is_empty()); let temp = tempfile::tempdir().unwrap();
         let project = create_bundle(temp.path(), "Fixture.xcodeproj", "project.pbxproj"); let mut value = status();
         value["openWorkspaces"] = json!([{"path":project,"displayName":"Fixture","activeSchemeName":"Fixture"}]);

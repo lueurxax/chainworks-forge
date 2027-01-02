@@ -22,7 +22,14 @@ macro_rules! assert_err_is {
     ($result: expr, $ty: ty, $pat: pat) => { assert!(matches!($result.unwrap_err().downcast_ref::<$ty>(), Some($pat))); };
 }
 
-async fn reopen_pool(url: &str) -> Result<sqlx::PgPool> { crate::pg_fixture::registered(url).await }
+// Close the old owner first so the reopen is a real restart of the same store.
+async fn reopen(f: Fixture, url: &str) -> Result<Fixture> {
+    f.pool.close().await;
+    Ok(Fixture {
+        pool: crate::pg_fixture::registered(url).await?,
+        ..f
+    })
+}
 
 async fn seed_root(url: &str) -> Result<(Fixture, DraftRevision)> {
     let f = Fixture::seed(url).await?; let root = import_submission(&f.pool, &f.basis).await?;
@@ -72,8 +79,8 @@ async fn restart_execution(f: &Fixture, previous: &str) -> Result<String> {
         .bind(&current).bind(previous).execute(&f.pool).await?;
     sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES ($1,$2,$3,'proposal_writer','test','running','now')")
         .bind(&current).bind(&f.stage).bind(&f.stage).execute(&f.pool).await?;
-    sqlx::query("UPDATE work_items SET attempt_count=MAX(2,attempt_count+1),payload_json=(payload_json::jsonb||jsonb_build_object('workflow_output_execution',$1::text,'p058_claimed.agent_execution_id',$2))::text WHERE id=$3")
-        .bind(&current).bind(&current).bind(&f.agent).execute(&f.pool).await?;
+    sqlx::query("UPDATE work_items SET attempt_count=GREATEST(2,attempt_count+1),payload_json=(payload_json::jsonb||jsonb_build_object('workflow_output_execution',$1::text,'p058_claimed',$2::text::jsonb))::text WHERE id=$3")
+        .bind(&current).bind(Fixture::claimed(f.basis.run_id, &f.stage, &current, &f.agent).to_string()).bind(&f.agent).execute(&f.pool).await?;
     sqlx::query("INSERT INTO artifact_source_generation_claims(run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at) VALUES ($1,$2,$2,$3,$4,'now','now')")
         .bind(f.basis.run_id.to_string()).bind(&f.stage).bind(&current).bind(&f.agent).execute(&f.pool).await?;
     Ok(current)
@@ -173,7 +180,7 @@ async fn two_immutable_edits_replay_after_restart_and_private_publication_bounda
     assert_eq!(outputs::current_generation(&f.pool, f.basis.run_id).await?, 1);
     assert!(outputs::read_at(&f.pool, f.basis.run_id, "proposal_current", 1).await?.is_none());
 
-    let reopened = reopen_pool(&url).await?; assert_eq!(amend(&reopened, &req).await?, receipt); let mut altered = req.clone();
+    let f = reopen(f, &url).await?; assert_eq!(amend(&f.pool, &req).await?, receipt); let mut altered = req.clone();
     altered.operations = vec![replace("/decision", json!("changed"))]; assert!(amend(&f.pool, &altered).await.is_err()); let mut stale = req.clone();
     stale.idempotency_key = "stale".into(); assert!(amend(&f.pool, &stale).await.is_err());
 
@@ -182,7 +189,7 @@ async fn two_immutable_edits_replay_after_restart_and_private_publication_bounda
     assert_eq!(serde_json::from_str::<Value>(&f.tip().await?.outputs["proposal_revision_summary"])?["decision"], "second");
     save_checks(&f, &second.draft_revision_id, json!({"passed": true, "output_hashes": second.output_hashes, "output_results": []})).await?;
     let checks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM workflow_proposal_draft_checks WHERE draft_revision_id=$1").bind(second.draft_revision_id)
-        .fetch_one(&reopened).await?;
+        .fetch_one(&f.pool).await?;
     assert_eq!(checks, 1);
     Ok(())
 }
@@ -343,6 +350,20 @@ async fn competing_amendments_cas_and_replay_after_execution_completion() -> Res
 }
 
 #[tokio::test]
+async fn run_report_shows_the_latest_recorded_draft_check() -> Result<()> {
+    let (f, root) = seed_root("").await?;
+    assert_eq!(summary(&f.pool, f.basis.run_id).await?["revisions"][0]["checks_passed"], Value::Null);
+    for passed in [false, true] {
+        let checks = json!({"passed": passed, "check_version": "p114_refinement_v1", "output_hashes": root.output_hashes});
+        save_checks(&f, &root.draft_revision_id, checks).await?;
+        let report = summary(&f.pool, f.basis.run_id).await?;
+        assert_eq!(report["revisions"][0]["checks_passed"], passed);
+        assert_eq!(report["revisions"][0]["check_version"], "p114_refinement_v1");
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn settlement_rechecks_private_tip_inside_writer_transaction() -> Result<()> {
     let (f, root) = seed_root("").await?; let grant = grant_paths(&f, &root.draft_revision_id, &["/decision"]).await?;
     let child = amend_decision(&f, &root, &grant, "child", json!("fixed")).await?;
@@ -360,13 +381,13 @@ async fn settlement_rechecks_private_tip_inside_writer_transaction() -> Result<(
 async fn provider_send_fence_survives_restart_and_reports_redacted_attempts() -> Result<()> {
     let dir = tempfile::tempdir()?; let url = format!("{}", dir.path().join("dispatch.sqlite").display()); let (f, root) = seed_root(&url).await?;
     let grant = grant_paths(&f, &root.draft_revision_id, &["/decision"]).await?; assert!(reserve_provider_send(&f.pool, &grant).await?);
-    let reopened = reopen_pool(&url).await?; assert!(!reserve_provider_send(&reopened, &grant).await?);
+    let f = reopen(f, &url).await?; assert!(!reserve_provider_send(&f.pool, &grant).await?);
     let result = json!({"status": "failed", "duration_ms": 123, "usage": {"input_tokens": 50, "output_tokens": 7}});
-    finish_provider_send(&reopened, &grant.grant_id, &result).await?; finish_provider_send(&reopened, &grant.grant_id, &result).await?;
-    assert!(finish_provider_send(&reopened, &grant.grant_id, &json!({"status": "succeeded"})).await.is_err());
-    let text = serde_json::to_string(&summary(&reopened, f.basis.run_id).await?)?;
+    finish_provider_send(&f.pool, &grant.grant_id, &result).await?; finish_provider_send(&f.pool, &grant.grant_id, &result).await?;
+    assert!(finish_provider_send(&f.pool, &grant.grant_id, &json!({"status": "succeeded"})).await.is_err());
+    let text = serde_json::to_string(&summary(&f.pool, f.basis.run_id).await?)?;
     assert!(!text.contains("old unique text") && !text.contains("source_issue_ids") && text.contains("123"));
-    assert_eq!(count_dispatches(&reopened, f.basis.run_id).await?, 1);
+    assert_eq!(count_dispatches(&f.pool, f.basis.run_id).await?, 1);
     Ok(())
 }
 
@@ -395,8 +416,9 @@ async fn new_stage_retry_requires_an_engine_bound_original_root() -> Result<()> 
         .bind(&stage).bind(&f.stage).execute(&f.pool).await?;
     sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES ($1,$2,$2,'proposal_writer','test','running','later')")
         .bind(&agent).bind(&stage).execute(&f.pool).await?;
-    sqlx::query("INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at) SELECT $1,kind,(payload_json::jsonb||jsonb_build_object('stage_execution_id',$2,'workflow_output_execution',$1::text,'p058_claimed.agent_execution_id',$1::text))::text,'running',run_id,stage_id,'later','later' FROM work_items WHERE id=$3")
-        .bind(&agent).bind(&stage).bind(&f.agent).execute(&f.pool).await?;
+    sqlx::query("INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,attempt_count,created_at,scheduled_at) SELECT $1,kind,(payload_json::jsonb||jsonb_build_object('stage_execution_id',$2::text,'workflow_output_execution',$1::text,'p058_claimed',$4::text::jsonb))::text,'running',run_id,stage_id,1,'later','later' FROM work_items WHERE id=$3")
+        .bind(&agent).bind(&stage).bind(&f.agent).bind(Fixture::claimed(f.basis.run_id, &stage, &agent, &agent).to_string())
+        .execute(&f.pool).await?;
     sqlx::query("INSERT INTO artifact_source_generation_claims(run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at) VALUES ($1,$2,$2,$3,$3,'later','later')")
         .bind(f.basis.run_id.to_string()).bind(&stage).bind(&agent).execute(&f.pool).await?;
 
@@ -435,8 +457,8 @@ async fn engine_retry_links_original_source_and_current_settling_execution() -> 
     let mut payload: Value = serde_json::from_str(
         &sqlx::query_scalar::<_, String>("SELECT payload_json FROM work_items WHERE id=$1").bind(&f.agent).fetch_one(&f.pool).await?,
     )?;
-    payload["workflow_output_execution"] = json!(retry); payload["p058_claimed"]["agent_execution_id"] = json!(retry);
-    sqlx::query("INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at) VALUES ($1,'invoke_agent',$2,'running',$3,'refine','now','now')")
+    payload["workflow_output_execution"] = json!(retry); payload["p058_claimed"] = Fixture::claimed(f.basis.run_id, &f.stage, &retry, &retry);
+    sqlx::query("INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,attempt_count,created_at,scheduled_at) VALUES ($1,'invoke_agent',$2,'running',$3,'refine',1,'now','now')")
         .bind(&retry).bind(payload.to_string()).bind(f.basis.run_id.to_string()).execute(&f.pool).await?;
     sqlx::query("INSERT INTO artifact_source_generation_claims(run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at) VALUES ($1,$2,$2,$3,$3,'now','now')")
         .bind(f.basis.run_id.to_string()).bind(&f.stage).bind(&retry).execute(&f.pool).await?;
@@ -452,9 +474,11 @@ async fn engine_retry_links_original_source_and_current_settling_execution() -> 
 #[tokio::test]
 async fn adding_an_absent_required_input_cannot_reuse_old_manifest() -> Result<()> {
     let (f, _) = seed_root("").await?;
-    sqlx::query("UPDATE work_items SET payload_json=(payload_json::jsonb||jsonb_build_object('task_inputs',json('[\"score_lift_backlog\",\"new_missing_input\"]')))::text WHERE id=$1")
+    sqlx::query("UPDATE work_items SET payload_json=(payload_json::jsonb||jsonb_build_object('task_inputs','[\"score_lift_backlog\",\"new_missing_input\"]'::jsonb))::text WHERE id=$1")
         .bind(&f.agent).execute(&f.pool).await?;
-    assert!(f.tip().await.is_err());
+    assert!(f.tip().await.is_err(),
+        "absent inputs are part of the frozen read set even without hashes"
+    );
     Ok(())
 }
 
@@ -473,7 +497,7 @@ async fn json_test_compares_numbers_mathematically_without_large_integer_roundin
 async fn retry_prompt_does_not_read_old_bytes_when_an_absent_input_is_added() -> Result<()> {
     let f = Fixture::seed("").await?; let current = restart_execution(&f, &f.agent).await?;
     assert!(outputs::latest_submission_for_task(&f.pool, f.basis.run_id, "refine", "proposal_writer", "refine_proposal", &current).await?.is_some());
-    sqlx::query("UPDATE work_items SET payload_json=(payload_json::jsonb||jsonb_build_object('task_inputs',json('[\"score_lift_backlog\",\"new_absent_input\"]')))::text WHERE id=$1")
+    sqlx::query("UPDATE work_items SET payload_json=(payload_json::jsonb||jsonb_build_object('task_inputs','[\"score_lift_backlog\",\"new_absent_input\"]'::jsonb))::text WHERE id=$1")
         .bind(&f.agent).execute(&f.pool).await?;
     assert!(outputs::latest_submission_for_task(&f.pool, f.basis.run_id, "refine", "proposal_writer", "refine_proposal", &current).await?.is_none());
     Ok(())

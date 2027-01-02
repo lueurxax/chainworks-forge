@@ -11,7 +11,7 @@ use super::{manifest::db_digest, read_manifest, ManifestV1, PreviewOptions, Work
 
 pub struct ResolutionEvidence { pub approval_id: ApprovalId, pub stage: StageExecutionId, pub evidence: ApprovalEvidenceV1, }
 
-async fn context(pool: &PgPool, run: RunId,) -> Result<Option<(Run, run_continuations::Continuation, ManifestV1)>> {
+pub(super) async fn context(pool: &PgPool, run: RunId,) -> Result<Option<(Run, run_continuations::Continuation, ManifestV1)>> {
     let Some(operation) = run_continuations::links(pool, &run.to_string()).await?.incoming
     else { return Ok(None); };
     let current = runs::find_by_id(pool, run).await?.context("stale_approval_binding: run missing")?;
@@ -62,15 +62,23 @@ pub async fn is_declared_gate(pool: &PgPool, run: RunId, logical_stage: &str) ->
     Ok(context(pool, run).await?.is_some_and(|(_, _, manifest)| manifest.target.profile.approval_state == logical_stage))
 }
 
-/// All ordinary gates keep their existing behavior except the declared P039 gate.
-pub async fn create(pool: &PgPool, approval: &Approval, stage: StageExecutionId) -> Result<()> {
-    if let Some((run, operation, manifest)) = context(pool, approval.run_id).await? {
-        if manifest.target.profile.approval_state == approval.stage_id {
-            let evidence = evidence(pool, &run, &operation, &manifest, None).await?;
-            return bindings::create(pool, approval, stage, &evidence).await;
-        }
+/// Only the declared gate of an activated successor needs this evidence.
+/// The durable waiting stage lets repair_missing recover an interrupted
+/// publication. The request, evidence and inbox must commit together.
+pub(crate) async fn enter_if_bound(pool: &PgPool, approval: &Approval, stage: StageExecutionId) -> Result<bool> {
+    let Some((run, operation, manifest)) = context(pool, approval.run_id).await? else {
+        return Ok(false);
+    };
+    if manifest.target.profile.approval_state != approval.stage_id {
+        return Ok(false);
     }
-    approvals::insert(pool, approval).await
+    let fresh = evidence(pool, &run, &operation, &manifest, None).await?;
+    stages::update_status(pool, stage, domain::stage::StageStatus::WaitingApproval).await?;
+    ensure!(
+        bindings::repair_missing(pool, approval, stage, &fresh).await?,
+        "stale_approval_binding: request already published"
+    );
+    Ok(true)
 }
 
 /// Ordinary retry of the stage-status/request-publication crash gap. Never
@@ -143,15 +151,15 @@ pub async fn before_dispatch(pool: &PgPool, stage: &StageExecution) -> Result<()
     let Some((run, _, manifest)) = context(pool, stage.run_id).await? else { return Ok(()); };
     if stage.stage_id != manifest.target.profile.preparation_state { return Ok(()); }
     let binding = bindings::current(pool, run.id, &manifest.target.profile.approval_state).await?.context("stale_approval_binding: entry missing")?;
-    let snapshot = snapshot_identity(pool, &run, &manifest).await?;
+    let snapshot = snapshot_identity(pool, &run).await?;
     bindings::pin_snapshot(pool,
         binding.approval_id.parse()?, binding.consumed_transition_id.as_deref().context("stale_approval_binding: entry missing")?, &snapshot, &stage.stage_id,
     ).await
 }
 
-async fn snapshot_identity(pool: &PgPool, run: &Run, manifest: &ManifestV1) -> Result<String> {
+async fn snapshot_identity(pool: &PgPool, run: &Run) -> Result<String> {
     let super::inputs::OutputResolution::Output(snapshot) =
-        super::inputs::output_for_predicate(pool, run, &manifest.target.plan, "approved_proposal").await?
+        super::inputs::output_for_predicate(pool, run, "approved_proposal").await?
     else { anyhow::bail!("stale_approval_binding: snapshot missing"); };
     ensure!(snapshot.origin == super::inputs::InputOrigin::ApprovalSnapshot, "stale_approval_binding: snapshot origin");
     Ok(snapshot.artifact_id.context("stale_approval_binding: snapshot identity")?.to_string())
@@ -166,7 +174,7 @@ pub async fn owns_preparation_snapshot(pool: &PgPool, run_id: RunId, logical_sta
     { return Ok(false); }
     ensure!(run.current_state.as_deref() == Some(logical_stage), "stale_approval_binding: preparation outside current entry");
     let binding = bindings::current(pool, run.id, &manifest.target.profile.approval_state).await?.context("stale_approval_binding: entry missing")?;
-    let snapshot = snapshot_identity(pool, &run, &manifest).await?;
+    let snapshot = snapshot_identity(pool, &run).await?;
     ensure!(binding.snapshot_artifact_id.as_deref() == Some(snapshot.as_str()), "stale_approval_binding: preparation snapshot identity");
     Ok(true)
 }
@@ -180,7 +188,7 @@ pub async fn before_execution(pool: &PgPool, req: &acp::ExecutionRequest) -> Res
     ensure!(stage.run_id == run.id && stage.stage_id == req.stage_id, "stale_approval_binding: execution owner");
     authorize_snapshot(pool, &stage).await?;
     let binding = bindings::current(pool, run.id, &manifest.target.profile.approval_state).await?.context("stale_approval_binding: entry missing")?;
-    let snapshot = snapshot_identity(pool, &run, &manifest).await?;
+    let snapshot = snapshot_identity(pool, &run).await?;
     let original: ApprovalEvidenceV1 = serde_json::from_str(&binding.evidence_json)?;
     let fresh = evidence(pool, &run, &operation, &manifest, binding.first_execution_started_at.as_ref().map(|_| original.code_sha256),).await?;
     bindings::admit_execution(pool,

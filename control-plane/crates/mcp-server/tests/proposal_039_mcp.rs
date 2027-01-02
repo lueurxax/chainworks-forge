@@ -687,7 +687,6 @@ async fn p039_malformed_service_output_is_redacted_internal_never_accepted() {
 
 mod activation_lost_ack {
     use super::*;
-    use domain::run_carry_forward::ContentDigest;
     use engine::run_carry_forward::{CarryForwardService, ServiceConfig};
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -765,25 +764,20 @@ mod activation_lost_ack {
             }
             let meta_rel = format!(".chainworks/runs/{SOURCE}");
             let meta = root.join(&meta_rel);
-            fs::create_dir_all(meta.join("proposals/current")).unwrap();
-            let seed = serde_json::to_vec(&json!({"title":"Bounded activation acknowledgement proof","rollout_contract_v1":contract})).unwrap();
-            let seed_path = meta.join("proposals/current/proposal.md");
-            fs::write(&seed_path, &seed).unwrap();
+            fs::create_dir_all(&meta).unwrap();
+            let seed = serde_json::to_string(&json!({"title":"Bounded activation acknowledgement proof","rollout_contract_v1":contract})).unwrap();
             let delivery = json!({"repo_identifier":"fixture-repository","repo_root":root,"base_branch":"HEAD","worktree_base_path":owned,"target_branch":"fixture-delivery","release_target_id":"fixture","release_mode":"sandbox"}).to_string();
             let db_url = format!("{}", base.join("fixture.db").display());
-            let pool = pg_fixture::open(&db_url).await.unwrap();
-            db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone()))).await.unwrap();
+            let pool = pg_fixture::registered(&db_url).await.unwrap();
             sqlx::query("INSERT INTO ideas(id,title,body,workspace_root_path,created_at) VALUES ($1,'Source','Body',$2,'2026-09-20T00:00:00Z')")
                 .bind(SOURCE).bind(root.to_str().unwrap()).execute(&pool).await.unwrap();
-            sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state,worktree_root,chainworks_meta_root,workflow_yaml_path,agent_catalog_yaml_path,delivery_configuration_json) VALUES ($1,$2,'blocked','proposal_to_release','Workflow',$3,$4,'2026-09-20T00:00:00Z','state_7_implementation_started',$5,$6,$7,$8,$9)")
+            let frozen = workflow::compiler::compile_for_new_run_v1(workflow.to_str().unwrap(), catalog.to_str().unwrap()).unwrap().into_plan();
+            sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state,worktree_root,chainworks_meta_root,workflow_snapshot_json,catalog_snapshot_json,workflow_snapshot_hash,catalog_snapshot_hash,agent_catalog_yaml_path,delivery_configuration_json) VALUES ($1,$2,'blocked','proposal_to_release','Workflow',$3,$4,'2026-09-20T00:00:00Z','state_7_implementation_started',$5,$6,$7,$8,$9,$10,$11,$12)")
                 .bind(SOURCE).bind(SOURCE).bind(root.to_str().unwrap()).bind(meta.to_str().unwrap())
-                .bind(root.to_str().unwrap()).bind(&meta_rel).bind(workflow.to_str().unwrap())
-                .bind(catalog.to_str().unwrap()).bind(&delivery).execute(&pool).await.unwrap();
-            let source = db::repos::runs::find_by_id(&pool, SOURCE.parse().unwrap()).await.unwrap().unwrap();
-            let frozen = engine::command_handler::compile_run_plan_for_run(&source).unwrap().unwrap();
-            sqlx::query("UPDATE runs SET workflow_snapshot_json=$1,catalog_snapshot_json=$2,workflow_snapshot_hash=$3,catalog_snapshot_hash=$4 WHERE id=$5")
+                .bind(root.to_str().unwrap()).bind(&meta_rel)
                 .bind(&frozen.workflow_snapshot_json).bind(&frozen.catalog_snapshot_json)
-                .bind(&frozen.workflow_snapshot_hash).bind(&frozen.catalog_snapshot_hash).bind(SOURCE).execute(&pool).await.unwrap();
+                .bind(&frozen.workflow_snapshot_hash).bind(&frozen.catalog_snapshot_hash)
+                .bind(catalog.to_str().unwrap()).bind(&delivery).execute(&pool).await.unwrap();
             let mut target: Value = serde_json::from_str(&frozen.workflow_snapshot_json).unwrap();
             target["blocked_run_continuation"] = json!({
                 "schema_version":"blocked_run_continuation_profile_v1","profile":"implementation_restart_v1",
@@ -803,11 +797,31 @@ mod activation_lost_ack {
                 .bind(uuid::Uuid::new_v4().to_string()).bind(SOURCE).execute(&pool).await.unwrap();
             sqlx::query("INSERT INTO approvals(id,run_id,stage_id,decision,requested_at,decided_at) VALUES ($1,$2,'state_6_implementation_approval','granted','2026-09-19T00:00:00Z','2026-09-19T01:00:00Z')")
                 .bind(uuid::Uuid::new_v4().to_string()).bind(SOURCE).execute(&pool).await.unwrap();
-            let seed_id = uuid::Uuid::new_v4().to_string();
-            sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,size_bytes,provider,created_at) VALUES ($1,$2,'historical','fixture','proposal_current','proposal_current','markdown',$3,$4,$5,'fixture','2026-09-20T00:00:00Z')")
-                .bind(&seed_id).bind(SOURCE).bind(seed_path.to_str().unwrap())
-                .bind(ContentDigest::of(&seed).as_str().strip_prefix("sha256:").unwrap()).bind(seed.len() as i64)
-                .execute(&pool).await.unwrap();
+            let seed_stage = uuid::Uuid::new_v4().to_string();
+            sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,iteration,attempt_number,started_at) VALUES ($1,$2,'state_5_proposal_refined','Earlier work','running',0,1,'2026-09-19T00:00:00Z')")
+                .bind(&seed_stage).bind(SOURCE).execute(&pool).await.unwrap();
+            let run_id: domain::ids::RunId = SOURCE.parse().unwrap();
+            let bodies = std::collections::BTreeMap::from([("proposal_current".to_string(), seed)]);
+            let schemas = json!({"proposal_current": ["proposal_current", "json"]});
+            let req = db::repos::workflow_outputs::CommitOutputs {
+                run_id,
+                stage_execution_id: &seed_stage,
+                agent_execution_id: None,
+                expected_generation: 0,
+                idempotency_key: &seed_stage,
+                inputs: &[],
+                outputs: &bodies,
+            };
+            let prepared = db::repos::workflow_outputs::prepare(&pool, &req).await.unwrap();
+            let mut tx = db::writer::begin_repository_transaction(&pool, "workflow_outputs.commit").await.unwrap();
+            let generation = db::repos::workflow_outputs::commit_prepared_tx(&mut tx, &prepared).await.unwrap();
+            db::repos::workflow_outputs::native::index_artifacts(&mut tx, SOURCE, generation, &schemas).await.unwrap();
+            tx.commit().await.unwrap();
+            sqlx::query("UPDATE stage_executions SET status='completed',completed_at='2026-09-19T00:30:00Z' WHERE id=$1")
+                .bind(&seed_stage).execute(&pool).await.unwrap();
+            let seed_uri = format!("chainworks://runs/{SOURCE}/workflow-outputs/{generation}/proposal_current");
+            let seed_id = db::repos::artifacts::list_by_run(&pool, run_id).await.unwrap()
+                .into_iter().find(|a| a.file_path == seed_uri).unwrap().id.0.to_string();
             Self {
                 _temp: temp, pool, db_url, owned,
                 preview: json!({
@@ -882,8 +896,8 @@ mod activation_lost_ack {
         drop(service);
         tokio::time::timeout(std::time::Duration::from_secs(20), fixture.pool.close()).await.unwrap();
 
-        let pool = pg_fixture::open(&fixture.db_url).await.unwrap();
-        db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone()))).await.unwrap();
+        // Recovery can publish progress while reopening the database.
+        let pool = pg_fixture::registered(&fixture.db_url).await.unwrap();
         db::repos::run_continuations::recover_preparations(&pool).await.unwrap();
         let server = mcp(&pool, Arc::new(CarryForwardService::new(pool.clone(), ServiceConfig { enabled: true, owned_parent: fixture.owned.clone() })));
         let expected = as_replay(committed, "accepted");

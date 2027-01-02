@@ -20,14 +20,18 @@ struct ProjectRootPolicyTests {
         #expect(throws: ProjectRootPolicyError.self) { try ProjectRootPolicy.requireProjectRoot(workspaceRootPath: nil, deliveryRepoRootPath: nil) }
     }
 
+    private func sourceRootURL() -> URL {
+        ProcessInfo.processInfo.environment["CHAINWORKS_TEST_SOURCE_ROOT"].map { URL(fileURLWithPath: $0) } ?? testRepositoryRootURL()
+    }
+
     @Test("Full MVP workflow requires project access")
     func fullMVPWorkflowRequiresProjectAccess() throws {
-        #expect(try YAMLParser.loadWorkflow(from: testRepositoryRootURL().appendingPathComponent("examples/workflows/full-mvp-live.yaml", isDirectory: false)).workflow.execution.requiresProjectAccess)
+        #expect(try YAMLParser.loadWorkflow(from: sourceRootURL().appendingPathComponent("examples/workflows/full-mvp-live.yaml", isDirectory: false)).workflow.execution.requiresProjectAccess)
     }
 
     @Test("Canonical workflow requires project access")
     func canonicalWorkflowRequiresProjectAccess() throws {
-        #expect(try YAMLParser.loadWorkflow(from: testRepositoryRootURL().appendingPathComponent("examples/workflows/workflow.yaml", isDirectory: false)).workflow.execution.requiresProjectAccess)
+        #expect(try YAMLParser.loadWorkflow(from: sourceRootURL().appendingPathComponent("examples/workflows/workflow.yaml", isDirectory: false)).workflow.execution.requiresProjectAccess)
     }
 
     @Test("Bundled workflow providers match the bundled catalog", arguments: ["workflow", "full-mvp-live"])

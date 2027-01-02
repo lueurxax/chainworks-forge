@@ -11,8 +11,7 @@ fn compile_frozen(run: &Run, catalog_path: &str) -> Result<workflow::plan::RunPl
     let catalog = run.catalog_snapshot_json.as_deref().context("missing_catalog_snapshot")?; ensure!(
         run.workflow_snapshot_hash.as_deref() == Some(sha256_hex(workflow.as_bytes()).as_str())
             && run.catalog_snapshot_hash.as_deref() == Some(sha256_hex(catalog.as_bytes()).as_str()), "transition_snapshot_changed" );
-    let plan = workflow::compiler::compile_from_snapshot_json( workflow, catalog, catalog_path, )?;
-    ensure!(plan.versioned_outputs, "transition_requires_versioned_inputs"); Ok(plan) }
+    workflow::compiler::compile_from_snapshot_json( workflow, catalog, catalog_path, ) }
 pub(crate) mod continuation; pub(super) mod gate; pub(crate) mod initial; pub(crate) mod readback; mod pin; pub(crate) mod stage;
 pub use stage::{pending_settlement, PublishedTasks}; pub(crate) mod tasks; #[cfg(test)] mod tests;
 tokio::task_local! { static PARENT: WorkItem; }
@@ -109,10 +108,9 @@ async fn lock_source(conn: &mut PgConnection, store: &Store, run: RunId) -> Resu
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1 || ':' || $2,1))") .bind(&store.id) .bind(&key) .execute(&mut *conn) .await?; Ok(()) }
 async fn select( conn: &mut PgConnection, store: &Store, basis: &Basis, run: &Run, cursor: &Cursor, ) -> Result<bool> { let target = destination(cursor)?;
     let parent = &basis.parent; let key = run.id.to_string(); let coupled:bool=sqlx::query_scalar(
-        r#"SELECT ((r.facts->>'chainworks_meta_root' IS NOT NULL AND b.facts->>'versioned_api'='0')
-              OR EXISTS(SELECT 1 FROM public.publication_guards o WHERE o.store_id=$1
+        r#"SELECT EXISTS(SELECT 1 FROM public.publication_guards o WHERE o.store_id=$1
                    AND o.relation='control_artifact_contract_overrides' AND o.facts->>'active'='1'
-                   AND o.facts->>'run_id'=$2 AND o.facts->>'expires_at_stage'=$3))
+                   AND o.facts->>'run_id'=$2 AND o.facts->>'expires_at_stage'=$3)
             FROM public.work_items w
             JOIN public.execution_frontiers f USING(store_id)
             JOIN public.publication_guards r ON r.store_id=w.store_id AND r.relation='control_runs' AND r.identity=$2
@@ -131,7 +129,7 @@ async fn select( conn: &mut PgConnection, store: &Store, basis: &Basis, run: &Ru
               AND r.facts->>'catalog_snapshot_hash' IS NOT DISTINCT FROM $12
               AND g.facts->'context_valid'='1'::jsonb AND g.facts->'context_version' IN ('null'::jsonb,'"v1"'::jsonb)
               AND r.facts @> (g.facts-'context_version'-'context_valid') AND g.facts->>'id'=$2
-              AND b.facts->>'id'=$2 AND b.facts->>'versioned_api' IN ('0','1')
+              AND b.facts->>'id'=$2 AND b.facts->>'versioned_api'='1'
               AND b.facts->'workflow_snapshot_hash'=r.facts->'workflow_snapshot_hash'
               AND b.facts->'catalog_snapshot_hash'=r.facts->'catalog_snapshot_hash'
               AND p.facts=$13::jsonb AND c.facts IS NOT DISTINCT FROM $14::jsonb
@@ -197,16 +195,15 @@ async fn retire_retry( conn: &mut PgConnection, store: &Store, basis: &Basis, cu
     Ok(Some(authority)) }
 pub struct Commit { pub id: String, pub retired: Option<String>, }
 // The transition has already committed. Keep its barrier across a storage
-// outage or a partial file replacement, then recheck the sealed cursor on
-// the same child. A missing cursor or a policy failure still stops the run.
-fn export_failure(error: anyhow::Error) -> anyhow::Error { if error.is::<std::io::Error>() || matches!(
+// outage, then recheck the sealed cursor on the same child. A missing cursor or a policy failure still stops the run.
+fn export_failure(error: anyhow::Error) -> anyhow::Error { if matches!(
             error.downcast_ref::<crate::review_storage::StorageError>(), Some(crate::review_storage::StorageError::Unavailable) ) {
         PublicationPending(error).into() } else { transport(error) } }
 // All identifiers here are canonical UUIDs (with a fixed child prefix).
 // Keep the original payload bytes last, without JSON normalization.
 fn export_digest(store: &str, id: &str, run: &str, attempt: i64, payload: &str) -> String {
     sha256_hex(format!("{store}/{id}/{run}/{attempt}/{payload}").as_bytes()) }
-/// The continuation carries any unfinished export or expiration work. Loss of
+/// The continuation carries any unfinished expiration of overrides. Loss of
 /// the parent's reply cannot skip those effects or create another successor.
 pub async fn before_advance(pool: &PgPool, item: &WorkItem, run: RunId) -> Result<()> { let Some(store) = get(pool) else { return Ok(()); };
     let data: Value = serde_json::from_str(&item.payload_json)?; let export = item.id.starts_with("transition-export:");

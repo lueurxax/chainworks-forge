@@ -9,6 +9,9 @@ use sha2::{Digest, Sha256};
 use sqlx::{Connection, FromRow, PgConnection, PgPool};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
+mod attachments;
+pub use attachments::present_proof;
+
 pub const CHUNK_BYTES: usize = 64 * 1024;
 
 pub struct PartInput<'a> {
@@ -653,8 +656,24 @@ async fn workflow_reader(
 ) -> Result<Reader> {
     // Only the verified pin view inserts workflow-backed parts. Prefixes and
     // paths from client input are never interpreted as an object location.
-    let (size,inline):(i64,bool)=sqlx::query_as("SELECT o.size_bytes,o.inline_body IS NOT NULL FROM workflow_output_versions v JOIN workflow_output_objects o USING(sha256) WHERE v.run_id=$1 AND v.generation=$2 AND v.name=$3 AND v.sha256=$4")
-        .bind(run.to_string()).bind(generation).bind(name).bind(&part.sha256).fetch_one(pool).await?;
+    // The part pins either the output itself or its accepted proof descriptor.
+    let (source,size,inline):(String,i64,bool)=sqlx::query_as("SELECT v.sha256,o.size_bytes,o.inline_body IS NOT NULL FROM workflow_output_versions v JOIN workflow_output_objects o USING(sha256) WHERE v.run_id=$1 AND v.generation=$2 AND v.name=$3")
+        .bind(run.to_string()).bind(generation).bind(name).fetch_one(pool).await?;
+    if source != part.sha256 {
+        let proof = super::workflow_outputs::proofs::Proof {
+            sha256: part.sha256.clone(),
+            byte_length: part.byte_length.try_into()?,
+        };
+        ensure!(
+            part.mime_type == "application/octet-stream"
+                && sha256_hex(proof.descriptor().as_bytes()) == source,
+            AccessError::NotFound
+        );
+        let file =
+            super::workflow_outputs::proofs::accepted_file(pool, run, generation, name, &proof)
+                .await?;
+        return Ok(Reader::WorkflowFile(file));
+    }
     ensure!(size == part.byte_length, "component length mismatch");
     if inline {
         return Ok(Reader::WorkflowInline);

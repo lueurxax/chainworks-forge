@@ -185,9 +185,9 @@ fn handler_result_json(result: &crate::command_handler::CommandResult) -> serde_
     match result {
         CommandResult::StageApproved { approval_id } => { serde_json::json!({"StageApproved":{"approval_id":approval_id}}) }
         CommandResult::StageRetryScheduled { run_id,
-            stage_id, legacy_discovery_override_id, retry_instruction_binding_id,
+            stage_id, retry_instruction_binding_id,
         } => serde_json::json!({"StageRetryScheduled":{ "run_id":run_id,"stage_id":stage_id,
-            "legacy_discovery_override_id":legacy_discovery_override_id, "retry_instruction_binding_id":retry_instruction_binding_id,
+            "retry_instruction_binding_id":retry_instruction_binding_id,
         }}),
         _ => panic!("unexpected queue wake fixture command result"), }
 }
@@ -222,8 +222,7 @@ async fn handler_commit_case(approve: bool) -> (bool, i64, i64, bool) {
         })
     } else {
         domain::commands::Command::RetryStage(domain::commands::RetryStageCmd { run_id: run,
-            stage_id: "gate".into(), consume_quota_budget_now: false, agent_execution_id: None, legacy_discovery_override_policy: None,
-            legacy_discovery_override_reason: None, operator_instruction: None, request_id: Some(request.clone()),
+            stage_id: "gate".into(), consume_quota_budget_now: false, agent_execution_id: None, operator_instruction: None, request_id: Some(request.clone()),
         })
     };
     let committed = handler.handle(command.clone(), domain::commands::CallerContext::test_fixture(),).await.unwrap();

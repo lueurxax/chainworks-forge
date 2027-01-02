@@ -3,6 +3,7 @@
 // boundary-no-op: waveah-ah1 test-only consolidation; APIs and boundaries unchanged
 #[cfg(unix)]
 #[path = "fixtures/acp_session.rs"]
+#[allow(dead_code)]
 mod acp_session;
 
 #[path = "fixtures/workflow_yaml.rs"]
@@ -17,7 +18,7 @@ use std::sync::{ atomic::{ AtomicUsize, Ordering }, Arc, };
 use chrono::Utc;
 use db::repos::{ agent_execution_runtime_facts, agent_execution_runtime_receipts, agent_executions,
     agent_retry_budget_ledger, approvals, artifact_contracts, artifacts,
-    code_writer_completion_receipts, escalation, ideas, projections, retry_operator_instructions,
+    escalation, ideas, projections, retry_operator_instructions,
     retry_payload_recovery_events, retry_stage_execution_authorities, runs, scheduler, sessions,
     side_effects, stages, startup_repairs, work_items, workflow_conflicts,
 };
@@ -26,14 +27,13 @@ use domain::agent::{ AgentExecution, AgentExecutionRuntimeFacts, AgentExecutionR
     AgentFailureKind, AgentOutputSettlement, AgentStatus, ArtifactSourceClaimState, OperatorActionHint,
 };
 use domain::approval::{Approval, ApprovalDecision};
-use domain::artifact::{Artifact, ArtifactFormat};
+use domain::artifact::Artifact;
 use domain::commands::{ ApprovalResolutionDecision, ApproveStageCmd, CallerContext, Command,
-    OverrideLegacyDiscoveryPolicyCmd, RejectStageCmd, ResolveApprovalCmd, ResolveWorkflowConflictTransitionCmd, RetrofitCatalogSnapshotCmd, RetryStageCmd,
+    RejectStageCmd, ResolveApprovalCmd, ResolveWorkflowConflictTransitionCmd, RetrofitCatalogSnapshotCmd, RetryStageCmd,
     RunStewardAnalysisCmd, StartRunCmd, WorkflowLoopBudgetExtensionCmd,
 };
-use domain::discovery::LegacyBroadDiscoveryPolicy;
 use domain::idea::Idea;
-use domain::ids::{AgentExecutionId, ApprovalId, ArtifactId, IdeaId, RunId, StageExecutionId};
+use domain::ids::{AgentExecutionId, ApprovalId, IdeaId, RunId, StageExecutionId};
 use domain::recovery_matrix;
 use domain::retry_authority::{ RetryAuthorityEntryKind, RetryAuthorityState, RetryStageExecutionAuthority, };
 use domain::retry_instruction::RetryInstructionScopeKind;
@@ -74,10 +74,6 @@ async fn file_backed_test_pool(db_path: &std::path::Path) -> sqlx::PgPool {
     crate::pg_fixture::registered(&db_path.to_string_lossy()).await.expect("PostgreSQL owner and shared writer")
 }
 
-fn fixture_task_is(item: &db::work_item::WorkItem, task_name: &str) -> bool {
-    serde_json::from_str::<serde_json::Value>(&item.payload_json).unwrap()["task_name"] == task_name
-}
-
 // These fixtures exercise dispatch immediately after enqueue, not scheduler timing.
 async fn make_fixture_work_due(pool: &sqlx::PgPool, run_id: Option<RunId>, kind: WorkItemKind) {
     let changed = sqlx::query("UPDATE work_items SET scheduled_at = $1 WHERE run_id IS NOT DISTINCT FROM $2 AND kind = $3 AND status = 'pending'",)
@@ -85,21 +81,6 @@ async fn make_fixture_work_due(pool: &sqlx::PgPool, run_id: Option<RunId>, kind:
     assert_eq!(changed.rows_affected(),
         1,
         "fixture must have one pending {kind}");
-}
-
-async fn insert_fixture_closed_source_claim(pool: &sqlx::PgPool,
-    run_id: RunId, stage_id: StageExecutionId, agent_execution_id: AgentExecutionId, work_item_id: &str,
-) {
-    let now = Utc::now();
-    artifact_contracts::insert_source_generation_claim(pool,
-        domain::artifact_contracts::ArtifactSourceGenerationClaim {
-            key: domain::artifact_contracts::ArtifactSourceGenerationClaimKey { run_id,
-                owner_kind: domain::mediation::OwnerKind::StageExecution, owner_id: stage_id.to_string(), stage_execution_id: Some(stage_id),
-                agent_execution_id, source_work_item_id: work_item_id.to_string(), },
-            current_session_generation_id: None, claim_state: ArtifactSourceClaimState::Closed, superseding_work_item_id: None,
-            superseded_by_agent_execution_id: None, supersession_journal_id: None, superseded_at: None, closed_at: Some(now), created_at: now, updated_at: now,
-        },
-    ).await.unwrap();
 }
 
 // Positive frozen-run fixtures must authenticate the exact JSON they modify.
@@ -112,40 +93,6 @@ fn complete_fixture_snapshot_quartet(run: &mut Run) {
     }
     run.workflow_snapshot_hash = run.workflow_snapshot_json.as_deref().map(sha256_hex);
     run.catalog_snapshot_hash = run.catalog_snapshot_json.as_deref().map(sha256_hex);
-}
-
-// These tests replay historical raw payloads and isolate profile fallback. Give
-// their old profile-only catalog a valid legacy pair, without enrolling it into
-// the current mission protocol or borrowing unrelated current agent bindings.
-fn freeze_legacy_profile_fixture(run: &mut Run) {
-    let mut catalog: serde_json::Value = serde_json::from_str(run.catalog_snapshot_json.as_deref().unwrap()).unwrap();
-    catalog["backend_profiles"]["fixture_lead_profile"] = serde_json::json!({"provider": "claude"});
-    catalog["permission_profiles"] = serde_json::json!({"ORCH": {}});
-    catalog["contracts"] = serde_json::json!({
-        "LeadResolutionContract": {"format": "json", "required_fields": [
-            "resolution_mode", "requires_operator_confirmation", "recommended_action", "rationale_summary"
-        ]}
-    });
-    let mut agents = catalog.get("agents").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
-    for agent in &mut agents {
-        agent["permission_profile"] = serde_json::json!("ORCH");
-    }
-    agents.push(serde_json::json!({ "id": "fixture_lead", "system_role": "lead", "backend_profile": "fixture_lead_profile",
-        "permission_profile": "ORCH", "lead_resolution_contract": "LeadResolutionContract"
-    }));
-    catalog["agents"] = agents.into();
-    let state_id = run.current_state.as_deref().unwrap();
-    let workflow = serde_json::json!({ "workflow": {"id": "legacy-retry-profile-fixture"},
-        "initial_state": state_id,
-        "states": {state_id: {"label": "Legacy retry profile", "type": "compute", "owner": "fixture_lead"}} });
-    let workflow_json = workflow.to_string(); let catalog_json = catalog.to_string();
-    let plan = workflow::compiler::compile_from_snapshot_json(&workflow_json,
-        &catalog_json, "legacy-retry-profile-agents.yaml",).unwrap();
-    assert!(plan.mission_context_version.is_none(),
-        "historical raw payload fixture must stay legacy");
-    run.workflow_snapshot_json = Some(workflow_json);
-    run.catalog_snapshot_json = Some(catalog_json);
-    complete_fixture_snapshot_quartet(run);
 }
 
 // Legacy ACP/session fixtures explicitly own output-empty tasks. This does not
@@ -165,7 +112,7 @@ async fn freeze_empty_output_fixture_tasks(pool: &sqlx::PgPool, run_id: RunId, t
             "run": {"sequence": [{"agent": agent_id, "task": stage_id, "inputs": [], "outputs": []}]}
         }));
     }
-    let workflow = serde_json::json!({"workflow": {"id": "legacy-empty-output-fixture"},
+    let workflow = serde_json::json!({"workflow": {"id": "legacy-empty-output-fixture", "execution": {"artifact_transport": "versioned_api"}},
         "initial_state": tasks[0].0, "states": states}).to_string();
     let catalog = serde_json::json!({ "backend_profiles": {"fixture_profile": {"provider": "claude"}},
         "permission_profiles": {"ORCH": {}},
@@ -251,6 +198,7 @@ async fn seed_workspace_stage(pool: &sqlx::PgPool,
     runs::insert(pool,
         &Run { id: run_id,
             workflow_id: workflow_id.into(), workflow_title: workflow_title.into(), workspace_root: workspace.to_owned(), artifact_root: workspace.to_owned(),
+            current_state: Some(stage_id.into()),
             ..crate::test_records::test_run(idea_id) },
     ).await.unwrap();
     let mut execution = make_stage(stage_execution_id, run_id, StageStatus::Running);
@@ -544,6 +492,7 @@ async fn assert_review_targeted_retry(pool: &sqlx::PgPool,
 
 // boundary-no-op: Shared ACP subprocess fixtures exercise the original caller and transport paths.
 // Keep the root selectors for exact-name gate and boundary tests.
+include!("integration/api_fixture.rs");
 include!("integration/run_admission.rs");
 include!("integration/workflow_conflicts.rs");
 include!("integration/startup_recovery.rs");
@@ -560,6 +509,9 @@ include!("integration/artifact_outputs.rs");
 include!("integration/prompt_recovery_and_output_repair.rs");
 include!("integration/run_metadata_isolation.rs");
 
+#[path = "../../db/tests/fixtures/contract_import.rs"]
+#[allow(dead_code)]
+mod contract_import;
 #[path = "../../domain/test-support/records.rs"]
 mod test_records;
 
@@ -567,8 +519,7 @@ mod test_records;
 
 fn base_retry_stage_cmd(run_id: RunId, stage_id: String) -> domain::commands::RetryStageCmd {
     domain::commands::RetryStageCmd { run_id,
-        stage_id, consume_quota_budget_now: false, agent_execution_id: None, legacy_discovery_override_policy: None, legacy_discovery_override_reason: None,
-        operator_instruction: None, request_id: Some(uuid::Uuid::new_v4().to_string()), }
+        stage_id, consume_quota_budget_now: false, agent_execution_id: None, operator_instruction: None, request_id: Some(uuid::Uuid::new_v4().to_string()), }
 }
 
 fn base_start_run_cmd(idea_id: IdeaId,
@@ -600,7 +551,7 @@ fn int_prepare_review_context_start_cmd(idea_id: IdeaId,
         delivery_configuration_json: Some(
             serde_json::json!({ "repo_identifier": "review-context-test",
                 "repo_root": repo.path(), "base_branch": "main", "worktree_base_path": worktrees.path(), "target_branch": "cw/review-context",
-                "release_target_id": "app-store" }).to_string(),
+                "release_target_id": "http://127.0.0.1:9/review-context", "release_mode": "sandbox" }).to_string(),
         ),
         ..base_start_run_cmd(idea_id,
             "review-context".into(), "Review context".into(), workspace.path().to_string_lossy().into_owned(),
@@ -722,7 +673,7 @@ async fn int_install_stage_status_probe(pool: &sqlx::PgPool,) -> anyhow::Result<
 #[test]
 fn p111_selected_reviewers_settle_only_their_current_declared_output() -> anyhow::Result<()> {
     // The full executor path can exceed the default libtest thread stack in debug builds.
-    std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(|| {
+    std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(move || {
             tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(check_p111_selected_reviewer_ownership())
         })?.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
@@ -731,9 +682,7 @@ fn p111_selected_reviewers_settle_only_their_current_declared_output() -> anyhow
 async fn check_p111_selected_reviewer_ownership() -> anyhow::Result<()> {
     use acp::adapters::{AcpAdapter, AcpLaunchSpec, AcpSessionNewSpec, LaunchResourceGuard};
     use anyhow::Context;
-    use db::repos::agent_execution_discovery_diagnostics;
     use domain::artifact_contracts::ArtifactSourceGenerationClaimKey;
-    use domain::discovery::{OutputDiscoveryReason, OutputDiscoveryStatus};
     use domain::routing::{AgentSelectionPlanV1, ReviewRoutingMode, ReviewRoutingOptions};
     use engine::executor::BackgroundExecutor;
 
@@ -749,12 +698,11 @@ async fn check_p111_selected_reviewer_ownership() -> anyhow::Result<()> {
         fn provider_name(&self) -> &str {
             "antigravity" }
         fn prepare_launch_spec(&self, req: &acp::ExecutionRequest, _resources: &mut LaunchResourceGuard,) -> anyhow::Result<AcpLaunchSpec> {
-            let [expected] = req.expected_outputs.as_slice() else { anyhow::bail!("fixture requires a single routed output");
-            };
+            let output = req.agent_id.replace("proposal_reviewer_", "proposal_review_");
             Ok(AcpLaunchSpec::new("/usr/bin/env").with_arg("python3").with_arg("-c").with_arg(
                     r#"
-import json, pathlib, sys
-scenario, name, target = sys.argv[1:]
+import json, sys
+scenario, name = sys.argv[1:]
 def recv():
     return json.loads(sys.stdin.readline())
 def send(obj):
@@ -768,36 +716,28 @@ assert request["method"] == "session/new"
 send({"id": request["id"], "result": {"sessionId": "p111-local-fixture"}})
 request = recv()
 assert request["method"] == "session/prompt"
-role = "macos" if name.endswith("_macos") else "ux"
-target = pathlib.Path(target)
-payload = {
-    "agent_id": "proposal_reviewer_" + role,
-    "role": "ux_designer" if role == "ux" else role, "score": 8,
-    "decision": "approve", "verdict": "ready", "summary": "P111 " + role,
-    "issues": [], "blocking_issues": [], "non_blocking_issues": [],
-    "suggestions": [], "assumptions": [],
-}
-if role == "macos" or scenario == "current":
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(payload))
-elif scenario in ("incomplete_sibling_at_ux_path", "unidentified_sibling_at_ux_path"):
-    sibling = json.loads(target.with_name("macos.json").read_bytes())
-    missing_field = "agent_id" if scenario == "unidentified_sibling_at_ux_path" else "summary"
-    del sibling[missing_field]
-    target.write_text(json.dumps(sibling))
-elif scenario in ("sibling_only", "sibling_at_ux_path", "sibling_in_ux_envelope"):
-    # Submit the selected sibling's exact already-published review bytes in the UX turn.
-    sibling = target.with_name("macos.json")
-    if scenario == "sibling_at_ux_path":
-        target.write_bytes(sibling.read_bytes())
-    else:
-        envelope_name = "proposal_review_macos" if scenario == "sibling_only" else name
-        send({"method": "session/update", "params": {"update": {
-            "sessionUpdate": "agent_message_chunk", "message": {"content": [
-                {"type": "text", "text": "<<<CHAINWORKS_OUTPUT:" + envelope_name + ">>>" +
-                    sibling.read_text() + "<<<END_CHAINWORKS_OUTPUT>>>"}
-            ]}
-        }}})
+def review(role):
+    return {
+        "agent_id": "proposal_reviewer_" + role,
+        "role": "ux_designer" if role == "ux" else role, "score": 8,
+        "decision": "approve", "verdict": "ready", "summary": "P111 " + role,
+        "issues": [], "blocking_issues": [], "non_blocking_issues": [],
+        "suggestions": [], "assumptions": [],
+    }
+own = name.rsplit("_", 1)[1]
+# Every scenario but "current" submits the sibling's already accepted review in the UX turn.
+payload = review(own if scenario == "current" else "macos")
+if own == "ux" and scenario == "incomplete_sibling":
+    del payload["summary"]
+if own == "ux" and scenario == "unidentified_sibling":
+    del payload["agent_id"]
+envelope_name = "proposal_review_macos" if scenario == "sibling_only" else name
+send({"method": "session/update", "params": {"update": {
+    "sessionUpdate": "agent_message_chunk", "message": {"content": [
+        {"type": "text", "text": "<<<CHAINWORKS_OUTPUT:" + envelope_name + ">>>" +
+            json.dumps(payload) + "<<<END_CHAINWORKS_OUTPUT>>>"}
+    ]}
+}}})
 send({"id": request["id"], "result": {"stopReason": "end_turn"}})
 for line in sys.stdin:
     request = json.loads(line)
@@ -806,7 +746,7 @@ for line in sys.stdin:
             send({"id": request["id"], "result": {}})
         break
 "#,
-                ).with_arg(self.0).with_arg(&expected.output_name).with_arg(&expected.target_path)) }
+                ).with_arg(self.0).with_arg(output)) }
         fn prepare_session_new_spec(&self, _req: &acp::ExecutionRequest,) -> anyhow::Result<AcpSessionNewSpec> {
             Ok(AcpSessionNewSpec::new("", "")) }
     }
@@ -822,15 +762,11 @@ for line in sys.stdin:
     let mut review = original_workflow["states"][STAGE].clone();
     review["run"].as_object_mut().unwrap().remove("then");
     review["transitions"] = serde_json::json!([{"to": "done", "when": "true"}]);
-    let workflow = serde_json::json!({ "workflow": {"id": "p111_review_ownership"},
+    let workflow = serde_json::json!({ "workflow": {"id": "p111_review_ownership", "execution": {"artifact_transport": "versioned_api"}},
         "initial_state": STAGE,
         "states": { STAGE: review, "done": {"label": "Done", "owner": "lead_orchestrator", "type": "end"} } }).to_string();
     let plan = workflow::compiler::compile_from_snapshot_json(&workflow, &catalog.to_string(), catalog_path).unwrap();
-    for (scenario, reason) in [("sibling_only", OutputDiscoveryReason::MissingAfterPrompt),
-        ("sibling_at_ux_path", OutputDiscoveryReason::ContractInvalid), ("sibling_in_ux_envelope", OutputDiscoveryReason::ContractInvalid),
-        ("incomplete_sibling_at_ux_path", OutputDiscoveryReason::ContractInvalid), ("unidentified_sibling_at_ux_path", OutputDiscoveryReason::ContractInvalid),
-        ("stale_ux", OutputDiscoveryReason::StaleExpectedOutput), ("current", OutputDiscoveryReason::ExactPathChanged),
-    ] {
+    for scenario in ["sibling_only", "sibling_in_ux_envelope", "incomplete_sibling", "unidentified_sibling", "current"] {
         let temp = tempfile::tempdir().unwrap(); let workspace = temp.path().canonicalize().unwrap();
         let pool = file_backed_test_pool(&workspace.join("review.sqlite")).await; let run_id = RunId::new(); let mut idea = make_idea(IdeaId::new());
         idea.body = "Review UX and macOS draft recovery.".into();
@@ -853,16 +789,15 @@ for line in sys.stdin:
                 ..Default::default() }).unwrap(),
         );
         runs::insert(&pool, &run).await?;
-        let ux_path = artifact_root.join("reviews/proposal/ux.json");
-        if scenario == "stale_ux" {
-            std::fs::create_dir_all(ux_path.parent().unwrap()).unwrap();
-            std::fs::write(&ux_path, br#"{"agent_id":"proposal_reviewer_ux","role":"ux","score":7,"decision":"approve","verdict":"ready","summary":"prior UX turn","issues":[],"blocking_issues":[],"non_blocking_issues":[],"suggestions":[],"assumptions":[]}"#).unwrap();
-        }
+        let mut intake = make_stage(StageExecutionId::new(), run_id, StageStatus::Completed);
+        intake.stage_id = "state_1_idea_captured".into();
+        stages::insert(&pool, &intake).await?;
+        accept_record(&pool, run_id, intake.id, "idea_brief", &idea.body).await;
+        insert_handoff_proposal(&pool, run_id, "# Draft recovery\n\nReview UX and macOS draft recovery.\n").await;
         let events = event_bus::new_bus(64); let queue = WorkQueue::new(pool.clone());
         let orchestrator = Arc::new(Orchestrator::new(pool.clone(), events.clone(), queue.clone()));
         orchestrator.advance_run(run_id).await?;
-        let selection: AgentSelectionPlanV1 = serde_json::from_slice(&std::fs::read(artifact_root.join("routing/agent-selection-plan.v1.json")).unwrap(),
-        ).unwrap();
+        let selection: AgentSelectionPlanV1 = serde_json::from_value(accepted_record(&pool, run_id, "agent_selection_plan_v1").await.expect("accepted routing plan")).unwrap();
         let mut selected: Vec<&str> = selection.selected_agents.iter().map(|a| a.agent_id.as_str()).collect();
         selected.sort_unstable();
         assert_eq!(selected, [MACOS, UX]);
@@ -887,8 +822,7 @@ for line in sys.stdin:
             }
             if let Err(error) = executor.process_next_item().await {
                 assert_ne!(scenario, "current", "{error:#}");
-                assert!(error.to_string().contains("do not prove the same run owner with valid required outputs"),
-                    "{error:#}");
+                assert!(format!("{error:#}").contains("do not prove the same run owner with valid required outputs"), "{scenario}: {error:#}");
             }
         }
         let settled_ux_item = require_item(ux_item.id.clone()).await?; let valid = scenario == "current";
@@ -900,12 +834,10 @@ for line in sys.stdin:
         let ux = agent_executions::find_by_id(&pool, key.agent_execution_id).await?.context("expected persisted review evidence")?;
         let sibling = agent_executions::find_by_stage(&pool, ux.stage_execution_id.unwrap()).await?.into_iter().find(|e| e.agent_id == MACOS).unwrap();
         let claim = artifact_contracts::load_source_generation_claim(&pool, &key).await?.context("expected persisted review evidence")?;
-        assert_eq!(key.source_work_item_id, ux_item.id); assert_eq!(claim.claim_state, ArtifactSourceClaimState::Closed);
+        assert_eq!(key.source_work_item_id, ux_item.id); assert_eq!(claim.claim_state, ArtifactSourceClaimState::Closed, "{scenario}");
         assert_eq!(claim.current_session_generation_id, ux.session_generation_id);
         assert_ne!(ux.session_generation_id, sibling.session_generation_id);
         let facts = agent_execution_runtime_facts::find_by_execution_id(&pool, ux.id).await?.context("expected persisted review evidence")?;
-        let readback = agent_execution_discovery_diagnostics::find_readback_by_execution_id(&pool, ux.id).await?.context("expected persisted review evidence")?;
-        let discovery = &readback.diagnostics.payload; let decision = &discovery.decisions[0]; let baseline = &discovery.pre_prompt_expected_outputs[0];
         let ux_artifacts: Vec<_> = artifacts::list_by_agent_execution(&pool, &ux.id.to_string()).await?.into_iter().filter(|a| a.contract_id == CONTRACT)
             .collect();
         let sibling_artifacts: Vec<_> = artifacts::list_by_agent_execution(&pool, &sibling.id.to_string()).await?.into_iter()
@@ -913,85 +845,27 @@ for line in sys.stdin:
         let [sibling_artifact] = sibling_artifacts.as_slice() else {
             panic!("expected one selected sibling review: {sibling_artifacts:?}") };
         assert_eq!(sibling_artifact.agent_id, MACOS);
-        assert_eq!(sibling_artifact.file_path, artifact_root.join("reviews/proposal/macos.json").to_str().unwrap());
-        assert_eq!(decision.reason, reason, "{scenario}: {decision:?}"); assert_eq!(baseline.agent_execution_id, ux.id.to_string());
-        assert_eq!(baseline.session_generation_id, ux.session_generation_id.as_deref().unwrap()); assert_eq!(baseline.existed, scenario == "stale_ux");
-        if scenario == "stale_ux" {
-            assert_eq!(decision.content_digest, baseline.content_digest);
-        }
-        assert_eq!(readback.matching_active_artifact_generation_count, 0); assert_eq!(facts.valid_required_outputs, valid, "{scenario}: {facts:?}");
-        if reason == OutputDiscoveryReason::ContractInvalid {
-            assert_eq!(decision.status, OutputDiscoveryStatus::Rejected); assert!(decision.accepted_payload_ref.is_none());
-            assert!(decision.accepted_bytes_sha256.is_none()); assert_eq!(readback.diagnostics.rejected_output_count, 1);
-            assert_eq!(facts.output_settlement, AgentOutputSettlement::InvalidRequiredOutputs);
-            if scenario == "sibling_in_ux_envelope" {
-                assert!(!ux_path.exists(), "a rejected envelope must not materialize");
-            }
-            assert!(!artifacts::list_by_run(&pool, run_id).await?.iter().any(|a| a.file_path == ux_path.to_str().unwrap() && a.agent_id == UX),
-                "the rejected review must not be imported by supplemental discovery");
-            let sibling_digest = sibling_artifact.checksum_sha256.as_deref().unwrap();
-            let candidate_digest = match scenario {
-                "incomplete_sibling_at_ux_path" | "unidentified_sibling_at_ux_path" => { let bytes = std::fs::read(&ux_path)?;
-                    let candidate: serde_json::Value = serde_json::from_slice(&bytes)?;
-                    if scenario == "incomplete_sibling_at_ux_path" {
-                        assert_eq!(candidate["agent_id"], MACOS); assert!(candidate.get("summary").is_none());
-                    } else { assert!(candidate.get("agent_id").is_none());
-                        assert_eq!(candidate["summary"], "P111 macos");
-                    }
-                    format!("{:x}", Sha256::digest(bytes)) }
-                _ => sibling_digest.to_string(), };
-            assert_eq!(decision.content_digest.as_deref(), Some(format!("sha256:{candidate_digest}").as_str()));
+        let record_uri = |name: &str, path: &str| path.starts_with(&format!("chainworks://runs/{run_id}/workflow-outputs/")) && path.ends_with(&format!("/{name}"));
+        assert!(record_uri("proposal_review_macos", &sibling_artifact.file_path), "{}", sibling_artifact.file_path);
+        let (ux_review, macos_review) = (accepted_record(&pool, run_id, "proposal_review_ux").await, accepted_record(&pool, run_id, "proposal_review_macos").await);
+        assert_eq!(macos_review.as_ref().map(|review| &review["summary"]), Some(&serde_json::json!("P111 macos")), "the sibling keeps its own accepted review");
+        assert_eq!(facts.valid_required_outputs, valid, "{scenario}: {facts:?}");
+        if !valid {
+            assert_eq!(ux_review, None, "{scenario}: a rejected review must not become a record");
+            let stage = stages::find_by_id(&pool, ux.stage_execution_id.unwrap()).await?.context("expected persisted review evidence")?;
+            let reason = match scenario { "sibling_only" => "undeclared Forge output proposal_review_macos",
+                "sibling_in_ux_envelope" => "proposal_review_v1 agent_id must match the assigned reviewer", _ => "Missing required fields" };
+            assert!(stage.validation_failure_json.as_deref().is_some_and(|record| record.contains(reason)), "{scenario}: {:?}", stage.validation_failure_json);
+            assert_eq!(facts.output_settlement, if scenario == "sibling_only" { AgentOutputSettlement::MissingRequiredOutputs } else { AgentOutputSettlement::InvalidRequiredOutputs });
+            assert!(!artifacts::list_by_run(&pool, run_id).await?.iter().any(|a| record_uri("proposal_review_ux", &a.file_path)), "the rejected review must not be indexed");
         }
         assert_eq!(ux.status, if valid { AgentStatus::Completed } else { AgentStatus::Failed }); assert_eq!(ux_artifacts.len(), usize::from(valid));
-        println!("P111 ownership {}",
-            serde_json::json!({ "scenario": scenario, "run_id": run_id.to_string(), "plan_hash": selection.plan_hash,
-                "stage_execution_id": baseline.stage_execution_id, "ux_execution_id": ux.id.to_string(),
-                "ux_session_generation": ux.session_generation_id, "ux_work_item": key.source_work_item_id,
-                "ux_work_item_status": settled_ux_item.status.to_string(),
-                "sibling_execution_id": sibling.id.to_string(), "sibling_session_generation": sibling.session_generation_id,
-                "sibling_artifact_id": sibling_artifact.id.to_string(), "ux_artifact_id": ux_artifacts.first().map(|a| a.id.to_string()),
-                "ux_discovery_generation_id": baseline.discovery_generation_id,
-                "ux_baseline_existed": baseline.existed, "ux_baseline_digest": baseline.content_digest, "ux_candidate_digest": decision.content_digest,
-                "sibling_artifact_digest": sibling_artifact.checksum_sha256,
-                "ux_accepted_digest": decision.accepted_bytes_sha256, "ux_decision": decision.reason, "ux_decision_status": decision.status,
-                "ux_settlement": facts.output_settlement.to_string(), "ux_claim_state": claim.claim_state.to_string(),
-                "ux_valid_required_outputs": facts.valid_required_outputs, "ux_reconciliation_pending": readback.reconciliation_pending,
-                "ux_active_contract_generation_count": readback.matching_active_artifact_generation_count, })
-        );
         if !valid {
             continue;
         }
         let artifact = &ux_artifacts[0];
-        assert_eq!(artifact.agent_id, UX); assert_eq!(artifact.file_path, ux_path.to_str().unwrap());
-        assert_eq!(decision.status, OutputDiscoveryStatus::Accepted);
-        let digest = format!("{:x}", Sha256::digest(std::fs::read(&ux_path).unwrap()));
-        assert_eq!(artifact.checksum_sha256.as_deref(), Some(digest.as_str()));
-        assert_eq!(decision.accepted_bytes_sha256.as_deref(), Some(format!("sha256:{digest}").as_str()));
-        assert!(!readback.reconciliation_pending, "valid UX review should reconcile against its own source generation");
-        let pending = || async {
-            Ok::<_, anyhow::Error>(
-                agent_execution_discovery_diagnostics::find_readback_by_execution_id(&pool, ux.id).await?.context("missing UX discovery readback")?
-                    .reconciliation_pending,) };
-        // Exercise the readback of a repaired review without enabling any provider repair.
-        sqlx::query("UPDATE agent_execution_runtime_facts SET output_settlement = $1 WHERE agent_execution_id = $2")
-            .bind(AgentOutputSettlement::ValidOutputsFromRepair.to_string()).bind(ux.id.to_string()).execute(&pool).await?;
-        let repaired_pending = pending().await?;
-        assert!(!repaired_pending, "a repaired review should reconcile against its own source generation");
-        println!("P111 repair readback {}",
-            serde_json::json!({ "ux_execution_id": ux.id.to_string(),
-                "ux_settlement": AgentOutputSettlement::ValidOutputsFromRepair.to_string(), "ux_reconciliation_pending": repaired_pending, })
-        );
-        for (owner, want_pending, msg) in [(sibling.id, true, "same path and bytes cannot stand in for the correct execution"),
-            (ux.id, false, "restoring owner should reconcile"),
-        ] {
-            sqlx::query("UPDATE artifacts SET agent_execution_id = $1 WHERE id = $2").bind(owner.to_string()).bind(artifact.id.to_string()).execute(&pool)
-                .await?;
-            assert_eq!(pending().await?, want_pending, "{msg}");
-        }
-        sqlx::query("UPDATE artifact_source_generation_claims SET current_session_generation_id = $1 WHERE agent_execution_id = $2")
-            .bind(sibling.session_generation_id.as_deref().unwrap()).bind(ux.id.to_string()).execute(&pool).await?;
-        assert!(pending().await?, "same owner and artifact cannot stand in for the correct generation");
-        println!("P111 ownership verified readback rejected mismatched artifact owner and claim generation");
+        assert_eq!(artifact.agent_id, UX); assert!(record_uri("proposal_review_ux", &artifact.file_path), "{}", artifact.file_path);
+        assert_eq!(ux_review.unwrap()["agent_id"], UX); assert_ne!(artifact.checksum_sha256, sibling_artifact.checksum_sha256);
     }
     Ok(())
 }
@@ -1036,7 +910,7 @@ async fn review_context_start_run_fences_an_already_admitted_foreign_provider() 
         source_revision: "a".repeat(40), source_tree_sha256: admission::compiled_source_fingerprint().into(),
         build_identity: admission::executing_build_identity()?.into(),
         gate_script_sha256: "b".repeat(64), stdout_sha256: "c".repeat(64), stderr_sha256: "d".repeat(64), started_at: now.clone(), completed_at: now,
-        runtime_proof: vec![review_context_gate_fixture::lane("files"), review_context_gate_fixture::lane("versioned_api")], };
+        runtime_proof: vec![review_context_gate_fixture::lane("versioned_api")], };
     admission::attest_gate_and_enable(&pool, 0, &receipt).await?;
     admission::check_admission(&pool, Some(1)).await?;
     let idea_id = IdeaId::new(); let mut new_idea = make_idea(idea_id);
@@ -1158,117 +1032,7 @@ async fn test_retry_stage_on_blocked_implementation_review_targets_explicit_fail
     ).await;
 }
 
-#[tokio::test]
-async fn p117_dynamic_review_routes_and_aggregates_without_artifact_files() {
-    check_versioned_review_aggregation(false).await;
-}
-
-#[tokio::test]
-async fn p117_dynamic_review_rejects_an_earlier_attempts_output() {
-    check_versioned_review_aggregation(true).await;
-}
-
-async fn check_versioned_review_aggregation(missing_current_review: bool) {
-    use db::repos::workflow_outputs::{self, CommitOutputs};
-    use std::collections::BTreeMap;
-    let pool = test_pool().await; let temp = tempfile::tempdir().unwrap(); let workflow_path = temp.path().join("workflow.yaml");
-    let mut workflow: serde_yaml::Value = serde_yaml::from_slice(&std::fs::read(test_workflow_yaml_path()).unwrap()).unwrap();
-    workflow["workflow"]["execution"]["artifact_transport"] = "versioned_api".into();
-    std::fs::write(&workflow_path, serde_yaml::to_string(&workflow).unwrap()).unwrap();
-    let idea_id = IdeaId::new();
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let run_id = RunId::new(); let mut run = make_run(run_id, idea_id, RunStatus::Running);
-    run.workspace_root = temp.path().to_str().unwrap().into();
-    run.current_state = Some("state_4_proposal_reviewed".into());
-    run.workflow_yaml_path = Some(workflow_path.to_str().unwrap().into());
-    run.agent_catalog_yaml_path = Some(test_agent_catalog_yaml_path());
-    run.artifact_root = temp.path().join("no-directory").to_str().unwrap().into();
-    std::fs::write(&run.artifact_root, "cannot hold intermediate files").unwrap();
-    complete_fixture_snapshot_quartet(&mut run);
-    runs::insert(&pool, &run).await.unwrap();
-    let mut stage = make_stage(StageExecutionId::new(), run_id, StageStatus::Pending);
-    stage.stage_id = run.current_state.unwrap();
-    let mut previous = stage.clone();
-    previous.id = StageExecutionId::new();
-    previous.started_at -= chrono::Duration::minutes(10);
-    stage.attempt_number = 2;
-    stages::insert(&pool, &previous).await.unwrap(); stages::insert(&pool, &stage).await.unwrap();
-    let stage_key = stage.id.to_string(); let proposal = "Review the Rust scheduler.";
-    async fn commit_outputs(pool: &sqlx::PgPool,
-        run_id: RunId, stage_exec_id: &str, agent_exec_id: Option<&str>, expected_generation: i64, key: &str, inputs: &[String],
-        outputs: BTreeMap<String, String>,
-    ) {
-        workflow_outputs::commit(pool,
-            &CommitOutputs { run_id,
-                stage_execution_id: stage_exec_id, agent_execution_id: agent_exec_id, expected_generation, idempotency_key: key, inputs, outputs: &outputs, },
-        ).await.unwrap();
-    }
-    commit_outputs(&pool,
-        run_id, &previous.id.to_string(), None, 0, "fixture:proposal", &[],
-        BTreeMap::from([("proposal_current".into(), proposal.into()),
-            ("idea_brief".into(), "Review routing".into()), ("proposal_review_product_owner".into(), "review from the previous attempt".into()),]),).await;
-    stages::settle(&pool, previous.id, StageSettlementKind::Completed, Utc::now()).await.unwrap();
-    let orchestrator = test_orchestrator(&pool);
-    orchestrator.advance_run(run_id).await.unwrap(); let generation = workflow_outputs::current_generation(&pool, run_id).await.unwrap();
-    let plan_record = workflow_outputs::read_at(&pool, run_id, "agent_selection_plan_v1", generation).await.unwrap().unwrap();
-    let plan: domain::routing::AgentSelectionPlanV1 = serde_json::from_str(&plan_record.content).unwrap();
-    assert_eq!(plan.proposal_md5, format!("{:x}", md5::Md5::digest(proposal.as_bytes()))); assert_eq!(plan.selected_agents.len(), 4);
-    let reviewers = work_items::list_by_run(&pool, run_id).await.unwrap();
-    assert_eq!(reviewers.len(), 4);
-    let mut names = Vec::new();
-    for item in reviewers {
-        let payload: serde_json::Value = serde_json::from_str(&item.payload_json).unwrap(); let name = payload["task_outputs"][0].as_str().unwrap().to_owned();
-        let mut agent = make_agent_execution(stage.id, AgentStatus::Running);
-        agent.agent_id = payload["agent_id"].as_str().unwrap().into();
-        agent_executions::insert(&pool, &agent).await.unwrap();
-        let execution_key = agent.id.to_string();
-        sqlx::query(
-            "UPDATE work_items SET status='running', payload_json=(payload_json::jsonb || jsonb_build_object(
-                'p058_claimed', coalesce(payload_json::jsonb->'p058_claimed', '{}'::jsonb) || jsonb_build_object('agent_execution_id', $1::text),
-                'workflow_output_execution', $1::text,
-                'workflow_output_generation', $2::bigint,
-                'workflow_data_plane', 'forge_api_v1'))::text WHERE id=$3",).bind(&execution_key).bind(generation).bind(&item.id).execute(&pool).await.unwrap();
-        sqlx::query(
-            "INSERT INTO artifact_source_generation_claims
-                (run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at)
-             VALUES ($1,$2,$2,$3,$4,$5,$5)",).bind(run_id.to_string()).bind(&stage_key).bind(&execution_key).bind(&item.id).bind(Utc::now().to_rfc3339())
-        .execute(&pool).await.unwrap();
-        if !(missing_current_review && name == "proposal_review_product_owner") {
-            commit_outputs(&pool,
-                run_id, &stage_key, Some(&execution_key), generation, &execution_key, &["proposal_current".into()],
-                BTreeMap::from([(name.clone(), format!("result of {}", agent.agent_id))]),).await;
-        }
-        sqlx::query("UPDATE agent_executions SET status='completed' WHERE id=$1").bind(&execution_key).execute(&pool).await.unwrap();
-        sqlx::query("UPDATE work_items SET status='completed' WHERE id=$1").bind(&item.id).execute(&pool).await.unwrap();
-        let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent.id, Utc::now());
-        facts.valid_required_outputs = true;
-        facts.output_settlement = AgentOutputSettlement::ValidOutputsFromCompletedExecution;
-        agent_execution_runtime_facts::upsert(&pool, &facts).await.unwrap();
-        names.push(name);
-    }
-    orchestrator.advance_run(run_id).await.unwrap(); let all = work_items::list_by_run(&pool, run_id).await.unwrap();
-    let aggregate = all.iter().filter_map(|item| serde_json::from_str::<serde_json::Value>(&item.payload_json).ok())
-        .find(|payload| payload["task_name"] == "aggregate_proposal_reviews");
-    if missing_current_review {
-        assert!(aggregate.is_none());
-        let blocked = stages::find_by_id(&pool, stage.id).await.unwrap().unwrap();
-        assert_eq!(blocked.status, StageStatus::Blocked); assert!(blocked.validation_failure_json.unwrap().contains("another stage attempt"));
-        return;
-    }
-    let aggregate = aggregate.expect("aggregator work item"); let inputs = aggregate["task_inputs"].as_array().unwrap();
-    assert!(names.iter().all(|name| inputs.contains(&serde_json::json!(name))));
-    assert!(names.iter().all(|name| aggregate["prompt"].as_str().unwrap().contains(name)));
-    let frontier = aggregate["p060_input_generation"].as_i64().unwrap();
-    let bundle = workflow_outputs::read_at(&pool, run_id, "review_corpus_bundle_v2", frontier).await.unwrap().unwrap();
-    let manifest: serde_json::Value = serde_json::from_str(&bundle.content).unwrap();
-    for version in manifest["selected_review_versions"].as_array().unwrap() {
-        let record = workflow_outputs::read_at(&pool,
-            run_id, version["name"].as_str().unwrap(), version["generation"].as_i64().unwrap(),).await.unwrap().unwrap();
-        assert_eq!(record.sha256, version["sha256"]); assert_eq!(record.stage_execution_id, stage_key);
-    }
-    let bundle: domain::routing::ReviewCorpusBundleV2 = serde_json::from_value(manifest).unwrap();
-    assert_eq!(bundle.selection_plan_hash, plan.plan_hash); assert_eq!(bundle.reviewer_count, 4);
-}
+include!("integration/versioned_review.rs");
 
 #[cfg(unix)]
 #[tokio::test]
@@ -1315,38 +1079,6 @@ async fn steward_acp_dispatch(protected: bool) {
 }
 
 #[tokio::test]
-async fn run_advancement_recovers_checkpoint_files_after_the_summary_committed() {
-    let temp = tempfile::tempdir().unwrap(); let db = temp.path().join("checkpoint.sqlite"); let meta = temp.path().join("meta");
-    std::fs::write(&meta, b"temporarily unavailable export directory").unwrap();
-    let pool = file_backed_test_pool(&db).await; let idea = make_idea(IdeaId::new()); let mut run = make_run(RunId::new(), idea.id, RunStatus::Completed);
-    run.chainworks_meta_root = Some(meta.display().to_string());
-    ideas::insert(&pool, &idea).await.unwrap(); runs::insert(&pool, &run).await.unwrap();
-    let orchestrator = test_orchestrator(&pool);
-    assert!(orchestrator.advance_run(run.id).await.is_err());
-    let snapshot = artifact_contracts::find_run_state_projection(&pool, run.id).await.unwrap().unwrap();
-    assert_eq!(snapshot.run_state_json["status"], "completed");
-    drop(orchestrator);
-    // Inspect the committed obligation before admission. Reopen drains
-    // outstanding checkpoints before any command or reader can proceed.
-    assert_eq!(int_pending_invalidations(&pool, "run_state_projections", Some(run.id)).await,
-        1,
-        "the export must remain replayable after the checkpoint commit");
-    pool.close().await;
-    let failed = crate::pg_fixture::registered(&db.to_string_lossy()).await;
-    assert!(failed.is_err(), "admitted a checkpoint with an unavailable export path");
-    std::fs::remove_file(meta).unwrap();
-    let pool = file_backed_test_pool(&db).await;
-    drain_pending_invalidations(&pool).await;
-    let snapshot = artifact_contracts::find_run_state_projection(&pool, run.id).await.unwrap().unwrap();
-    for (path, expected) in [(snapshot.exported_active_index_path, snapshot.active_index_json),
-        (snapshot.exported_run_state_path, snapshot.run_state_json),
-    ] {
-        let bytes = std::fs::read(path.unwrap()).unwrap();
-        assert_eq!(serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(), expected);
-    }
-}
-
-#[tokio::test]
 async fn run_advancement_dispatches_work_while_projection_consumer_is_down() {
     for kind in [WorkItemKind::AdvanceRun,
         WorkItemKind::TriggerNextStage, WorkItemKind::SettleStage,
@@ -1371,9 +1103,15 @@ async fn run_advancement_dispatches_work_while_projection_consumer_is_down() {
         assert!(items.iter().any(|i| i.kind == WorkItemKind::InvokeAgent && i.status == WorkItemStatus::Pending));
         let stages = projections::list_stages_projection(&pool, &run.id.to_string()).await.unwrap();
         assert_eq!(stages.len(), 1); assert_eq!(stages[0].status, "running"); assert!(stages[0].projection_lag);
-        db::session_store::flush_execution(&pool).await.unwrap();
-        assert_eq!(int_pending_invalidations(&pool, "run_state_projections", Some(run.id)).await, 1);
+        // An API run writes its readback from the frozen source, so the handoff that is
+        // still owed is the pending progress revision, not an invalidation row.
+        let pending_revisions = "SELECT count(*) FROM public.run_progress WHERE run_id=$1 AND applied_revision<revision";
+        let error = db::session_store::flush_execution(&pool).await.unwrap_err();
+        assert!(format!("{error:#}").contains("run-state consumer disabled"), "{error:#}");
+        assert_eq!(sqlx::query_scalar::<_, i64>(pending_revisions).bind(run.id.to_string()).fetch_one(&pool).await.unwrap(), 1);
         unavailable_run_state.remove().await.unwrap();
+        db::session_store::flush_execution(&pool).await.unwrap();
+        assert_eq!(sqlx::query_scalar::<_, i64>(pending_revisions).bind(run.id.to_string()).fetch_one(&pool).await.unwrap(), 0);
         drain_pending_invalidations(&pool).await;
         let refreshed = projections::list_stages_projection(&pool, &run.id.to_string()).await.unwrap();
         assert!(!refreshed[0].projection_lag);
@@ -1599,7 +1337,7 @@ async fn concurrent_manual_commands(reuse_request: bool) -> anyhow::Result<()> {
     let (second, _) = add_manual_gate(&root, &pool, true).await?;
     db::session_store::flush_execution(&pool).await?;
     for run in [first, second] {
-        projections::rebuild_after_recovery(&pool, run).await?;
+        projections::rebuild_after_recovery(&pool, run, std::future::pending()).await?;
         projections::publish_run_progress(&pool, run).await?;
     }
     let handler = make_command_handler(pool.clone()); let (lock, pid, _) = int_hold_run_progress_lock(&pg, &store, first).await?;
@@ -1669,7 +1407,7 @@ async fn approval_imported_manual_gate_publishes_once_and_replays_with_every_loc
     let (_root, pool, pg, store, run_id, _) = imported_manual_fixture(false).await?; let a = make_approval(run_id, "approve", ApprovalDecision::Requested);
     approvals::insert(&pool, &a).await?;
     db::session_store::flush_execution(&pool).await?;
-    projections::rebuild_after_recovery(&pool, run_id).await?;
+    projections::rebuild_after_recovery(&pool, run_id, std::future::pending()).await?;
     let handler = make_command_handler(pool.clone()); let held = acquire_all_local_readers(&pool).await?; let req = uuid::Uuid::new_v4().to_string();
     let cmd = Command::ResolveApproval(ResolveApprovalCmd { rationale: Some("operator decision".into()),
         request_id: Some(req.clone()),
@@ -1698,7 +1436,7 @@ async fn approval_imported_manual_gate_publishes_once_and_replays_with_every_loc
 async fn retry_failed_manual_gate_preserves_authority_and_replays_with_every_local_reader_busy() -> anyhow::Result<()> {
     let (_root, pool, pg, store, run_id, source) = imported_manual_fixture(true).await?;
     db::session_store::flush_execution(&pool).await?;
-    projections::rebuild_after_recovery(&pool, run_id).await?;
+    projections::rebuild_after_recovery(&pool, run_id, std::future::pending()).await?;
     let handler = make_command_handler(pool.clone()); let held = acquire_all_local_readers(&pool).await?; let req = uuid::Uuid::new_v4().to_string();
     let cmd = Command::RetryStage(RetryStageCmd { request_id: Some(req.clone()),
         ..base_retry_stage_cmd(run_id, "approve".into()) });
@@ -1767,7 +1505,7 @@ async fn p117_rollback_stops_new_admission_and_preserves_both_snapshots() -> any
     let workspace = tempfile::tempdir()?; let idea = IdeaId::new();
     ideas::insert(&pool, &make_idea(idea)).await?;
     let api = test_workflow_yaml_path().replace("/workflow.yaml", "/full-mvp-live.yaml"); let mut existing = Vec::new();
-    for (path, versioned) in [(test_workflow_yaml_path(), false), (api.clone(), true)] {
+    for path in [test_workflow_yaml_path(), api.clone()] {
         let prior = IdeaId::new();
         ideas::insert(&pool, &make_idea(prior)).await?;
         let mut run = make_run(RunId::new(), prior, RunStatus::Running);
@@ -1775,36 +1513,56 @@ async fn p117_rollback_stops_new_admission_and_preserves_both_snapshots() -> any
         run.agent_catalog_yaml_path = Some(test_agent_catalog_yaml_path());
         complete_fixture_snapshot_quartet(&mut run);
         runs::insert(&pool, &run).await?;
-        existing.push((run, versioned));
+        existing.push(run);
     }
-    let command = Command::StartRun(base_start_run_cmd(idea, "full_mvp_live".into(), "API".into(), workspace.path().to_string_lossy().into_owned(), workspace.path().join("artifacts").to_string_lossy().into_owned(), api, test_agent_catalog_yaml_path()));
+    for (id, path) in [("proposal_to_release", test_workflow_yaml_path()), ("full_mvp_live", api)] {
+        let command = Command::StartRun(base_start_run_cmd(idea, id.into(), "API".into(), workspace.path().to_string_lossy().into_owned(), workspace.path().join("artifacts").to_string_lossy().into_owned(), path, test_agent_catalog_yaml_path(),
+        ));
     let Err(error) = handler.handle(command, CallerContext::test_fixture()).await else { panic!("paused StartRun must not reach delivery or create a run");
     };
-    assert!(error.to_string().contains("versioned_workflow_admission_paused"), "{error:#}"); assert_eq!(std::fs::read_dir(workspace.path())?.count(), 0);
+    assert!(error.to_string().contains("versioned_workflow_admission_paused"), "{error:#}");
+    }
+    assert_eq!(std::fs::read_dir(workspace.path())?.count(), 0);
     assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM runs").fetch_one(&pool).await?, 2);
-    for (before, mode) in existing {
+    for before in existing {
         let saved = runs::find_by_id(&pool, before.id).await?.unwrap();
-        assert_eq!(saved.workflow_snapshot_hash, before.workflow_snapshot_hash); assert_eq!(saved.uses_versioned_outputs(), mode);
-        let plan = engine::command_handler::compile_run_plan_for_run(&saved)?.unwrap();
-        assert_eq!(plan.versioned_outputs, mode);
+        assert_eq!(saved.workflow_snapshot_hash, before.workflow_snapshot_hash);
+        assert_eq!(saved.catalog_snapshot_hash, before.catalog_snapshot_hash);
+        engine::command_handler::compile_run_plan_for_run(&saved)?.expect("a frozen API run stays readable while admission is paused");
     }
     Ok(())
 }
 
 #[test]
-fn p117_snapshotless_run_keeps_file_transport_before_current_api_admission() {
-    // This historical graph has a file-only input, which strict API admission rejects.
+fn p117_runs_without_an_api_snapshot_are_refused() {
     let temp = tempfile::tempdir().unwrap(); let path = temp.path().join("workflow.yaml");
     let mut wf: serde_yaml::Value = serde_yaml::from_slice(&std::fs::read(test_workflow_yaml_path()).unwrap()).unwrap();
-    wf["workflow"]["execution"]["artifact_transport"] = "versioned_api".into();
+    wf["states"]["state_1_idea_received"]["run"]["sequence"][0]["inputs"]
+        .as_sequence_mut()
+        .unwrap()
+        .push("input.file".into());
     std::fs::write(&path, serde_yaml::to_string(&wf).unwrap()).unwrap();
     let catalog = test_agent_catalog_yaml_path(); let strict = workflow::compiler::compile(path.to_str().unwrap(), &catalog).err().unwrap();
     assert!(strict.to_string().contains("name=input.file"));
-    let mut legacy = make_run(RunId::new(), IdeaId::new(), RunStatus::Running);
-    legacy.workflow_yaml_path = Some(path.to_str().unwrap().into());
-    legacy.agent_catalog_yaml_path = Some(catalog);
-    let plan = engine::command_handler::compile_run_plan_for_run(&legacy).unwrap().unwrap();
-    assert!(!plan.versioned_outputs); assert!(plan.states["state_1_idea_received"].tasks[0].inputs.contains(&"input.file".to_owned()));
+    let refused = |run: &Run| {
+        let error = engine::command_handler::compile_run_plan_for_run(run).err().expect("an old file run must not get a plan");
+        assert!(format!("{error:#}").contains(workflow::compiler::FILE_TRANSPORT_REMOVED), "{error:#}");
+    };
+    let mut old = make_run(RunId::new(), IdeaId::new(), RunStatus::Running);
+    old.workflow_yaml_path = Some(test_workflow_yaml_path());
+    old.agent_catalog_yaml_path = Some(catalog);
+    refused(&old);
+    complete_fixture_snapshot_quartet(&mut old);
+    let current: serde_json::Value = serde_json::from_str(old.workflow_snapshot_json.as_deref().unwrap()).unwrap();
+    for transport in [None, Some("files")] {
+        let mut frozen = current.clone();
+        let execution = frozen["workflow"]["execution"].as_object_mut().unwrap();
+        execution.remove("artifact_transport");
+        if let Some(transport) = transport { execution.insert("artifact_transport".into(), transport.into()); }
+        let catalog = old.catalog_snapshot_json.clone().unwrap();
+        set_frozen_inputs(&mut old, frozen.to_string(), catalog);
+        refused(&old);
+    }
 }
 
 #[tokio::test]
@@ -1968,7 +1726,7 @@ async fn start_run_freezes_the_plan_and_first_advance_with_every_local_reader_bu
     let run_id = tokio::time::timeout(std::time::Duration::from_secs(8), async {
         let (caller, key, response, run_id) = int_start_run_with_key(&handler, command.clone(), "start").await?;
         let row = runs::find_by_id(&pool, run_id).await?.unwrap();
-        assert_eq!((row.idea_id, row.uses_versioned_outputs(), &row.status, row.current_state.as_deref()), (idea.id, true, &RunStatus::Pending, Some("approve")));
+        assert_eq!((row.idea_id, &row.status, row.current_state.as_deref()), (idea.id, &RunStatus::Pending, Some("approve")));
         let mcp = engine::p117_readback::early(&pool, run_id, "mcp").await?.unwrap();
         let gql = engine::p117_readback::early(&pool, run_id, "graphql").await?.unwrap();
         assert_eq!((&mcp["artifact_transport"], &mcp["input_generation"], &mcp["accepted_generation"], &mcp["p117_full_cutover_status"]), (&serde_json::json!("versioned_api"), &serde_json::json!(0), &serde_json::json!(0), &serde_json::json!("hold")));
@@ -2070,7 +1828,7 @@ async fn compute_start_dispatches_once_with_every_local_reader_busy() -> anyhow:
     pending.stage_type = state.state_type.clone();
     let mut stale = ideas::find_by_id(&pool, idea.id).await?.unwrap();
     stale.body.push_str(" substituted after preflight");
-    let prompt = engine::orchestrator::build_task_prompt(&state.tasks[0], &plan, &record, Some(&stale), None, None,
+    let prompt = engine::orchestrator::build_task_prompt(&state.tasks[0], &plan, &record, Some(&stale), None,
     )?;
     let prompts = [prompt]; let validation = engine::agent_mission_context::validate_persisted_v1_payload_prompt_with_truth;
     let stale_attempt = db::repos::stages::dispatch_claimed(&pool, &record, &pending, &stale, &prompts, validation,

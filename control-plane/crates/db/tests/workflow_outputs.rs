@@ -78,6 +78,29 @@ macro_rules! expect_output_err {
 }
 
 #[tokio::test]
+async fn p117_equal_review_and_ordinary_bytes_survive_a_cold_open() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let url = dir.path().join("mixed");
+    let url = url.to_str().unwrap();
+    let db = pool(url).await?;
+    let e = Execution::seed(&db).await?;
+    let body = r#"{"review_pass_id":"pass-A"}"#;
+    let data = values(&[("proposal_fact_digest", body), ("run_state", body)]);
+    let req = e.system_request("mixed", 0, &data);
+    assert_eq!(outputs::commit(&db, &req).await?, 1);
+    db.close().await;
+
+    let db = pool(url).await?;
+    assert_eq!(outputs::commit(&db, &req).await?, 1);
+    for name in data.keys() {
+        let version = outputs::read_at(&db, e.run, name, 1).await?.unwrap();
+        assert_eq!(version.content, body);
+        assert_eq!(version.generation, 1);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn snapshot_bundle_cas_idempotency_scope_and_transaction_rollback() -> Result<()> {
     let pool = pool("").await?;
     let e = Execution::seed(&pool).await?;

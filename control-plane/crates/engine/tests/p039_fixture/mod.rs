@@ -4,23 +4,17 @@ CarryForwardService, PreparationJob, PreparationLane, ServiceConfig, } ; use ser
 fs, path::{ Path, PathBuf } , sync::Arc, } ; use uuid::Uuid; mod repository; pub (crate) use repository::{ git, git_commit } ; pub (crate) struct Fixture {
 pub (crate) _temp : tempfile::TempDir, pub (crate) root : PathBuf, pub (crate) owned : PathBuf, pub (crate) metadata : PathBuf, pub (crate) pool : PgPool, pub
 (crate) input : PreviewInput, pub (crate) seed : Vec < u8 >, } impl Fixture { pub (crate) async fn with_reference_count (self, count : usize) -> Self { assert
-!(count >= 1); let raw : String = sqlx::query_scalar ("SELECT catalog_snapshot_json FROM runs WHERE id=$1").bind (self.input.source_run_id.to_string ()).
-fetch_one (&self.pool).await.unwrap (); let mut snapshot : Value = serde_json::from_str (&raw).unwrap (); let bytes = fs::read (self.metadata.join (
-"audit/proposal-vs-implementation.json")).unwrap (); for index in 1 .. count { let name = format !("historical_audit_{index}"); let path = format !(
-"audit/{name}.json"); snapshot ["artifacts"] [&name] = json !(format !("${{CHAINWORKS_META_ROOT:-.chainworks}}/{path}")); fs::write (self.metadata.join (&path
-), &bytes).unwrap (); self.artifact (Uuid::new_v4 (), &name, "audit_report_v1", &path, &bytes).await; } let raw = serde_json::to_string (&snapshot).unwrap ();
-sqlx::query ("UPDATE runs SET catalog_snapshot_json=$1,catalog_snapshot_hash=$2 WHERE id=$3").bind (&raw).bind (hex (&ContentDigest::of (raw.as_bytes ()))).
-bind (self.input.source_run_id.to_string ()).execute (&self.pool).await.unwrap (); self } pub (crate) async fn with_rollout_seed (mut self) -> Self { let
+!(count >= 1); let names : Vec < _ > = (1 .. count).map (| index | format !("historical_audit_{index}")).collect (); let
+audit = audit_report (); let outputs : Vec < _ > = names.iter ().map (| name | (name.as_str (), "audit_report_v1", audit.as_str ())).collect (); for
+accepted in outputs.chunks (32) { repository::accept_records (&self.pool, self.input.source_run_id, accepted).await; } self } pub (crate) async fn with_rollout_seed (mut self) -> Self { let
 repository = PathBuf::from (env !("CARGO_MANIFEST_DIR")).join ("../../.."); let contract_path = "control-plane/contracts/rollout/p039-rollout-contract.json";
 let contract : Value = serde_json::from_slice (&fs::read (repository.join (contract_path)).unwrap ()).unwrap (); let mut paths = vec ![contract_path.to_owned
 (), contract ["readback_fixture"].as_str ().unwrap ().to_owned (), ]; paths.extend (contract ["negative_fixtures"].as_object ().unwrap ().values ().map (| p |
 p.as_str ().unwrap ().to_owned ()), ); for path in &paths { let target = self.root.join (path); fs::create_dir_all (target.parent ().unwrap ()).unwrap (); fs
 ::copy (repository.join (path), target).unwrap (); } let mut add = vec !["add", "--"]; add.extend (paths.iter ().map (String::as_str)); git (&self.root, &add)
 ; git_commit (&self.root, "canonical rollout evidence"); self.seed = serde_json::to_vec (&json !({ "title" : "Continue bounded implementation work",
-"rollout_contract_v1" : contract } )).unwrap (); fs::write (self.metadata.join ("proposals/current/proposal.md"), &self.seed, ).unwrap (); let id = match self
-.input.selection.proposal_input { InputReference::Artifact { id } => id, _ => unreachable !(), } ; sqlx::query (
-"UPDATE artifacts SET checksum_sha256=$1,size_bytes=$2 WHERE id=$3").bind (hex (&ContentDigest::of (&self.seed))).bind (self.seed.len () as i64).bind (id.
-to_string ()).execute (&self.pool).await.unwrap (); self } pub (crate) fn service (&self) -> (CarryForwardService, auth::Principal) { let service =
+"rollout_contract_v1" : contract } )).unwrap (); let id = self.accept ("proposal_current",
+"proposal_current", std::str::from_utf8 (&self.seed).unwrap ()).await; self.input.selection.proposal_input = InputReference::Artifact { id } ; self } pub (crate) fn service (&self) -> (CarryForwardService, auth::Principal) { let service =
 CarryForwardService::new (self.pool.clone (), ServiceConfig { enabled : true, owned_parent : self.owned.clone (), } , ); let mut principal = auth::Principal::
 new ("finalizer-service-fixture", auth::PrincipalClass::Operator); use domain::CapabilityToolId::*; principal.tool_capabilities.extend ([
 RunsContinuationPreview, RunsContinueBlocked, RunsContinuationGet, RunsContinuationActivate, RunsContinuationAbort, RunsContinuationReconcile, ]); (service,
@@ -48,17 +42,10 @@ fs::write (root.join (".gitignore"), ".chainworks/\n").unwrap (); fs::write (roo
 &root, "base"); fs::write (root.join ("product.txt"), "dirty source\n").unwrap (); if let Some (destination) = source_rename { fs::rename (root.join (
 "product.txt"), root.join (destination)).unwrap (); } let pool = match storage { Some ((pool, _)) => pool, None => repository::open_pool (&base.join (
 "fixture.db")).await.0, } ; let (idea, run) = (Uuid::new_v4 ().to_string (), RunId::new ()); let meta = format !(".chainworks/runs/{run}"); let metadata =
-root.join (&meta); fs::create_dir_all (metadata.join ("proposals/current")).unwrap (); let seed = vec ![b'x'; 2 * 1024 * 1024 + 17]; fs::write (metadata.join
-("proposals/current/proposal.md"), &seed).unwrap (); let deliv = repository::delivery_json ("fixture-repository", &root, &owned); let head = repository::
-git_head (&root); repository::seed_blocked_run (&pool, &idea, run, &root, &root, &metadata, &meta, &old, &catalog, &deliv, &head, ).await; let seed_id = Uuid
-::new_v4 (); let input = repository::preview_input (run, deliv, InputReference::Artifact { id : seed_id } , Some (2), ); let f = Self { _temp : temp, root,
-owned, metadata, pool, input, seed, } ; f.artifact (seed_id, "proposal_current", "proposal_current", "proposals/current/proposal.md", &f.seed, ).await; fs::
-create_dir (f.metadata.join ("audit")).unwrap (); let bytes = serde_json::to_vec (&json !({ "status" : "needs_code_fixes", "matches_proposal" : false,
-"missing_items" : [], "extra_items" : [], "defects" : [{ "owner" : "human", "description" : "scope undecided" } ], "required_fixes" : ["human decision"] } )).
-unwrap (); fs::write (f.metadata.join ("audit/proposal-vs-implementation.json"), &bytes, ).unwrap (); f.artifact (Uuid::new_v4 (), "audit_report",
-"audit_report_v1", "audit/proposal-vs-implementation.json", &bytes, ).await; f } pub (crate) async fn artifact (&self, id : Uuid, name : &str, contract : &str
-, path : &str, bytes : &[u8], ) { repository::insert_artifact (&self.pool, id, self.input.source_run_id, "historical", "fixture", name, contract, &self.
-metadata.join (path), bytes, ).await; } pub (crate) async fn activate (&self, svc : &CarryForwardService, p : &auth::Principal, op : &Continuation, ) -> Value
+root.join (&meta); fs::create_dir_all (&metadata).unwrap (); let seed = vec ![b'x'; 2 * 1024 * 1024 + 17]; let deliv = repository::delivery_json ("fixture-repository", &root, &owned); let head = repository::
+git_head (&root); repository::seed_blocked_run (&pool, &idea, run, &root, &root, &metadata, &meta, &old, &catalog, &deliv, &head, ).await; let ids = repository::accept_records (&pool, run, &[("proposal_current", "proposal_current", std::str::from_utf8 (&seed).unwrap ()), ("audit_report",
+"audit_report_v1", &audit_report ())]).await; let input = repository::preview_input (run, deliv, InputReference::Artifact { id : ids [0] } , Some (2), ); Self { _temp : temp, root, owned, metadata, pool, input, seed, } } pub (crate) async fn accept (&self, name : &str, contract : &str, body : &str) ->
+Uuid { repository::accept_records (&self.pool, self.input.source_run_id, &[(name, contract, body)]).await [0] } pub (crate) async fn activate (&self, svc : &CarryForwardService, p : &auth::Principal, op : &Continuation, ) -> Value
 { let sha = ContentDigest::from_sha256_hex (op.manifest_sha256.as_deref ().unwrap ()).unwrap (); svc.call ("runs.continuation_activate", p, json !({
 "operation_id" : op.operation_id, "expected_version" : op.version, "expected_manifest_sha256" : sha, "caller_request_id" : Uuid::new_v4 () } ), ).await.unwrap
 () } pub (crate) async fn operation (&self, id : &str) -> Continuation { continuations::find (&self.pool, id).await.unwrap ().unwrap () } pub (crate) async fn
@@ -70,7 +57,8 @@ new_v4 ().to_string (), intent_sha256 : "a".repeat (64), plan_ref : "plan.json".
 unwrap () } pub (crate) fn job (&self, id : Uuid, plan : PreparedPlan) -> PreparationJob { let finalizer = Arc::new (CarryForwardFinalizer::new (plan).unwrap
 ()); PreparationJob::new (id, finalizer.workspace (), self.owned.clone (), finalizer) } pub (crate) async fn prepare (&self) -> Continuation { let plan = self
 .plan ().await; let op = self.reserve (&plan).await; let lane = PreparationLane::new (self.pool.clone ()); let result = lane.try_submit (self.job (Uuid::
-parse_str (&op.operation_id).unwrap (), plan)).unwrap ().wait ().await.unwrap (); lane.shutdown ().await.unwrap (); result } } pub (crate) fn input_by_role (
+parse_str (&op.operation_id).unwrap (), plan)).unwrap ().wait ().await.unwrap (); lane.shutdown ().await.unwrap (); result } } fn audit_report () -> String { json !({ "status" : "needs_code_fixes", "matches_proposal" : false, "missing_items" : [], "extra_items" : [], "defects" : [{
+"owner" : "human", "description" : "scope undecided" } ], "required_fixes" : ["human decision"] } ).to_string () } pub (crate) fn input_by_role (
 manifest : &engine::run_carry_forward::ManifestV1, role : domain::run_carry_forward::EntryRole, ) -> &db::repos::run_continuation_inputs::PreparedInput {
 manifest.inputs.iter ().find (| input | input.role == role).unwrap () } pub (crate) fn hex (digest : &ContentDigest) -> &str { digest.as_str ().strip_prefix (
 "sha256:").unwrap () } pub (crate) fn private_file_digests (root : &Path) -> BTreeMap < PathBuf, ContentDigest > { fn walk (root : &Path, relative : &Path,

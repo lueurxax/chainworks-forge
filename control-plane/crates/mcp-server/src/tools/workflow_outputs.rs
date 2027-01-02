@@ -12,16 +12,24 @@ fn idempotency_key_schema() -> Value { json!({"type": "string", "minLength": 1, 
     closed_object(json!({ "run_id": {"type": "string", "format": "uuid"}, "source_stage_execution_id": {"type": "string", "minLength": 1},
         "source_agent_execution_id": {"type": "string", "minLength": 1}, "task_name": {"const": "refine_proposal"},
         "review_pass_id": {"type": "string", "pattern": r"\S"}, "input_generation": generation_schema(),
-        "input_hashes": {"type": "object", "additionalProperties": hash_schema()}, })) } pub fn submit_spec() -> McpTool { McpTool {
+        "input_hashes": {"type": "object", "additionalProperties": hash_schema()}, })) } pub fn submit_spec() -> McpTool {
+    let mut spec = McpTool {
         name: "workflow_outputs.submit".into(),
-        description: "Stage UTF-8 values for a claimed execution. For binary proofs PUT bytes with Content-Length to /mcp/runs/{run}/workflow-proofs/{stage}/{execution}/{base}/{name}/{sha256} and use the returned output descriptor as that value. The engine accepts the complete bundle at settlement. Identical retries return the same receipt.".into(),
+        description: "Stage UTF-8 values for a claimed execution. For binary proofs PUT bytes with Content-Length to /mcp/runs/{run}/workflow-proofs/{stage}/{execution}/{base}/{name}/{sha256} and use the returned output descriptor as that value. The engine accepts the complete bundle at settlement. Identical retries preserve the staged receipt. Set include_accepted_generation to read the accepted version of this exact submission, or null until settlement. This requires workflow output read access.".into(),
         input_schema: closed_object(json!({ "run_id": {"type": "string", "format": "uuid"}, "stage_execution_id": {"type": "string", "format": "uuid"},
             "agent_execution_id": {"type": "string", "format": "uuid"}, "expected_generation": generation_schema(),
             "idempotency_key": idempotency_key_schema(), "outputs": {"type": "object", "additionalProperties": {"type": "string"}}, })),
         output_schema: Some(closed_object(json!({ "schema_version": {"const": 1}, "status": {"const": "staged"},
             "run_id": {"type": "string", "format": "uuid"}, "stage_execution_id": {"type": "string", "format": "uuid"},
             "agent_execution_id": {"type": "string", "format": "uuid"}, "expected_generation": generation_schema(),
-            "idempotency_key": idempotency_key_schema(), }))), }} pub fn amend_spec() -> McpTool { McpTool { name: "workflow_outputs.amend_draft.v1".into(),
+            "idempotency_key": idempotency_key_schema(), }))), };
+    // These are optional enrichments. Keep the original required keys for
+    // old submitters, including write-only operators.
+    spec.input_schema["properties"]["include_accepted_generation"] = json!({"type": "boolean"});
+    let schema = spec.output_schema.as_mut().expect("submit output schema");
+    schema["properties"]["accepted_generation"] = json!({"type": ["integer", "null"], "minimum": 1});
+    spec
+} pub fn amend_spec() -> McpTool { McpTool { name: "workflow_outputs.amend_draft.v1".into(),
         description: "Apply an engine-authorized correction to an immutable private refinement draft. Replaying the same request returns its original revision receipt.".into(),
         input_schema: closed_object(json!({ "schema_version": {"const": 1}, "basis": draft_basis_schema(),
             "current_stage_execution_id": {"type": "string", "minLength": 1}, "current_agent_execution_id": {"type": "string", "minLength": 1},
@@ -58,17 +66,39 @@ pub async fn amend(pool: &PgPool, params: Value, principal: &auth::Principal) ->
     let receipt = workflow_outputs::drafts::amend(pool, &args).await.map_err(|error| { if error.downcast_ref::<workflow_outputs::drafts::DraftError>()
                 .is_some() { anyhow::Error::from(OutputError::Scope) } else { error }})?; Ok(serde_json::to_value(receipt)?) } #[derive(Deserialize)]
 #[serde(deny_unknown_fields)] struct SubmissionArgs { run_id: RunId, stage_execution_id: StageExecutionId, agent_execution_id: AgentExecutionId,
-    expected_generation: i64, idempotency_key: String, outputs: BTreeMap<String, String>, }
+    expected_generation: i64, idempotency_key: String, outputs: BTreeMap<String, String>,
+    #[serde(default)]
+    include_accepted_generation: bool,
+}
 fn require_run(principal: &auth::Principal, run_id: RunId) -> Result<()> { if principal.class != auth::PrincipalClass::Operator || principal.run_scope
             .as_ref().is_some_and(|scope| !scope.contains(&run_id.to_string())) { return Err(OutputError::Scope.into()); } Ok(()) } pub async fn submit(
     pool: &PgPool, params: Value, principal: &auth::Principal,) -> Result<Value> { let args: SubmissionArgs =
         serde_json::from_value(params).map_err(|_| OutputError::InvalidRequest)?; require_run(principal, args.run_id)?; if !principal.tool_capabilities
-        .contains(&auth::CapabilityToolId::WorkflowOutputsSubmit) { return Err(OutputError::Scope.into()); } workflow_outputs::submit(pool, &CommitOutputs {
-            run_id: args.run_id, stage_execution_id: &args.stage_execution_id.to_string(), agent_execution_id: Some(&args.agent_execution_id.to_string()),
-            expected_generation: args.expected_generation, idempotency_key: &args.idempotency_key, inputs: &[], outputs: &args.outputs, },).await?; Ok(json!({
+        .contains(&auth::CapabilityToolId::WorkflowOutputsSubmit) { return Err(OutputError::Scope.into()); }
+    if args.include_accepted_generation
+        && !auth::is_resource_allowed(
+            principal,
+            auth::ResourceTemplateId::ChainworksWorkflowOutput,
+        )
+    {
+        return Err(OutputError::Scope.into());
+    }
+    let stage = args.stage_execution_id.to_string();
+    let execution = args.agent_execution_id.to_string();
+    let request = CommitOutputs {
+            run_id: args.run_id, stage_execution_id: &stage, agent_execution_id: Some(&execution),
+            expected_generation: args.expected_generation, idempotency_key: &args.idempotency_key, inputs: &[], outputs: &args.outputs, };
+    workflow_outputs::submit(pool, &request).await?;
+    let mut receipt = json!({
         "schema_version": 1, "status": "staged", "run_id": args.run_id,
         "stage_execution_id": args.stage_execution_id, "agent_execution_id": args.agent_execution_id,
-        "expected_generation": args.expected_generation, "idempotency_key": args.idempotency_key })) } pub async fn read(pool: &PgPool, run: &str,
+        "expected_generation": args.expected_generation, "idempotency_key": args.idempotency_key });
+    if args.include_accepted_generation {
+        let version =
+            workflow_outputs::accepted_submission_generation(pool, &request, &principal.id).await?;
+        receipt["accepted_generation"] = json!(version);
+    }
+    Ok(receipt) } pub async fn read(pool: &PgPool, run: &str,
     suffix: &str, principal: &auth::Principal,) -> Result<Value> { let run_id: RunId = run.parse().map_err(|_| OutputError::InvalidRequest)?;
     require_run(principal, run_id)?; if !auth::is_resource_allowed(principal, auth::ResourceTemplateId::ChainworksWorkflowOutput,) {
         return Err(OutputError::Scope.into()); } let (version, name) = suffix.split_once('/').ok_or(OutputError::InvalidRequest)?;
@@ -84,7 +114,7 @@ fn require_run(principal: &auth::Principal, run_id: RunId) -> Result<()> { if pr
         // the operation's possibly later snapshot frontier. Native proposal
         // versions are served only from their accepted, published catalog.
         let uri = format!("chainworks://runs/{run_id}/workflow-outputs/{}/{}", source.producing_generation, name,);
-        engine::workflow_bundle::read_artifact_uri(pool, run_id, &uri).await.map_err(|error| { if error.downcast_ref::<OutputError>().is_some()
+        db::repos::workflow_outputs::read_artifact_uri(pool, run_id, &uri).await.map_err(|error| { if error.downcast_ref::<OutputError>().is_some()
                     || error.downcast_ref::<db::review_storage::StorageError>().is_some() { error } else {
                     // Catalog paths and filesystem diagnostics stay private.
                     OutputError::NotFound.into() }})? } else { workflow_outputs::read_at(pool, run_id, &name, at).await?.ok_or(OutputError::NotFound)? };

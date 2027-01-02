@@ -110,6 +110,8 @@ async fn p116_queued_refresh_reaches_a_waiting_gate_and_both_decisions_continue(
 
         let decision = command(Some(&context), &new_key(), "reviewed");
         decide(&pool, if approved { decision } else { rejected(decision) }).await?;
+        let status: String = sqlx::query_scalar("SELECT status FROM runs WHERE id=$1").bind(RUN).fetch_one(&pool).await?;
+        assert_eq!(status, "running", "either decision ends the wait together with its record (approved: {approved})");
         coordinator.advance_run(RUN.parse()?).await?;
         let state: String = sqlx::query_scalar("SELECT current_state FROM runs WHERE id=$1").bind(RUN).fetch_one(&pool).await?;
         assert_eq!(state, if approved { "done" } else { "revise" });

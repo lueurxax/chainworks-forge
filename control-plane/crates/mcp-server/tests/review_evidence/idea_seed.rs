@@ -342,7 +342,7 @@ async fn p113_idea_seed_run_start_replays_and_new_requests_require_source_author
         anyhow::ensure!(git.status.success(), "prepare the local delivery fixture");
     }
     let delivery = json!({"repo_identifier":"fixture","repo_root":f.root.path(),"base_branch":"main",
-        "worktree_base_path":worktrees.path(),"target_branch":"cw/release","release_target_id":"local",
+        "worktree_base_path":worktrees.path(),"target_branch":"cw/release","release_target_id":"http://127.0.0.1:8123/upload",
         "release_mode":"sandbox"});
     // The production compiler freezes the catalog together with its pinned
     // model matrix, escalation policy, and declared skill bundles.

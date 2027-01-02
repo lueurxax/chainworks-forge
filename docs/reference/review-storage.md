@@ -139,7 +139,7 @@ The versioned workflow-output API uses the following publication sequence.
 4. For ordinary records PostgreSQL verifies the claim, source basis, input and destination versions, absences and lease. Acceptance links the private draft to the exact candidate and clears its private bytes. It commits the generation, receipt, terminal facts, completion and continuation together. When a coupled transaction commits its control changes, the PostgreSQL owner checks the exact execution, generation, manifest and body before replacing identical private bytes with a reference. A repaired output with different bytes must retain the original private submission separately.
 5. A separate bounded projector applies accepted generations to the search index. Run advancement does not wait for index catch-up.
 
-An ordinary running transition commits invalidations to PostgreSQL. The projection consumer can restart and replay them. Operator checkpoints publish the state required to act on an approval or a terminal Connect result. File-backed checkpoints keep a durable export request until their files have been written.
+An ordinary running transition commits invalidations to PostgreSQL. The projection consumer can restart and replay them. Operator checkpoints publish the state required to act on an approval or a terminal Connect result. A transition that ends an operator override keeps a durable request until the override is closed.
 
 A read of a recently accepted PostgreSQL candidate can use its existing lease if the lease covers the entire bounded remote read and cleanup has not claimed it. Older candidates take an explicit durable reader pin. The final source-policy check still runs before delivery.
 

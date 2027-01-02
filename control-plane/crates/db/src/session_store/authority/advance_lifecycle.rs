@@ -586,19 +586,6 @@ mod tests {
         assert_eq!(f.state("advance-after-invoke:invoke").await?, ("pending".into(), 0, 0));
         assert_eq!(work_items::cancel_pending_or_running_advance_by_run(&f.db, run, at, "parked").await?, 0);
         f.finish().await }
-    #[tokio::test]
-    #[ignore = "isolated PostgreSQL"]
-    async fn file_export_waits_one_second_without_consuming_another_attempt() -> Result<()> {
-        let f = Fixture::new().await?; let run = RunId::new(); f.task(run, "defer", None, json!({"run_id":run})).await?;
-        let item = work_items::claim_next_non_invoke(&f.db).await?.context("missing task")?; let delay = chrono::Duration::seconds(1);
-        let earliest = Utc::now() + delay; assert!(work_items::finish_advance_attempt(&f.db, &item.id, item.attempt_count, Finish::DeferFileExport).await?);
-        let latest = Utc::now() + delay;
-        let (scheduled,started,reason):(String,Option<String>,String)=sqlx::query_as(
-            "SELECT scheduled_at,started_at,last_error FROM public.work_items WHERE store_id=$1 AND id='defer'").bind(&f.id).fetch_one(&f.pg).await?;
-        let due = DateTime::parse_from_rfc3339(&scheduled)?.with_timezone(&Utc); assert!(due >= earliest && due <= latest); assert!(started.is_none());
-        assert_eq!(reason, "p114_file_export_pending"); assert_eq!(f.state("defer").await?, ("pending".into(), 1, 0));
-        f.finish().await }
-
     /// The retry authority and receipt are one commit. A second crashed
     /// worker may only finalize as a no-op after that commit is visible.
     #[tokio::test]

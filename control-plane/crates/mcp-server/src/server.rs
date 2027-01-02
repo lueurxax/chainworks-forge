@@ -536,7 +536,7 @@ impl McpServer { fn continuation_readback_config(&self) -> engine::run_carry_for
         } else if tool_name.starts_with("runs.") || tool_name == "side_effects.force_reconcile" { tools::runs::execute_with_readback_config(tool_name,
                 params, pool, cmd, principal, self.continuation_readback_config(),).await } else if tool_name.starts_with("approvals.") {
             tools::approvals::execute(tool_name, params, pool, cmd, principal).await } else if tool_name.starts_with("stages.")
-            || tool_name == "legacy_discovery_override_create" || tool_name == "workflow_conflicts.resolve" || tool_name == "workflow_loop_budget.extend" {
+            || tool_name == "workflow_conflicts.resolve" || tool_name == "workflow_loop_budget.extend" {
             tools::stages::execute(tool_name, params, pool, cmd, principal).await } else if tool_name.starts_with("reports.") {
             tools::reports::execute_with_readback_config(tool_name, params, pool, cmd, principal, self.continuation_readback_config(),).await
         } else if tool_name == tools::p114_rollout::NAME { tools::p114_rollout::execute(pool, params, principal).await
@@ -664,7 +664,7 @@ async fn stdio_read_line_limited <R>(reader: &mut R, buf: &mut String, limit: us
 fn is_state_changing_tool(tool_name: &str) -> bool { matches!(tools::canonical_tool_name(tool_name), "runs.start" | "runs.main_sync.request"
             | "runs.main_sync.retry" | "runs.main_sync.set_override" | "runs.main_sync.repair_state" | "runs.main_sync.record_recovery_decision"
             | "runs.knowledge_capsule.ignore" | "runs.resume_escalation_deadline" | "runs.resume_escalation_chain" | "runs.settle_proposal_gate"
-            | "ideas.create" | "stages.consume_provider_quota_hold" | "legacy_discovery_override_create" | "workflow_conflicts.resolve"
+            | "ideas.create" | "stages.consume_provider_quota_hold" | "workflow_conflicts.resolve"
             | "workflow_loop_budget.extend" | "artifacts.override_contract" | "workflow_outputs.submit" | "workflow_outputs.amend_draft.v1"
             | "review_source_access.configure.v1" | "review_storage.route.v1" | "review_storage.backup.v1" | "review_storage.backup.cancel.v1"
             | "review_storage.archive.v1" | "review_storage.restore.v1" | "review_storage.admission.attest.v1" | "review_storage.admission.disable.v1"
@@ -1001,7 +1001,7 @@ fn resource_template_definition_value(id: ResourceTemplateId) -> serde_json::Val
     #[test] fn test_mcp_tools_list_filtered_for_operator() { assert_name_partition(PrincipalClass::Operator,
             &["ideas.create", "ideas.list", "runs.start", "runs.list", "runs.get",
                 "runs.cancel", "runs.resume_escalation_deadline", "runs.resume_escalation_chain", "approvals.list", "approvals.resolve", "stages.retry",
-                "stages.consume_provider_quota_hold", "workflow_conflicts.resolve", "legacy_discovery_override_create", "reports.get",
+                "stages.consume_provider_quota_hold", "workflow_conflicts.resolve", "reports.get",
                 "steward.run_analysis", "steward.list_analyses", "steward.get_analysis",], &[],); }
     #[test] fn p080_codex_alias_names_are_identified_for_rollout_fail_closed_filtering() { for name in ["p080.diagnostics.get.v1", "p080_diagnostics_get_v1",
             "p080.reconcile.request.v1", "p080_reconcile_request_v1", "p080.clear_permanent_hold.v1", "p080_clear_permanent_hold_v1", ] {
@@ -1009,17 +1009,17 @@ fn resource_template_definition_value(id: ResourceTemplateId) -> serde_json::Val
     #[test] fn test_mcp_tools_list_filtered_for_agent() { assert_name_partition(PrincipalClass::Agent, &["ideas.create", "ideas.list", "runs.list", "runs.get"],
             &["runs.start", "runs.main_sync.request", "runs.main_sync.retry",
                 "runs.main_sync.set_override", "runs.main_sync.repair_state", "runs.main_sync.record_recovery_decision", "runs.knowledge_capsule.ignore",
-                "approvals.list", "approvals.resolve", "stages.retry", "stages.consume_provider_quota_hold", "legacy_discovery_override_create",
+                "approvals.list", "approvals.resolve", "stages.retry", "stages.consume_provider_quota_hold",
                 "runs.cancel", "runs.resume_escalation_deadline", "runs.resume_escalation_chain", "steward.run_analysis", "steward.list_analyses", "steward.get_analysis", "reports.get",],);
     }
     #[test] fn test_mcp_tools_list_filtered_for_observer() { assert_name_partition(PrincipalClass::Observer,
             &["ideas.list", "runs.list", "runs.get", "approvals.list", "steward.list_analyses", "steward.get_analysis",],
             &["ideas.create", "runs.start", "runs.cancel",
                 "runs.resume_escalation_deadline", "runs.resume_escalation_chain", "approvals.resolve", "stages.retry", "stages.consume_provider_quota_hold",
-                "legacy_discovery_override_create", "steward.run_analysis", "reports.get",],); }
+                "steward.run_analysis", "reports.get",],); }
     #[test] fn test_mcp_tools_call_denied_returns_method_not_found() { assert_call_access(PrincipalClass::Observer, &[],
             &["runs.start", "approvals.resolve", "runs.cancel",
-                "runs.resume_escalation_deadline", "runs.resume_escalation_chain", "legacy_discovery_override_create",],);
+                "runs.resume_escalation_deadline", "runs.resume_escalation_chain",],);
         assert_call_access(PrincipalClass::Operator, &[], &["runs.main_sync.request", "runs.knowledge_capsule.ignore", "does.not.exist"],); }
     #[test] fn test_mcp_resources_list_is_capability_filtered() { assert_uri_partition(PrincipalClass::Agent, &[],
             &["steward-analysis://{analysis_id}", "chainworks://approvals/inbox",
@@ -1055,7 +1055,6 @@ fn resource_template_definition_value(id: ResourceTemplateId) -> serde_json::Val
     use domain::steward::{ CohortQuality, StewardAnalysis, StewardAnalysisRunLink, StewardAnalysisStatus, StewardRecommendation, };
     use engine::command_handler::CommandResult; use engine::event_bus; use engine::work_queue::WorkQueue; use serde_json::{json, Value};
     const VALIDATION_FAILURE_ID: &str = "44444444-4444-4444-4444-444444444444"; const IDEMP_ROW_ID: &str = "p081.agent_operator.mcp_tools_call.command";
-    #[path = "p114_native_file.rs"] mod p114_native_file;
     fn make_run(id: RunId, idea_id: IdeaId) -> Run { Run { id, status: RunStatus::Ready, artifact_root: "/tmp/art".into(), delivery_configuration_json: Some(
                 "{\"repo_identifier\":\"repo-3\",\"repo_root\":\"/repo-3\",\"base_branch\":\"main\",\"worktree_base_path\":\"/tmp/worktrees\",\"target_branch\":\"cw/release\"}".into(),),
             delivery_preflight_json: Some(r#"{"passed":true,"checks":[{"id":"repo_root_exists","passed":true}]}"#.into(), ),
@@ -1186,8 +1185,20 @@ fn resource_template_definition_value(id: ResourceTemplateId) -> serde_json::Val
         let templates = server.handle_request(rpc_req(1, "resources/templates/list", json!({})), &op).await.result.unwrap();
         assert!(templates["resourceTemplates"].as_array().unwrap().iter().any(|t| t["uriTemplate"] == tools::workflow_outputs::RESOURCE));
         assert!(server.handle_request(call(args.clone()), &observer_principal()).await.error.is_some());
+        let mut with_generation = args.clone();
+        with_generation["include_accepted_generation"] = json!(true);
+        let mut write_only = op.clone();
+        write_only.resource_capabilities.remove(&auth::ResourceTemplateId::ChainworksWorkflowOutput);
+        assert!(server.handle_request(call(with_generation.clone()), &write_only).await.error.is_some());
+        assert_eq!(sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM workflow_output_submissions WHERE run_id=$1"
+        ).bind(run.to_string()).fetch_one(&pool).await?, 0);
         let first = server.handle_request(call(args.clone()), &op).await; assert!(first.error.is_none(), "{:?}", first.error);
-        let receipt = first.result.unwrap(); let text_receipt: Value = serde_json::from_str(receipt["content"][0]["text"].as_str().unwrap())?;
+        let receipt = first.result.unwrap();
+        assert!(receipt["structuredContent"].get("accepted_generation").is_none());
+        let staged = server.handle_request(call(with_generation.clone()), &op).await.result.unwrap();
+        assert_eq!(staged["structuredContent"].get("accepted_generation"), Some(&Value::Null));
+        let text_receipt: Value = serde_json::from_str(receipt["content"][0]["text"].as_str().unwrap())?;
         assert_eq!(receipt["structuredContent"], text_receipt); assert_eq!(receipt["structuredContent"]["status"], "staged");
         assert_eq!(server.handle_request(call(args.clone()), &op).await.result, Some(receipt));
         assert_eq!(server.handle_request(resource(), &op).await.error.unwrap().data.unwrap()["code"], "WORKFLOW_OUTPUT_NOT_FOUND");
@@ -1196,6 +1207,13 @@ fn resource_template_definition_value(id: ResourceTemplateId) -> serde_json::Val
         let values = std::collections::BTreeMap::from([("proposal".to_owned(), "actual body\n".to_owned())]);
         commit(&pool, &CommitOutputs { run_id: run, stage_execution_id: &stage, agent_execution_id: Some(&agent),
             expected_generation: 0, idempotency_key: "execution-command", inputs: &[], outputs: &values, }).await?;
+        let replay = server.handle_request(call(with_generation.clone()), &op).await.result.unwrap();
+        assert_eq!(replay["structuredContent"]["accepted_generation"], json!(1));
+        assert_eq!(replay["structuredContent"]["status"], "staged");
+        assert_eq!(server.handle_request(call(with_generation.clone()), &op).await.result, Some(replay));
+        assert!(server.handle_request(call(with_generation.clone()), &write_only).await.error.is_some());
+        let legacy = server.handle_request(call(args.clone()), &op).await.result.unwrap();
+        assert_eq!(legacy["structuredContent"], text_receipt);
         let content = server.handle_request(resource(), &op).await.result.unwrap();
         let record: Value = serde_json::from_str(content["contents"][0]["text"].as_str().unwrap())?;
         assert_fields(&record, &[("content", json!("actual body\n")),
@@ -1236,33 +1254,29 @@ fn resource_template_definition_value(id: ResourceTemplateId) -> serde_json::Val
             &["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "Base"][..], ] {
             anyhow::ensure!(std::process::Command::new("git").current_dir(&repo).args(args).output()?.status.success()); }
         let handler = make_command_handler(pool.clone()); let server = McpServer::new(pool.clone(), handler.clone(), auth::PrincipalTable::test_fixture());
-        for (atomic, expected) in [(false, "versioned_api"), (true, "p114_atomic_file_control")] { let workflow = if atomic {
-                let path = temp.path().join("atomic.yaml"); let yaml = std::fs::read_to_string(&stock)?;
-                std::fs::write(&path, yaml.replace("    artifact_transport: versioned_api",
-                    "    artifact_transport: versioned_api\n    proposal_repair: targeted_v1\n    proposal_file_control: atomic_v1", ))?; path } else {
-                stock.clone() }; let delivery = domain::run::DeliveryConfiguration { repo_identifier: "fixture".into(),
-                repo_root: repo.display().to_string(), base_branch: "main".into(), worktree_base_path: worktrees.display().to_string(), target_branch: format!("test/{atomic}"),
-                release_target_id: Some("http://127.0.0.1:12345/release".into()), release_mode: Some("sandbox".into()), };
-            let run_id = start_run_from_yaml(&pool, &handler, "full_mvp_live", &repo, temp.path(), &workflow, &catalog,
-                Some(serde_json::to_string(&delivery)?),).await?; let run = server.read_resource(&format!("run://{run_id}")).await?;
-            assert_eq!(run["rollout_contract_readback"]["artifact_transport"], expected); if atomic { continue; } let stage = uuid::Uuid::new_v4().to_string();
-            sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES ($1,$2,'published','Published','running',$3)")
-                .bind(&stage).bind(run_id.to_string()).bind(Utc::now()).execute(&pool).await?;
-            let receipt = r#"{"rollout_contract_readback":{"accepted_generation":1,"input_generation":0}}"#;
-            for (base, name, body) in [(0, "delivery_receipt", receipt), (1, "run_report", "{}")] {
-                commit(&pool, &CommitOutputs { run_id, stage_execution_id: &stage, agent_execution_id: None,
-                    expected_generation: base, idempotency_key: name, inputs: &[], outputs: &std::collections::BTreeMap::from([(name.into(), body.into())]), }).await?;
-            } let uri = format!("chainworks://runs/{run_id}/workflow-outputs/1/delivery_receipt");
-            artifacts::insert(&pool, &Artifact { id: ArtifactId::new(), run_id, stage_id: "published".into(),
-                agent_id: "system_delivery".into(), name: "delivery_receipt".into(), contract_id: "delivery_receipt".into(), format: ArtifactFormat::Json, file_path: uri.clone(),
-                checksum_sha256: Some(db::evidence_spool::sha256_hex(receipt.as_bytes())), size_bytes: Some(receipt.len() as i64), provider: "system".into(),
-                model: None, created_at: Utc::now(), is_pinned: true, report_kind: None, report_version: None, agent_execution_id: None, }).await?;
-            let response = tools::reports::execute("reports.get", json!({"run_id": run_id}), &pool, &handler, &operator_principal()).await?;
-            let reports = response["reports"].as_array().unwrap();
-            let read = |name| reports.iter().find(|r| r["name"] == name).unwrap()["rollout_contract_readback"].clone();
-            let original: Value = serde_json::from_str(server.read_resource(&uri).await?["content"].as_str().unwrap())?;
-            assert_eq!(read("delivery_receipt")["accepted_generation"], original["rollout_contract_readback"]["accepted_generation"]);
-            assert_eq!(read("delivery_receipt")["input_generation"], 0); assert_eq!(read("mcp_execution_truth")["accepted_generation"], 2); } Ok(()) }
+        let delivery = domain::run::DeliveryConfiguration { repo_identifier: "fixture".into(),
+            repo_root: repo.display().to_string(), base_branch: "main".into(), worktree_base_path: worktrees.display().to_string(), target_branch: "test/release".into(),
+            release_target_id: Some("http://127.0.0.1:12345/release".into()), release_mode: Some("sandbox".into()), };
+        let run_id = start_run_from_yaml(&pool, &handler, "full_mvp_live", &repo, temp.path(), &stock, &catalog,
+            Some(serde_json::to_string(&delivery)?),).await?; let run = server.read_resource(&format!("run://{run_id}")).await?;
+        assert_eq!(run["rollout_contract_readback"]["artifact_transport"], "versioned_api"); let stage = uuid::Uuid::new_v4().to_string();
+        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES ($1,$2,'published','Published','running',$3)")
+            .bind(&stage).bind(run_id.to_string()).bind(Utc::now()).execute(&pool).await?;
+        let receipt = r#"{"rollout_contract_readback":{"accepted_generation":1,"input_generation":0}}"#;
+        for (base, name, body) in [(0, "delivery_receipt", receipt), (1, "run_report", "{}")] {
+            commit(&pool, &CommitOutputs { run_id, stage_execution_id: &stage, agent_execution_id: None,
+                expected_generation: base, idempotency_key: name, inputs: &[], outputs: &std::collections::BTreeMap::from([(name.into(), body.into())]), }).await?;
+        } let uri = format!("chainworks://runs/{run_id}/workflow-outputs/1/delivery_receipt");
+        artifacts::insert(&pool, &Artifact { id: ArtifactId::new(), run_id, stage_id: "published".into(),
+            agent_id: "system_delivery".into(), name: "delivery_receipt".into(), contract_id: "delivery_receipt".into(), format: ArtifactFormat::Json, file_path: uri.clone(),
+            checksum_sha256: Some(db::evidence_spool::sha256_hex(receipt.as_bytes())), size_bytes: Some(receipt.len() as i64), provider: "system".into(),
+            model: None, created_at: Utc::now(), is_pinned: true, report_kind: None, report_version: None, agent_execution_id: None, }).await?;
+        let response = tools::reports::execute("reports.get", json!({"run_id": run_id}), &pool, &handler, &operator_principal()).await?;
+        let reports = response["reports"].as_array().unwrap();
+        let read = |name| reports.iter().find(|r| r["name"] == name).unwrap()["rollout_contract_readback"].clone();
+        let original: Value = serde_json::from_str(server.read_resource(&uri).await?["content"].as_str().unwrap())?;
+        assert_eq!(read("delivery_receipt")["accepted_generation"], original["rollout_contract_readback"]["accepted_generation"]);
+        assert_eq!(read("delivery_receipt")["input_generation"], 0); assert_eq!(read("mcp_execution_truth")["accepted_generation"], 2); Ok(()) }
     #[tokio::test] async fn p114_held_start_projects_one_decision_to_four_northbound_lanes() -> anyhow::Result<()> { let pool = test_pool().await;
         let temp = tempfile::tempdir()?; let workflow = temp.path().join("workflow.yaml");
         let catalog = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples/agents/agents.yaml"); std::fs::write(&workflow, r#"

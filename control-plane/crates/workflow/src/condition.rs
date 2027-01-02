@@ -43,12 +43,8 @@ pub fn literal(value: &str) -> Option<serde_json::Value> {
     value.parse::<bool>().ok().map(Into::into)
 }
 
-pub fn parse(condition: &str, versioned: bool) -> Option<Expression<'_>> {
-    let value = if versioned {
-        condition.trim()
-    } else {
-        condition.trim().trim_matches('"')
-    };
+pub fn parse(condition: &str) -> Option<Expression<'_>> {
+    let value = condition.trim();
     match value {
         "true" | "'true'" => return Some(Expression::Boolean(true)),
         "false" | "'false'" => return Some(Expression::Boolean(false)),
@@ -65,16 +61,11 @@ pub fn parse(condition: &str, versioned: bool) -> Option<Expression<'_>> {
         .strip_prefix("exists(")
         .and_then(|s| s.strip_suffix(')'))
     {
-        let name = if versioned {
-            let quote = arg.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
-            let name = arg.strip_prefix(quote)?.strip_suffix(quote)?;
-            if name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
-                return None;
-            }
-            name
-        } else {
-            arg.trim_matches('\'').trim_matches('"')
-        };
+        let quote = arg.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+        let name = arg.strip_prefix(quote)?.strip_suffix(quote)?;
+        if name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+            return None;
+        }
         return Some(Expression::Exists(name));
     }
     for (token, op) in [

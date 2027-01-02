@@ -407,42 +407,5 @@ fn compute_plan_hash(selected: &[SelectedAgent], input_hashes: &InputSnapshotHas
 
 fn hash_string(s: &str) -> String { let mut hasher = Sha256::new(); hasher.update(s.as_bytes()); format!("{:x}", hasher.finalize()) }
 
-/// P060: Resolve selected reviewer artifacts for aggregation.
-///
-/// Given an AgentSelectionPlanV1, filters the available artifacts to only
-/// those produced by selected reviewers with the specified output_contract.
-/// Ignores stale artifacts from unselected or previous reviewers.
-pub fn resolve_selected_outputs(plan: &AgentSelectionPlanV1, available_artifacts: &[AvailableArtifact], output_contract: &str,) -> SelectedOutputsResult {
-    let selected_ids: std::collections::HashSet<&str> = plan.selected_agents.iter().map(|a| a.agent_id.as_str()).collect();
-
-    let mut selected_artifacts = Vec::new();
-    let mut ignored_artifacts = Vec::new();
-
-    for artifact in available_artifacts {
-        if artifact.contract_id == output_contract
-            && selected_ids.contains(artifact.agent_id.as_str())
-        { selected_artifacts.push(artifact.clone()); } else if artifact.contract_id == output_contract { ignored_artifacts.push(artifact.clone()); }
-    }
-
-    SelectedOutputsResult { selected_review_artifacts: selected_artifacts,
-        selected_reviewer_ids: plan.selected_agents.iter().map(|a| a.agent_id.clone()).collect(), reviewer_count: plan.selected_agents.len(),
-        selection_plan_hash: plan.plan_hash.clone(), legacy_fixed_mode: plan.mode == ReviewRoutingMode::LegacyFixed, ignored_artifacts, }
-}
-
-/// An artifact available for selected_outputs_from resolution.
-#[derive(Clone, Debug)]
-pub struct AvailableArtifact { pub artifact_id: String, pub agent_id: String, pub contract_id: String, pub file_path: String, }
-
-/// Result of selected_outputs_from resolution.
-#[derive(Clone, Debug)]
-pub struct SelectedOutputsResult {
-    pub selected_review_artifacts: Vec<AvailableArtifact>,
-    pub selected_reviewer_ids: Vec<String>,
-    pub reviewer_count: usize,
-    pub selection_plan_hash: String,
-    pub legacy_fixed_mode: bool,
-    pub ignored_artifacts: Vec<AvailableArtifact>,
-}
-
 #[cfg(test)]
 mod tests;

@@ -127,7 +127,7 @@ for the full authentication and capability filtering reference.
 
 Queries: `ideas`, `idea`, `runs`, `run`, `stages`, `approvals`, `artifacts`, `storageHealth`, `p080Diagnostics`.
 
-The [saved approval material](immutable-human-approval-presentations.md#reads) has its own reads: `humanFiles`, `humanFile`, `approvalHistory` and an authenticated HTTP download of one part. The app reads report rows through `reportMetadata` and the current run state through `runDiagnosticSummary`.
+The [saved approval material](immutable-human-approval-presentations.md#reads) has its own reads: `humanFiles`, `humanFile`, `approval`, `approvalHistory` and an authenticated HTTP download of one part. The app reads report rows through `reportMetadata` and the current run state through `runDiagnosticSummary`.
 
 **Storage Health Readback:**
 The `storageHealth` query exposes the current health state of the storage subsystem, including `DbWriter`, WAL, projections, evidence spool, and freshness details, aligning with the P087 proposal for local storage tiering and read-path liveness. Specifically, it now exposes identity-bearing `ProjectionFreshnessV1` data through additive GraphQL fields such as `projectionFreshness` and `projectionFreshnessBySource`.
@@ -348,7 +348,7 @@ Supported expression syntax (`crates/engine/src/orchestrator.rs`, line 487):
 | Pattern | Meaning |
 |---|---|
 | `"true"` / `"false"` | Boolean literals |
-| `exists('artifact_name')` | Checks filesystem for artifact at catalog path |
+| `exists('artifact_name')` | Checks that the artifact has an accepted version in the database |
 | `approval.granted == true` | Checks if any approval for the run was granted |
 | `approval.rejected == true` | Checks if any approval for the run was rejected |
 | `lhs == rhs`, `!=`, `<`, `<=`, `>`, `>=` | Comparison (numeric or string) |
@@ -390,11 +390,9 @@ Defined in `crates/acp/src/transport.rs`:
 
 When the subprocess sends `session/request_permission`, the transport auto-grants by selecting the narrowest stable autonomous option. Provider-declared read-only allowlist options win first, then `allow_once`, then `approved` as fallback. This avoids repeated fragile approval round-trips for safe read-only commands while keeping write-capable terminal actions one-shot. See `build_permission_grant()` in `crates/acp/src/transport.rs`.
 
-### Artifact discovery
+### Accepted outputs
 
-Bounded discovery replaces broad pre-prompt workspace scanning with an engine-owned settlement pipeline. The transport captures deterministic digest-backed pre-prompt metadata only for declared outputs. After the prompt completes, the engine builds `OutputDiscoveryDecision` records from exact expected paths, provider output envelopes, control-plane generated manifests, and a bounded scan of the current run's `chainworks_meta_root` (maximum 500 files, 10 MiB aggregate size unless sampled defaults are tuned).
-
-Legacy recursive broad discovery is post-prompt only, disabled by default, and requires an explicit `discovery.legacy_broad_discovery_policy: workflow_opt_in` in the workflow YAML or an operator `Command::RetryStage` override for frozen runs. Discovery decisions are written to `agent_execution_discovery_diagnostics` and mapped to runtime facts output settlement.
+The engine takes results from the final provider answer or from `workflow_outputs.submit`, and from its own generators such as the changed-files manifest. It validates them against the frozen contract and stores them in PostgreSQL. It does not search the workspace or the run folder.
 
 ### Per-adapter session config
 
@@ -427,13 +425,17 @@ readback and the shared completion and per-output settlement contracts.
 
 - Handshake: 90 seconds
 - Idle (no message): 300 seconds (reset on every received line)
+- Progress (messages, but no meaningful progress): 300 seconds
+- Open local work: both limits extend to 900 seconds. The work is counted from the
+  tool calls that the ACP stream announced and has not finished. Mediation and
+  steward calls of Claude and Codex read it from the provider session store
 - Shutdown wait: 5 seconds
 
 Idle/progress timeouts are normalized by runtime facts before operator
 readback. When a provider times out after meaningful `session/update` progress
 and the final receipt events include streamed text or a diff update, while all
 permission requests have already been granted, the engine records a recoverable
-handoff gap instead of an ordinary provider timeout, feeding into P079's recovery mechanisms:
+handoff gap instead of an ordinary provider timeout:
 
 - `failure_kind = missing_required_outputs`
 - `output_settlement = missing_required_outputs`
@@ -776,6 +778,14 @@ Full-stage retry creates the replacement stage execution and enqueues a targeted
 - malformed or partially targeted payloads fail closed with typed errors such as `advance_run_payload_missing_target_for_authority`, `advance_run_payload_target_lost`, and `advance_run_payload_target_required`;
 - a payload that has only `source_work_item_id` for retry-linked work is quarantined instead of being treated as a valid targeted retry advance.
 
+**Dynamic review stages in API mode**:
+
+- a targeted retry, automatic or requested by an operator, runs one agent in a new attempt; the accepted reviewer selection and the other accepted reviews stay with the attempt that produced them;
+- the aggregator input is collected along the retry authority chain back to the attempt that routed the reviewers. Every review must come from the selected work item of that attempt or from its targeted retry, and an attempt with its own selection never takes reviews from an earlier one;
+- when several reviewers fail in one attempt, they are retried one at a time, each in its own attempt, before the aggregator starts;
+- a targeted retry of the aggregator reads the corpus that its source attempt collected;
+- a run with `review_context_contract_version: v1` binds its review pass to one attempt. It does not borrow from another attempt, so a targeted retry there still needs a full-stage retry to finish.
+
 Historical orphan repair handles pre-authority retry attempts that are still pending or running after their retry driver disappeared. A candidate must have no live work item, no active agent execution, no active authority, no legitimate wait exclusion, and a progression predicate such as `settled_sibling_without_live_retry_driver`. Enforce mode settles the orphan as `status = skipped`, writes `terminal_reason = stale_retry_recovered`, and creates a non-active `historical_orphan_recovery` authority row with matching terminal reason; stage terminal metadata and authority history must agree.
 
 The startup ordering invariant is: startup orphan repair must run before projection rebuild and before generic startup catch-up enqueue. When the only remaining blocker was a recovered retry orphan, startup recovery suppresses the generic run-scoped `startup_catchup` `AdvanceRun` so it cannot resurrect the recovered stage execution.
@@ -826,7 +836,6 @@ The command handler at `crates/engine/src/command_handler.rs` processes the doma
 | `RejectStage` | Resolves approval as Rejected, marks stage Blocked. |
 | `RetryStage` | Marks old stage Skipped, creates new `StageExecution` with incremented attempt, enqueues `AdvanceRun`. Supports optional `operator_instruction` (P065). |
 | `ResolveWorkflowConflictTransition` | Resolves a blocking workflow conflict by selecting a legal graph transition manually. |
-| `OverrideLegacyDiscoveryPolicy` | Overrides the artifact discovery policy for a specific stage execution. |
 | `CancelRun` | Sets run to Cancelling, rebuilds projections. |
 | `ResetSession` | Resets stage to Pending, enqueues StartupRepair. |
 | `RunStewardAnalysis` | Triggers a Steward system-health analysis. |
@@ -941,7 +950,7 @@ These decisions are fixed for the baseline and are not under reconsideration. Ac
 
 4. **PostgreSQL authority.** Committed records determine workflow state. Materialized projections can be rebuilt in the same store. Execution-truth ownership is defined in [execution-truth-and-recovery.md](execution-truth-and-recovery.md). No separate event store.
 
-5. **Artifact transport.** The frozen plan selects versioned API publication or file-backed artifacts. PostgreSQL owns publication metadata, checksums and provenance. The file spool holds large evidence.
+5. **Artifact transport.** Stages exchange data only through the versioned API. PostgreSQL owns the accepted versions, checksums and provenance. Bodies over 2 KiB still live in the daemon's private object directory, and the spool holds large evidence.
 
 6. **Lazy stage creation.** Stages are created only when the orchestrator enters a state, not upfront when the run starts.
 

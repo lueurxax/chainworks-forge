@@ -66,11 +66,14 @@ pub async fn list_completed(pool: &PgPool, limit: i64) -> Result<Vec<Run>> { let
         "SELECT {SELECT_COLS} FROM runs WHERE status = 'completed' ORDER BY completed_at DESC, started_at DESC LIMIT $1" );
     let rows = sqlx::query(sqlx::AssertSqlSafe(query.as_str())) .bind(limit) .fetch_all(pool) .await .context("list completed runs")?;
     rows.iter().map(|r| parse_run_row(r)).collect() }
-/// Only a settled grant of the current attempt can end a manual wait. The
+
+/// Only a settled decision of the current attempt can end a manual wait. The
 /// control commit publishes this change with the decision and its AdvanceRun.
+/// A rejection ends it too: its transition is selected for a running run only.
 /// Keep the wait for post-approval tasks, cancellation and competing gates.
-pub async fn resume_granted_gate_tx( tx: &mut Transaction<'_, Postgres>, run: RunId, stage: domain::ids::StageExecutionId, approval: domain::ids::ApprovalId,
-) -> Result<bool> { let result = sqlx::query( "UPDATE runs SET status='running'
+pub async fn resume_settled_gate_tx( tx: &mut Transaction<'_, Postgres>, run: RunId, stage: domain::ids::StageExecutionId, approval: domain::ids::ApprovalId,
+) -> Result<bool> { let result = sqlx::query(
+        "UPDATE runs SET status='running'
          WHERE id=$1 AND status='waiting_approval' AND completed_at IS NULL
            AND cancellation_requested_at IS NULL AND cancellation_settled_at IS NULL
            AND EXISTS (
@@ -80,7 +83,7 @@ pub async fn resume_granted_gate_tx( tx: &mut Transaction<'_, Postgres>, run: Ru
              WHERE s.run_id=runs.id AND s.stage_id=runs.current_state AND s.id=$2
                AND s.stage_type='manual_gate' AND s.status='completed'
                AND s.settlement_kind='completed' AND s.completed_at IS NOT NULL
-               AND a.id=$3 AND a.decision='granted' AND a.decided_at IS NOT NULL
+               AND a.id=$3 AND a.decision IN ('granted','rejected') AND a.decided_at IS NOT NULL
                AND (l.approval_id IS NULL OR l.stage_execution_id=s.id)
                AND s.id=(SELECT n.id FROM stage_executions n
                          WHERE n.run_id=s.run_id AND n.stage_id=s.stage_id
@@ -89,31 +92,64 @@ pub async fn resume_granted_gate_tx( tx: &mut Transaction<'_, Postgres>, run: Ru
                            AND t.status='waiting_approval')
            AND NOT EXISTS (SELECT 1 FROM approvals p WHERE p.run_id=runs.id
                            AND p.decision IN ('pending','requested'))",
-    ) .bind(run.to_string()) .bind(stage.to_string()) .bind(approval.to_string()) .execute(&mut **tx) .await .context("resume granted manual gate")?;
+    ) .bind(run.to_string()) .bind(stage.to_string()) .bind(approval.to_string()) .execute(&mut **tx) .await .context("resume settled manual gate")?;
     Ok(result.rows_affected() == 1) }
-/// An approved gate with follow-up tasks keeps its stage running. The run must
-/// leave the approval wait too, because only a running run can have its tasks claimed.
-pub async fn resume_approved_gate_tasks( pool: &PgPool, run: RunId, stage: domain::ids::StageExecutionId, ) -> Result<bool> { let mut tx =
-        crate::writer::begin_repository_transaction(pool, "runs.resume_approved_gate_tasks").await?; let result = sqlx::query( "UPDATE runs SET status='running'
-         WHERE id=$1 AND status='waiting_approval' AND completed_at IS NULL
-           AND cancellation_requested_at IS NULL AND cancellation_settled_at IS NULL
+
+/// A gate with run_after_approval keeps the wait until its AdvanceRun.
+/// Claiming InvokeAgent requires a running run as well as a running stage.
+/// Recheck the grant and all competing waits in the same writer transaction.
+pub async fn resume_post_approval_tasks( pool: &PgPool, run: RunId,
+    state: &str,
+    stage: domain::ids::StageExecutionId,
+) -> Result<bool> { let mut tx =
+        crate::writer::begin_repository_transaction(pool, "runs.resume_post_approval_tasks").await?; let granted = super::approvals::decision_for_attempt(
+        &mut tx, run, state, Some(stage),
+    ).await?;
+    if granted.as_deref() != Some("granted") {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+    let changed = sqlx::query(
+        "UPDATE runs SET status='running'
+         WHERE id=$1 AND current_state=$2 AND status='waiting_approval'
+           AND completed_at IS NULL AND cancellation_requested_at IS NULL
+           AND cancellation_settled_at IS NULL
            AND EXISTS (
              SELECT 1 FROM stage_executions s
-             JOIN approvals a ON a.run_id=s.run_id AND a.stage_id=s.stage_id
-             LEFT JOIN workflow_gate_approval_attempts l ON l.approval_id=a.id
-             WHERE s.run_id=runs.id AND s.stage_id=runs.current_state AND s.id=$2
-               AND s.stage_type='manual_gate' AND s.status='running' AND s.completed_at IS NULL
-               AND a.decision='granted' AND a.decided_at IS NOT NULL
-               AND (l.approval_id IS NULL OR l.stage_execution_id=s.id))
+             WHERE s.run_id=runs.id AND s.stage_id=runs.current_state AND s.id=$3
+               AND s.stage_type='manual_gate' AND s.status='running'
+               AND s.completed_at IS NULL AND s.settlement_kind IS NULL
+               AND s.id=(SELECT n.id FROM stage_executions n
+                         WHERE n.run_id=s.run_id AND n.stage_id=s.stage_id
+                         ORDER BY n.iteration DESC,n.attempt_number DESC,n.started_at DESC,n.rowid DESC LIMIT 1))
            AND NOT EXISTS (SELECT 1 FROM stage_executions t WHERE t.run_id=runs.id
                            AND t.status='waiting_approval')
            AND NOT EXISTS (SELECT 1 FROM approvals p WHERE p.run_id=runs.id
                            AND p.decision IN ('pending','requested'))",
-    ) .bind(run.to_string()) .bind(stage.to_string()) .execute(&mut **tx) .await .context("resume approved gate tasks")?; tx.commit().await?;
-    Ok(result.rows_affected() == 1) }
+    ) .bind(run.to_string()) .bind(state)
+    .bind(stage.to_string()) .execute(&mut **tx) .await .context("resume post-approval tasks")?
+    .rows_affected() == 1; tx.commit().await?;
+    Ok(changed) }
 pub async fn update_status(pool: &PgPool, id: RunId, status: RunStatus) -> Result<()> {
     let mut tx = crate::writer::begin_repository_transaction(pool, "runs.update_status").await?; update_status_tx(&mut tx, id, status).await?;
     tx.commit().await?; Ok(()) }
+
+/// Whether the run still matches the image an advance was planned from. A
+/// cancel or another transition committed since then must win over that plan.
+pub async fn unchanged_tx(tx: &mut Transaction<'_, Postgres>, seen: &Run) -> Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM runs WHERE id=$1 AND status=$2
+           AND current_state IS NOT DISTINCT FROM $3 AND completed_at IS NULL
+           AND cancellation_requested_at IS NULL AND cancellation_settled_at IS NULL)",
+    )
+    .bind(seen.id.to_string())
+    .bind(seen.status.to_string())
+    .bind(&seen.current_state)
+    .fetch_one(&mut **tx)
+    .await
+    .context("recheck planned run")
+}
+
 pub async fn update_status_tx( tx: &mut Transaction<'_, Postgres>, id: RunId, status: RunStatus, ) -> Result<()> { let id_str = id.to_string();
     let status_str = status.to_string(); sqlx::query(r#"UPDATE runs SET status = $1 WHERE id = $2"#) .bind(status_str) .bind(id_str) .execute(&mut **tx) .await
         .context("update run status")?;

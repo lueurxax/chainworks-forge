@@ -73,7 +73,7 @@ fn require_capacity(runtime: &Runtime) -> Result<()> {
     if runtime.near_capacity() || runtime.pressured.load(Ordering::Acquire) { return Err(ProgressPublicationPending.into()); } Ok(()) }
 pub(crate) async fn transition_permit(store: &Store, run: RunId) -> Result<TransitionPermit> { let guard = source_permit(store, run).await?;
     require_capacity(&store.progress)?; Ok(guard) }
-/// A command can replace the source of a mandatory export. Wait outside
+/// A command can replace the source of a mandatory projection. Wait outside
 /// the writer lane, then check durable state too: the previous publisher
 /// might have gone away after committing its revision but before delivery.
 pub(crate) async fn command_permit(store: &Store, run: RunId) -> Result<TransitionPermit> { let guard = source_permit(store, run).await?;
@@ -90,7 +90,7 @@ pub(super) async fn record_revision( conn: &mut sqlx::PgConnection, store: &Stor
     // guard, execution frontier and the revision. No read/insert gap.
     // Keep the source row through commit. A replacing control transaction
     // checks the progress row after obtaining the conflicting row lock.
-    // An interrupted mandatory export must not be overwritten by the
+    // An interrupted mandatory projection must not be overwritten by the
     // next ordinary publication, including during startup reconciliation.
     let result: Option<(i64,String,Option<String>,Option<String>)> = sqlx::query_as( "INSERT INTO public.run_progress AS p
             (store_id,run_id,revision,run_status,current_state,completed_at,published_at)
@@ -169,8 +169,8 @@ pub(crate) async fn publish(pool: &PgPool, run: RunId) -> Result<bool> { let Som
                 status: &status, state: state.as_deref(), completed_at: completed_at.as_deref(), }), )) .await .map_err(delivery_failure)?;
         acknowledge(&store, &[(key, revision)]) .await .map_err(delivery_failure)?; wake.0 = None; } Ok(true) }
 /// The stage writer holds the per-run permit until the exact committed
-/// request is exported. A disconnect leaves a durable revision to replay.
-pub(super) async fn export_gate( pool: &PgPool, store: &Store, run: &domain::run::Run, revision: i64, ) -> Result<()> {
+/// request is projected. A disconnect leaves a durable revision to replay.
+pub(super) async fn deliver_gate( pool: &PgPool, store: &Store, run: &domain::run::Run, revision: i64, ) -> Result<()> {
     let mut wake = WakeOnDrop(Some(&store.progress.wake)); let key = run.id.to_string(); observe_run(store, run.id); store.progress.offer(&key, revision, true);
     let checkpoint = Checkpoint { status: "waiting_approval", state: run.current_state.as_deref(), completed_at: None, };
     Box::pin(projections::materialize_run_progress( pool, run.id, Some(checkpoint), )) .await .map_err(delivery_failure)?;
@@ -189,7 +189,7 @@ async fn acknowledge(store: &Store, revisions: &[Revision]) -> Result<()> { let 
         ) .bind(&store.id) .bind(ids) .bind(versions) .execute(&mut *tx) .await?; ensure!( result.rows_affected() == revisions.len() as u64,
             "progress_acknowledgement_mismatch" ); tx.commit().await?; Ok::<_, anyhow::Error>(()) }) .await .context("progress_acknowledgement_timeout")? }
 /// A pending PostgreSQL revision survives any failed downstream commit.
-/// Checkpoints also require successful synchronous file export.
+/// A checkpoint is delivered before its stage moves on.
 async fn deliver_batch(pool: &PgPool, store: &Store) -> Result<usize> { let _delivery = store.progress.delivery.lock().await; #[derive(sqlx::FromRow)]
     struct Pending { run_id: String, revision: i64, run_status: String, status: Option<String>, state: Option<String>, completed_at: Option<String>,
         exact: bool, versioned: bool, }
@@ -228,8 +228,8 @@ async fn deliver_batch(pool: &PgPool, store: &Store) -> Result<usize> { let _del
     let mut revisions = Vec::with_capacity(pending.len()); let (mandatory, mut ordinary): (Vec<_>, Vec<_>) = pending .into_iter()
         .partition(|p| checkpoint(&p.run_status) || p.status.as_deref().is_some_and(checkpoint));
     // When the complete readback can be written from the frozen source,
-    // acknowledge the exact revision in that transaction. A file export,
-    // poison or a full backlog retains the previous delivery obligation.
+    // acknowledge the exact revision in that transaction. Poison or a full
+    // backlog retains the previous delivery obligation.
     let mut delivered = 0; if require_capacity(&store.progress).is_ok() { let candidates: Vec<_> = ordinary.iter()
             .filter(|r| r.exact && r.versioned && r.run_status == "running") .map(|r| (r.run_id.clone(), r.revision)).collect(); if !candidates.is_empty() {
             use super::authority::native; let tx = native::begin(pool).await?.context("progress_store_missing")?;

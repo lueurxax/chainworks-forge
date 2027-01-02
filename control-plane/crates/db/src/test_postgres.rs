@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use uuid::Uuid;
 
+#[cfg(test)]
+mod probe_tests;
+
 fn endpoint() -> Result<(PgConnectOptions, Uuid)> {
     let url = std::env::var("REVIEW_STORAGE_TEST_DATABASE_URL")?;
     let instance = std::env::var("REVIEW_STORAGE_TEST_INSTANCE")?.parse::<Uuid>()?;
@@ -704,7 +707,7 @@ pub async fn newer_schema_refused(path: &Path, point: &cold::RecoveryPoint) -> R
 /// also stops everyone behind it. A test that then needs a second connection
 /// cannot finish its open transaction, so the lock is never granted. Give up
 /// the place in the queue quickly and try again.
-async fn change_shared_table(server: &PgPool, ddl: &str) -> Result<()> {
+pub async fn change_shared_table(server: &PgPool, ddl: &str) -> Result<()> {
     let started = std::time::Instant::now();
     loop {
         let mut tx = server.begin().await?;

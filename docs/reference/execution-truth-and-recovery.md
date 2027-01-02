@@ -143,6 +143,32 @@ one-way transitions such as approval resolution are not automatically retried,
 while safe retry/requeue or identity-recovery commands use bounded retry or
 cooldown behavior.
 
+### Agent process end
+
+`provider_sessions` stores the number and the start time of the agent process
+before each prompt. One supervisor per process follows it from the opened session
+until the process and its process group are gone, whatever ended the session, and
+then sets `process_fate='absent_verified'` and one lifecycle state:
+
+| Lifecycle state | What happened |
+|---|---|
+| `terminated_graceful` | The agent left after the daemon closed its session |
+| `terminated_by_kill` | The daemon killed it: it did not leave in 5 seconds, or its prompt or close was abandoned |
+| `self_exit_observed` | It left without a request |
+| `orphan_settled` | An earlier daemon started it, and this daemon found it gone |
+
+A command that the agent left in its process group delays the record until it
+ends. [Closing the session](acp-runtime-transport.md#closing-a-session) ends such
+commands too. The first record stands, a record from another run or process is
+ignored, and `identity_ambiguous` is never overwritten.
+
+At startup the daemon lists the processes still recorded as running and repeats
+the check, at most a minute apart, until all of them are gone. A process number
+that now belongs to a process with another start time counts as gone.
+
+Limits: a record without a stored process number is never settled this way. A
+command that detached itself into its own process group is not observed.
+
 ### Shutdown and manual identity recovery
 
 Provider shutdown persists cancellation intent and planned signal side-effect
@@ -247,7 +273,7 @@ artifact, and cost infrastructure as stage-owned executions.
 
 `escalation_ledger`, `escalation_execution_metadata`, and `escalation_events` are the durable chain-level companions to `agent_execution_runtime_facts`: tier advancements, chain exhaustion, and pause reasons are recorded there. Schema details live in [escalation-policies.md](escalation-policies.md).
 
-`agent_execution_discovery_diagnostics` is a related durable table that owns detailed discovery pipeline execution decisions (exact paths, provider envelopes, meta-root bounding). `agent_execution_runtime_facts` projects those decisions into scalar `output_settlement` truth but does not store the full payload.
+`agent_execution_discovery_diagnostics` is a related durable table with the detailed [discovery diagnostics](artifact-discovery-and-settlement-optimization.md#discovery-diagnostics) of an execution. `agent_execution_runtime_facts` holds the scalar `output_settlement` truth and not the full payload.
 Current `AgentFailureKind` values include:
 
 - `provider_quota`

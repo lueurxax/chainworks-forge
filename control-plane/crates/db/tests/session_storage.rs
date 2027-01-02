@@ -169,7 +169,7 @@ impl Fixture {
     }
 
     async fn prepare_err(&self, run: &str, provider: &str) -> Result<()> {
-        assert!(session_store::prepare_prompt(&self.pool, run, Some("gen"), "provider", None, provider).await.is_err());
+        assert!(session_store::prepare_prompt(&self.pool, run, Some("gen"), "provider", None, provider, None).await.is_err());
         Ok(())
     }
 
@@ -222,7 +222,6 @@ async fn owner_reads_and_cancel_survive_local_pool_starvation_but_not_owner_loss
         assert_eq!(sessions::list_generations_for_lineage(&f.pool, "line").await?.len(), 1);
         assert_eq!(sessions::next_generation_number(&f.pool, "line").await?, 2);
         assert_eq!(sessions::count_generation_events(&f.pool, "gen", SessionEventType::Created).await?, 1);
-        assert_eq!(sessions::count_generation_events_for_agent_execution(&f.pool, "gen", SessionEventType::Created, "other").await?, 0);
         assert!(sessions::list_live_session_generation_ids(&f.pool).await?.contains("gen"));
         Ok::<_, anyhow::Error>(())
     }).await.context("session reads need a local connection")??;
@@ -268,7 +267,7 @@ async fn identical_seed_rows_keep_distinct_sessions_and_provider_authority() -> 
     assert!(providers::find_by_id(&other.pool, "new").await?.is_none());
     assert_eq!(sessions::count_generation_events(&other.pool, "gen", SessionEventType::Reused).await?, 0); f.prepare_err("foreign", "claude").await?;
     f.prepare_err(&f.run, "codex").await?; assert_eq!(f.generation("gen").await?.last_activity_at, Some(AT.parse::<DateTime<Utc >> ()?));
-    session_store::prepare_prompt(&f.pool, &f.run, Some("gen"), "provider", None, "claude").await?; f.restart().await?;
+    session_store::prepare_prompt(&f.pool, &f.run, Some("gen"), "provider", None, "claude", None).await?; f.restart().await?;
     assert_eq!(providers::find_by_id(&f.pool, "new").await?.unwrap().lifecycle_state, "live"); other.check_copy().await?; other.finish().await?;
     f.finish().await
 }
@@ -391,7 +390,7 @@ async fn generation_activation_and_turn_commit_are_atomic() -> Result<()> {
         (false, f.run.as_str(), "claude", false), (true, "other", "claude", false),
         (false, f.run.as_str(), "codex", false), (false, f.run.as_str(), "claude", true), (false, f.run.as_str(), "claude", false),
     ] {
-        if prepare_now { session_store::prepare_prompt(&f.pool, &f.run, Some("second"), "live", Some("execution"), "claude").await?; }
+        if prepare_now { session_store::prepare_prompt(&f.pool, &f.run, Some("second"), "live", Some("execution"), "claude", None).await?; }
         let result = sessions::complete_turn(&f.pool, "second", "live", 1, 15, 2, 100, None, None, None, Utc::now(), "line", run, "execution", provider,).await;
         assert_eq!(result.is_ok(), ok, "terminal report for {run}/{provider}: {result:?}");
     }

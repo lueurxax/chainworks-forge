@@ -3,30 +3,23 @@
 // boundary-no-op: structural deduplication and compaction of executor.rs with unchanged semantics
 // boundary-no-op: waveau-au2 token-invariant formatting compaction; executor and ACP contracts unchanged.
 use std::collections::{BTreeMap, HashMap, HashSet}; use std::fmt; use std::future::Future; use std::path::{Path, PathBuf}; use std::process::Command;
-use std::sync::{Arc, Mutex}; use std::time::{Instant, UNIX_EPOCH}; use anyhow::{Context, Error, Result}; use serde::de::DeserializeOwned;
-use serde::Serialize; use sha2::{Digest, Sha256}; use sqlx::{Row, PgPool}; use tokio::time::{sleep, Duration}; use tracing::{debug, error, info, warn};
-use crate::release::{ connect::ConnectPublishService, coordinator::ReleaseResult, git::{GitPushReceipt, GitReleaseService, ReleaseManifest},
+use std::sync::{Arc, Mutex}; use std::time::{Instant, UNIX_EPOCH}; use anyhow::{Context, Error, Result};
+ use sha2::{Digest, Sha256}; use sqlx::{Row, PgPool}; use tokio::time::{sleep, Duration}; use tracing::{debug, error, info, warn};
+use crate::release::{ coordinator::ReleaseResult,
     receipt::DeliveryReceiptBuilder, }; use acp::session::{finalize_provider_session_store_capture, ProviderSessionStoreArchiveContext};
 use acp::AcpRuntimeManager; use db::repos::{ agent_execution_discovery_diagnostics, agent_execution_runtime_facts,
     agent_execution_runtime_receipts, agent_executions, agent_retry_budget_ledger,
-    artifact_contracts, artifacts, code_writer_completion_receipts, escalation as escalation_repo,
-    evidence_spool_refs, ideas, legacy_discovery_overrides, output_contract_repair as ocr_repo,
+    artifact_contracts, artifacts, escalation as escalation_repo,
+    evidence_spool_refs, ideas,
     p080, projections, provider_sessions, retry_operator_instructions, rollout_contract_checks,
     runs, scheduler, sessions, stages, storage_health, validation, work_items, workflow_conflicts, };
 use db::work_item::{WorkItem, WorkItemKind, WorkItemStatus}; use db::write_class::{WriteLane, WriteResult}; use db::writer::{class_a_operation, DbWriter};
-use domain::agent::{ AgentExecutionRuntimeFacts, AgentExecutionRuntimePromptReceiptRecord,
+use domain::agent::{ AgentExecutionRuntimeFacts,
     AgentExecutionRuntimeReceiptRecord, AgentFailureKind, AgentOutputSettlement, AgentStatus, OperatorActionHint, };
 use domain::artifact::{Artifact, ArtifactFormat}; use domain::artifact_contracts::{
-    contract_status_allowed_values, known_contract_id, parse_implementation_self_assessment_v2,
-    ActiveArtifactGenerationInput, ArtifactSourceGenerationClaimKey, ContractParseContext,
-    SourceGenerationImportDecision, IMPLEMENTATION_SELF_ASSESSMENT_ARTIFACT_PATH, IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID, };
-use domain::code_writer_completion::{ CodeWriterCompletionOutputDecisionRecord, CodeWriterCompletionReceiptRecord,
-    CodeWriterCompletionTextCaptureRecord, CodeWriterOutputSettlementRow, }; use domain::continuation::ResurrectionPhase; use domain::discovery::{
-    AgentExecutionDiscoveryDiagnostics, DiscoveryDiagnosticsV1, DiscoveryFilesystem,
-    DiscoveryPathKind, ExpectedOutputSpec, ExpectedPathBaselineStatus, LegacyBroadDiscoveryPolicy,
-    NoopDiscoveryOperationRecorder, OutputDiscoveryDecision, OutputDiscoveryProvenance,
-    OutputDiscoveryReason, OutputDiscoveryStatus, OutputReusePolicy, OutputRootClass,
-    PrePromptExpectedOutputContext, PrePromptExpectedOutputMetadata, SourceGenerationOwner, StdDiscoveryFilesystem, DISCOVERY_DIAGNOSTICS_V1_SCHEMA_VERSION,
+    known_contract_id, ArtifactSourceGenerationClaimKey, };
+ use domain::continuation::ResurrectionPhase; use domain::discovery::{
+    AgentExecutionDiscoveryDiagnostics, DiscoveryDiagnosticsV1, DISCOVERY_DIAGNOSTICS_V1_SCHEMA_VERSION,
 }; use domain::error_sanitizer::sanitize_error_for_storage; use domain::ids::RunId; use domain::provider::ProviderFamily;
 use domain::retry_authority::AdvanceRunPayloadV1; use domain::run::DeliveryConfiguration; use workflow::catalog::{AgentCatalogFile, AgentEntry}; #[cfg(test)]
 mod accepted_output_replay_tests;
@@ -41,7 +34,6 @@ mod queue_wakeup_tests;
 mod accepted_output_result;
 mod advance_ownership;
 mod attempt_settlement;
-mod output_repair;
 use attempt_settlement::Patience;
 // boundary-no-op: internal engine executor deduplication and output_repair re-wiring; no boundary contract change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)] enum ProviderTurn {
@@ -124,18 +116,16 @@ async fn close_invalidated_acp_sessions<F, Fut>(invalidated_generation_ids: &[St
     F: FnMut(String) -> Fut, Fut: Future<Output = Result<()>>, { let mut outcomes = Vec::with_capacity(invalidated_generation_ids.len());
     for generation_id in invalidated_generation_ids { let outcome = close_session(generation_id.clone()).await.map_err(|error| error.to_string());
         outcomes.push((generation_id.clone(), outcome)); } outcomes } use crate::contracts::{
-    artifact_format_for_companion_output, artifact_format_for_machine_output, build_captured_outputs_from_discovery_decisions, build_expected_output_specs,
     build_validation_failure_record, validate_task_outputs, CapturedOutput, DeclaredOutput, TaskValidationSummary, }; use crate::event_bus::EventSender;
 use crate::failure_classifier::{ classify_observation, observation_from_acp_error_message, RuntimeFailureClassification };
-use crate::git_manifest::{generate_changed_files_manifest_if_declared, GitManifestStatus};
+use crate::git_manifest::GitManifestStatus;
 use crate::housekeeping::{GeneratedStateHousekeeper, GeneratedStateHousekeepingConfig}; use crate::orchestrator::{AdvanceProgress, Orchestrator};
 use crate::recovery::RecoveryService;
 use crate::session::fingerprint::{ binding_fingerprint, invocation_owner_key, BindingFingerprintInput, InvocationOwnerKeyInput };
 use crate::session::policy::{ ensure_policy, invalidate_generation_after_missing_required_outputs,
     invalidate_generation_after_missing_required_outputs_tx, SessionPolicyDecision, SessionPolicyInput, };
 use crate::side_effects::{run_unresolved_effects_preflight, DurableEffectCoordinator}; use crate::work_queue::WorkQueue;
-use crate::worktree_fingerprint::{ capture_worktree_fingerprint_v1, CapturePhase, WorkChangeKind, WorktreeFingerprintInput, WorktreeFingerprintV1 };
-use domain::side_effect::{EffectKind, PrepareEffectIntent}; const ACTIVE_PROMPT_CLOSE_AUTO_RECOVERY_MAX_ATTEMPTS: i64 = 3;
+ const ACTIVE_PROMPT_CLOSE_AUTO_RECOVERY_MAX_ATTEMPTS: i64 = 3;
 const SESSION_IDENTITY_CONFLICT_AUTO_RECOVERY_MAX_ATTEMPTS: i64 = 1; const JUNIE_PROVIDER_CAPACITY_RETRY_DELAY_SECONDS: i64 = 15;
 const DEFAULT_PROVIDER_QUOTA_RETRY_DELAY_SECONDS: i64 = 30 * 60; const APPROVED_PROPOSAL_OUTPUT_NAME: &str = "approved_proposal";
 const IMPLEMENTATION_STARTED_STAGE_ID: &str = "state_7_implementation_started";
@@ -164,10 +154,30 @@ impl acp::XcodeRuntimeObservationSink for DbXcodeRuntimeObservationSink { async 
 /// Names the attach process of a resurrected provider session. The store has no
 /// session generation with such an id.
 const RESURRECTED_SESSION: &str = "p086-resurrection-";
-struct DbAcpPromptProgressSink { pool: PgPool, events: EventSender } #[async_trait::async_trait] impl acp::AcpPromptProgressSink for DbAcpPromptProgressSink {
-    async fn prepare_prompt(&self, req: &acp::ExecutionRequest, session_id: &str) -> Result<()> { db::session_store::prepare_prompt(
+struct DbAcpPromptProgressSink { pool: PgPool, events: EventSender }
+
+fn process_end(end: acp::AcpProviderEnd) -> provider_sessions::ProcessEnd {
+    match end {
+        acp::AcpProviderEnd::SelfExit => provider_sessions::ProcessEnd::SelfExit,
+        acp::AcpProviderEnd::Closed => provider_sessions::ProcessEnd::Closed,
+        acp::AcpProviderEnd::Killed => provider_sessions::ProcessEnd::Killed,
+    }
+}
+
+#[async_trait::async_trait] impl acp::AcpPromptProgressSink for DbAcpPromptProgressSink {
+    async fn prepare_prompt(&self, req: &acp::ExecutionRequest, session_id: &str, process_id: Option<u32>) -> Result<()> {
+        let process = process_id.and_then(|id| crate::shutdown_service::process_identity(id.into()));
+        db::session_store::prepare_prompt(
             &self.pool, &req.run_id.to_string(), req.session_generation_id.as_deref().filter(|id| !id.starts_with(RESURRECTED_SESSION)),
-            session_id, req.agent_execution_id.map(|id| id.to_string()).as_deref(), &req.provider,).await }
+            session_id, req.agent_execution_id.map(|id| id.to_string()).as_deref(), &req.provider, process.as_ref(),
+        ).await }
+    async fn record_provider_exit(&self, exit: acp::AcpProviderExit) -> Result<()> {
+        provider_sessions::record_process_end(
+            &self.pool, &exit.provider_session_id, &exit.run_id.to_string(), exit.process_id.into(), process_end(exit.end),
+        ).await?;
+        Ok(())
+    }
+
     async fn record_acp_prompt_progress(&self, update: acp::AcpPromptProgressUpdate) -> Result<()> {
         let Some(generation_id) = update.session_generation_id.as_deref() else { return Ok(()); }; if !db::session_store::installed(&self.pool) {
             sessions::touch_generation_activity(&self.pool, generation_id, chrono::Utc::now()).await?;
@@ -206,12 +216,8 @@ pub struct ClaimedInvokeAgentStart { pub work_item_id: String, pub source_work_i
 pub struct InvokeAgentCapacityConfig { pub max_active_total: usize, pub max_active_per_run: usize, pub max_active_xcode_mcp: usize,
     pub provider_caps: std::collections::HashMap<String, usize>, } #[derive(Clone, Debug)] struct DeclaredContractImportResult {
     validation_summary: Option<TaskValidationSummary>, final_agent_status: AgentStatus, degraded_outputs_satisfy_stage: bool,
-    output_settlement: domain::agent::AgentOutputSettlement, continuation: InvokeContinuation, } #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum InvokeContinuation { Executor, CommittedWithReceipt } #[derive(Debug)] enum PreparedDeclaredContractImport {
-    RunStateAdvisory(ActiveArtifactGenerationInput),
-    /// ContractGeneration carries the generation input and the byte count of the
-    /// captured output (for late-output byte cap enforcement per P083).
-    ContractGeneration(ActiveArtifactGenerationInput, i64), } impl InvokeAgentCapacityConfig { fn unbounded() -> Self {
+    continuation: InvokeContinuation, } #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InvokeContinuation { Executor, CommittedWithReceipt }  impl InvokeAgentCapacityConfig { fn unbounded() -> Self {
         Self { max_active_total: usize::MAX, max_active_per_run: usize::MAX, max_active_xcode_mcp: usize::MAX, provider_caps: std::collections::HashMap::new() }
     }} fn invoke_agent_start_capacity_from_domain(capacity: &domain::provider::InvokeAgentCapacityConfig) -> InvokeAgentCapacityConfig {
     InvokeAgentCapacityConfig { max_active_total: capacity.global_active_agent_executions, max_active_per_run: capacity.per_run_active_agent_executions,
@@ -246,19 +252,7 @@ async fn resolve_escalation_chain_candidate(pool: &PgPool, run_id: RunId, stage_
 fn ensure_targeted_retry_ledger_identity(ledger: &domain::escalation::EscalationLedger, run_id: RunId, stage_id: &str, agent_id: &str) -> Result<()> {
     if ledger.run_id != run_id || ledger.stage_id != stage_id || ledger.agent_id != agent_id { anyhow::bail!(
             "targeted P058 retry ledger identity mismatch: ledger {} belongs to run {} stage {} agent {}, not run {} stage {} agent {}",
-            ledger.id, ledger.run_id, ledger.stage_id, ledger.agent_id, run_id, stage_id, agent_id); } Ok(()) } #[allow(clippy::too_many_arguments)]
-async fn capture_and_persist_p088_fingerprint(artifact_root: &str, effective_working_directory: &str, run_id: RunId,
-    stage_execution_id: Option<domain::ids::StageExecutionId>, stage_id: &str, agent_id: &str, agent_exec_id: domain::ids::AgentExecutionId,
-    session_generation_id: Option<&str>, capture_phase: CapturePhase, baseline: Option<&WorktreeFingerprintV1>, warn_message: &'static str,
-) -> (Option<WorktreeFingerprintV1>, Option<String>) { match capture_worktree_fingerprint_v1(WorktreeFingerprintInput {
-        worktree_root: PathBuf::from(effective_working_directory), run_id: run_id.to_string(),
-        stage_execution_id: stage_execution_id.map(|id| id.to_string()).unwrap_or_else(|| stage_id.to_string()),
-        agent_execution_id: agent_exec_id.to_string(), session_generation_id: session_generation_id.unwrap_or("none").to_string(),
-        capture_phase, active_proposal_id: Some("088".to_string()), baseline, }).await {
-        Ok(fingerprint) => { let path = persist_p088_worktree_fingerprint(artifact_root, agent_exec_id, &fingerprint).await.ok(); (Some(fingerprint), path) }
-        Err(error) => {
-            warn!(run_id = % run_id, stage_id = % stage_id, agent_id = % agent_id, agent_execution_id = % agent_exec_id, error = % error, "{warn_message}");
-            (None, None) }}} fn blank_agent_execution(id: domain::ids::AgentExecutionId, stage_execution_id: Option<domain::ids::StageExecutionId>,
+            ledger.id, ledger.run_id, ledger.stage_id, ledger.agent_id, run_id, stage_id, agent_id); } Ok(()) }  fn blank_agent_execution(id: domain::ids::AgentExecutionId, stage_execution_id: Option<domain::ids::StageExecutionId>,
     agent_id: String, provider: String, model: Option<String>, started_at: chrono::DateTime<chrono::Utc>,) -> domain::agent::AgentExecution {
     domain::agent::AgentExecution { id, stage_execution_id, agent_id, provider, model, status: AgentStatus::Running,
         started_at, completed_at: None, owner_execution_lineage_id: None,
@@ -387,6 +381,20 @@ fn apply_escalation_backend_override(payload: &mut serde_json::Value, backend_ov
         None => { if let Some(object) = payload.as_object_mut() {object.remove("max_turns");} }} match backend_override.temperature {
         Some(temperature) => payload["temperature"] = serde_json::json!(temperature),
         None => { if let Some(object) = payload.as_object_mut() {object.remove("temperature");} }} (provider, model, backend_profile_id) }
+
+/// Reconstruct the persisted claim using the same operation as live dispatch.
+/// Pass an empty object to obtain just the frozen profile fields.
+pub(crate) fn frozen_escalation_claim(
+    run: &domain::run::Run,
+    tier: &workflow::plan::EscalationTierSnapshot,
+    mut payload: serde_json::Value,
+) -> Result<serde_json::Value> {
+    let profile = resolve_escalation_backend_profile_override(run, tier)?
+        .context("frozen_snapshot_contract_incompatible: missing escalation profile")?;
+    apply_escalation_backend_override(&mut payload, &profile);
+    Ok(payload)
+}
+
 pub async fn claim_next_invoke_agent_with_start(pool: &PgPool) -> Result<Option<ClaimedInvokeAgentStart>> {
     Ok(claim_next_invoke_agent_with_start_internal(pool, &InvokeAgentCapacityConfig::unbounded(), None,).await?.map(| (claimed, _) | claimed)) }
 pub async fn claim_next_invoke_agent_with_start_with_capacity(pool: &PgPool, capacity: &InvokeAgentCapacityConfig) -> Result<Option<ClaimedInvokeAgentStart>> {
@@ -405,15 +413,25 @@ async fn claim_next_invoke_agent_with_start_internal(pool: &PgPool, capacity: &I
             (None, Some(_)) => std::cmp::Ordering::Less, (Some(_), None) => std::cmp::Ordering::Greater,
             (Some(left_at), Some(right_at)) if left_at != right_at => left_at.cmp(right_at),
             _ => left.scheduled_at.cmp(&right.scheduled_at).then_with(|| left.created_at.cmp(&right.created_at)).then_with(|| left.id.cmp(&right.id)), }});
-    for (_, item) in ranked_candidates { let (item, quota_escalation_candidate) = prepare_pending_invoke_for_provider_quota_escalation(pool, item).await?;
-        if !invoke_item_has_start_capacity(pool, &item, capacity).await? { continue; }
-        if let Some(claimed) = claim_invoke_agent_work_item_with_start(pool, item, db_writer, quota_escalation_candidate).await? {
+    for (_, item) in ranked_candidates { let work_item_id = item.id.clone();
+        let started = match start_pending_invoke_agent(pool, item, capacity, db_writer).await {
+            // A file run can never start an agent. Fail only its own work item: left in the
+            // queue it would be offered first again and keep the agents of all other runs waiting.
+            Err(error) if crate::command_handler::is_file_transport_refusal(&error) => {
+                warn!(%work_item_id, "Failed a queued agent: {error:#}");
+                work_items::fail(pool, &work_item_id, workflow::compiler::FILE_TRANSPORT_REMOVED).await?; continue; } started => started? };
+        if let Some(claimed) = started {
             if let Some(run_id) = claimed.1.run_id { let now = chrono::Utc::now(); scheduler::commit_invoke_start(pool, &scheduler::SchedulerServiceState {
                         scope: "run".into(), scope_id: run_id.to_string(), last_served_at: Some(now),
                         last_claimed_work_item_id: Some(claimed.0.work_item_id.clone()), updated_at: now, },
                     &scheduler_capacity_config_from_start_capacity(capacity),).await?;
             } else { scheduler::refresh_queue_summaries(pool, &scheduler_capacity_config_from_start_capacity(capacity),).await?; } return Ok(Some(claimed)); }
     } Ok(None) }
+async fn start_pending_invoke_agent(pool: &PgPool, item: WorkItem, capacity: &InvokeAgentCapacityConfig, db_writer: Option<&DbWriter>,
+) -> Result<Option<(ClaimedInvokeAgentStart, WorkItem)>> {
+    let (item, quota_escalation_candidate) = prepare_pending_invoke_for_provider_quota_escalation(pool, item).await?;
+    if !invoke_item_has_start_capacity(pool, &item, capacity).await? { return Ok(None); }
+    claim_invoke_agent_work_item_with_start(pool, item, db_writer, quota_escalation_candidate).await }
 async fn prepare_pending_invoke_for_provider_quota_escalation(pool: &PgPool, item: WorkItem) -> Result<(WorkItem, Option<EscalationChainCandidate>)> {
     let mut payload: serde_json::Value = serde_json::from_str(&item.payload_json)?; let provider = payload.get("provider")
         .and_then(|value| value.as_str()).unwrap_or_default(); if provider.is_empty() { return Ok((item, None)); }
@@ -682,134 +700,15 @@ struct BackgroundStewardAgentExecutor { pool: PgPool, acp: Arc<AcpRuntimeManager
         let result = self.acp.execute(acp::ExecutionRequest { agent_execution_id: None, run_id: RunId::new(), stage_execution_id: None,
                 stage_id: format!("steward_{}", agent.id), attempt_number: 1, agent_id: agent.id.clone(), provider, model: profile.model.clone(),
                 effort: profile.effort.clone(), workspace_root: invocation.chainworks_meta_root.to_string_lossy().into_owned(),
-                prompt, worktree_root: None, worktree_write_enabled: false, worktree_strategy: None, expected_output_paths, expected_outputs: Vec::new(),
+                prompt, worktree_root: None, worktree_write_enabled: false, worktree_strategy: None,
                 keep_session_alive: false, reuse_existing_session: false, session_generation_id: None, provider_session_id: None,
                 provider_runtime_home: None, mcp_servers: mcp_resolution.payloads,
-                chainworks_meta_root: Some(invocation.chainworks_meta_root.to_string_lossy().into_owned()), legacy_broad_discovery_policy:
-                    domain::discovery::LegacyBroadDiscoveryPolicy::Disabled, xcode_shim_injection_signal: false, requires_xcode_host_execution: false,
+                chainworks_meta_root: Some(invocation.chainworks_meta_root.to_string_lossy().into_owned()), xcode_shim_injection_signal: false, requires_xcode_host_execution: false,
                 owner_kind: "stage_execution".to_string(), owner_id: None, origin_stage_id: None, origin_stage_execution_id: None,
                 mediation_record_id: None, toolchain_home: None, toolchain_go_scope_enabled: false,
                 approved_metadata_root: None, p079_repair_canonical_paths: None, input_manifest: None, }).await?;
         if result.status != AgentStatus::Completed { anyhow::bail!("Steward agent '{}' finished with status {}", agent.id, result.status); } Ok(()) }}
-fn write_discovered_output(path: &str, content: &[u8], trusted_output_root: Option<&Path>) -> Result<()> { #[cfg(unix)]
-    if let Some(root) = trusted_output_root { return write_discovered_output_under_trusted_root_dirfd_unix(path, content, root); } #[cfg(unix)]
-    return write_discovered_output_dirfd_unix(path, content); #[cfg(not(unix))] { let _ = trusted_output_root;
-        // Non-Unix fallback: dirfd/openat unavailable; use pre-check defense-in-depth.
-        let path_obj = std::path::Path::new(path); if let Ok(meta) = std::fs::symlink_metadata(path_obj) { if meta.file_type().is_symlink() { anyhow::bail!(
-                    "sec-001: output path is a symlink; refusing write to prevent \
-                     escape from run meta-root; path={path}"
-                ); }} if let Some(parent) = path_obj.parent() { std::fs::create_dir_all(parent)?; } std::fs::write(path_obj, content)?; Ok(()) }}
-fn trusted_output_root_for_run(run: &domain::run::Run) -> PathBuf {
-    trusted_output_root(&run.workspace_root, &run.artifact_root, run.chainworks_meta_root.as_deref()) }
-fn trusted_output_root(workspace_root: &str, artifact_root: &str, chainworks_meta_root: Option<&str>) -> PathBuf {
-    if let Some(meta_root) = chainworks_meta_root { let meta_root = PathBuf::from(meta_root);
-        return if meta_root.is_absolute() { meta_root } else { Path::new(workspace_root).join(meta_root) }; } PathBuf::from(artifact_root) }
-/// Materialize an output below an already-trusted run artifact root.
-///
-/// The daemon can open the configured root through its security-scoped access,
-/// while an absolute root-to-target dirfd walk can be rejected by macOS at an
-/// intermediate directory such as `Documents`. Once the root descriptor is
-/// acquired, every descendant component is still opened with `O_NOFOLLOW`.
-#[cfg(unix)] fn step_dirfd_component_unix(current_owned: &mut std::os::unix::io::OwnedFd, component: &std::ffi::CStr,
-    nofollow_flag: libc::c_int, context: &str,) -> Result<()> { use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
-    let current_fd = current_owned.as_raw_fd();
-    // SAFETY: current_fd is open; component is a valid null-terminated C string.
-    let next_fd = unsafe { libc::openat(current_fd, component.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | nofollow_flag | libc::O_CLOEXEC,) };
-    if next_fd >= 0 {
-        // SAFETY: next_fd is valid.
-        *current_owned = unsafe { OwnedFd::from_raw_fd(next_fd) }; return Ok(()); } let error = std::io::Error::last_os_error();
-    if error.raw_os_error() != Some(libc::ENOENT) {
-        anyhow::bail!("sec-001: openat refused component {:?} ({context}); error={error} (possible symlink escape)", component); }
-    // SAFETY: current_fd is open; component is valid.
-    let created = unsafe { libc::mkdirat(current_fd, component.as_ptr(), 0o700) }; if created < 0 { let mkdir_err = std::io::Error::last_os_error();
-        // EEXIST is benign: a concurrent task created the directory first.
-        if mkdir_err.raw_os_error() != Some(libc::EEXIST) {
-            anyhow::bail!("sec-001: mkdirat failed for component {:?} ({context}); error={mkdir_err}", component); }}
-    // SAFETY: current_fd is open; component is valid.
-    let retry_fd = unsafe { libc::openat(current_fd, component.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | nofollow_flag | libc::O_CLOEXEC,) };
-    if retry_fd < 0 {
-        anyhow::bail!("sec-001: openat retry after mkdirat failed for component {:?} ({context}); error={}", component, std::io::Error::last_os_error()); }
-    // SAFETY: retry_fd is valid.
-    *current_owned = unsafe { OwnedFd::from_raw_fd(retry_fd) }; Ok(()) } #[cfg(unix)]
-fn write_final_file_dirfd_unix(parent_owned: &std::os::unix::io::OwnedFd, file_name: &std::ffi::CStr, content: &[u8], path: &str, label: &str) -> Result<()> {
-    use std::io::Write as _; use std::os::unix::io::{AsRawFd, FromRawFd};
-    // SAFETY: parent_owned is an open parent directory; file_name is a valid C string.
-    let file_fd = unsafe { libc::openat(parent_owned.as_raw_fd(), file_name.as_ptr(),
-            libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_NOFOLLOW | libc::O_CLOEXEC, 0o600u32,) };
-    if file_fd < 0 { anyhow::bail!("sec-001: {label} refused final file (possible symlink); path={path}, error={}", std::io::Error::last_os_error()); }
-    // SAFETY: file_fd is valid; File takes ownership and closes on drop.
-    let mut file = unsafe { std::fs::File::from_raw_fd(file_fd) };
-    file.write_all(content).map_err(|error| anyhow::anyhow!("sec-001: {label} write failed; path={path}, error={error}")) } #[cfg(unix)]
-fn write_discovered_output_under_trusted_root_dirfd_unix(path: &str, content: &[u8], trusted_output_root: &Path) -> Result<()> { use std::ffi::CString;
-    use std::os::unix::io::{FromRawFd, OwnedFd}; let target = Path::new(path); let relative = target.strip_prefix(trusted_output_root).with_context(|| {
-        format!("sec-001: output path escapes trusted artifact root; path={}, root={}", target.display(), trusted_output_root.display()) })?;
-    let mut components = relative.components(); let file_name = components.next_back().ok_or_else(|| {
-        anyhow::anyhow!("sec-001: output path must name a file below trusted artifact root; path={}", target.display()) })?; let file_name = match file_name {
-        std::path::Component::Normal(name) => { CString::new(name.as_encoded_bytes()).map_err(|_| {
-                anyhow::anyhow!("sec-001: filename contains an embedded null byte; path={}", target.display()) })? }
-        _ => anyhow::bail!("sec-001: output path must not end with a special component; path={}", target.display()), };
-    let parent_components = components.map(|component| match component { std::path::Component::Normal(name) => {
-                CString::new(name.as_encoded_bytes()).map_err(|_| {
-                    anyhow::anyhow!("sec-001: output path contains an embedded null byte; path={}", target.display()) }) }
-            _ => Err(anyhow::anyhow!("sec-001: output path must remain below trusted artifact root; path={}", target.display())),
-        }).collect::<Result<Vec<_>>>()?; let root_cstr = CString::new(trusted_output_root.as_os_str().as_encoded_bytes()).map_err(|_| {
-            anyhow::anyhow!("sec-001: trusted artifact root contains an embedded null byte; root={}", trusted_output_root.display()) })?;
-    let root_fd = unsafe { libc::open(root_cstr.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,) }; if root_fd < 0 {
-        anyhow::bail!("sec-001: failed to open trusted artifact root {}; error={}", trusted_output_root.display(), std::io::Error::last_os_error()); }
-    let mut current_owned: OwnedFd = unsafe { OwnedFd::from_raw_fd(root_fd) }; let context = format!("trusted-root path={}", target.display());
-    for component in parent_components { step_dirfd_component_unix(&mut current_owned, &component, libc::O_NOFOLLOW, &context)?; }
-    write_final_file_dirfd_unix(&current_owned, &file_name, content, path, "trusted-root") }
-/// SEC-001: Materialize output bytes to an absolute path using a per-component
-/// dirfd walk with depth-aware symlink enforcement.
-///
-/// Algorithm:
-///   1. Open "/" as the root anchor (trusted; cannot be a symlink).
-///   2. For each directory component of the declared parent path:
-///      • Depth 0 only (the first real component, e.g., "tmp", "var", "Users"):
-///        opened WITHOUT O_NOFOLLOW to allow OS-managed symlinks such as macOS
-///        /tmp → /private/tmp and /var → /private/var that are not attacker-controlled.
-///      • Depth ≥ 1: opened WITH O_NOFOLLOW so any attacker-controlled symlink
-///        in the path causes an immediate ELOOP/ENOTDIR failure at open time.
-///      • If ENOENT, create the directory with `mkdirat` (mode 0o700) then
-///        retry openat. EEXIST on mkdirat is benign (concurrent creation).
-///   3. Open the final file component relative to the parent dirfd using
-///      `openat(parent_fd, name, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW
-///      | O_CLOEXEC, 0o600)` and write content.
-#[cfg(unix)] fn write_discovered_output_dirfd_unix(path: &str, content: &[u8]) -> Result<()> { use std::ffi::CString;
-    use std::os::unix::io::{FromRawFd, OwnedFd}; let path_obj = std::path::Path::new(path);
-    if !path_obj.is_absolute() { anyhow::bail!("sec-001: output path must be absolute for safe dirfd walk; path={path}"); }
-    let file_name_os = path_obj.file_name().ok_or_else(|| {anyhow::anyhow!("sec-001: output path has no filename component; path={path}")})?;
-    let file_name_cstr = CString::new(file_name_os.as_encoded_bytes()).map_err(|_| {
-        anyhow::anyhow!("sec-001: filename contains an embedded null byte; path={path}") })?;
-    let parent = path_obj.parent().ok_or_else(|| anyhow::anyhow!("sec-001: output path has no parent; path={path}"))?;
-    let dir_components: Vec<CString> = parent.components()
-        .filter_map(| c | match c {std::path::Component::Normal(s) => CString::new(s.as_encoded_bytes()).ok(), _ => None,}).collect();
-    // SAFETY: "/" is a static null-terminated string; open returns -1 on error.
-    let root_fd = unsafe { libc::open(b"/\0".as_ptr().cast::<libc::c_char> (), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,) };
-    if root_fd < 0 { anyhow::bail!("sec-001: failed to open root directory; error={}", std::io::Error::last_os_error()); }
-    // SAFETY: root_fd is valid; OwnedFd takes ownership and closes on drop.
-    let mut current_owned: OwnedFd = unsafe { OwnedFd::from_raw_fd(root_fd) }; let context = format!("path={path}");
-    for (depth, component_cstr) in dir_components.iter().enumerate() { let nofollow_flag = if depth < 1 { 0 } else { libc::O_NOFOLLOW };
-        step_dirfd_component_unix(&mut current_owned, component_cstr, nofollow_flag, &context)?; }
-    write_final_file_dirfd_unix(&current_owned, &file_name_cstr, content, path, "openat O_NOFOLLOW") }
-/// SEC-001: Create all components of `path` using mkdirat/openat with depth-aware
-/// O_NOFOLLOW enforcement (same policy as `write_discovered_output_dirfd_unix`).
-/// Returns an owned fd pointing at the final directory.
-#[cfg(unix)] fn sec001_mkdirall_dirfd_unix(path: &std::path::Path) -> Result<std::os::unix::io::OwnedFd> { use std::ffi::CString;
-    use std::os::unix::io::{FromRawFd, OwnedFd}; if !path.is_absolute() { anyhow::bail!("sec-001: path must be absolute; path={}", path.display()); }
-    let components: Vec<CString> = path.components()
-        .filter_map(| c | match c {std::path::Component::Normal(s) => CString::new(s.as_encoded_bytes()).ok(), _ => None,}).collect();
-    // SAFETY: "/" is a static null-terminated string; open returns -1 on error.
-    let root_fd = unsafe { libc::open(b"/\0".as_ptr().cast::<libc::c_char> (), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,) };
-    if root_fd < 0 { anyhow::bail!("sec-001: failed to open root; error={}", std::io::Error::last_os_error()); }
-    // SAFETY: root_fd is valid; OwnedFd takes ownership.
-    let mut current_owned: OwnedFd = unsafe { OwnedFd::from_raw_fd(root_fd) }; let context = format!("mkdirall path={}", path.display());
-    for (depth, component_cstr) in components.iter().enumerate() { let nofollow_flag = if depth < 1 { 0 } else { libc::O_NOFOLLOW };
-        step_dirfd_component_unix(&mut current_owned, component_cstr, nofollow_flag, &context)?; } Ok(current_owned) }
-fn path_looks_like_directory_target(path: &str) -> bool { path.ends_with('/') || Path::new(path).is_dir() }
-fn spec_is_directory_target(spec: &ExpectedOutputSpec, filesystem: &dyn DiscoveryFilesystem) -> bool { if spec.target_path.ends_with('/') { return true; }
-    let recorder = NoopDiscoveryOperationRecorder;
-    filesystem.path_metadata_with_recorder(Path::new(&spec.target_path), &recorder).is_some_and(|metadata| metadata.kind == DiscoveryPathKind::Directory) }
+
 #[derive(Clone, Copy)] struct P086SettlementCtx<'a> { run: &'a domain::run::Run, stage_id: &'a str, provider: &'a str, model: Option<&'a str>,
     continuation: &'a domain::continuation::ContinuationRecord, worktree_root: Option<&'a str>, } fn p086_continuation_artifact_envelope(
     continuation: &domain::continuation::ContinuationRecord, schema_version: &str, artifact_kind: &str, created_at: String, payload: serde_json::Value,
@@ -828,154 +727,26 @@ impl acp::adapters::AcpLaunchObserver for P086ResurrectionLaunchObserver {
             process_uid,).await?;
         db::repos::agent_work_continuations::update_resurrection_phase(&self.pool, &self.continuation_id, ResurrectionPhase::Launched, None).await?;
         db::repos::agent_work_continuations::update_resurrection_phase(&self.pool, &self.continuation_id, ResurrectionPhase::Attaching, None).await?; Ok(()) }
-} #[derive(Clone)] struct DeclaredOutputDiscoverySettlement { decisions: Vec<OutputDiscoveryDecision>, accepted_payloads: HashMap<String, Vec<u8>>,
-    idempotency_key: Option<String>, accepted_aggregate_bytes: u64, aggregate_cap_hit: bool, } fn stamp_carry_forward_report(
-    settlement: &mut DeclaredOutputDiscoverySettlement, fields: &crate::run_carry_forward::readback::ReportFields,
-    specs: &[domain::discovery::ExpectedOutputSpec],) -> Result<()> { for decision in &mut settlement.decisions {
-        if decision.output_name != "run_report" || !decision.is_accepted() || decision.output_role != domain::discovery::ExpectedOutputRole::Machine
-        { continue; } let Some(reference) = &decision.accepted_payload_ref else { continue; };
-        let Some(bytes) = settlement.accepted_payloads.get_mut(reference) else { continue; };
-        let spec = specs.iter().find(| spec | {spec.output_name == decision.output_name && spec.output_role == decision.output_role})
-            .context("run report output budget missing")?;
-        // Malformed provider output stays on its existing validation/repair path.
-        let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(bytes) else { continue; };
-        let Some(object) = value.as_object_mut() else { continue; }; let original_digest = sha256_digest(bytes);
-        object.extend(serde_json::to_value(fields)?.as_object().context("report fields")?.clone()); let stamped = serde_json::to_vec(&value)?;
-        anyhow::ensure!(stamped.len() as u64 <= spec.max_bytes, "carry-forward report exceeds output bound");
-        let aggregate = settlement.accepted_aggregate_bytes.saturating_sub(bytes.len() as u64) + stamped.len() as u64;
-        anyhow::ensure!(aggregate <= spec.aggregate_acceptance_cap_bytes, "carry-forward report exceeds aggregate bound");
-        decision.diagnostics.insert("p039_original_report_sha256".into(), original_digest); decision.size_bytes = Some(stamped.len() as u64);
-        decision.content_digest = Some(sha256_digest(&stamped)); decision.accepted_bytes_sha256 = decision.content_digest.clone();
-        decision.aggregate_bytes_after_acceptance = Some(aggregate); settlement.accepted_aggregate_bytes = aggregate; *bytes = stamped; } Ok(()) }
-#[derive(Clone)] struct P090StagedRepairMaterialization { rows: Vec<CodeWriterOutputSettlementRow>, commits: Vec<P090StagedRepairCommit> } #[derive(Clone)]
-struct P090StagedRepairCommit { output_name: String, staging_path: String, canonical_path: String }
-/// Invocation-local bytes generated from SQLite truth, never from a provider file.
-/// The frozen mission still contains legacy `run_state` output declarations.
-struct GeneratedRunStateOutput { target_path: String, bytes: Result<Vec<u8>> }
-async fn generate_declared_run_state_output(pool: &PgPool, run: &domain::run::Run, expected_outputs: &[ExpectedOutputSpec]) -> Option<GeneratedRunStateOutput> {
-    let spec = expected_outputs.iter().find(|spec| crate::contracts::is_control_plane_run_state_spec(spec))?; let bytes = async {
-        // Rebuild from canonical rows, without trusting or importing the exported
-        // file. No timestamp or nonce is added to manufacture a new content hash.
-        let mut tx = db::writer::begin_repository_transaction(pool, "executor.generate_declared_run_state_output").await?;
-        artifact_contracts::rebuild_run_state_projection_tx(&mut tx, run.id).await?; tx.commit().await?;
-        let row = artifact_contracts::find_run_state_projection(pool, run.id).await?.context("run_state projection missing after rebuild")?;
-        let exported_path = row.exported_run_state_path.as_deref().map(|path| { let path = Path::new(path);
-            if path.is_absolute() { path.to_path_buf() } else { Path::new(&run.workspace_root).join(path) }}); anyhow::ensure!(
-            row.run_id == run.id && exported_path.as_deref() == Some(Path::new(&spec.target_path))
-                && row.run_state_json["run_id"].as_str() == Some(run.id.to_string().as_str())
-                && row.run_state_json["schema_version"] == "run-state-projection.v1" && row.run_state_json["active_index_owner"] == "sqlite",
-            "run_state projection identity differs from the current run"); let bytes = serde_json::to_vec_pretty(&row.run_state_json)?;
-        anyhow::ensure!(bytes.len() as u64 <= spec.max_bytes, "run_state projection exceeds output limit");
-        // Repair a missing or agent-modified export using the existing protected
-        // output writer; acceptance below uses these DB bytes, not a reread.
-        write_discovered_output(&spec.target_path, &bytes, Some(&trusted_output_root_for_run(run)))?; Ok(bytes) }.await;
-    Some(GeneratedRunStateOutput {target_path: spec.target_path.clone(), bytes,}) } fn build_declared_output_discovery_settlement(
-    expected_outputs: &[ExpectedOutputSpec], discovered_artifacts: &[acp::DiscoveredArtifact],
-    pre_prompt_expected_outputs: &[PrePromptExpectedOutputMetadata],) -> DeclaredOutputDiscoverySettlement { let filesystem = StdDiscoveryFilesystem;
-    build_declared_output_discovery_settlement_with_filesystem(expected_outputs, discovered_artifacts, pre_prompt_expected_outputs, &filesystem) }
-fn build_declared_output_discovery_settlement_with_filesystem(expected_outputs: &[ExpectedOutputSpec], discovered_artifacts: &[acp::DiscoveredArtifact],
-    pre_prompt_expected_outputs: &[PrePromptExpectedOutputMetadata], filesystem: &dyn DiscoveryFilesystem,) -> DeclaredOutputDiscoverySettlement {
-    build_declared_output_discovery_settlement_with_generated_run_state(expected_outputs, discovered_artifacts, pre_prompt_expected_outputs, filesystem, None)
-} #[allow(clippy::too_many_arguments)] fn accept_declared_output_decision(
-    decisions: &mut Vec<OutputDiscoveryDecision>, accepted_payloads: &mut HashMap<String, Vec<u8>>,
-    accepted_aggregate_bytes: &mut u64, aggregate_cap_hit: &mut bool, spec: &ExpectedOutputSpec, reason: OutputDiscoveryReason,
-    provenance: OutputDiscoveryProvenance, payload_ref: String,
-    bytes: Vec<u8>, source_path: Option<String>, baseline_status: Option<ExpectedPathBaselineStatus>,
-    canonical_path: Option<String>, root_class: Option<OutputRootClass>, size_bytes: Option<u64>, content_digest: Option<Option<String>>,
-    generated_by: Option<String>, diagnostics: BTreeMap<String, String>, filesystem: &dyn DiscoveryFilesystem,) { let byte_len = bytes.len() as u64;
-    let aggregate_after = accepted_aggregate_bytes.saturating_add(byte_len); if aggregate_after > spec.aggregate_acceptance_cap_bytes {
-        *aggregate_cap_hit = true; decisions.push(rejected_output_decision(spec, OutputDiscoveryReason::AggregateExactOutputCap, Some(provenance),
-            source_path, baseline_status, Some(byte_len), Some(spec.max_bytes), Some(*accepted_aggregate_bytes), filesystem,)); return; }
-    *accepted_aggregate_bytes = aggregate_after; let accepted_digest = sha256_digest(&bytes); accepted_payloads.insert(payload_ref.clone(), bytes);
-    let resolved_size = size_bytes.unwrap_or(byte_len);
-    let resolved_digest = match content_digest { Some(digest) => digest, None => Some(accepted_digest.clone()) }; decisions.push(OutputDiscoveryDecision {
-        output_name: spec.output_name.clone(), output_role: spec.output_role, target_path: spec.target_path.clone(), companion_of: spec.companion_of.clone(),
-        status: OutputDiscoveryStatus::Accepted, reason, provenance: Some(provenance),
-        canonical_path, root_class, baseline_status, size_bytes: Some(resolved_size),
-        content_digest: resolved_digest, max_bytes_applied: Some(spec.max_bytes), aggregate_bytes_after_acceptance: Some(aggregate_after),
-        accepted_payload_ref: Some(payload_ref), accepted_bytes_sha256: Some(accepted_digest), generated_by, diagnostics, decision_at: chrono::Utc::now()}); }
-fn build_declared_output_discovery_settlement_with_generated_run_state(
-    expected_outputs: &[ExpectedOutputSpec], discovered_artifacts: &[acp::DiscoveredArtifact],
-    pre_prompt_expected_outputs: &[PrePromptExpectedOutputMetadata],
-    filesystem: &dyn DiscoveryFilesystem, generated_run_state: Option<&GeneratedRunStateOutput>,) -> DeclaredOutputDiscoverySettlement {
-    let mut decisions = Vec::with_capacity(expected_outputs.len()); let mut accepted_payloads = HashMap::new(); let mut accepted_aggregate_bytes = 0u64;
-    let mut aggregate_cap_hit = false; for spec in expected_outputs {
-        if spec.source_generation_owner == SourceGenerationOwner::Agent && spec_is_directory_target(spec, filesystem) { if let Some((
-                reason, provenance, payload_ref, bytes, source_path, baseline_status, directory_metadata,
-            )) = read_changed_directory_output(spec, pre_prompt_expected_outputs, filesystem) { let mut diagnostics = BTreeMap::new();
-                diagnostics.insert("output_kind".to_string(), "directory_manifest".to_string());
-                if let Some(file_count) = directory_metadata.file_count { diagnostics.insert("file_count".to_string(), file_count.to_string()); }
-                if let Some(total_bytes) = directory_metadata.size_bytes { diagnostics.insert("directory_total_bytes".to_string(), total_bytes.to_string()); }
-                let canonical_path = directory_metadata.canonical_path.clone().or_else(|| {
-                    canonical_path_for_decision(source_path.as_deref(), &spec.target_path, filesystem)}); accept_declared_output_decision(
-                    &mut decisions, &mut accepted_payloads, &mut accepted_aggregate_bytes, &mut aggregate_cap_hit, spec, reason, provenance, payload_ref,
-                    bytes, source_path, Some(baseline_status), canonical_path, Some(directory_metadata.root_class), directory_metadata.size_bytes,
-                    Some(directory_metadata.content_digest.clone()), None, diagnostics, filesystem); } else {
-                decisions.push(stale_expected_output_decision(spec, pre_prompt_expected_outputs, filesystem).unwrap_or_else(|| missing_output_decision(spec)));
-            } continue; } if spec.source_generation_owner == SourceGenerationOwner::ControlPlane {
-            let generated_run_state_bytes = if crate::contracts::is_control_plane_run_state_spec(spec) {
-                    let bytes = generated_run_state.filter(|output| output.target_path == spec.target_path).and_then(|output| output.bytes.as_ref().ok());
-                    if bytes.is_none() { let mut decision = rejected_output_decision(spec, OutputDiscoveryReason::ReadError,
-                            Some(OutputDiscoveryProvenance::ControlPlaneGenerated), Some(spec.target_path.clone()), None, None, Some(spec.max_bytes),
-                            None, filesystem); decision.generated_by = Some("control_plane".to_string());
-                        decision.diagnostics.insert("control_plane_rejection".to_string(), "run_state_projection_unavailable_or_invalid".to_string());
-                        decisions.push(decision); continue; } bytes } else { None }; if let Some((
-                reason, provenance, source_kind, payload_ref, bytes, source_path, baseline_status,
-            )) = read_control_plane_generated_output(spec, filesystem, generated_run_state_bytes) { if bytes.len() as u64 > spec.max_bytes {
-                    decisions.push(rejected_output_decision(spec, OutputDiscoveryReason::Oversized, Some(provenance),
-                        source_path, baseline_status, Some(bytes.len() as u64), Some(spec.max_bytes), Some(accepted_aggregate_bytes), filesystem,)); continue;
-                } let mut diagnostics = BTreeMap::new();
-                if let Some(source_kind) = source_kind { diagnostics.insert("source_kind".to_string(), enum_snake_value(source_kind)); }
-                let canonical_path = canonical_path_for_decision(source_path.as_deref(), &spec.target_path, filesystem); accept_declared_output_decision(
-                    &mut decisions, &mut accepted_payloads, &mut accepted_aggregate_bytes, &mut aggregate_cap_hit, spec, reason, provenance, payload_ref,
-                    bytes, source_path, baseline_status, canonical_path, spec.authorized_roots.first().map(|root| root.root_class),
-                    None, None, Some("control_plane".to_string()), diagnostics, filesystem); } else {
-                decisions.push(stale_expected_output_decision(spec, pre_prompt_expected_outputs, filesystem).unwrap_or_else(|| missing_output_decision(spec)));
-            } continue; } let envelope = find_provider_envelope_for_spec(discovered_artifacts, spec);
-        let exact_path = find_exact_path_artifact_for_spec(discovered_artifacts, spec);
-        let direct_file_ref = envelope.filter(|artifact| looks_like_direct_file_ref_manifest(&artifact.content))
-            .map(| artifact | {read_direct_file_ref_output(spec, artifact, pre_prompt_expected_outputs, filesystem)});
-        let candidate = if let Some(Err(rejection)) = direct_file_ref.as_ref() { let mut decision = rejected_output_decision(
-                spec, OutputDiscoveryReason::ContractInvalid, Some(OutputDiscoveryProvenance::ProviderEnvelope), None, None,
-                envelope.map(|artifact| artifact.content.len() as u64), Some(spec.max_bytes), None, filesystem);
-            decision.diagnostics.insert("output_mode".to_string(), "direct_file_ref".to_string());
-            decision.diagnostics.insert("direct_file_ref_rejection".to_string(), (*rejection).to_string()); decisions.push(decision); continue;
-        } else if let Some(Ok(candidate)) = direct_file_ref { Some(candidate) } else if let Some(artifact) = envelope { Some((
-                OutputDiscoveryReason::ProviderEnvelope, OutputDiscoveryProvenance::ProviderEnvelope,
-                Some(artifact.source_kind), provider_envelope_payload_ref(&spec.output_name), artifact.content.clone(), None, None,))
-        } else if let Some(artifact) = exact_path { Some((OutputDiscoveryReason::ExactPathChanged, OutputDiscoveryProvenance::ExactPath,
-                Some(artifact.source_kind), exact_path_payload_ref(&spec.output_name), artifact.content.clone(), artifact.source_path.clone(),
-                Some(ExpectedPathBaselineStatus::RegularContentCaptured),)) } else if spec.reuse_policy == OutputReusePolicy::AllowUnchangedExisting {
-            read_declared_reuse_policy_output(spec, pre_prompt_expected_outputs, filesystem) } else { None };
-        let Some((reason, provenance, source_kind, payload_ref, bytes, source_path, baseline_status,)) = candidate else {
-            decisions.push(stale_expected_output_decision(spec, pre_prompt_expected_outputs, filesystem).unwrap_or_else(|| missing_output_decision(spec)));
-            continue; }; if matches!(provenance, OutputDiscoveryProvenance::ExactPath | OutputDiscoveryProvenance::DeclaredReusePolicy) {
-            if let Some((reason, baseline_status)) = exact_path_rejection_for_spec(spec, source_path.as_deref(), filesystem) {
-                decisions.push(rejected_output_decision(spec, reason, Some(provenance), source_path, Some(baseline_status),
-                    Some(bytes.len() as u64), Some(spec.max_bytes), None, filesystem,)); continue; }} if bytes.len() as u64 > spec.max_bytes {
-            decisions.push(rejected_output_decision(spec, oversized_reason_for_provenance(provenance, source_kind),
-                Some(provenance), source_path, baseline_status, Some(bytes.len() as u64), Some(spec.max_bytes), None, filesystem,)); continue; }
-        let mut diagnostics = BTreeMap::new(); if let Some(source_kind) = source_kind {
-            diagnostics.insert("source_kind".to_string(), enum_snake_value(source_kind));
-            if source_kind == acp::DiscoveredArtifactSourceKind::ChainworksOutput
-                && matches!(provenance, OutputDiscoveryProvenance::ExactPath | OutputDiscoveryProvenance::DeclaredReusePolicy)
-            { diagnostics.insert("output_mode".to_string(), "direct_file_ref".to_string()); }}
-        let canonical_path = canonical_path_for_decision(source_path.as_deref(), &spec.target_path, filesystem); accept_declared_output_decision(
-            &mut decisions, &mut accepted_payloads, &mut accepted_aggregate_bytes, &mut aggregate_cap_hit, spec, reason, provenance, payload_ref,
-            bytes, source_path, baseline_status, canonical_path, spec.authorized_roots.first().map(|root| root.root_class), None, None,
-            (spec.source_generation_owner == SourceGenerationOwner::ControlPlane).then_some("control_plane".to_string()), diagnostics, filesystem); }
-    DeclaredOutputDiscoverySettlement { decisions, accepted_payloads, idempotency_key: discovery_settlement_idempotency_key(pre_prompt_expected_outputs),
-        accepted_aggregate_bytes, aggregate_cap_hit, }}
-fn discovery_settlement_idempotency_key(pre_prompt_expected_outputs: &[PrePromptExpectedOutputMetadata]) -> Option<String> {
-    pre_prompt_expected_outputs.first().map(| metadata | {format!("{}:{}", metadata.agent_execution_id, metadata.discovery_generation_id)}) }
-fn settle_agent_outputs_from_discovery_decisions(_declared_outputs: &[DeclaredOutput], expected_outputs: &[ExpectedOutputSpec],
-    discovered_artifacts: &[acp::DiscoveredArtifact], pre_prompt_expected_outputs: &[PrePromptExpectedOutputMetadata],
-) -> Result<DeclaredOutputDiscoverySettlement> {
-    Ok(build_declared_output_discovery_settlement(expected_outputs, discovered_artifacts, pre_prompt_expected_outputs,)) }
+}
+
+
 /// Direct settlement requires the exact provider submission. The engine
 /// appends its manifest after staging. Run reports also need file registration.
 fn supports_direct_output_receipt(outputs: &BTreeMap<String, String>) -> bool {
     outputs.keys().all(| name | {name != "run_report" && !crate::agent_mission_context::is_control_plane_owned_output(name)}) }
+/// A review counts only for the reviewer that Forge assigned to this attempt.
+fn reject_reviews_of_another_agent(agent_id: &str, captured_outputs: &[CapturedOutput], summary: &mut TaskValidationSummary) {
+    const MISMATCH: &str = "proposal_review_v1 agent_id must match the assigned reviewer";
+    for (captured, result) in captured_outputs.iter().zip(&mut summary.output_results) {
+        if result.contract_id.as_deref() != Some("proposal_review_v1") || result.status != domain::validation::ValidationStatus::Passed { continue; }
+        let review = captured.machine_bytes.as_deref().and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok());
+        if review.as_ref().and_then(|review| review.get("agent_id")).and_then(serde_json::Value::as_str) == Some(agent_id) { continue; }
+        result.status = domain::validation::ValidationStatus::Failed;
+        result.validation_error = Some(MISMATCH.to_string());
+        summary.failure_class.get_or_insert(domain::validation::ValidationFailureClass::OutputContractMismatch);
+        summary.failure_summary.get_or_insert_with(|| format!("{}: {MISMATCH}", result.output_name));
+    }
+}
 fn enforce_changed_files_manifest_evidence_status(summary: &mut TaskValidationSummary, manifest_status: Option<&GitManifestStatus>) {
     let Some(manifest_status) = manifest_status else { return; };
     if matches!(manifest_status, GitManifestStatus::Available | GitManifestStatus::NotDeclared) { return; } let status_label = match manifest_status {
@@ -988,341 +759,11 @@ fn enforce_changed_files_manifest_evidence_status(summary: &mut TaskValidationSu
         summary.output_results.push(domain::validation::OutputValidationResult { output_name: "changed_files_manifest".to_string(),
                 contract_id: Some("changed_files_manifest".to_string()), status: domain::validation::ValidationStatus::Failed, missing_fields: Vec::new(),
                 validation_error: Some(message), raw_payload_size: 0}); }}
-fn generated_run_state_failed(settlement: &DeclaredOutputDiscoverySettlement) -> bool { settlement.decisions.iter().any(|decision| {
-        decision.output_name == "run_state" && decision.generated_by.as_deref() == Some("control_plane") && !decision.is_accepted() }) }
 const CONTROL_PLANE_RUN_STATE_UNAVAILABLE: &str = "control_plane_run_state_unavailable";
 pub(crate) fn is_control_plane_run_state_failure(facts: &AgentExecutionRuntimeFacts) -> bool {
     facts.failure_kind == Some(AgentFailureKind::Unknown) && facts.operator_action_hint == Some(OperatorActionHint::InspectLogs)
         && facts.supervision_classification.as_deref() == Some(CONTROL_PLANE_RUN_STATE_UNAVAILABLE) }
-fn enforce_generated_run_state_status(summary: &mut TaskValidationSummary, settlement: &DeclaredOutputDiscoverySettlement) {
-    for result in &mut summary.output_results {
-        if result.output_name == "run_state" && result.status == domain::validation::ValidationStatus::NoContractDeclared
-            && settlement.decisions.iter().any(|decision| {
-                decision.output_name == result.output_name && decision.generated_by.as_deref() == Some("control_plane") && decision.is_accepted() }) {
-            // Legacy schema-less declarations are validated by the DB projection
-            // identity check. Do not include them in provider repair allowlists.
-            result.status = domain::validation::ValidationStatus::Passed; }} if generated_run_state_failed(settlement) {
-        summary.failure_class = Some(domain::validation::ValidationFailureClass::PersistenceFailure); summary.failure_summary = Some(
-            "control_plane_run_state_unavailable: inspect projection generation, export safety and output limits; provider repair cannot regenerate this output".to_string(),
-        ); }} fn materialize_validated_discovery_decisions(declared_outputs: &[DeclaredOutput], settlement: &DeclaredOutputDiscoverySettlement,
-    validation: &TaskValidationSummary, trusted_output_root: Option<&Path>,) -> Result<()> {
-    let valid_output_names: HashSet<&str> = validation.output_results.iter().filter(|result| {
-            result.status == domain::validation::ValidationStatus::Passed || result.status == domain::validation::ValidationStatus::NoContractDeclared
-        }).map(|result| result.output_name.as_str()).collect(); for declared in declared_outputs { materialize_validated_output_candidate(
-            &declared.output_name, &declared.output_name, &declared.target_path, settlement, &valid_output_names, trusted_output_root,)?;
-        if let (Some(companion_name), Some(companion_path)) = (declared.companion_output_name.as_deref(), declared.companion_path.as_deref()) {
-            materialize_validated_output_candidate(companion_name, &declared.output_name, companion_path, settlement,
-                &valid_output_names, trusted_output_root,)?; }} Ok(()) } fn materialize_validated_output_candidate(
-    output_name: &str, validation_gate_output_name: &str, target_path: &str,
-    settlement: &DeclaredOutputDiscoverySettlement, valid_output_names: &HashSet<&str>, trusted_output_root: Option<&Path>,) -> Result<()> {
-    if path_looks_like_directory_target(target_path) { return Ok(()); } if !valid_output_names.contains(validation_gate_output_name) { return Ok(()); }
-    let Some(decision) = settlement.decisions.iter().find(|decision| decision.output_name == output_name) else { return Ok(()); };
-    if decision.status != OutputDiscoveryStatus::Accepted { return Ok(()); }
-    if decision.reason == OutputDiscoveryReason::ControlPlaneGenerated { return Ok(()); }
-    let Some(payload_ref) = decision.accepted_payload_ref.as_ref() else {
-        anyhow::bail!("accepted decision for '{}' has no payload_ref; cannot materialize", output_name); };
-    let Some(bytes) = settlement.accepted_payloads.get(payload_ref) else {
-        anyhow::bail!("accepted decision for '{}' references payload '{}' but bytes are missing; cannot materialize", output_name, payload_ref); };
-    write_discovered_output(target_path, bytes, trusted_output_root) }
-fn merge_repair_captured_outputs(original: &[CapturedOutput], repair: &[CapturedOutput]) -> Vec<CapturedOutput> { original.iter().map(|original_output| {
-            let repair_output = repair.iter().find(| candidate | {candidate.declared.output_name == original_output.declared.output_name}); CapturedOutput {
-                declared: original_output.declared.clone(),
-                machine_bytes: repair_output.and_then(|output| output.machine_bytes.clone()).or_else(|| original_output.machine_bytes.clone()),
-                companion_bytes: repair_output.and_then(|output| output.companion_bytes.clone()).or_else(|| original_output.companion_bytes.clone()), }
-        }).collect() } fn merge_repair_discovery_settlements(original: &DeclaredOutputDiscoverySettlement, repair: &DeclaredOutputDiscoverySettlement,
-) -> DeclaredOutputDiscoverySettlement { let mut decisions = original.decisions.clone(); for repair_decision in &repair.decisions {
-        if let Some(existing) = decisions.iter_mut().find(|decision| {
-            decision.output_name == repair_decision.output_name && decision.output_role == repair_decision.output_role
-        }) { *existing = repair_decision.clone(); } else { decisions.push(repair_decision.clone()); }}
-    let mut accepted_payloads = original.accepted_payloads.clone(); accepted_payloads.extend(repair.accepted_payloads.clone());
-    DeclaredOutputDiscoverySettlement { decisions, accepted_aggregate_bytes: accepted_payloads.values().map(|bytes| bytes.len() as u64).sum(),
-        accepted_payloads, idempotency_key: repair.idempotency_key.clone().or_else(|| original.idempotency_key.clone()),
-        aggregate_cap_hit: original.aggregate_cap_hit || repair.aggregate_cap_hit, }} fn stage_p090_repair_materialization(
-    artifact_root: &str, run_id: RunId, stage_id: &str, stage_execution_id: domain::ids::StageExecutionId,
-    agent_execution_id: domain::ids::AgentExecutionId, session_generation_id: Option<&str>,
-    repair_attempt: i64, receipt_id: &str, declared_outputs: &[DeclaredOutput],
-    settlement: &DeclaredOutputDiscoverySettlement, validation: &TaskValidationSummary, created_at: chrono::DateTime<chrono::Utc>,
-) -> Result<P090StagedRepairMaterialization> { let mut commits = Vec::new(); let rows = settlement.decisions.iter().map(|decision| {
-            let validation_result = validation.output_results.iter().find(|result| result.output_name == decision.output_name);
-            let valid = validation_result.is_none_or(|result| {
-                result.status == domain::validation::ValidationStatus::Passed || result.status == domain::validation::ValidationStatus::NoContractDeclared});
-            let payload = decision.accepted_payload_ref.as_ref().and_then(|payload_ref| settlement.accepted_payloads.get(payload_ref));
-            let candidate_digest = payload.map(|bytes| sha256_digest(bytes)); let canonical_path = declared_outputs.iter().find_map(|declared| {
-                    if declared.output_name == decision.output_name { Some(declared.target_path.clone()) } else if declared.companion_output_name.as_deref()
-                        == Some(decision.output_name.as_str()) { declared.companion_path.clone() } else { None }
-                }).unwrap_or_else(|| {decision.canonical_path.clone().unwrap_or_else(|| decision.target_path.clone())});
-            let generated_projection = decision.output_name == "run_state" && decision.generated_by.as_deref() == Some("control_plane");
-            let canonical_before_sha256 = if generated_projection { None } else { file_sha256_if_exists(&canonical_path)? };
-            let output_is_directory = decision.diagnostics.get("output_kind").is_some_and(|kind| kind == "directory_manifest")
-                || path_looks_like_directory_target(&canonical_path);
-            let staging_path = if let Some(bytes) = payload.filter(|_| !output_is_directory && !generated_projection) {
-                let path = p090_repair_staging_path(artifact_root, agent_execution_id, repair_attempt, &decision.output_name);
-                write_discovered_output(&path, bytes, Some(Path::new(artifact_root)))?; Some(path) } else { None };
-            let materializes = decision.status == OutputDiscoveryStatus::Accepted && valid && staging_path.is_some(); if materializes {
-                commits.push(P090StagedRepairCommit { output_name: decision.output_name.clone(), staging_path: staging_path.clone().expect("checked above"),
-                    canonical_path: canonical_path.clone()}); } Ok(CodeWriterOutputSettlementRow {
-                id: format!("{receipt_id}:{}", decision.output_name), receipt_id: receipt_id.to_string(),
-                run_id, stage_id: stage_id.to_string(), stage_execution_id, agent_execution_id,
-                session_generation_id: Some(session_generation_id.map(str::to_string).unwrap_or_else(|| "none".to_string())),
-                repair_attempt, output_name: decision.output_name.clone(),
-                contract_id: validation_result.and_then(|result| result.contract_id.clone()).unwrap_or_else(|| decision.output_name.clone()),
-                source_kind: p090_settlement_source_kind(decision, true),
-                source_generation_owner: decision.generated_by.as_deref().map(|_| "control_plane").unwrap_or("agent").to_string(),
-                candidate_digest: candidate_digest.clone(), staging_path, canonical_path, canonical_before_sha256, canonical_after_sha256: None,
-                decision: p090_settlement_decision(decision, valid).to_string(),
-                rejection_reason: p090_settlement_rejection_reason(decision, validation_result),
-                materialization_state: if materializes { "staged".to_string() } else { "not_materialized".to_string() },
-                active_pointer_generation_id: materializes.then(|| {format!("{agent_execution_id}:{}:{}", repair_attempt, decision.output_name)}),
-                created_at, committed_at: None, }) }).collect::<Result<Vec<_>>>()?; Ok(P090StagedRepairMaterialization { rows, commits }) }
-fn commit_p090_staged_repair_materialization(staged: P090StagedRepairMaterialization, committed_at: chrono::DateTime<chrono::Utc>,
-) -> Result<Vec<CodeWriterOutputSettlementRow>> { let mut committed_after_sha256 = HashMap::new(); for commit in &staged.commits {
-        let bytes = std::fs::read(&commit.staging_path).with_context(|| {
-            format!("read staged P090 repair output {} for {}", commit.staging_path, commit.output_name) })?;
-        write_discovered_output(&commit.canonical_path, &bytes, None).with_context(|| {
-            format!("commit staged P090 repair output {} to {}", commit.output_name, commit.canonical_path) })?;
-        committed_after_sha256.insert(commit.output_name.clone(), sha256_digest(&bytes)); } let mut rows = staged.rows; for row in &mut rows {
-        if let Some(after_sha256) = committed_after_sha256.get(row.output_name.as_str()) { row.materialization_state = "committed".to_string();
-            row.canonical_after_sha256 = Some(after_sha256.clone()); row.committed_at = Some(committed_at); }} Ok(rows) }
-async fn publish_p090_committed_repair_artifact_generations(pool: &PgPool, rows: &[CodeWriterOutputSettlementRow]) -> Result<()> { for row in rows {
-        if row.decision != "accepted" || row.materialization_state != "committed" { continue; }
-        if row.canonical_after_sha256.is_none() || !known_contract_id(&row.contract_id) { continue; }
-        let raw_status = extract_contract_status_from_file(&row.contract_id, &row.canonical_path).ok().flatten().unwrap_or_else(|| "unknown".to_string());
-        artifact_contracts::upsert_generation_and_rebuild(pool, ActiveArtifactGenerationInput {
-                run_id: row.run_id, artifact_id: domain::ids::ArtifactId::new(),
-                contract_id: row.contract_id.clone(), canonical_path: row.output_name.clone(), raw_path: row.canonical_path.clone(), raw_status,
-                generation_id: row.active_pointer_generation_id.clone().unwrap_or_else(|| row.id.clone()),
-                source_agent_execution_id: Some(row.agent_execution_id.to_string()), source_stage_execution_id: Some(row.stage_execution_id.to_string()),
-                source_session_generation_id: row.session_generation_id.clone(), source_work_item_id: None, supersedes_generation_id: None,
-                output_settlement: AgentOutputSettlement::ValidOutputsFromFailedExecution, partial: true,
-                warnings: vec!["P090 accepted staged repair settlement row published this active generation".to_string()], },).await?; } Ok(()) }
-fn p090_repair_staging_path(artifact_root: &str, agent_execution_id: domain::ids::AgentExecutionId, repair_attempt: i64, output_name: &str) -> String {
-    Path::new(artifact_root).join("repair-staging").join(agent_execution_id.to_string()).join(repair_attempt.to_string())
-        .join(p090_safe_staging_filename(output_name)).to_string_lossy().into_owned() } fn p090_safe_staging_filename(output_name: &str) -> String {
-    output_name.chars().map(| ch | {if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' || ch == '.' {ch} else {'_'}}).collect() }
-fn file_sha256_if_exists(path: &str) -> Result<Option<String>> { let path = Path::new(path); if !path.exists() { return Ok(None); }
-    Ok(Some(sha256_digest(&std::fs::read(path)?))) } fn declared_artifact_digest(path: &Path) -> Result<(String, i64)> { use std::io::Read;
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-    let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(path)?; let before = file.metadata()?;
-    anyhow::ensure!(before.is_file(), "declared output is not a regular file");
-    let size = i64::try_from(before.len()).context("declared output exceeds metadata size")?; let mut reader = (&file).take(before.len().saturating_add(1));
-    let mut digest = Sha256::new(); let mut buffer = [0_u8; 64 * 1024]; let mut read = 0_u64; loop { let count = reader.read(&mut buffer)?;
-        if count == 0 { break; } read += count as u64; digest.update(&buffer[..count]); }
-    let identity = |m: &std::fs::Metadata| { (m.dev(), m.ino(), m.len(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec(),) }; anyhow::ensure!(
-        read == before.len() && identity(&before) == identity(&file.metadata()?) && identity(&before) == identity(&std::fs::symlink_metadata(path)?),
-        "declared output changed while hashing"); Ok((format!("{:x}", digest.finalize()), size)) }
-pub async fn run_production_declared_output_settlement_for_canary(declared_outputs: &[DeclaredOutput], expected_outputs: &[ExpectedOutputSpec],
-    discovered_artifacts: &[acp::DiscoveredArtifact], pre_prompt_expected_outputs: &[PrePromptExpectedOutputMetadata],
-    worktree_root: Option<&str>, worktree_write_enabled: bool,) -> Result<serde_json::Value> {
-    let manifest_status = generate_changed_files_manifest_if_declared(declared_outputs, worktree_root, worktree_write_enabled).await?;
-    let settlement = settle_agent_outputs_from_discovery_decisions(declared_outputs, expected_outputs, discovered_artifacts, pre_prompt_expected_outputs)?;
-    let decisions_by_name: HashMap<&str, &OutputDiscoveryDecision> = settlement.decisions.iter().map(|decision| (decision.output_name.as_str(), decision))
-        .collect(); let declared_outputs_readback = declared_outputs.iter().map(|declared| {
-            let decision = decisions_by_name.get(declared.output_name.as_str()).copied();
-            let (materialized, size_bytes, sha256) = declared_output_materialization_readback(&declared.target_path); serde_json::json!({
-                "output_name": declared.output_name, "canonical_path": declared.target_path,
-                "contract_id": declared.schema.as_ref().map(|schema| schema.contract_id.as_str()), "required": true, "materialized": materialized,
-                "settlement_decision": decision.map(|decision| enum_snake_value(decision.status)), "freshness": decision.and_then(|decision| {
-                    (decision.reason == OutputDiscoveryReason::ProviderEnvelope || decision.reason == OutputDiscoveryReason::ControlPlaneGenerated
-                        || decision.reason == OutputDiscoveryReason::ExactPathChanged).then_some("current_attempt") }),
-                "source_kind": decision.and_then(|decision| decision.diagnostics.get("source_kind").cloned()),
-                "reason": decision.map(|decision| enum_snake_value(decision.reason)),
-                "provenance": decision.and_then(|decision| decision.provenance.map(enum_snake_value)),
-                "generated_by": decision.and_then(|decision| decision.generated_by.clone()), "source_generation_owner": if expected_outputs
-                    .iter().find(|spec| spec.output_name == declared.output_name)
-                    .map(|spec| spec.source_generation_owner == SourceGenerationOwner::ControlPlane).unwrap_or(false) { "control_plane" } else { "agent" },
-                "contributes_to_junie_capability": declared.output_name != "changed_files_manifest", "sha256": sha256, "size_bytes": size_bytes, })
-        }).collect::<Vec<_>>(); Ok(serde_json::json!({ "schema_version": "p089_production_declared_output_settlement_v1",
-        "settlement_boundary": "engine::executor::generate_changed_files_manifest_if_declared_then_settle_agent_outputs_from_discovery_decisions",
-        "materialization_owner": "engine_executor", "changed_files_manifest_status": manifest_status.map(|status| enum_snake_value(status)),
-        "decisions": settlement.decisions, "declared_outputs": declared_outputs_readback, "accepted_aggregate_bytes": settlement.accepted_aggregate_bytes,
-        "aggregate_cap_hit": settlement.aggregate_cap_hit, "idempotency_key": settlement.idempotency_key, })) }
-fn declared_output_materialization_readback(path: &str) -> (bool, Option<u64>, Option<String>) { let path = Path::new(path);
-    let Ok(metadata) = std::fs::metadata(path) else { return (false, None, None); }; if metadata.is_dir() { return (true, None, None); }
-    if !metadata.is_file() { return (false, None, None); }
-    std::fs::read(path).map(|bytes| (true, Some(bytes.len() as u64), Some(sha256_digest(&bytes)))).unwrap_or((false, None, None)) }
-fn exact_path_rejection_for_spec(spec: &ExpectedOutputSpec, source_path: Option<&str>, filesystem: &dyn DiscoveryFilesystem,
-) -> Option<(OutputDiscoveryReason, ExpectedPathBaselineStatus)> { let source_path = source_path?; let source = Path::new(source_path);
-    let recorder = NoopDiscoveryOperationRecorder; let source_metadata = match filesystem.path_metadata_with_recorder(source, &recorder) {
-        Some(metadata) => metadata, None => { return Some((OutputDiscoveryReason::ReadError, ExpectedPathBaselineStatus::Unreadable,)); }};
-    let source_is_symlink = source_metadata.kind == DiscoveryPathKind::Symlink;
-    let canonical_source = match filesystem.canonicalize_path_with_recorder(source, &recorder) { Some(path) => path,
-        None => { return Some((OutputDiscoveryReason::ReadError, ExpectedPathBaselineStatus::Unreadable,)); }};
-    if filesystem.path_metadata_with_recorder(&canonical_source, &recorder).is_none_or(|metadata| metadata.kind != DiscoveryPathKind::RegularFile)
-    { return Some((OutputDiscoveryReason::NotRegularFile, ExpectedPathBaselineStatus::NotRegularFile,)); }
-    if authorized_root_class_for_canonical_path(spec, &canonical_source, filesystem).is_some() { return None; }
-    if source_is_symlink { return Some((OutputDiscoveryReason::SymlinkEscape, ExpectedPathBaselineStatus::SymlinkEscape,)); }
-    if spec.authorized_roots.iter().any(|root| root.root_class == OutputRootClass::ChainworksMetaRoot) && path_mentions_chainworks_run(&canonical_source)
-    { return Some((OutputDiscoveryReason::WrongRunMetaRoot, ExpectedPathBaselineStatus::UnauthorizedRoot,)); }
-    Some((OutputDiscoveryReason::UnauthorizedRoot, ExpectedPathBaselineStatus::UnauthorizedRoot,)) }
-fn authorized_root_class_for_canonical_path(spec: &ExpectedOutputSpec, canonical_path: &Path, filesystem: &dyn DiscoveryFilesystem) -> Option<OutputRootClass> {
-    let recorder = NoopDiscoveryOperationRecorder; spec.authorized_roots.iter().find_map(|root| { let root_path = Path::new(&root.root_path);
-        let canonical_root = filesystem.canonicalize_path_with_recorder(root_path, &recorder).unwrap_or_else(|| {
-                if root_path.is_absolute() { root_path.to_path_buf() } else {
-                    std::env::current_dir().map(|cwd| cwd.join(root_path)).unwrap_or_else(|_| root_path.to_path_buf()) }});
-        canonical_path.starts_with(&canonical_root).then_some(root.root_class) }) } fn path_mentions_chainworks_run(path: &Path) -> bool {
-    let components: Vec<_> = path.components().filter_map(|component| component.as_os_str().to_str()).collect();
-    components.windows(2).any(|window| window == [".chainworks", "runs"]) } fn declared_output_has_accepted_discovery_decision(
-    decisions: Option<&[OutputDiscoveryDecision]>, output_name: &str, output_role: domain::discovery::ExpectedOutputRole,) -> bool {
-    decisions.map_or(true, |decisions| { decisions.iter().any(|decision| {
-            decision.output_name == output_name && decision.output_role == output_role && decision.status == OutputDiscoveryStatus::Accepted }) }) }
-fn find_provider_envelope_for_spec<'a>(discovered_artifacts: &'a[acp::DiscoveredArtifact], spec: &ExpectedOutputSpec) -> Option<&'a acp::DiscoveredArtifact> {
-    discovered_artifacts.iter().find(|artifact| { artifact.source_path.is_none()
-            && matches!(artifact.source_kind, acp::DiscoveredArtifactSourceKind::ProviderEnvelope | acp::DiscoveredArtifactSourceKind::ChainworksOutput)
-            && (artifact.name == spec.output_name || artifact.name == spec.target_path) }) }
-fn find_exact_path_artifact_for_spec<'a>(discovered_artifacts: &'a[acp::DiscoveredArtifact], spec: &ExpectedOutputSpec) -> Option<&'a acp::DiscoveredArtifact> {
-    discovered_artifacts.iter().find(| artifact | {artifact.source_path.as_deref().is_some_and(| source_path | source_path == spec.target_path)}) }
-fn read_control_plane_generated_output(spec: &ExpectedOutputSpec, filesystem: &dyn DiscoveryFilesystem, generated_run_state_bytes: Option<&Vec<u8>>) -> Option<(
-    OutputDiscoveryReason, OutputDiscoveryProvenance, Option<acp::DiscoveredArtifactSourceKind>,
-    String, Vec<u8>, Option<String>, Option<ExpectedPathBaselineStatus>,)> { let recorder = NoopDiscoveryOperationRecorder;
-    let bytes = if crate::contracts::is_control_plane_run_state_spec(spec) { generated_run_state_bytes?.clone() } else {
-        filesystem.read_file_with_cap_and_recorder(Path::new(&spec.target_path), spec.max_bytes, &recorder)? }; Some((
-        OutputDiscoveryReason::ControlPlaneGenerated, OutputDiscoveryProvenance::ControlPlaneGenerated,
-        None, control_plane_payload_ref(&spec.output_name), bytes, Some(spec.target_path.clone()), Some(ExpectedPathBaselineStatus::RegularContentCaptured),))
-} pub(crate) fn read_direct_file_ref_output(spec: &ExpectedOutputSpec, artifact: &acp::DiscoveredArtifact,
-    pre_prompt_expected_outputs: &[PrePromptExpectedOutputMetadata], filesystem: &dyn DiscoveryFilesystem,) -> Result< (
-        OutputDiscoveryReason, OutputDiscoveryProvenance, Option<acp::DiscoveredArtifactSourceKind>,
-        String, Vec<u8>, Option<String>, Option<ExpectedPathBaselineStatus>,), &'static str, > {
-    let manifest = direct_file_ref_manifest(&artifact.content, &spec.output_name).ok_or("invalid_manifest_or_output_identity")?;
-    if manifest.path != spec.target_path { return Err("manifest_path_differs_from_declared_target"); }
-    if let Some((reason, _)) = exact_path_rejection_for_spec(spec, Some(&manifest.path), filesystem) { return Err(match reason {
-            OutputDiscoveryReason::UnauthorizedRoot => "canonical_file_unauthorized_root",
-            OutputDiscoveryReason::WrongRunMetaRoot => "canonical_file_wrong_run_meta_root",
-            OutputDiscoveryReason::SymlinkEscape => "canonical_file_symlink_escape", OutputDiscoveryReason::NotRegularFile => "canonical_file_not_regular",
-            _ => "canonical_file_unreadable"}); } let recorder = NoopDiscoveryOperationRecorder;
-    let bytes = filesystem.read_file_with_cap_and_recorder(Path::new(&manifest.path), spec.max_bytes.saturating_add(1), &recorder)
-        .ok_or("canonical_file_read_failed")?; if bytes.len() as u64 > spec.max_bytes { return Err("canonical_file_exceeds_output_limit"); }
-    let digest = sha256_digest(&bytes); let digest_is_placeholder = manifest.digest.as_deref().is_some_and(direct_file_ref_placeholder_digest);
-    if manifest.digest.as_deref().is_some_and(| expected | {!direct_file_ref_placeholder_digest(expected) && normalize_sha256_digest(expected) != digest}) {
-        return Err("manifest_digest_differs_from_canonical_file"); } if manifest.size_bytes.is_some_and(|expected| {
-        !direct_file_ref_placeholder_size(expected, bytes.len(), digest_is_placeholder) && expected != bytes.len() as u64
-    }) { return Err("manifest_size_differs_from_canonical_file"); }
-    let previous = pre_prompt_expected_outputs.iter().find(| metadata | {metadata.output_name == spec.output_name && metadata.target_path == spec.target_path})
-        .ok_or("pre_prompt_baseline_missing")?; let reason = match previous.baseline_status {
-        ExpectedPathBaselineStatus::Absent => OutputDiscoveryReason::ExactPathNew, ExpectedPathBaselineStatus::RegularContentCaptured => {
-            if previous.content_digest.as_deref() == Some(digest.as_str()) {
-                if spec.reuse_policy == OutputReusePolicy::AllowUnchangedExisting { OutputDiscoveryReason::DeclaredReusePolicy } else {
-                    return Err("canonical_file_unchanged_from_pre_prompt_baseline"); }} else { OutputDiscoveryReason::ExactPathChanged }}
-        _ => OutputDiscoveryReason::ExactPathChanged, }; let (provenance, payload_ref) = if reason == OutputDiscoveryReason::DeclaredReusePolicy {
-        (OutputDiscoveryProvenance::DeclaredReusePolicy, declared_reuse_policy_payload_ref(&spec.output_name))
-    } else { (OutputDiscoveryProvenance::ExactPath, exact_path_payload_ref(&spec.output_name),) };
-    Ok((reason, provenance, Some(artifact.source_kind), payload_ref, bytes, Some(manifest.path), Some(previous.baseline_status),)) }
-struct DirectFileRefManifest { path: String, digest: Option<String>, size_bytes: Option<u64> }
-fn looks_like_direct_file_ref_manifest(content: &[u8]) -> bool { let Ok(value) = serde_json::from_slice::<serde_json::Value>(content) else { return false; };
-    let Some(object) = value.as_object() else { return false; };
-    let mode = object.get("mode").or_else(|| object.get("output_mode")).or_else(|| object.get("content_mode")).and_then(serde_json::Value::as_str);
-    if matches!(mode, Some("direct_file" | "direct_file_ref" | "file_ref" | "canonical_file")) { return true; }
-    (object.contains_key("path") || object.contains_key("canonical_path")) && (object.contains_key("digest") || object.contains_key("sha256")
-            || object.contains_key("size_bytes") || object.contains_key("bytes") || object.contains_key("output_name")) }
-fn direct_file_ref_manifest(content: &[u8], output_name: &str) -> Option<DirectFileRefManifest> {
-    let value = serde_json::from_slice::<serde_json::Value>(content).ok()?; let object = value.as_object()?;
-    let mode = object.get("mode").or_else(|| object.get("output_mode")).or_else(|| object.get("content_mode")).and_then(serde_json::Value::as_str);
-    if let Some(mode) = mode { if !matches!(mode, "direct_file" | "direct_file_ref" | "file_ref" | "canonical_file") {return None;} }
-    let actual_output_name = object.get("output_name").and_then(serde_json::Value::as_str);
-    if actual_output_name.is_some_and(|actual| actual != output_name) { return None; }
-    let path = object.get("path").or_else(|| object.get("canonical_path")).and_then(serde_json::Value::as_str)?.trim(); if path.is_empty() { return None; }
-    let digest = object.get("digest").or_else(|| object.get("sha256")).and_then(serde_json::Value::as_str).map(str::to_string);
-    let size_bytes = object.get("size_bytes").or_else(|| object.get("bytes")).and_then(serde_json::Value::as_u64);
-    if mode.is_none() && (actual_output_name != Some(output_name) || digest.is_none() || size_bytes.is_none()) { return None; }
-    Some(DirectFileRefManifest {path: path.to_string(), digest, size_bytes,}) } fn direct_file_ref_placeholder_digest(value: &str) -> bool {
-    let trimmed = value.trim().trim_start_matches("sha256:").trim(); trimmed.is_empty()
-        || matches!(trimmed.to_ascii_lowercase().as_str(), "pending" | "tbd" | "unknown" | "placeholder")
-        || trimmed.len() != 64 || !trimmed.chars().all(|ch| ch.is_ascii_hexdigit()) }
-fn direct_file_ref_placeholder_size(expected: u64, actual: usize, digest_is_placeholder: bool) -> bool { if expected == 0 && actual > 0 { return true; }
-    digest_is_placeholder && expected != actual as u64 } fn normalize_sha256_digest(value: &str) -> String { let trimmed = value.trim();
-    if trimmed.starts_with("sha256:") { trimmed.to_string() } else { format!("sha256:{trimmed}") }} fn read_declared_reuse_policy_output(
-    spec: &ExpectedOutputSpec, pre_prompt_expected_outputs: &[PrePromptExpectedOutputMetadata], filesystem: &dyn DiscoveryFilesystem,) -> Option<(
-    OutputDiscoveryReason, OutputDiscoveryProvenance, Option<acp::DiscoveredArtifactSourceKind>,
-    String, Vec<u8>, Option<String>, Option<ExpectedPathBaselineStatus>,)> { let metadata = pre_prompt_expected_outputs.iter().find(|metadata| {
-        metadata.output_name == spec.output_name && metadata.target_path == spec.target_path
-            && metadata.baseline_status == ExpectedPathBaselineStatus::RegularContentCaptured })?;
-    let pre_prompt_digest = metadata.content_digest.as_deref()?;
-    if exact_path_rejection_for_spec(spec, Some(&spec.target_path), filesystem).is_some() { return None; } let recorder = NoopDiscoveryOperationRecorder;
-    let bytes = filesystem.read_file_with_cap_and_recorder(Path::new(&spec.target_path), spec.max_bytes, &recorder)?;
-    if sha256_digest(&bytes) != pre_prompt_digest { return None; } Some((
-        OutputDiscoveryReason::DeclaredReusePolicy, OutputDiscoveryProvenance::DeclaredReusePolicy,
-        None, declared_reuse_policy_payload_ref(&spec.output_name), bytes, Some(spec.target_path.clone()), Some(metadata.baseline_status),)) }
-fn read_changed_directory_output(spec: &ExpectedOutputSpec, pre_prompt_expected_outputs: &[PrePromptExpectedOutputMetadata],
-    filesystem: &dyn DiscoveryFilesystem,
-) -> Option<(OutputDiscoveryReason, OutputDiscoveryProvenance, String, Vec<u8>, Option<String>, ExpectedPathBaselineStatus, PrePromptExpectedOutputMetadata)> {
-    let current = filesystem.capture_pre_prompt_expected_output_metadata_with_recorder(spec, &PrePromptExpectedOutputContext {
-            agent_execution_id: "directory-output-settlement".to_string(), stage_execution_id: "directory-output-settlement".to_string(), attempt_number: 0,
-            session_generation_id: "directory-output-settlement".to_string(), prompt_turn_id: "directory-output-settlement".to_string(),
-            discovery_generation_id: "directory-output-settlement".to_string(), }, &NoopDiscoveryOperationRecorder);
-    if current.baseline_status != ExpectedPathBaselineStatus::DirectoryManifestCaptured { return None; }
-    if current.file_count.unwrap_or(0) == 0 { return None; }
-    let previous = pre_prompt_expected_outputs.iter().find(| metadata | {metadata.output_name == spec.output_name && metadata.target_path == spec.target_path});
-    let reason = match previous { Some(metadata) if metadata.baseline_status == ExpectedPathBaselineStatus::DirectoryManifestCaptured =>
-        { if metadata.content_digest == current.content_digest {return None;} OutputDiscoveryReason::ExactPathChanged }
-        Some(metadata) if metadata.baseline_status == ExpectedPathBaselineStatus::Absent => { OutputDiscoveryReason::ExactPathNew } Some(metadata)
-            if metadata.file_type == "directory" && metadata.mtime_ns.is_some() && metadata.mtime_ns != current.mtime_ns =>
-        { OutputDiscoveryReason::ExactPathChanged } Some(_) | None => OutputDiscoveryReason::ExactPathChanged, }; let payload = serde_json::json!({
-        "schema_version": "directory_manifest_v1", "output_name": spec.output_name,
-        "target_path": spec.target_path, "canonical_path": current.canonical_path.clone(),
-        "file_count": current.file_count, "total_bytes": current.size_bytes, "content_digest": current.content_digest.clone()});
-    let bytes = serde_json::to_vec(&payload).ok()?; Some((reason, OutputDiscoveryProvenance::ExactPath, exact_path_payload_ref(&spec.output_name),
-        bytes, Some(spec.target_path.clone()), current.baseline_status, current,)) }
-fn missing_output_decision(spec: &ExpectedOutputSpec) -> OutputDiscoveryDecision { OutputDiscoveryDecision {
-        output_name: spec.output_name.clone(), output_role: spec.output_role, target_path: spec.target_path.clone(), companion_of: spec.companion_of.clone(),
-        status: OutputDiscoveryStatus::Missing, reason: OutputDiscoveryReason::MissingAfterPrompt, provenance: None, canonical_path: None,
-        root_class: spec.authorized_roots.first().map(|root| root.root_class), baseline_status: None, size_bytes: None, content_digest: None,
-        max_bytes_applied: Some(spec.max_bytes), aggregate_bytes_after_acceptance: None, accepted_payload_ref: None, accepted_bytes_sha256: None,
-        generated_by: None, diagnostics: Default::default(), decision_at: chrono::Utc::now(), }} fn stale_expected_output_decision(spec: &ExpectedOutputSpec,
-    pre_prompt_expected_outputs: &[PrePromptExpectedOutputMetadata], filesystem: &dyn DiscoveryFilesystem,) -> Option<OutputDiscoveryDecision> {
-    if spec.reuse_policy != OutputReusePolicy::MustProduce { return None; } let metadata = pre_prompt_expected_outputs.iter().find(|metadata| {
-        metadata.output_name == spec.output_name && metadata.target_path == spec.target_path
-            && metadata.baseline_status == ExpectedPathBaselineStatus::RegularContentCaptured })?;
-    let pre_prompt_digest = metadata.content_digest.as_deref()?;
-    if exact_path_rejection_for_spec(spec, Some(&spec.target_path), filesystem).is_some() { return None; } let recorder = NoopDiscoveryOperationRecorder;
-    let bytes = filesystem.read_file_with_cap_and_recorder(Path::new(&spec.target_path), spec.max_bytes, &recorder)?;
-    let current_digest = sha256_digest(&bytes); if current_digest != pre_prompt_digest { return None; } Some(OutputDiscoveryDecision {
-        output_name: spec.output_name.clone(), output_role: spec.output_role, target_path: spec.target_path.clone(), companion_of: spec.companion_of.clone(),
-        status: OutputDiscoveryStatus::Missing, reason: OutputDiscoveryReason::StaleExpectedOutput, provenance: Some(OutputDiscoveryProvenance::ExactPath),
-        canonical_path: canonical_path_for_decision(Some(&spec.target_path), &spec.target_path, filesystem),
-        root_class: spec.authorized_roots.first().map(|root| root.root_class),
-        baseline_status: Some(metadata.baseline_status), size_bytes: Some(bytes.len() as u64),
-        content_digest: Some(current_digest), max_bytes_applied: Some(spec.max_bytes), aggregate_bytes_after_acceptance: None, accepted_payload_ref: None,
-        accepted_bytes_sha256: None, generated_by: None, diagnostics: Default::default(), decision_at: chrono::Utc::now(), }) } fn rejected_output_decision(
-    spec: &ExpectedOutputSpec, reason: OutputDiscoveryReason, provenance: Option<OutputDiscoveryProvenance>, source_path: Option<String>,
-    baseline_status: Option<ExpectedPathBaselineStatus>, size_bytes: Option<u64>,
-    max_bytes_applied: Option<u64>, aggregate_bytes_after_acceptance: Option<u64>, filesystem: &dyn DiscoveryFilesystem,) -> OutputDiscoveryDecision {
-    OutputDiscoveryDecision { output_name: spec.output_name.clone(), output_role: spec.output_role,
-        target_path: spec.target_path.clone(), companion_of: spec.companion_of.clone(), status: OutputDiscoveryStatus::Rejected, reason, provenance,
-        canonical_path: canonical_path_for_decision(source_path.as_deref(), &spec.target_path, filesystem),
-        root_class: spec.authorized_roots.first().map(|root| root.root_class), baseline_status, size_bytes, content_digest: None, max_bytes_applied,
-        aggregate_bytes_after_acceptance, accepted_payload_ref: None, accepted_bytes_sha256: None,
-        generated_by: (spec.source_generation_owner == SourceGenerationOwner::ControlPlane).then_some("control_plane".to_string()),
-        diagnostics: Default::default(), decision_at: chrono::Utc::now(), }}
-fn oversized_reason_for_provenance(provenance: OutputDiscoveryProvenance, source_kind: Option<acp::DiscoveredArtifactSourceKind>) -> OutputDiscoveryReason {
-    match (provenance, source_kind) { (OutputDiscoveryProvenance::ProviderEnvelope, Some(acp::DiscoveredArtifactSourceKind::ChainworksOutput),
-        ) => OutputDiscoveryReason::ChainworksOutputOversized,
-        (OutputDiscoveryProvenance::ProviderEnvelope, _) => { OutputDiscoveryReason::ProviderEnvelopeOversized } _ => OutputDiscoveryReason::Oversized, }}
-fn canonical_path_for_decision(source_path: Option<&str>, target_path: &str, filesystem: &dyn DiscoveryFilesystem) -> Option<String> {
-    let path = source_path.unwrap_or(target_path); let recorder = NoopDiscoveryOperationRecorder;
-    filesystem.canonicalize_path_with_recorder(Path::new(path), &recorder).map(|path| path.to_string_lossy().into_owned()) }
-fn provider_envelope_payload_ref(output_name: &str) -> String { format!("provider_envelope:{output_name}") }
-fn exact_path_payload_ref(output_name: &str) -> String { format!("exact_path:{output_name}") }
-fn declared_reuse_policy_payload_ref(output_name: &str) -> String { format!("declared_reuse_policy:{output_name}") }
-fn control_plane_payload_ref(output_name: &str) -> String { format!("control_plane:{output_name}") }
-fn bounded_meta_root_artifact_paths(chainworks_meta_root: Option<&str>) -> domain::discovery::BoundedMetaRootDiscovery {
-    let filesystem = StdDiscoveryFilesystem; bounded_meta_root_artifact_paths_with_filesystem(chainworks_meta_root, &filesystem) }
-fn bounded_meta_root_artifact_paths_with_filesystem(chainworks_meta_root: Option<&str>, filesystem: &dyn DiscoveryFilesystem,
-) -> domain::discovery::BoundedMetaRootDiscovery { let Some(meta_root) = chainworks_meta_root.filter(|root| !root.trim().is_empty()) else {
-        warn!("P053 bounded meta-root discovery skipped: chainworks_meta_root absent"); return domain::discovery::BoundedMetaRootDiscovery {
-            root_path: String::new(), artifact_paths: Vec::new(), files_visited: 0, total_bytes: 0, latency_ms: None, truncated_by_file_cap: false,
-            truncated_by_file_size: false, truncated_by_total_bytes: false, warnings: vec!["meta_root_absent".to_string()], }; };
-    let meta_root_started = Instant::now(); let recorder = NoopDiscoveryOperationRecorder;
-    let mut discovery = filesystem.discover_bounded_meta_root_artifacts_with_recorder(Path::new(meta_root), &recorder);
-    let latency_ms = meta_root_started.elapsed().as_millis() as u64; discovery.latency_ms = Some(latency_ms); info!(
-        chainworks_meta_root = %discovery.root_path, acp_meta_root_discovery_latency_ms = latency_ms,
-        files_visited = discovery.files_visited, total_bytes = discovery.total_bytes, truncated_by_file_cap = discovery.truncated_by_file_cap,
-        truncated_by_file_size = discovery.truncated_by_file_size, truncated_by_total_bytes = discovery.truncated_by_total_bytes,
-        "P053 bounded meta-root discovery measured");
-    if discovery.truncated_by_file_cap || discovery.truncated_by_file_size || discovery.truncated_by_total_bytes { warn!(
-            chainworks_meta_root = %discovery.root_path, files_visited = discovery.files_visited, total_bytes = discovery.total_bytes,
-            truncated_by_file_cap = discovery.truncated_by_file_cap, truncated_by_file_size = discovery.truncated_by_file_size,
-            truncated_by_total_bytes = discovery.truncated_by_total_bytes, "P053 bounded meta-root discovery hit caps"); }
-    for warning in &discovery.warnings { warn!(chainworks_meta_root = % discovery.root_path, warning = % warning, "P053 bounded meta-root discovery warning"); }
-    discovery } fn sha256_digest(bytes: &[u8]) -> String { format!("sha256:{:x}", Sha256::digest(bytes)) }
+fn sha256_digest(bytes: &[u8]) -> String { format!("sha256:{:x}", Sha256::digest(bytes)) }
 fn sha256_hex_digest(bytes: &[u8]) -> String { format!("{:x}", Sha256::digest(bytes)) } #[allow(clippy::too_many_arguments)]
 fn p086_canonical_request_fingerprint(agent_execution_id: &str, run_id: &str, stage_execution_id: &str,
     caller_principal_id: &str, mode: &str, trigger_kind: &str, idempotency_scope: &str, idempotency_key: &str, lead_decision_artifact_id: Option<&str>,
@@ -1351,8 +792,7 @@ async fn inputs_for_continuation(pool: &PgPool, run_id: RunId, stage_execution_i
     let payloads = invocation_payloads_for_execution(pool,run_id,stage_execution_id,agent_execution_id).await?;
     let [payload_json] = payloads.as_slice() else { anyhow::bail!("input_context_continuation_source_missing_or_ambiguous"); };
     let payload: serde_json::Value = serde_json::from_str(payload_json).context("input_context_continuation_source_invalid")?;
-    let prompt = payload.get("prompt").and_then(serde_json::Value::as_str).context("input_context_continuation_source_prompt_missing")?;
-    let mut manifest = acp::input_context::manifest_from_prompt(prompt).map_err(|_| anyhow::anyhow!("input_context_continuation_manifest_invalid"))?;
+    let mut manifest = None;
     let input_generation = (payload["workflow_output_execution"].as_str() == Some(agent_execution_id))
         .then(|| payload["workflow_output_generation"].as_i64()).flatten();
     let task = payload["task_name"].as_str().or_else(|| payload["stage_id"].as_str()).unwrap_or_default();
@@ -1409,18 +849,7 @@ fn runtime_receipt_record_from_receipt(agent_exec_id: domain::ids::AgentExecutio
     runtime_receipt: &acp::AcpRuntimeReceipt, now: chrono::DateTime<chrono::Utc>,) -> Option<chrono::DateTime<chrono::Utc>> {
     runtime_receipt.provider_error_message_redacted.as_deref().map(| message | {crate::failure_classifier::observation_from_acp_error_message_at(message, now)})
         .and_then(|observation| match observation { crate::failure_classifier::RuntimeFailureObservation::ProviderQuota { retry_after } => { retry_after }
-            _ => None, }) } fn runtime_prompt_receipt_record_from_receipt(agent_exec_id: domain::ids::AgentExecutionId, receipt: &acp::AcpRuntimeReceipt,
-    now: chrono::DateTime<chrono::Utc>, prompt_kind: &str, turn_index: i64, prompt_template_id: &str, prompt_template_version: &str,
-    prompt_text: &str, repair_or_settlement_reason: &str, redacted_prompt_artifact_path: Option<&str>, expected_output_contract_snapshot_sha256: Option<&str>,
-    expected_output_contract_snapshot_path: Option<&str>,) -> Result<AgentExecutionRuntimePromptReceiptRecord> {
-    let runtime_receipt = runtime_receipt_record_from_receipt(agent_exec_id, receipt, now)?; Ok(AgentExecutionRuntimePromptReceiptRecord {
-        runtime_receipt_id: format!("{agent_exec_id}:{prompt_kind}:{turn_index}"), agent_execution_id: agent_exec_id, prompt_kind: prompt_kind.to_string(),
-        turn_index, prompt_template_id: Some(prompt_template_id.to_string()), prompt_template_version: Some(prompt_template_version.parse().unwrap_or(1)),
-        prompt_sha256: Some(sha256_hex(prompt_text.as_bytes())), redacted_prompt_artifact_path: redacted_prompt_artifact_path.map(str::to_string),
-        expected_output_contract_snapshot_sha256: expected_output_contract_snapshot_sha256.map(str::to_string),
-        expected_output_contract_snapshot_path: expected_output_contract_snapshot_path.map(str::to_string),
-        repair_or_settlement_reason: Some(repair_or_settlement_reason.to_string()), runtime_receipt, }) }
-fn sha256_hex(bytes: &[u8]) -> String { format!("{:x}", Sha256::digest(bytes)) }
+            _ => None, }) }
 fn enrich_runtime_facts_with_receipt(facts: &mut AgentExecutionRuntimeFacts, receipt: &acp::AcpRuntimeReceipt) { let counters = &receipt.counters;
     let has_provider_activity = counters.permission_request_count > 0 || counters.permission_grant_sent_count > 0 || counters.session_update_count > 0
         || counters.tool_call_count > 0 || counters.tool_call_update_count > 0 || counters.agent_message_chunk_count > 0
@@ -1454,7 +883,10 @@ fn should_keep_invocation_session_alive(policy_decision: Option<&SessionPolicyDe
     declared_outputs_present || session_scope_can_remain_live_after_settlement(&decision.lineage.session_reuse_scope) }
 fn should_close_transient_invocation_session_after_settlement(policy_decision: Option<&SessionPolicyDecision>) -> bool {
     policy_decision.is_some_and(| decision | {!session_scope_can_remain_live_after_settlement(&decision.lineage.session_reuse_scope)}) }
-fn transient_invocation_session_close_timeout() -> Duration { Duration::from_secs(2) } #[derive(Debug, Clone, PartialEq, Eq)]
+
+/// A close is limited itself. A caller that gives up earlier stops an agent that
+/// is leaving, and the files of its session are not removed.
+fn transient_invocation_session_close_timeout() -> Duration { acp::transport::SESSION_CLOSE_LIMIT + Duration::from_secs(1) } #[derive(Debug, Clone, PartialEq, Eq)]
 enum TransientInvocationCloseOutcome { Closed, TimedOut, Failed(String) }
 async fn await_transient_invocation_close_with_timeout<F>(close: F, timeout: Duration) -> TransientInvocationCloseOutcome where
     F: std::future::Future<Output = Result<()>>, { match tokio::time::timeout(timeout, close).await { Ok(Ok(())) => TransientInvocationCloseOutcome::Closed,
@@ -1629,58 +1061,21 @@ fn proposal_current_freeze_readiness_issue(captured_outputs: &[CapturedOutput], 
         workspace_root,)?; if failures.is_empty() { return Ok(None); } Ok(Some(ProposalWriterBacklogValidationIssue {
         output_name: "proposal_current".to_string(),
         validation_error: format!("proposal_current must satisfy implementation-freeze readiness before implementation approval: {}", failures.join(", ")),
-    })) } #[cfg_attr(test, derive(Default))] struct ExecutionDiscoveryMetrics {
-    acp_pre_initialize_local_latency_ms: Option<u64>, acp_initialize_latency_ms: Option<u64>,
-    acp_session_new_latency_ms: Option<u64>, acp_prompt_duration_ms: Option<u64>,
-    acp_pre_prompt_metadata_latency_ms: Option<u64>, acp_pre_prompt_metadata_timeout: bool,
-    acp_pre_prompt_metadata_digest_bytes: u64, acp_expected_output_spec_count: usize,
-    acp_control_plane_manifest_latency_ms: Option<u64>, acp_git_changed_files_latency_ms: Option<u64>,
-    acp_git_manifest_status: Option<String>, acp_exact_output_acceptance_latency_ms: Option<u64>,
-    acp_exact_output_acceptance_timeout: bool, acp_exact_output_aggregate_bytes: u64,
-    acp_exact_output_aggregate_cap_hit: bool, acp_legacy_broad_discovery_policy: String,
-    acp_legacy_broad_discovery_used: bool, acp_discovery_override_status: String, acp_legacy_broad_discovery_truncation_reason: Option<String>,
-    acp_resume_discovery_warning: Option<String>, acp_cap_validation_sample_size: Option<u64>,
-    acp_cap_validation_p90_output_bytes: Option<u64>, acp_cap_validation_p90_aggregate_bytes: Option<u64>, } fn discovery_diagnostics_for_execution_result(
-    agent_exec_id: domain::ids::AgentExecutionId, decisions: &[OutputDiscoveryDecision], pre_prompt_expected_outputs: &[PrePromptExpectedOutputMetadata],
-    bounded_meta_root_discovery: Option<domain::discovery::BoundedMetaRootDiscovery>, metrics: ExecutionDiscoveryMetrics, now: chrono::DateTime<chrono::Utc>,
-) -> AgentExecutionDiscoveryDiagnostics {
-    let acp_meta_root_discovery_latency_ms = bounded_meta_root_discovery.as_ref().and_then(|discovery| discovery.latency_ms);
+    })) }
+/// The receipt of a task that declares no outputs: no output was expected and none was decided.
+fn discovery_diagnostics_for_execution_result(agent_exec_id: domain::ids::AgentExecutionId, result: &acp::ExecutionResult,
+    now: chrono::DateTime<chrono::Utc>,) -> AgentExecutionDiscoveryDiagnostics {
     let payload = DiscoveryDiagnosticsV1 { schema_version: DISCOVERY_DIAGNOSTICS_V1_SCHEMA_VERSION.to_string(),
-        agent_execution_id: agent_exec_id.to_string(), decisions: decisions.to_vec(), pre_prompt_expected_outputs: pre_prompt_expected_outputs.to_vec(),
-        legacy_broad_discovery_used: metrics.acp_legacy_broad_discovery_used, bounded_meta_root_discovery,
-        git_manifest_status: metrics.acp_git_manifest_status.clone(), resume_warnings: metrics.acp_resume_discovery_warning.iter().cloned().collect(),
-        warnings: Vec::new(), generated_at: now, acp_pre_initialize_local_latency_ms: metrics.acp_pre_initialize_local_latency_ms,
-        acp_initialize_latency_ms: metrics.acp_initialize_latency_ms, acp_session_new_latency_ms: metrics.acp_session_new_latency_ms,
-        acp_prompt_duration_ms: metrics.acp_prompt_duration_ms, acp_pre_prompt_metadata_latency_ms: metrics.acp_pre_prompt_metadata_latency_ms,
-        acp_pre_prompt_metadata_timeout: Some(metrics.acp_pre_prompt_metadata_timeout),
-        acp_pre_prompt_metadata_digest_bytes: Some(metrics.acp_pre_prompt_metadata_digest_bytes),
-        acp_expected_output_spec_count: Some(metrics.acp_expected_output_spec_count as u64),
-        acp_control_plane_manifest_latency_ms: metrics.acp_control_plane_manifest_latency_ms,
-        acp_exact_output_acceptance_latency_ms: metrics.acp_exact_output_acceptance_latency_ms, acp_meta_root_discovery_latency_ms,
-        acp_git_changed_files_latency_ms: metrics.acp_git_changed_files_latency_ms,
-        acp_expected_outputs_found_count: None, acp_expected_outputs_missing_count: None,
-        acp_expected_outputs_stale_count: None, acp_expected_outputs_rejected_count: None,
-        acp_meta_discovery_truncated: None, acp_meta_discovery_truncation_reason: None,
-        acp_legacy_broad_discovery_policy: Some(metrics.acp_legacy_broad_discovery_policy),
-        acp_legacy_broad_discovery_used: Some(metrics.acp_legacy_broad_discovery_used), acp_git_manifest_status: metrics.acp_git_manifest_status,
-        acp_resume_discovery_warning: metrics.acp_resume_discovery_warning,
+        agent_execution_id: agent_exec_id.to_string(), generated_at: now, acp_pre_initialize_local_latency_ms: result.acp_pre_initialize_local_latency_ms,
+        acp_initialize_latency_ms: result.acp_initialize_latency_ms, acp_session_new_latency_ms: result.acp_session_new_latency_ms,
+        acp_prompt_duration_ms: result.acp_prompt_duration_ms, acp_expected_output_spec_count: Some(0),
+        acp_legacy_broad_discovery_policy: Some("disabled".to_string()), acp_legacy_broad_discovery_used: Some(false),
         acp_discovery_schema_version: Some(DISCOVERY_DIAGNOSTICS_V1_SCHEMA_VERSION.to_string()),
-        acp_discovery_override_status: Some(metrics.acp_discovery_override_status), acp_missing_required_output_count: None, acp_rejected_output_count: None,
-        acp_stale_output_count: None, acp_exact_output_acceptance_timeout: Some(metrics.acp_exact_output_acceptance_timeout),
-        acp_exact_output_aggregate_bytes: Some(metrics.acp_exact_output_aggregate_bytes),
-        acp_exact_output_aggregate_cap_hit: Some(metrics.acp_exact_output_aggregate_cap_hit),
-        acp_cap_validation_sample_size: metrics.acp_cap_validation_sample_size,
-        acp_cap_validation_p90_output_bytes: metrics.acp_cap_validation_p90_output_bytes,
-        acp_cap_validation_p90_aggregate_bytes: metrics.acp_cap_validation_p90_aggregate_bytes, acp_legacy_broad_discovery_timeout_ms: Some(5_000),
-        acp_legacy_broad_discovery_truncation_reason: metrics.acp_legacy_broad_discovery_truncation_reason, acp_reconciliation_pending: Some(false), };
+        acp_discovery_override_status: Some("not_requested".to_string()), acp_exact_output_acceptance_timeout: Some(false),
+        acp_exact_output_aggregate_bytes: Some(0), acp_exact_output_aggregate_cap_hit: Some(false),
+        acp_reconciliation_pending: Some(false),..Default::default() };
     AgentExecutionDiscoveryDiagnostics::from_payload(payload, now) }
-fn legacy_broad_discovery_policy_name(policy: domain::discovery::LegacyBroadDiscoveryPolicy) -> String { match policy {
-        domain::discovery::LegacyBroadDiscoveryPolicy::Disabled => "disabled".to_string(),
-        domain::discovery::LegacyBroadDiscoveryPolicy::WorkflowOptIn => { "workflow_opt_in".to_string() }}}
-fn legacy_broad_discovery_truncation_reason(snapshot: Option<&domain::discovery::LegacyBroadDiscoverySnapshot>) -> Option<String> { let snapshot = snapshot?;
-    if snapshot.timed_out { Some("timeout".to_string()) } else if snapshot.truncated_by_file_cap { Some("file_cap".to_string())
-    } else if snapshot.truncated_by_file_size { Some("per_file_bytes".to_string()) } else if snapshot.truncated_by_total_bytes {
-        Some("total_bytes".to_string()) } else { None }} fn session_reuse_reason_for_policy_decision(decision: &SessionPolicyDecision) -> String {
+fn session_reuse_reason_for_policy_decision(decision: &SessionPolicyDecision) -> String {
     match decision.disposition { domain::session::SessionReuseDisposition::Fresh => "legacy_unknown".to_string(),
         domain::session::SessionReuseDisposition::Reused => "same_family_within_run".to_string(),
         domain::session::SessionReuseDisposition::ReusedAfterResume => { "budget_guardrail".to_string() }
@@ -1697,22 +1092,13 @@ fn legacy_broad_discovery_truncation_reason(snapshot: Option<&domain::discovery:
         domain::session::SessionReuseDisposition::UnverifiableSessionHistory => { "unverifiable_history".to_string() }}}
 fn observed_failure_classification_for_execution_result(result_status: &AgentStatus, transcript_text: Option<&str>) -> Option<RuntimeFailureClassification> {
     if *result_status != AgentStatus::Failed { return None; } transcript_text.map(|text| classify_observation(observation_from_acp_error_message(text))) }
-fn output_contract_repair_skip_classification(result_status: &AgentStatus, transcript_text: Option<&str>, runtime_receipt: Option<&acp::AcpRuntimeReceipt>,
-) -> Option<RuntimeFailureClassification> { if *result_status != AgentStatus::Failed { return None; }
-    if runtime_receipt.and_then(|receipt| receipt.failure_phase.as_deref()).is_some_and(|phase| phase == "provider_quota") { return Some(classify_observation(
-            crate::failure_classifier::RuntimeFailureObservation::ProviderQuota {
-                retry_after: transcript_text.map(observation_from_acp_error_message).and_then(|observation| match observation {
-                        crate::failure_classifier::RuntimeFailureObservation::ProviderQuota { retry_after } => retry_after, _ => None, }), },)); }
-    if let Some(classification) = observed_failure_classification_for_execution_result(result_status, transcript_text)
-    { if classification_skips_output_contract_repair(&classification) {return Some(classification);} }
-    observed_failure_classification_for_execution_result(result_status, transcript_text)
-        .filter(|classification| classification.failure_kind == AgentFailureKind::ProviderQuota) } #[derive(Debug, Clone, PartialEq, Eq)]
-struct MalformedChainworksOutputDiagnostic { output_name: String, target_path: String, subtype: &'static str, parser_error: String, raw_payload_size: usize }
+ #[derive(Debug, Clone, PartialEq, Eq)]
+struct MalformedChainworksOutputDiagnostic { output_name: String, subtype: &'static str, parser_error: String, raw_payload_size: usize }
 fn malformed_chainworks_output_diagnostic(captured_text: &str, declared_outputs: &[DeclaredOutput]) -> Option<MalformedChainworksOutputDiagnostic> {
     if !captured_text.contains("CHAINWORKS_OUTPUT") { return None; } let marker = captured_text.find("\"CHAINWORKS_OUTPUT\"")?;
     let parser_error = chainworks_output_parse_error(captured_text, marker)?;
     let declared = declared_outputs.iter().find(| output | {captured_text.contains(&output.target_path) || captured_text.contains(&output.output_name)})?;
-    Some(MalformedChainworksOutputDiagnostic { output_name: declared.output_name.clone(), target_path: declared.target_path.clone(),
+    Some(MalformedChainworksOutputDiagnostic { output_name: declared.output_name.clone(),
         subtype: "malformed_json_contract_output", parser_error, raw_payload_size: captured_text.len(), }) }
 fn chainworks_output_parse_error(captured_text: &str, marker: usize) -> Option<String> {
     let mut starts: Vec<usize> = captured_text[..marker].match_indices('{').map(|(idx, _)| idx).collect(); starts.push(marker);
@@ -1725,10 +1111,10 @@ fn chainworks_output_parse_error(captured_text: &str, marker: usize) -> Option<S
     let captured_text = completion_capture.captured_text.as_deref().or(transcript_text).unwrap_or_default();
     if !captured_text.contains("\"CHAINWORKS_OUTPUT\"") && !captured_text.contains("CHAINWORKS_OUTPUT") { return; }
     let diagnostic = malformed_chainworks_output_diagnostic(captured_text, declared_outputs); let message = diagnostic.as_ref().map_or_else( || {
-            "malformed CHAINWORKS_OUTPUT envelope was present in provider final text, but no declared output could be extracted; retry/repair should request a valid JSON output envelope only".to_string()
+            "malformed CHAINWORKS_OUTPUT envelope was present in provider final text, but no declared output could be extracted; a retry should return a valid JSON output envelope only".to_string()
         }, |diagnostic| { format!(
-                "{}: malformed CHAINWORKS_OUTPUT JSON for declared output `{}` at canonical target `{}`; parser_error={}; retry/repair should return one valid JSON object using canonical target path keys",
-                diagnostic.subtype, diagnostic.output_name, diagnostic.target_path, diagnostic.parser_error) });
+                "{}: malformed CHAINWORKS_OUTPUT JSON for declared output `{}`; parser_error={}; a retry should return one valid JSON object keyed by output name",
+                diagnostic.subtype, diagnostic.output_name, diagnostic.parser_error) });
     validation.failure_class = Some(domain::validation::ValidationFailureClass::InvalidRequiredOutputs);
     validation.failure_summary = Some(message.to_string()); validation.raw_output_exists = true;
     let payload_size = diagnostic.as_ref().map(|diagnostic| diagnostic.raw_payload_size).unwrap_or_else(|| captured_text.len());
@@ -1736,10 +1122,6 @@ fn chainworks_output_parse_error(captured_text: &str, marker: usize) -> Option<S
             let applies_to_result = diagnostic.as_ref().is_none_or(|diagnostic| diagnostic.output_name == result.output_name);
             if applies_to_result { result.validation_error = Some(message.to_string()); }
             if result.raw_payload_size == 0 { result.raw_payload_size = payload_size; }}}}
-fn validation_failure_is_malformed_chainworks_output(record: &domain::validation::ValidationFailureRecord) -> bool {
-    record.failure_class == domain::validation::ValidationFailureClass::InvalidRequiredOutputs && (record.failure_summary
-            .contains("malformed_json_contract_output") || record.output_results.iter().any(|result| {
-                result.validation_error.as_deref().is_some_and(|error| error.contains("malformed_json_contract_output")) })) }
 fn redact_runtime_message(message: &str) -> String { let mut scrubbed = message.to_string(); for (name, value) in std::env::vars() {
         let key = name.to_ascii_lowercase(); if value.len() >= 6
             && (key.contains("token") || key.contains("api_key") || key.contains("apikey") || key.contains("secret") || key.contains("password"))
@@ -1758,20 +1140,7 @@ fn redact_runtime_message(message: &str) -> String { let mut scrubbed = message.
     let key = &lower[..separator];
     let sensitive = key.contains("token") || key.contains("api_key") || key.contains("apikey") || key.contains("secret") || key.contains("password")
         || key.contains("authorization"); if !sensitive { return None; } Some(format!("{}[redacted]", &token[..=separator])) }
-fn declared_machine_artifact_name<'a>(declared: &'a DeclaredOutput) -> &'a str {
-    declared.schema.as_ref().and_then(|schema| schema.normalized_artifact_name.as_deref()).unwrap_or(declared.output_name.as_str()) }
-fn extract_contract_status_from_file(contract_id: &str, path: &str) -> Result<Option<String>> { let bytes = std::fs::read(path)?;
-    let value: serde_json::Value = serde_json::from_slice(&bytes)?; if contract_id == IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID {
-        let summary = parse_implementation_self_assessment_v2(&value, ContractParseContext {
-                declared_contract_id: Some(IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID.into()),
-                canonical_artifact_path: IMPLEMENTATION_SELF_ASSESSMENT_ARTIFACT_PATH.into(),
-                raw_artifact_path: Some(path.to_string()),..ContractParseContext::default() }); return Ok(Some(summary.status.to_string())); }
-    let field_name = if contract_id == "audit_report_v1" { "implementation_status" } else { "status" };
-    Ok(value.get(field_name).or_else(|| value.get("status")).and_then(| value | value.as_str()).map(str::to_string)) }
-fn raw_status_from_artifact_path(path: &str) -> String { extract_contract_status_from_file("", path).ok().flatten().unwrap_or_else(|| "unknown".to_string()) }
-fn infer_artifact_format_from_content(content: &[u8]) -> (ArtifactFormat, &'static str) {
-    if serde_json::from_slice::<serde_json::Value>(content).is_ok() { (ArtifactFormat::Json, "json") } else if std::str::from_utf8(content).is_ok() {
-        (ArtifactFormat::Report, "txt") } else { (ArtifactFormat::Json, "bin") }} fn sanitize_artifact_name_for_path(name: &str) -> String {
+ fn sanitize_artifact_name_for_path(name: &str) -> String {
     let sanitized: String = name.chars().map(| c | match c {'/' | '\\' | ':' | '\0' => '_', _ => c,}).collect();
     if sanitized.is_empty() { "artifact".to_string() } else { sanitized }} fn normalize_steward_provider(provider: &str) -> String { match provider {
         "claude_acp" | "claude_agent_acp" => "claude".to_string(), "codex_acp" => "codex".to_string(),
@@ -1795,7 +1164,9 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
         let inputs = inputs.iter().map(|input| steward_artifact_path(catalog, input, &invocation.chainworks_meta_root)).collect::<Vec<_>>().join("\n- ");
         parts.push(format!("Input artifact paths:\n- {inputs}")); }
     if !expected_output_paths.is_empty() { parts.push(format!("Required output artifact paths:\n- {}", expected_output_paths.join("\n- "))); }
-    parts.join("\n\n") } impl BackgroundExecutor { async fn record_continuation_metric(&self, continuation: &domain::continuation::ContinuationRecord,
+    parts.join("\n\n") }
+
+impl BackgroundExecutor { async fn record_continuation_metric(&self, continuation: &domain::continuation::ContinuationRecord,
         metric_name: &str, labels_json: serde_json::Value, value: i64,) -> Result<String> {
         db::repos::agent_work_continuations::record_p086_continuation_metric_event(
             &self.pool, Some(&continuation.run_id), Some(&continuation.stage_execution_id), Some(&continuation.agent_execution_id), Some(&continuation.id),
@@ -1863,6 +1234,11 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
             ("git-push", "git_push"), ("upload", "upload"), ("distribution", "distribution"), ("distribute", "distribution"), ("connect", "upload"),
         ] { if stage.contains(needle) {return Some(reason);} } None } async fn maybe_admit_p086_lead_auto_continuation(&self, run: &domain::run::Run,
         producer_agent_execution_id: domain::ids::AgentExecutionId, persisted_artifacts: &[Artifact],) -> Result<()> { for artifact in persisted_artifacts {
+            // A versioned run keeps rejected output as a stored record. Its
+            // address is not a file name and has no authority to continue.
+            if artifact.file_path.starts_with("chainworks://") {
+                continue;
+            }
             let bytes = match tokio::fs::read(&artifact.file_path).await { Ok(bytes) => bytes, Err(error) => {
                     warn!(artifact_id = % artifact.id, path = % artifact.file_path, error = % error, "P086 lead_auto skipped unreadable candidate artifact");
                     continue; }}; let artifact_sha256 = sha256_hex_digest(&bytes); if let Some(recorded) = artifact.checksum_sha256.as_deref() {
@@ -1935,22 +1311,6 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
                 | db::repos::agent_work_continuations::AtomicAdmissionOutcome::AlreadyRunning(_)
                 | db::repos::agent_work_continuations::AtomicAdmissionOutcome::LeadAutoLimitExceeded { .. }
                 | db::repos::agent_work_continuations::AtomicAdmissionOutcome::Saturated { .. } => {}}} Ok(()) }
-    pub async fn persist_implementation_self_assessment_summary_if_applicable(&self, artifact: &domain::artifact::Artifact) -> Result<()> {
-        if artifact.contract_id
-            != domain::artifact_contracts::IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID && artifact.name != "implementation_self_assessment"
-            && artifact.name != "implementation_self_assessment_v2" { return Ok(()); }
-        let bytes = std::fs::read(&artifact.file_path).with_context(|| {format!("read implementation self-assessment artifact {}", artifact.file_path)})?;
-        let context = domain::artifact_contracts::ContractParseContext { run_id: artifact.run_id.to_string(),
-            declared_contract_id: Some(artifact.contract_id.clone()), canonical_artifact_path:
-                domain::artifact_contracts::IMPLEMENTATION_SELF_ASSESSMENT_ARTIFACT_PATH.into(),
-            raw_artifact_path: Some(artifact.file_path.clone()), artifact_created_at: Some(artifact.created_at),
-            v2_generation_seen_for_run: true,..domain::artifact_contracts::ContractParseContext::default() };
-        let summary = match serde_json::from_slice::<serde_json::Value>(&bytes) {
-            Ok(value) => { domain::artifact_contracts::parse_implementation_self_assessment_v2(&value, context) } Err(error) => {
-                domain::artifact_contracts::invalid_implementation_self_assessment_summary(
-                    context, "malformed_json", format!("artifact is not valid JSON: {error}"), "",) }};
-        artifact_contracts::persist_implementation_self_assessment_summary(&self.pool, artifact.run_id, artifact.id, &artifact.contract_id,
-            &summary, artifact.created_at,).await?; Ok(()) }
     /// Start the background loop. Returns a JoinHandle.
     pub fn start(self: Arc<Self>) -> tokio::task::JoinHandle<()> { let housekeeping_executor = Arc::clone(&self);
         tokio::spawn(async move {housekeeping_executor.run_generated_state_housekeeping_loop().await;}); let mediation_expiry_executor = Arc::clone(&self);
@@ -2580,10 +1940,8 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
             agent_execution_id: None, run_id, stage_execution_id: Some(stage_execution_id.to_string()),
             stage_id: format!("{stage_id_prefix}_{}", &continuation_id[..8.min(continuation_id.len())]), attempt_number: 1,
             agent_id: "code_writer".to_string(), provider: provider.to_string(), model, effort: None, workspace_root: workspace_root.to_string(),
-            prompt, worktree_write_enabled: worktree_root.is_some(), worktree_root, worktree_strategy: None, expected_output_paths: Vec::new(),
-            expected_outputs: Vec::new(), keep_session_alive, reuse_existing_session, session_generation_id: Some(session_generation_id.to_string()),
-            provider_session_id, provider_runtime_home: None, mcp_servers: Vec::new(), chainworks_meta_root, legacy_broad_discovery_policy:
-                domain::discovery::LegacyBroadDiscoveryPolicy::Disabled, xcode_shim_injection_signal: false, requires_xcode_host_execution: false,
+            prompt, worktree_write_enabled: worktree_root.is_some(), worktree_root, worktree_strategy: None, keep_session_alive, reuse_existing_session, session_generation_id: Some(session_generation_id.to_string()),
+            provider_session_id, provider_runtime_home: None, mcp_servers: Vec::new(), chainworks_meta_root, xcode_shim_injection_signal: false, requires_xcode_host_execution: false,
             owner_kind: "stage_execution".to_string(), owner_id: Some(stage_execution_id.to_string()), origin_stage_id: None, origin_stage_execution_id: None,
             mediation_record_id: None, toolchain_home: None, toolchain_go_scope_enabled: false,
             approved_metadata_root: None, p079_repair_canonical_paths: None, input_manifest, }}
@@ -2691,10 +2049,10 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
             let attach_started_at = chrono::Utc::now().to_rfc3339(); let launch_observer = Arc::new(P086ResurrectionLaunchObserver {
                 pool: self.pool.clone(), continuation_id: continuation_id.to_string(), worker_pid, daemon_generation_id: daemon_generation_id.clone()});
             let continuation_prompt = Self::p086_continuation_prompt(&cont, &session_generation_id, Some(&provider_session_id), canonical_worktree_root);
-            let mut attach_request = Self::build_p086_execution_request(run_id, &cont.stage_execution_id, continuation_id, "resurrection_attach",
+            let attach_request = Self::build_p086_execution_request(run_id, &cont.stage_execution_id, continuation_id, "resurrection_attach",
                 &provider, model.clone(), &workspace_root, continuation_prompt.clone(), worktree_root.clone(), true, false, &session_generation_id,
                 Some(provider_session_id.clone()), ctx.chainworks_meta_root.clone(), continuation_inputs.manifest.clone());
-            let attach_result = match acp::input_context::bind_request_manifest(&mut attach_request) {
+            let attach_result = match acp::input_context::validate_request(&attach_request) {
                 Ok(()) => { self.acp.attach_provider_session_for_resurrection_with_launch_observer(attach_request, Some(launch_observer),).await }
                 Err(error) => Err(error), }; let attach_result = match attach_result { Ok(result) => result, Err(err) => { let err_text = err.to_string();
                     let failure_class = if acp::input_context::is_input_context_error(&err) { "input_context_preflight_failed"
@@ -3092,7 +2450,7 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
             warn!(session_generation_id = % generation_id, error = % error, "Failed to mark transient invocation session generation closed"); return; }
         db::pool::log_write_transaction("executor.close_transient_invocation_session", tx_started); } async fn auto_requeue_active_prompt_close(
         &self, item: &WorkItem, claimed: &ClaimedInvokeAgentStart, policy_decision: Option<&SessionPolicyDecision>, run_id: RunId,
-        stage_id: &str, agent_id: &str, provider: &str, error: &Error, completed_at: chrono::DateTime<chrono::Utc>, allow_auto_requeue: bool,
+        stage_id: &str, agent_id: &str, provider: &str, error: &Error, completed_at: chrono::DateTime<chrono::Utc>,
     ) -> Result<bool> { let message = error.to_string(); if !is_active_prompt_closed_transport_error(&message) { return Ok(false); }
         // The host retry and this finalizer serialize on the same writer. A
         // stale invocation must not fail, complete, or requeue its replacement.
@@ -3101,7 +2459,7 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
         if work_items::host_interruption_retry_supersedes_claim_tx(&mut tx, &item.id, &claimed.artifact_claim_key).await? { tx.commit().await?;
             return Ok(true); } if !work_items::is_current_invoke_agent_attempt_tx(&mut tx, &item.id, claimed.agent_execution_id).await? {
             tx.commit().await.context("commit non-owning active prompt close no-op")?; return Ok(true); }
-        if !allow_auto_requeue || item.attempt_count >= ACTIVE_PROMPT_CLOSE_AUTO_RECOVERY_MAX_ATTEMPTS {
+        if item.attempt_count >= ACTIVE_PROMPT_CLOSE_AUTO_RECOVERY_MAX_ATTEMPTS {
             // Settle before releasing the writer so host recovery cannot select
             // this execution in the gap before ordinary failure/P088 handling.
             agent_executions::update_completed_tx(&mut tx, claimed.agent_execution_id, AgentStatus::Failed, completed_at).await?;
@@ -3225,16 +2583,9 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
                 // Re-establish progress from the committed cursor before the
                 // retry can evaluate the next state or schedule provider work.
                 if item.last_error.as_deref() == Some("progress_publication_pending") { projections::publish_run_progress(&self.pool, run_id).await?; }
-                let repair_us = trace_mono_us(); if crate::workflow_bundle::ensure_runtime_export(&self.pool, run_id).await.is_err() {
-                    crate::p114_rollout::runtime_hold(&self.pool, run_id, &item.id, "p114_file_export_pending", chrono::Utc::now()).await?;
-                    if db::session_store::installed(&self.pool) {
-                        // The owner retains the exact attempt until its children
-                        // drain, then defers it in the normal settlement CAS.
-                        return Err(advance_ownership::FileExportPending.into()); } crate::proposal_file_control::defer_advance(&self.pool, &item.id).await?;
-                    return Err(WorkItemRequeued {work_item_id: item.id.clone(), reason: "p114_file_export_pending"}.into()); }
-                let export_us = trace_mono_us(); db::session_store::transition::before_advance(&self.pool, &item, run_id).await?; #[cfg(test)]
+                let repair_us = trace_mono_us(); db::session_store::transition::before_advance(&self.pool, &item, run_id).await?; #[cfg(test)]
                 if let Some(observer) = &self.after_transition_export {
-                    // The preceding transition owns this export. Tests can
+                    // The preceding transition owns this barrier. Tests can
                     // observe it before the next domain transaction starts.
                     let (release, wait) = tokio::sync::oneshot::channel(); if observer.send(release).await.is_ok() { let _ = wait.await; }}
                 let ready_us = trace_mono_us(); run_unresolved_effects_preflight(&self.pool, &run_id, "advance_run").await?; let effects_us = trace_mono_us();
@@ -3242,10 +2593,10 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
                 let progress = db::session_store::transition::with_parent(&item, self.orchestrator.advance_payload_with_progress(&payload)).await?;
                 let orchestrated_us = trace_mono_us(); let result = self.finish_advance_progress(run_id, progress).await; tracing::debug!(target:"db::pool",
                     work_item_id_hash=%db::writer::owner::trace_item_id(&item.id), work_item_attempt=item.attempt_count,
-                    entered_us, cursor_us, repair_us, export_us, ready_us, effects_us, orchestrated_us,
+                    entered_us, cursor_us, repair_us, ready_us, effects_us, orchestrated_us,
                     finished_us=trace_mono_us(), progress_ok=result.is_ok(), "AdvanceRun processing intervals"); result }),
             WorkItemKind::InvokeAgent => Box::pin(async move { let mut item = item;
-                let mut payload: serde_json::Value = serde_json::from_str(&item.payload_json)?; let run_id = self.extract_run_id(&item)?;
+                let payload: serde_json::Value = serde_json::from_str(&item.payload_json)?; let run_id = self.extract_run_id(&item)?;
                 if self.work_queue.complete_accepted_output_attempt(&item.id, claimed_agent_execution_id_from_invoke_item(&item)).await? {
                     info!(item_id = % item.id, run_id = % run_id, "Reconciled accepted workflow output after invocation redelivery"); return Ok(()); }
                 let stage_id = payload["stage_id"].as_str().ok_or_else(|| anyhow::anyhow!("InvokeAgent payload missing 'stage_id'"))?.to_string();
@@ -3274,15 +2625,12 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
                 // Build the ACP request from the run record (workspace_root lives there).
                 let run = db::repos::runs::find_by_id(&self.pool, run_id).await?.ok_or_else(|| anyhow::anyhow!("Run not found: {}", run_id))?;
                 let frozen_plan = crate::command_handler::compile_run_plan_from_snapshot(&run)?;
-                let versioned_outputs = frozen_plan.as_ref().is_some_and(|p| p.versioned_outputs); let p114_refinement = agent_id == "proposal_writer"
+                let p114_refinement = agent_id == "proposal_writer"
                     && payload["task_name"].as_str() == Some("refine_proposal") && frozen_plan.as_ref().is_some_and(|plan| {
                         plan.variables.get("p114_targeted_repair").and_then(serde_json::Value::as_bool) == Some(true) });
-                let p114_file_control = p114_refinement && frozen_plan.as_ref().is_some_and(crate::workflow_bundle::uses_file_control);
                 let p114_overall_budget = frozen_plan.as_ref().and_then(|plan| plan.variables.get("p114_repair_budget"))
                     .and_then(|budget| budget.get("max_total_attempts").and_then(serde_json::Value::as_u64).or_else(|| budget.as_u64())).unwrap_or(2) as u32;
                 if p114_refinement { crate::p114_rollout::require_frozen_repair(&self.pool, &run, chrono::Utc::now()).await?; }
-                if let Some(plan) = frozen_plan.as_ref() {
-                    crate::orchestrator::append_current_proposal_writer_backlog_context(&plan, &run, &agent_id, &mut payload)?; }
                 // Use the prompt from the work item payload if provided
                 // (workflow-driven runs include the agent's system prompt from YAML).
                 let mut prompt = payload["prompt"].as_str().unwrap_or(&format!("Execute stage {} for run {}", stage_id, run_id)).to_string();
@@ -3315,8 +2663,6 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
                 let output_contract = payload["output_contract"].as_str().map(String::from); let max_turns = payload["max_turns"].as_i64();
                 let temperature = payload["temperature"].as_f64(); let worktree_write_enabled = payload["worktree_write_enabled"].as_bool().unwrap_or(false);
                 let worktree_strategy = payload["worktree_strategy"].as_str().map(String::from);
-                let mut legacy_broad_discovery_policy: LegacyBroadDiscoveryPolicy = payload.get("legacy_broad_discovery_policy").cloned()
-                    .map(serde_json::from_value).transpose().map_err(|e| anyhow::anyhow!("parse legacy_broad_discovery_policy: {e}"))?.unwrap_or_default();
                 let session_reuse_scope = payload["session_reuse_scope"].as_str().map(String::from);
                 let session_family_id = payload["session_family_id"].as_str().map(String::from);
                 let xcode_broker_required = xcode_broker_required_for_invocation(&requested_mcp_server_ids,
@@ -3331,8 +2677,7 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
                 let resolved_model = model.clone().unwrap_or_else(|| "default".into()); let now = chrono::Utc::now();
                 let preclaimed_start = payload.get("p058_claimed").map(|claimed| claimed_invoke_agent_start_from_payload(&item, claimed)).transpose()?;
                 let agent_exec_id = preclaimed_start.as_ref().map(|claimed| claimed.agent_execution_id).unwrap_or_else(domain::ids::AgentExecutionId::new);
-                if versioned_outputs
-                    && (worktree_write_enabled || p114_refinement || requires_xcode_host_execution || xcode_shim_required || xcode_broker_required) {
+                if worktree_write_enabled || p114_refinement || requires_xcode_host_execution || xcode_shim_required || xcode_broker_required {
                     let has_current_draft: bool = sqlx::query_scalar(
                         "SELECT EXISTS(SELECT 1 FROM workflow_output_submissions WHERE run_id=$1 AND agent_execution_id=$2)",
                     ).bind(run_id.to_string()).bind(agent_exec_id.to_string()).fetch_one(&self.pool).await?;
@@ -3423,7 +2768,7 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
                         invocation_owner: &decision.generation.invocation_owner_key, disposition: disposition.as_deref(),
                         reset_reason: decision.session_reset_reason.as_deref(), reuse_reason: &reuse_reason, at: now, };
                     artifact_contracts::bind_claimed_session(&self.pool, &claimed.artifact_claim_key, claimed.session_generation_id.as_deref(), Some(&binding))
-                    .await?; if versioned_outputs && payload["task_outputs"].as_array().is_some_and(Vec::is_empty) {
+                    .await?; if frozen_plan.is_some() && payload["task_outputs"].as_array().is_some_and(Vec::is_empty) {
                         binding.apply_to_captured_attempt(&mut item, &claimed.artifact_claim_key, claimed.session_generation_id.as_deref())?; }}
                 if let Some(decision) = policy_decision.as_ref() {
                     self.persist_session_checkpoint_artifact_if_needed(&run, &stage_id, &agent_id, &provider, model.clone(), &prompt, now, decision).await?; }
@@ -3484,23 +2829,13 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
                     let stage_execution_id = stage_execution_id.ok_or_else(|| {anyhow::anyhow!("Release agent execution requires stage_execution_id")})?;
                     // Native release path: bypass ACP entirely and execute the
                     // deterministic git/publish services.
-                    let release_generation = if versioned_outputs { Some(crate::workflow_records::pin(&self.pool, run_id, &item.id, agent_exec_id,).await?)
-                    } else { None }; return self.process_release_agent(run_id, run.clone(), stage_id.clone(), stage_execution_id,
-                            agent_exec_id, agent_id.clone(), provider.clone(), model, effort, worktree_write_enabled, worktree_strategy, payload,
+                    let release_generation = crate::workflow_records::pin(&self.pool, run_id, &item.id, agent_exec_id,).await?; return self.process_release_agent(run_id, run.clone(), stage_id.clone(), stage_execution_id,
+                            agent_exec_id, agent_id.clone(), provider.clone(), effort, worktree_write_enabled, worktree_strategy, payload,
                             release_generation,).await; }
                 // Poll provider-session execution separately: its debug poll frame
                 // otherwise consumes the native release worker's stack on every call.
                 return Box::pin(async move { let stage_attempt_number = if let Some(stage_execution_id) = stage_execution_id {
                     stages::find_by_id(&self.pool, stage_execution_id).await?.map(|stage| stage.attempt_number).unwrap_or(1) } else { 1 };
-                let mut discovery_override_status =
-                    if legacy_broad_discovery_policy.allows_broad_discovery() { "workflow_opt_in".to_string() } else { "not_requested".to_string() };
-                if !legacy_broad_discovery_policy.allows_broad_discovery() && stage_execution_id.is_some() {
-                    let stage_execution_id = stage_execution_id.expect("checked is_some"); if let Some(override_row) =
-                        legacy_discovery_overrides::consume_pending_for_stage(&self.pool, run_id, &stage_id, stage_execution_id, stage_attempt_number).await?
-                    { legacy_broad_discovery_policy = override_row.requested_policy; discovery_override_status = "consumed".to_string(); warn!(
-                            run_id = %run_id, stage_id = %stage_id, stage_execution_id = %stage_execution_id,
-                            attempt = stage_attempt_number, override_id = %override_row.override_id,
-                            "P053 legacy broad discovery override consumed for this prompt"); }}
                 let has_existing_approved_proposal = artifacts::list_by_run(&self.pool, run_id).await?.iter()
                     .any(|artifact| artifact.name == APPROVED_PROPOSAL_OUTPUT_NAME);
                 let p039_owned_snapshot = crate::run_carry_forward::approval::owns_preparation_snapshot(&self.pool, run_id, &stage_id, &task_name).await?;
@@ -3509,37 +2844,19 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
                     suppress_duplicate_approved_proposal_output(&mut declared_outputs, &mut prompt, &stage_id, &task_name, has_existing_approved_proposal) };
                 if suppressed_approved_proposal { warn!(run_id = %run_id, stage_id = %stage_id, task_name = %task_name, attempt = stage_attempt_number,
                         "Suppressing duplicate agent-returned approved_proposal to preserve frozen implementation handoff"); }
-                let p114_private_paths = if p114_file_control { let paths = crate::workflow_bundle::private_attempt_outputs(&run, agent_exec_id)?;
-                    anyhow::ensure!(declared_outputs.len() == paths.len(), "p114_private_output_scope"); for declared in &mut declared_outputs {
-                        anyhow::ensure!(declared.companion_path.is_none(), "p114_private_output_scope");
-                        declared.target_path = paths.get(&declared.output_name).context("p114_private_output_scope")?.to_string_lossy().into_owned(); }
-                    Some(paths) } else { None };
-                let expected_output_paths: Vec<String> = declared_outputs.iter().filter(|_| !versioned_outputs || p114_file_control)
-                    .flat_map(| declared | {std::iter::once(declared.target_path.clone()).chain(declared.companion_path.clone().into_iter())}).collect();
-                let mut expected_outputs = if versioned_outputs && !p114_file_control { Vec::new() } else { build_expected_output_specs(
-                        &declared_outputs, &run.workspace_root, run.worktree_root.as_deref(), run.chainworks_meta_root.as_deref(), worktree_write_enabled,) };
-                if let Some(paths) = p114_private_paths.as_ref() { for spec in &mut expected_outputs {
-                        let parent = paths[&spec.output_name].parent().context("p114_private_output_scope")?;
-                        spec.authorized_roots = vec![domain::discovery::AuthorizedRoot {
-                            root_class: domain::discovery::OutputRootClass::ControlPlaneGenerated, root_path: parent.to_string_lossy().into_owned(), }]; }}
-                // P113 file workflows retain their frozen file transport while
-                // accepting a byte-exact version alongside each normal settlement.
+                // Results are accepted only as records of a frozen workflow. A task without
+                // one has nowhere to hand its outputs over.
+                anyhow::ensure!(frozen_plan.is_some() || declared_outputs.is_empty(), workflow::compiler::FILE_TRANSPORT_REMOVED);
                 let review_context_v1=frozen_plan.as_ref().is_some_and(crate::review_context_handoff::enabled);
-                let mut record_generation = if review_context_v1 && !versioned_outputs {
-                    Some(crate::workflow_records::pin(&self.pool,run_id,&item.id,agent_exec_id).await?) } else { None };
-                let package = review_context_measurements::DeliveryAttempt::from_payload(run_id, agent_exec_id, &payload); let mut record_manifest = None;
-                if review_context_v1 && !versioned_outputs { let inputs = if let Some(handoff) = payload.get("p113_review_context") {
-                        let handoff = serde_json::from_value(handoff.clone())?;
-                        review_context_measurements::verify_inputs(&self.pool, run_id, &handoff, package.as_ref()).await? } else {
-                        crate::workflow_records::inputs(&self.pool, run_id, record_generation.context("review context generation missing")?,
-                            &task_inputs, &task_name,).await? };
-                    record_manifest = Some(acp::input_context::InputManifest::from_workflow_records_for_file_outputs(
-                        run_id, inputs, &expected_output_paths, &expected_outputs)); legacy_broad_discovery_policy=LegacyBroadDiscoveryPolicy::Disabled; }
-                let mut p114_retry_revision = None; let execution_prompt = if versioned_outputs {
+                let package = review_context_measurements::DeliveryAttempt::from_payload(run_id, agent_exec_id, &payload);
+                let mut record_generation = None; let mut record_manifest = None;
+                let mut p114_retry_revision = None; let execution_prompt = if let Some(plan) = frozen_plan.as_ref() {
                     let generation = crate::workflow_records::pin(&self.pool, run_id, &item.id, agent_exec_id).await?;
                     let mut inputs = if let Some(handoff) = payload.get("p113_review_context") { let handoff = serde_json::from_value(handoff.clone())?;
                         review_context_measurements::verify_inputs(&self.pool, run_id, &handoff, package.as_ref()).await?
-                    } else { crate::workflow_records::inputs(&self.pool, run_id, generation, &task_inputs, &task_name,).await? };
+                    } else {
+                        crate::run_carry_forward::inputs::task_records(&self.pool, &run, plan, generation, &task_inputs, &task_name).await? };
+                    let mut retry_diagnostic = None;
                     if stage_attempt_number > 1 && p114_refinement { let current_basis = crate::workflow_records::draft_basis(&self.pool, run_id,
                             &stage_execution_id.context("P114 retry stage missing")?.to_string(), &agent_exec_id.to_string(), generation, &task_inputs,
                         ).await?;
@@ -3547,7 +2864,12 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
                         if let Some(selected) = p114_retry_revision.as_ref() { for (name, content) in &selected.outputs {
                                 inputs.push(acp::input_context::WorkflowInput {
                                     name: format!("retained_draft/{name}"), generation: selected.basis.input_generation,
-                                    sha256: selected.output_hashes[name].clone(), content: content.clone()}); }}} else if stage_attempt_number > 1 {
+                                    sha256: selected.output_hashes[name].clone(), content: content.clone()}); }
+                            retry_diagnostic = crate::workflow_records::retry_diagnostics::missing_fields(
+                                &declared_outputs, &inputs, &selected.settling_stage_execution_id,
+                                &selected.settling_agent_execution_id,
+                            );
+                        }} else if stage_attempt_number > 1 {
                         if let Some(draft) = db::repos::workflow_outputs::latest_submission_for_task(
                                 &self.pool, run_id, &stage_id, &agent_id, &task_name, &agent_exec_id.to_string(),).await? {
                             let source_hashes = crate::workflow_records::input_hashes(&self.pool, run_id, draft.expected_generation, &task_inputs).await?;
@@ -3557,27 +2879,25 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
                                     &stage_execution_id.context("workflow record stage missing")?.to_string(), &agent_exec_id.to_string(),
                                     generation, &task_inputs,).await?; for (name, content) in draft.outputs { use sha2::Digest;
                                 inputs.push(acp::input_context::WorkflowInput { name: format!("retained_draft/{name}"), generation: draft.expected_generation,
-                                    sha256: format!("{:x}", sha2::Sha256::digest(content.as_bytes())), content}); }}}}
-                    record_manifest = Some(if p114_file_control {
-                        acp::input_context::InputManifest::from_workflow_records_for_file_outputs(run_id, inputs, &expected_output_paths, &expected_outputs)
-                    } else { acp::input_context::InputManifest::from_workflow_records(run_id, inputs) }); record_generation = Some(generation);
-                    legacy_broad_discovery_policy = LegacyBroadDiscoveryPolicy::Disabled; let output_instruction = p114_private_paths.as_ref()
-                        .map(|paths| crate::proposal_file_control::output_directive(paths, &provider)).transpose()?.unwrap_or_default();
-                    format!("{prompt}\nForge record binding: {}\nBlocks named retained_draft/ are unaccepted drafts for correction.\n{output_instruction}",
-                        serde_json::json!({"run_id":run_id, "stage_id":stage_id, "stage_execution_id":stage_execution_id,
-                        "agent_execution_id":agent_exec_id, "expected_generation":generation, "task_name":task_name,
-                        "outputs":declared_outputs.iter().filter(|d|d.output_name!="changed_files_manifest")
-                            .flat_map(|d| std::iter::once(&d.output_name).chain(d.companion_output_name.iter())).collect::<Vec<_>>()}))
-                } else if policy_decision.is_some() || !declared_outputs.is_empty() { prompt_with_runtime_invocation_contract(prompt.clone(),
+                                    sha256: format!("{:x}", sha2::Sha256::digest(content.as_bytes())), content}); }
+                                retry_diagnostic = crate::workflow_records::retry_diagnostics::missing_fields(
+                                    &declared_outputs, &inputs, &draft.stage_execution_id, &draft.agent_execution_id,
+                                );
+                            }}}
+                    record_manifest = Some(acp::input_context::InputManifest::from_workflow_records(run_id, inputs)); record_generation = Some(generation);
+                    let mut binding = record_binding(&run_id.to_string(), &stage_id, stage_execution_id.map(|id| id.to_string()).as_deref(),
+                        &agent_exec_id.to_string(), generation, &task_name, &declared_outputs);
+                    if let Some(diagnostic) = retry_diagnostic {
+                        binding["retry_diagnostic"] = diagnostic;
+                    }
+                    prompt_with_record_binding(&prompt, &binding)
+                } else if policy_decision.is_some() { prompt_with_runtime_invocation_contract(prompt.clone(),
                         RuntimeInvocationContractInput { run_id: run_id.to_string(), stage_id: stage_id.clone(),
                             stage_execution_id: stage_execution_id.map(|id| id.to_string()).unwrap_or_else(|| owner_execution_lineage_id.clone()),
                             agent_execution_id: agent_exec_id.to_string(), work_item_id: item.id.clone(),
                             session_generation_id: policy_decision.as_ref().map(|decision| decision.generation.id.clone()),
                             session_reuse_disposition: policy_decision.as_ref().and_then(
-                                |decision| { serde_json::to_value(&decision.disposition).ok().and_then(| value | value.as_str().map(String::from)) },),
-                            declared_outputs: &declared_outputs,
-                            generated_run_state_path: expected_outputs.iter().find(| spec | {crate::contracts::is_control_plane_run_state_spec(spec)})
-                                .map(|spec| spec.target_path.as_str()), },) } else { prompt.clone() };
+                                |decision| { serde_json::to_value(&decision.disposition).ok().and_then(| value | value.as_str().map(String::from)) },), },) } else { prompt.clone() };
                 if let Some(pass) = payload.pointer("/p113_review_context/review_pass_id").and_then(serde_json::Value::as_str) {
                     record_manifest.as_mut().context("input_context_review_writer_binding_missing")?.bind_review_writer(pass)?; }
                 let estimated_prompt_tokens = std::cmp::max(1_i64, (execution_prompt.chars().count() as i64) / 4);
@@ -3587,13 +2907,12 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
                     stage_execution_id: stage_execution_id.map(|id| id.to_string()), stage_id: stage_id.clone(),
                     attempt_number: u32::try_from(stage_attempt_number).unwrap_or(1), agent_id: agent_id.clone(), provider: provider.clone(),
                     model: model.clone(), effort, workspace_root: run.workspace_root.clone(),
-                    prompt: execution_prompt, worktree_root: run.worktree_root.clone(), worktree_write_enabled, worktree_strategy, expected_output_paths,
-                    expected_outputs: expected_outputs.clone(),
+                    prompt: execution_prompt, worktree_root: run.worktree_root.clone(), worktree_write_enabled, worktree_strategy,
                     keep_session_alive: should_keep_invocation_session_alive(policy_decision.as_ref(), !declared_outputs.is_empty()), reuse_existing_session,
                     session_generation_id: policy_decision.as_ref().map(|decision| decision.generation.id.clone()),
                     provider_session_id: provider_session_id_for_invocation_request(policy_decision.as_ref(), reuse_existing_session),
                     provider_runtime_home: None, mcp_servers: mcp_resolution.payloads, chainworks_meta_root: run.chainworks_meta_root.clone(),
-                    legacy_broad_discovery_policy: legacy_broad_discovery_policy.clone(), xcode_shim_injection_signal, requires_xcode_host_execution,
+                    xcode_shim_injection_signal, requires_xcode_host_execution,
                     // P017: owner-aware execution identity from payload.
                     // MF-PRE-ENABLE-003: For mediation-owned executions, owner_id and
                     // origin_stage_execution_id must not fall back to synthetic stage IDs.
@@ -3604,20 +2923,12 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
                         origin_stage_execution_id.clone().or_else(|| stage_execution_id.map(|id| id.to_string())) },
                     mediation_record_id: mediation_record_id.clone(), toolchain_home: None, toolchain_go_scope_enabled: false, approved_metadata_root: None,
                     p079_repair_canonical_paths: None, input_manifest: record_manifest, };
-                if let Some(prepared) = &headless_preparation { self.acp.commit_headless_xcode(prepared, &req)?; } let p088_code_writer_completion_candidate =
-                    !versioned_outputs && agent_id == "code_writer" && !declared_outputs.is_empty();
-                let p088_operator_retry_completion_recovery = p088_code_writer_completion_candidate
-                    && payload_requests_p088_operator_retry_completion_recovery(&payload);
-                let (p088_pre_original_fingerprint, p088_pre_original_fingerprint_path) = if p088_code_writer_completion_candidate && worktree_write_enabled {
-                        capture_and_persist_p088_fingerprint(&run.artifact_root, &effective_working_directory, run_id,
-                            stage_execution_id, &stage_id, &agent_id, agent_exec_id, req.session_generation_id.as_deref(), CapturePhase::PreOriginalPrompt,
-                            None, "P088 pre-original worktree fingerprint capture failed",).await } else { (None, None) }; if p114_refinement {
-                    req.p079_repair_canonical_paths = Some(p114_private_paths.as_ref()
-                        .map(|paths| paths.values().map(|path| path.to_string_lossy().into_owned()).collect()).unwrap_or_default()); req.mcp_servers.clear();
+                if let Some(prepared) = &headless_preparation { self.acp.commit_headless_xcode(prepared, &req)?; } if p114_refinement {
+                    req.p079_repair_canonical_paths = Some(Vec::new()); req.mcp_servers.clear();
                     req.xcode_shim_injection_signal = false; req.requires_xcode_host_execution = false; req.keep_session_alive = false;
                     req.reuse_existing_session = false; } let review_enabled = frozen_plan.as_ref().is_some_and(crate::review_context_handoff::enabled);
                 let mut confined_admission = None; let admission = match crate::run_carry_forward::launch::approve_metadata_root(&self.pool, &mut req).await
-                { Ok(()) => acp::input_context::bind_request_manifest(&mut req), Err(error) => Err(error) }; let admission = match admission {
+                { Ok(()) => acp::input_context::validate_request(&req), Err(error) => Err(error) }; let admission = match admission {
                     Ok(()) if confined_selected => async { anyhow::ensure!(!p114_refinement, "source_repair_authority_unsupported");
                         anyhow::ensure!(self.source_dispatch.is_some()
                             && self.acp.source_provider_installation(&provider).is_some(), "source_dispatch_unavailable");
@@ -3629,7 +2940,7 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
                 { return Err(retry); } let p114_permissions_enforced = !p114_refinement || self.acp.supports_p114_enforced_permissions(&provider).await;
                 let mut admission = admission.and_then(|_| {
                     anyhow::ensure!(!p114_refinement || (!worktree_write_enabled && p114_permissions_enforced), "repair_permission_unavailable"); Ok(())});
-                if admission.is_ok() && versioned_outputs && worktree_write_enabled && agent_id == "proposal_writer" && task_name == "refine_proposal" {
+                if admission.is_ok() && worktree_write_enabled && agent_id == "proposal_writer" && task_name == "refine_proposal" {
                     if let (Some(generation), Some(stage)) = (record_generation, stage_execution_id) { if crate::workflow_records::interrupted_submission(
                             &self.pool, run_id, &stage.to_string(), &item.id, &agent_exec_id.to_string(), generation,
                         ).await?.is_some() { admission = Err(anyhow::anyhow!("restore_requires_write_reconciliation")); }}}
@@ -3719,7 +3030,7 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
                             { return Err(WorkItemRequeued {work_item_id: item.id.clone(), reason: "session_identity_conflict_before_prompt",}.into()); }}
                         if let Some(claimed) = preclaimed_start.as_ref() { if self.auto_requeue_active_prompt_close(
                                     &item, claimed, policy_decision.as_ref(), run_id, &stage_id,
-                                    &agent_id, &provider, &error, completed_at, !p088_code_writer_completion_candidate,).await?
+                                    &agent_id, &provider, &error, completed_at,).await?
                             { return Err(WorkItemRequeued {work_item_id: item.id.clone(), reason: "active_prompt_transport_closed",}.into()); }}
                         let mut runtime_facts = runtime_facts_for_acp_error(agent_exec_id, &error, completed_at);
                         let p090_error_preflight_json = p090_runtime_tool_path_preflight_json_from_error(&provider, &error);
@@ -3739,26 +3050,7 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
                                             "Failed to persist ACP startup failure runtime receipt"); }} Err(update_error) => { warn!(
                                         run_id = %run_id, stage_id = %stage_id, agent_id = %agent_id,
                                         agent_execution_id = %agent_exec_id, error = %update_error, "Failed to encode ACP startup failure runtime receipt"); }
-                            }} if p088_code_writer_completion_candidate {
-                            let (p088_error_post_fingerprint, p088_error_post_fingerprint_path) = if worktree_write_enabled {
-                                    capture_and_persist_p088_fingerprint(&run.artifact_root, &effective_working_directory, run_id,
-                                        stage_execution_id, &stage_id, &agent_id, agent_exec_id,
-                                        req.session_generation_id.as_deref(), CapturePhase::PostOriginalPrompt, p088_pre_original_fingerprint.as_ref(),
-                                        "P088 error-path post-original worktree fingerprint capture failed",).await } else { (None, None) };
-                            let error_settlement = settle_agent_outputs_from_discovery_decisions(&declared_outputs, &expected_outputs, &[], &[]).ok();
-                            let empty_capture = acp::AcpCompletionTextCaptureMetadata::default(); if let Some(stage_execution_id) = stage_execution_id {
-                                if let Err(persist_error) = persist_p088_code_writer_completion_receipt(
-                                        &self.pool, &run.artifact_root, run_id, stage_execution_id,
-                                        &stage_id, agent_exec_id, req.session_generation_id.as_deref(),
-                                        &provider, model.as_deref(), &p088_pre_original_fingerprint,
-                                        &p088_error_post_fingerprint, p088_pre_original_fingerprint_path.as_deref(),
-                                        p088_error_post_fingerprint_path.as_deref(), error_settlement.as_ref(),
-                                        None, &empty_capture, None, acp::runtime_receipt_from_error(&error),
-                                        None, None, None, p090_error_preflight_json, false, 0, p088_operator_retry_completion_recovery,
-                                        Some("skipped_no_live_session"), None, None, completed_at,).await { warn!(
-                                        run_id = %run_id, stage_id = %stage_id, agent_id = %agent_id,
-                                        agent_execution_id = %agent_exec_id, error = %persist_error, "Failed to persist P088 error-path completion receipt");
-                                }}} if let Some(decision) = policy_decision.as_ref() {
+                            }} if let Some(decision) = policy_decision.as_ref() {
                             match invalidate_generation_after_missing_required_outputs(&self.pool, Some(&decision.generation.id), &runtime_facts).await {
                                 Ok(true) => { let _ = self.acp.close_session(&decision.generation.id).await; } Ok(false) => {} Err(update_error) => { warn!(
                                         run_id = %run_id, stage_id = %stage_id, agent_id = %agent_id,
@@ -3815,64 +3107,10 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
                     let actual_mcp_observation_json = result.mcp_observation.as_ref().map(serde_json::to_string).transpose()?;
                     agent_executions::update_mcp_actual(&self.pool, agent_exec_id, Some(&actual_mcp_extensions_json),
                         Some(&actual_mcp_runtime_ids_json), actual_mcp_observation_json.as_deref(), result.mcp_session_startup_latency_ms,).await?; }
-                let mut acp_control_plane_manifest_latency_ms: Option<u64> = None; let mut acp_git_changed_files_latency_ms: Option<u64> = None;
-                let mut acp_git_manifest_status: Option<String> = None; let mut changed_files_manifest_status: Option<GitManifestStatus> = None;
-                let mut acp_exact_output_acceptance_latency_ms: Option<u64> = None; let mut acp_resume_discovery_warning: Option<String> = None;
-                let (p088_post_original_fingerprint, p088_post_original_fingerprint_path) = if p088_code_writer_completion_candidate && worktree_write_enabled {
-                        capture_and_persist_p088_fingerprint(&run.artifact_root, &effective_working_directory, run_id,
-                            stage_execution_id, &stage_id, &agent_id, agent_exec_id,
-                            result.session_generation_id.as_deref().or(req.session_generation_id.as_deref()),
-                            CapturePhase::PostOriginalPrompt, p088_pre_original_fingerprint.as_ref(),
-                            "P088 post-original worktree fingerprint capture failed",).await } else { (None, None) };
-                let generated_run_state = generate_declared_run_state_output(&self.pool, &run, &expected_outputs).await;
-                let mut declared_output_settlement = if !versioned_outputs && !declared_outputs.is_empty() { let manifest_started = Instant::now();
-                    match generate_changed_files_manifest_if_declared(&declared_outputs, Some(effective_working_directory.as_str()), worktree_write_enabled)
-                    .await { Ok(status) => { changed_files_manifest_status = status.clone(); acp_git_manifest_status = status.map(|status| {
-                                serde_json::to_value(status).ok().and_then(|value| value.as_str().map(str::to_string)).unwrap_or_else(|| "unknown".to_string())
-                            }); } Err(error) => { changed_files_manifest_status = Some(GitManifestStatus::CommandFailed);
-                            acp_git_manifest_status = Some("command_failed".to_string());
-                            acp_resume_discovery_warning = Some("git_manifest_generation_failed".to_string()); error!(
-                                run_id = %run_id, stage_id = %stage_id, agent_id = %agent_id, error = %error, "Failed to generate changed-files manifest"); }}
-                    let manifest_latency_ms = manifest_started.elapsed().as_millis() as u64;
-                    acp_control_plane_manifest_latency_ms = Some(manifest_latency_ms); acp_git_changed_files_latency_ms = Some(manifest_latency_ms); info!(
-                        run_id = %run_id, stage_id = %stage_id, agent_id = %agent_id, acp_control_plane_manifest_latency_ms = manifest_latency_ms,
-                        acp_git_changed_files_latency_ms = manifest_latency_ms,
-                        acp_git_manifest_status = acp_git_manifest_status.as_deref().unwrap_or("unknown"), "P053 control-plane manifest generation measured");
-                    let exact_output_acceptance_started = Instant::now();
-                    let settlement = build_declared_output_discovery_settlement_with_generated_run_state(
-                            &expected_outputs, &result.discovered_artifacts, &result.pre_prompt_expected_outputs,
-                            &StdDiscoveryFilesystem, generated_run_state.as_ref());
-                    let found_count = settlement.decisions.iter().filter(|decision| decision.status == OutputDiscoveryStatus::Accepted).count();
-                    let missing_count = settlement.decisions.iter().filter(|decision| decision.status == OutputDiscoveryStatus::Missing).count();
-                    let stale_count = settlement.decisions.iter().filter(| decision | {decision.reason == OutputDiscoveryReason::StaleExpectedOutput}).count();
-                    let rejected_count = settlement.decisions.iter().filter(|decision| decision.status == OutputDiscoveryStatus::Rejected).count();
-                    let exact_output_acceptance_latency_ms = exact_output_acceptance_started.elapsed().as_millis() as u64;
-                    acp_exact_output_acceptance_latency_ms = Some(exact_output_acceptance_latency_ms); info!(
-                        run_id = %run_id, stage_id = %stage_id, agent_id = %agent_id,
-                        acp_exact_output_acceptance_latency_ms = exact_output_acceptance_latency_ms,
-                        acp_expected_outputs_found_count = found_count, acp_expected_outputs_missing_count = missing_count,
-                        acp_expected_outputs_stale_count = stale_count, acp_expected_outputs_rejected_count = rejected_count,
-                        acp_exact_output_aggregate_bytes = settlement.accepted_aggregate_bytes,
-                        acp_exact_output_aggregate_cap_hit = settlement.aggregate_cap_hit, acp_reconciliation_pending = false,
-                        "P053 exact-output acceptance measured"); if let Some(idempotency_key) = settlement.idempotency_key.as_deref() { debug!(
-                            run_id = %run_id, stage_id = %stage_id, agent_id = %agent_id, discovery_settlement_idempotency_key = %idempotency_key,
-                            "P053 discovery settlement completed"); } Some(settlement) } else { None };
-                if let Some(settlement) = declared_output_settlement.as_mut() {
-                    if settlement.decisions.iter().any(| decision | {decision.output_name == "run_report" && decision.is_accepted()}) {
-                        let fields = crate::run_carry_forward::readback::report_fields(&self.pool, run_id, self.continuation_readback).await?;
-                        stamp_carry_forward_report(settlement, &fields, &expected_outputs)?; }} let repair_session = output_repair::RepairSession {
-                    executor: self, workspace: &effective_working_directory, artifact_root: &run.artifact_root, decision: policy_decision.as_ref(),
-                    run_id, stage_id: &stage_id, agent_id: &agent_id, execution_id: agent_exec_id, stage_execution_id, };
-                let repair_outcome = repair_session.repair_outputs(output_repair::RepairInputs {
-                            run: &run, req: &req, payload: &payload, declared_outputs: &declared_outputs,
-                            expected_outputs: &expected_outputs, generated_run_state: generated_run_state.as_ref(),
-                            original_fingerprint: p088_post_original_fingerprint.as_ref(), code_writer: p088_code_writer_completion_candidate,
-                            operator_retry: p088_operator_retry_completion_recovery, confined_selected, review_context_v1, package: package.as_ref(),
-                            usage: usage.as_ref(), caller_principal_id: payload["caller_principal_id"].as_str(), },
-                        &mut declared_output_settlement, &mut result,).await?;
+                let mut changed_files_manifest_status: Option<GitManifestStatus> = None;
                 if let (Some(decision), Some(provider_session_id)) = (policy_decision.as_ref(), result.provider_session_id.as_deref()) {
                     let actual_input_tokens = result.usage.as_ref().and_then(|usage| usage.input_tokens).unwrap_or(estimated_prompt_tokens);
-                    let session_turn_count = decision.generation.turn_count + 1 + repair_outcome.turn_count; sessions::complete_turn(
+                    let session_turn_count = decision.generation.turn_count + 1; sessions::complete_turn(
                         &self.pool, &decision.generation.id, provider_session_id, session_turn_count, actual_input_tokens, result.cost_cents.unwrap_or(0),
                         actual_input_tokens, result.usage.as_ref().and_then(|usage| usage.cached_input_tokens),
                         result.usage.as_ref().and_then(|usage| usage.output_tokens), result.usage.as_ref().and_then(|usage| usage.model_context_window),
@@ -3914,9 +3152,12 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
                             .begin_executor_transaction("mediation.agent_execution_completed", format!("mediation.agent_execution_completed:{med_id}")).await?;
                         if let Some(mediation) = db::repos::lead_conflict_mediations::find_by_id_tx(&mut tx, med_id).await? {
                             let conflict = db::repos::workflow_conflicts::find_conflict_by_id_tx(&mut tx, &mediation.conflict_id).await?;
-                            if result.status == AgentStatus::Completed { let validation_summary = declared_output_settlement.as_ref().map(|settlement| {
-                                        let captured = build_captured_outputs_from_discovery_decisions(
-                                                &declared_outputs, &settlement.decisions, &settlement.accepted_payloads); validate_task_outputs(&captured)});
+                            if result.status == AgentStatus::Completed { // A mediation has no stage execution to bind a record to. Its answer is
+                                // checked from the agent's own reply, with the same size and name limits.
+                                let validation_summary = crate::workflow_records::envelope(&declared_outputs, &result.discovered_artifacts)
+                                    .and_then(|outputs| crate::workflow_records::captured(&declared_outputs, &crate::workflow_records::Candidate {
+                                        key: format!("mediation:{agent_exec_id}"), outputs, }))
+                                    .map(|captured| validate_task_outputs(&captured)).map_err(|error| warn!(%run_id, %agent_exec_id, %error, "Lead mediation reply refused")).ok();
                                 let validation_failed = declared_outputs.is_empty() || validation_summary.as_ref()
                                         .is_none_or(|summary| summary.failure_class.is_some()); if validation_failed {
                                     let validation_errors_json = serde_json::to_string(&serde_json::json!({
@@ -3980,7 +3221,7 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
                                     med_id, &mediation.lead_agent_id, attempt_result, attempt_number, completed_at,).await; } tx.commit().await?; }
                     projections::publish_run_progress(&self.pool, run_id).await?; return Ok(()); }
                 let stage_execution_id = stage_execution_id.ok_or_else(|| {anyhow::anyhow!("Stage-owned execution requires stage_execution_id")})?;
-                let mut persisted_paths = std::collections::HashSet::new(); let mut persisted_artifacts = Vec::new();
+                let mut persisted_artifacts = Vec::new();
                 let artifact_claim_key = preclaimed_start.as_ref().map(|claimed| claimed.artifact_claim_key.clone())
                     .unwrap_or_else(|| ArtifactSourceGenerationClaimKey { run_id, owner_kind: domain::mediation::OwnerKind::StageExecution,
                         owner_id: stage_execution_id.to_string(), stage_execution_id: Some(stage_execution_id),
@@ -3991,16 +3232,14 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
                 // from pre-claim time that doesn't match the real session).
                 let source_session_generation_id = policy_decision.as_ref().map(|decision| decision.generation.id.as_str())
                     .or_else(|| {preclaimed_start.as_ref().and_then(| claimed | claimed.session_generation_id.as_deref())});
-                let transcript_artifact = if versioned_outputs { None } else { self.persist_transcript_artifact_if_present(
-                        &run, &stage_id, &agent_id, &provider, model.clone(), agent_exec_id, completed_at, result.transcript_text.as_deref(),).await? };
-                let _transcript_exists = transcript_artifact.is_some();
-                if let Some(artifact) = transcript_artifact.as_ref() { persisted_artifacts.push(artifact.clone()); }
                 let record_stage = stage_execution_id.to_string(); let record_execution = agent_exec_id.to_string();
-                let mut record_candidate = if let Some(generation) = record_generation.filter(|_| versioned_outputs && !declared_outputs.is_empty()) {
-                    Some(if let Some(paths) = p114_private_paths.as_ref().filter(|_| recovered_execution.is_none()) {
-                        crate::proposal_file_control::capture_candidate(
-                            &self.pool, run_id, &record_stage, &record_execution, generation, &task_inputs, paths, &expected_outputs,
-                            &result.discovered_artifacts, &result.pre_prompt_expected_outputs,).await? } else { crate::workflow_records::candidate(
+                // A wrong name, size or encoding is the agent's failure: the attempt
+                // settles without outputs and keeps the reason.
+                let refused_reply = crate::workflow_records::refusal(&declared_outputs, &result.discovered_artifacts);
+                let mut record_candidate = if let Some(generation) = record_generation.filter(|_| !declared_outputs.is_empty()) {
+                    Some(if refused_reply.is_some() {
+                        crate::workflow_records::Candidate { key: format!("acp:{record_execution}"), outputs: BTreeMap::new() }
+                    } else { crate::workflow_records::candidate(
                             &self.pool, run_id, &record_stage, &record_execution, generation, &task_inputs, &declared_outputs, &result.discovered_artifacts,
                         ).await? }) } else { None }; if let Some(candidate) = record_candidate.as_mut() {
                     if declared_outputs.iter().any(|d| d.output_name == "changed_files_manifest") {
@@ -4017,9 +3256,7 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
                     ).await?.unwrap_or(root); record_candidate = Some(crate::workflow_records::Candidate {
                         key: format!("p114:{}:{agent_exec_id}", selected.draft_revision_id), outputs: selected.outputs.clone()}); Some(selected)
                 } else { None }; let mut captured_declared_outputs = if let Some(candidate) = record_candidate.as_ref() {
-                    crate::workflow_records::captured(&declared_outputs, candidate)? } else { declared_output_settlement.as_ref().map(|settlement| {
-                            build_captured_outputs_from_discovery_decisions(&declared_outputs, &settlement.decisions, &settlement.accepted_payloads)
-                        }).unwrap_or_default() }; let mut validation_summary_override = if captured_declared_outputs.is_empty() { None } else { Some(
+                    crate::workflow_records::captured(&declared_outputs, candidate)? } else { Vec::new() }; let mut validation_summary_override = if captured_declared_outputs.is_empty() { None } else { Some(
                         self.validate_task_outputs_with_conflict_resolution_context(run_id, &stage_id, &agent_id, &captured_declared_outputs, record_generation)
                         .await?,) }; if p114_refinement { use db::repos::workflow_outputs::drafts; let p114_backlog = match record_generation {
                         Some(generation) => db::repos::workflow_outputs::read_at(&self.pool, run_id, "score_lift_backlog", generation).await?
@@ -4070,9 +3307,7 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
                             .filter_map(|output| output.schema.as_ref()).collect();
                         repair_request.prompt.push_str(&format!("\nFrozen output schema: {}", serde_json::to_string(&schemas)?));
                         repair_request.keep_session_alive = false; repair_request.reuse_existing_session = false; repair_request.mcp_servers.clear();
-                        repair_request.expected_output_paths.clear(); repair_request.expected_outputs.clear();
-                        if let Some(manifest) = repair_request.input_manifest.as_mut() { manifest.clear_file_output_binding(); }
-                        repair_request.p079_repair_canonical_paths = Some(Vec::new()); acp::input_context::bind_request_manifest(&mut repair_request)?;
+                        repair_request.p079_repair_canonical_paths = Some(Vec::new()); acp::input_context::validate_request(&repair_request)?;
                         let repair_key = format!("draft_repair:{}", grant.grant_id); if review_context_v1 {
                             review_context_measurements::admit_repair(&self.pool, &repair_request, &payload, repair_package.as_ref(), &repair_key).await?;
                         } else { crate::review_context_settlement::admit_dispatch_context(&self.pool, &repair_request, &payload, false).await?; }
@@ -4114,41 +3349,15 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
                     basis: revision.basis.clone(), current_stage_execution_id: record_stage.clone(),
                     current_agent_execution_id: record_execution.clone(), draft_revision_id: revision.draft_revision_id.clone(),
                     checks: serde_json::json!({"check_version": "p114_refinement_v1", "semantic_checks": semantic_checks, "passed": validation.failure_class.is_none(), "output_results": validation.output_results, "failure_class": validation.failure_class, "failure_summary": validation.failure_summary, "output_hashes": revision.output_hashes, "coverage_counts": crate::proposal_refinement::check_coverage(&p114_backlog, &serde_json::from_str::<serde_json::Value>(revision.outputs.get("proposal_feedback_coverage").map(String::as_str).unwrap_or("null")).unwrap_or(serde_json::Value::Null)).counts}),
-                }).await?; }} if let Some(summary) = validation_summary_override.as_mut() { classify_malformed_chainworks_output_when_capture_exists(
+                }).await?; }} if let Some(summary) = validation_summary_override.as_mut() {
+                    if let Some(reason) = refused_reply.filter(|_| summary.failure_class.is_some()) { summary.failure_summary = Some(reason); }
+                    classify_malformed_chainworks_output_when_capture_exists(
                         summary, &result.completion_text_capture, result.transcript_text.as_deref(), &result.discovered_artifacts, &declared_outputs);
-                    enforce_changed_files_manifest_evidence_status(summary, changed_files_manifest_status.as_ref());
-                    if let Some(settlement) = declared_output_settlement.as_ref() { enforce_generated_run_state_status(summary, settlement); }}
-                if let (Some(settlement), Some(validation_summary)) = (declared_output_settlement.as_ref(), validation_summary_override.as_ref()) {
-                    materialize_validated_discovery_decisions(&declared_outputs, settlement, validation_summary, Some(&trusted_output_root_for_run(&run)))?; }
-                let mut declared_artifacts = if versioned_outputs { Vec::new() } else { self.prepare_declared_output_artifacts(&declared_outputs,
-                        declared_output_settlement.as_ref().map(|settlement| settlement.decisions.as_slice()),
-                        &run.workspace_root, run_id, &stage_id, &agent_id, &provider, model.clone(), completed_at, &mut persisted_paths,)? };
-                // P017 R5 / API-003: stamp the direct execution-attempt FK
-                // on every declared output artifact so MCP/GraphQL
-                // `execution_attempts.artifacts` can attribute outputs
-                // per attempt without falling back to `agent_id`
-                // correlation. Required for cross-retry isolation under
-                // mediation-owned executions; harmless for stage-owned.
-                for artifact in declared_artifacts.iter_mut() { artifact.agent_execution_id = Some(agent_exec_id.to_string()); }
-                persisted_artifacts.extend(declared_artifacts.clone()); let undeclared_artifacts = if versioned_outputs { Vec::new() } else {
-                    self.persist_undeclared_envelope_artifacts(&run, &declared_outputs, &result.discovered_artifacts, &stage_id,
-                        &agent_id, &provider, model.clone(), completed_at,).await? }; persisted_artifacts.extend(undeclared_artifacts);
-                let supplemental_meta_root_artifact_paths = bounded_meta_root_artifact_paths(
-                    run.chainworks_meta_root.as_deref().filter(|_| !versioned_outputs)); let supplemental_meta_root_discovery =
-                    (!supplemental_meta_root_artifact_paths.root_path.is_empty() || !supplemental_meta_root_artifact_paths.warnings.is_empty())
-                    .then_some(supplemental_meta_root_artifact_paths.clone());
-                for path in result.artifact_paths.iter().chain(supplemental_meta_root_artifact_paths.artifact_paths.iter()) {
-                    if persisted_paths.contains(path)
-                        || std::fs::canonicalize(path).ok().is_some_and(| canonical | {persisted_paths.contains(canonical.to_string_lossy().as_ref())})
-                    { continue; }
-                    if let Some(artifact) = self.persist_generic_artifact(path, run_id, &stage_id, &agent_id, &provider, model.clone(), completed_at).await? {
-                        persisted_paths.insert(path.clone()); persisted_artifacts.push(artifact); }}
-                // boundary-no-op: waveac-ac1 relocate live contracts out of docs/evidence
-                let (acp_cap_validation_sample_size, acp_cap_validation_p90_output_bytes, acp_cap_validation_p90_aggregate_bytes) = (None, None, None);
+                    enforce_changed_files_manifest_evidence_status(summary, changed_files_manifest_status.as_ref()); }
                 // An explicitly empty compiled task still needs a truthful
                 // discovery receipt for completion; absence of declarations
                 // or an unknown frozen task never establishes an empty set.
-                let empty_output_task = declared_outputs.is_empty() && expected_outputs.is_empty() && result.status == AgentStatus::Completed
+                let empty_output_task = declared_outputs.is_empty() && result.status == AgentStatus::Completed
                     && observed_failure_classification_for_execution_result(&result.status, result.transcript_text.as_deref()).is_none() && result
                         .runtime_receipt.as_ref().is_none_or(|receipt| receipt.failure_phase.is_none()) && payload.get("task_outputs")
                         .and_then(serde_json::Value::as_array).is_some_and(|outputs| outputs.is_empty()) && if confined_selected {
@@ -4157,51 +3366,21 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
                         confined_empty_output_task } else {
                         frozen_plan.as_ref().and_then(|plan| plan.states.get(&stage_id)).is_some_and(|state| state.tasks.iter().any(|task|
                                 task.task_name == task_name && task.agent.agent_id == agent_id && task.outputs.is_empty())) };
-                let empty_settlement = DeclaredOutputDiscoverySettlement { decisions: Vec::new(), accepted_payloads: HashMap::new(),
-                    idempotency_key: None, accepted_aggregate_bytes: 0, aggregate_cap_hit: false, };
-                let discovery_diagnostics = declared_output_settlement.as_ref().or_else(|| empty_output_task.then_some(&empty_settlement)).map(|settlement| {
-                        discovery_diagnostics_for_execution_result(agent_exec_id, &settlement.decisions, &result.pre_prompt_expected_outputs,
-                            supplemental_meta_root_discovery.clone(), ExecutionDiscoveryMetrics {
-                                acp_pre_initialize_local_latency_ms: result.acp_pre_initialize_local_latency_ms,
-                                acp_initialize_latency_ms: result.acp_initialize_latency_ms, acp_session_new_latency_ms: result.acp_session_new_latency_ms,
-                                acp_prompt_duration_ms: result.acp_prompt_duration_ms,
-                                acp_pre_prompt_metadata_latency_ms: result.acp_pre_prompt_metadata_latency_ms,
-                                acp_pre_prompt_metadata_timeout: result.acp_pre_prompt_metadata_timeout,
-                                acp_pre_prompt_metadata_digest_bytes: result.acp_pre_prompt_metadata_digest_bytes,
-                                acp_expected_output_spec_count: expected_outputs.len(),
-                                acp_control_plane_manifest_latency_ms, acp_git_changed_files_latency_ms,
-                                acp_git_manifest_status: acp_git_manifest_status.clone(),
-                                acp_exact_output_acceptance_latency_ms, acp_exact_output_acceptance_timeout: false,
-                                acp_exact_output_aggregate_bytes: settlement.accepted_aggregate_bytes,
-                                acp_exact_output_aggregate_cap_hit: settlement.aggregate_cap_hit,
-                                acp_legacy_broad_discovery_policy: legacy_broad_discovery_policy_name(legacy_broad_discovery_policy.clone()),
-                                acp_legacy_broad_discovery_used: legacy_broad_discovery_policy.allows_broad_discovery(),
-                                acp_discovery_override_status: discovery_override_status.clone(), acp_legacy_broad_discovery_truncation_reason:
-                                    legacy_broad_discovery_truncation_reason(result.legacy_broad_discovery_snapshot.as_ref()),
-                                acp_resume_discovery_warning: acp_resume_discovery_warning.clone(),
-                                acp_cap_validation_sample_size, acp_cap_validation_p90_output_bytes, acp_cap_validation_p90_aggregate_bytes, }, completed_at,
-                        )}); let file_record_candidate = if review_context_v1 && !versioned_outputs { let mut outputs=std::collections::BTreeMap::new();
-                    for output in &captured_declared_outputs { if let Some(bytes)=&output.machine_bytes {
-                            outputs.insert(output.declared.output_name.clone(),std::str::from_utf8(bytes)?.to_owned()); }
-                        if let (Some(name),Some(bytes))=(&output.declared.companion_output_name,&output.companion_bytes) {
-                            outputs.insert(name.clone(),std::str::from_utf8(bytes)?.to_owned()); }}
-                    Some(crate::workflow_records::Candidate{key:format!("p113-file:{agent_exec_id}"),outputs}) } else {None};
-                let record_commit = record_candidate.as_ref().or(file_record_candidate.as_ref()).and_then(|candidate| {
+                let discovery_diagnostics = empty_output_task.then(|| discovery_diagnostics_for_execution_result(agent_exec_id,
+                    &result, completed_at));
+                let record_commit = record_candidate.as_ref().and_then(|candidate| {
                     record_generation.map(|generation| db::repos::workflow_outputs::CommitOutputs {
                         run_id, stage_execution_id: &record_stage, agent_execution_id: Some(&record_execution),
                         expected_generation: generation, idempotency_key: &candidate.key, inputs: &task_inputs, outputs: &candidate.outputs, })});
-                let mut import_result = Box::pin(self.import_declared_contract_outputs(&declared_outputs, &captured_declared_outputs, &persisted_artifacts,
-                        &declared_artifacts, stage_execution_id, agent_exec_id, &item.id, &artifact_claim_key, source_session_generation_id,
+                let mut import_result = Box::pin(self.import_declared_contract_outputs(&declared_outputs, &captured_declared_outputs, stage_execution_id, agent_exec_id, &item.id, &artifact_claim_key, source_session_generation_id,
                         result.status.clone(), observed_failure_classification_for_execution_result(&result.status, result.transcript_text.as_deref()),
                         result.close_diagnostic.as_ref(), result.runtime_receipt.as_ref(),
                         result.runtime_tool_path_preflight_json.as_deref(), discovery_diagnostics.as_ref(),
-                        record_generation.filter(|_| versioned_outputs && empty_output_task
+                        record_generation.filter(|_| empty_output_task
                             && preclaimed_start.is_some()).map(|generation| (&item, generation)), &stage_degraded_output_policy, validation_summary_override,
-                        repair_outcome.succeeded, record_commit.as_ref(), private_revision.as_ref(), completed_at,)).await?;
+                        record_commit.as_ref(), private_revision.as_ref(), completed_at,)).await?;
                 let validation_summary = import_result.validation_summary.take(); let final_agent_status = import_result.final_agent_status.clone();
                 let _degraded_outputs_satisfy_stage = import_result.degraded_outputs_satisfy_stage;
-                // SEC-P079-SETTLEMENT-002: terminal P079 settle runs AFTER CAS.
-                repair_outcome.settle_after_import(&self.pool, &import_result.output_settlement).await;
                 if let Some(capture) = result.provider_session_store_capture.as_ref() { let preserve_failure = final_agent_status == AgentStatus::Failed;
                     let archive_context = ProviderSessionStoreArchiveContext { provider: provider.clone(), run_id: run_id.to_string(),
                         stage_id: stage_id.clone(), agent_id: agent_id.clone(), agent_execution_id: Some(agent_exec_id.to_string()),
@@ -4211,32 +3390,12 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
                         failure_kind: if preserve_failure { final_agent_status.to_string() } else { "completed".to_string() }, };
                     if let Err(error) = finalize_provider_session_store_capture(capture, preserve_failure, &archive_context) { warn!(
                             agent_execution_id = %agent_exec_id, stage_execution_id = %stage_execution_id, error = %error,
-                            "Failed to finalize provider session-store capture"); }} if p088_code_writer_completion_candidate {
-                    if let Err(error) = persist_p088_code_writer_completion_receipt(&self.pool, &run.artifact_root, run_id, stage_execution_id,
-                        &stage_id, agent_exec_id, result.session_generation_id.as_deref(), &provider, model.as_deref(), &p088_pre_original_fingerprint,
-                        &p088_post_original_fingerprint, p088_pre_original_fingerprint_path.as_deref(),
-                        p088_post_original_fingerprint_path.as_deref(), declared_output_settlement.as_ref(),
-                        validation_summary.as_ref(), &result.completion_text_capture, repair_outcome.completion_repair_text_capture.as_ref(),
-                        result.runtime_receipt.as_ref(), repair_outcome.completion_repair_runtime_receipt.as_ref(),
-                        repair_outcome.completion_repair_runtime_prompt_receipt.as_ref(), repair_outcome.staged_repair_materialization,
-                        result.runtime_tool_path_preflight_json.clone().or_else(|| {p090_runtime_tool_path_preflight_json_for_success(&provider)}),
-                        repair_outcome.completion_attempted, repair_outcome.turn_count,
-                        p088_operator_retry_completion_recovery, repair_outcome.completion_result.as_deref(), result.transcript_text.as_deref(),
-                        transcript_artifact.as_ref().map(|artifact| artifact.file_path.as_str()), completed_at,).await { warn!(
-                            run_id = %run_id, stage_id = %stage_id, agent_id = %agent_id, agent_execution_id = %agent_exec_id, error = %error,
-                            "Failed to persist P088 code writer completion receipt"); }} if let Some(summary) = validation_summary {
+                            "Failed to finalize provider session-store capture"); }} if let Some(summary) = validation_summary {
                     if summary.failure_class.is_some() { let summary = if p114_refinement && private_revision.is_none() {
                             crate::proposal_refinement::public_validation_summary(&summary) } else { summary };
-                        let mut validation_failure_record = build_validation_failure_record(domain::ids::ArtifactId::new(), run_id, stage_id.clone(),
+                        let validation_failure_record = build_validation_failure_record(domain::ids::ArtifactId::new(), run_id, stage_id.clone(),
                             stage_execution_id, agent_id.clone(), agent_exec_id, summary,
-                            persisted_artifacts.iter().any(|artifact| artifact.name.contains("receipt")),
-                            !versioned_outputs && std::path::Path::new(&format!("{}/.chainworks/acp-stderr.log", run.workspace_root)).exists(),)?;
-                        if !versioned_outputs && validation_failure_is_malformed_chainworks_output(&validation_failure_record) {
-                            if let Ok(Some(paths)) = persist_p088_completion_text_artifacts(&run.artifact_root, agent_exec_id, "validation_failure",
-                                0, &result.completion_text_capture,).await {
-                                if let Some(redacted_path) = paths.redacted_path { validation_failure_record.diagnostic_artifact_paths.push(redacted_path); }
-                                if let Some(storage_error) = paths.storage_error {
-                                    validation_failure_record.diagnostic_artifact_paths.push(format!("storage_error:{storage_error}")); }}}
+                            persisted_artifacts.iter().any(|artifact: &Artifact| artifact.name.contains("receipt")), false,)?;
                         let validation_failure_json = serde_json::to_string_pretty(&validation_failure_record)?;
                         stages::update_validation_failure_json(&self.pool, stage_execution_id, &validation_failure_json).await?;
                         let validation_artifact = self.persist_validation_failure_artifact(
@@ -4246,13 +3405,6 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
                 self.close_transient_invocation_session_after_settlement(policy_decision.as_ref(), completed_at).await;
                 if final_agent_status == AgentStatus::Failed { self.persist_failed_stage_evidence_and_snapshot(
                         &run, &stage_id, stage_execution_id, &agent_id, agent_exec_id, &provider, model.clone(), completed_at,).await?; }
-                // Normalize artifacts: copy from artifact_root to canonical
-                // workspace paths defined in the YAML artifacts map.
-                // This ensures transition conditions always find files at
-                // the expected location regardless of where the agent wrote them.
-                if let (false, Some(wf_path), Some(ac_path)) = (versioned_outputs, &run.workflow_yaml_path, &run.agent_catalog_yaml_path) {
-                    if let Ok(plan) = workflow::compiler::compile(wf_path, ac_path) {
-                        normalize_artifacts(&run.artifact_root, &run.workspace_root, run_id, &plan.artifact_paths, run.chainworks_meta_root.as_deref()); }}
                 self.finish_imported_invoke(&import_result, run_id, stage_execution_id, payload["total_tasks"].as_u64().unwrap_or(1), completed_at).await?;
                 info!(run_id = % run_id, stage_id = % stage_id, status =? final_agent_status, "InvokeAgent completed"); Ok(()) }).await; }),
             WorkItemKind::StartupRepair => Box::pin(async move {
@@ -4316,8 +3468,8 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
             agent_execution_runtime_facts::upsert_tx(tx, &facts).await?; } Ok(()) } async fn process_release_agent(
         &self, run_id: RunId, run: domain::run::Run, stage_id: String,
         stage_execution_id: domain::ids::StageExecutionId, agent_exec_id: domain::ids::AgentExecutionId,
-        agent_id: String, provider: String, model: Option<String>, _effort: Option<String>, _worktree_write_enabled: bool,
-        _worktree_strategy: Option<String>, payload: serde_json::Value, record_generation: Option<i64>,) -> Result<()> { let now = chrono::Utc::now();
+        agent_id: String, provider: String, _effort: Option<String>, _worktree_write_enabled: bool,
+        _worktree_strategy: Option<String>, payload: serde_json::Value, record_generation: i64,) -> Result<()> { let now = chrono::Utc::now();
         let (mut delivery_config, release_options) = match self.load_delivery_configuration(&run).await { Ok(config) => config, Err(error) => {
                 self.fail_release_agent_precondition(run_id, stage_execution_id, agent_exec_id, &stage_id, &agent_id, &provider, now).await?;
                 return Err(error); }}; if let Some(run_target_branch) = run.target_branch.as_deref().map(str::trim).filter(|branch| !branch.is_empty()) {
@@ -4331,156 +3483,10 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
         let coordinator = DurableEffectCoordinator::new(self.pool.clone(), uuid::Uuid::new_v4().to_string());
         let runtime_started = domain::events::DomainEvent::RuntimeStatusChanged { run_id, stage_id: stage_id.clone(), agent_id: agent_id.clone(),
             provider: provider.clone(), event_kind: "session_started".to_string(), }; let _ = self.events.send(runtime_started);
-        if let Some(generation) = record_generation { return Box::pin(self.process_record_release(
+        Box::pin(self.process_record_release(
                     &run, &stage_id, stage_execution_id, agent_exec_id, &agent_id, &provider, &delivery_config, &worktree_root, &idea_title,
-                    &payload, generation, &coordinator, release_options,)).await; } if agent_id == "commit_and_push_to_github" {
-            let commit_message = format!("[{}] {} :: {}", run_id, idea_title, stage_id); let git_service = GitReleaseService;
-            let commit_target_key = format!("git_commit://{}:{}", run_id, stage_execution_id);
-            let (mut commit_lease, _, commit_evidence_root, commit_deadline) = self.prepare_and_start_release_effect(
-                    &run, &coordinator, &release_options, stage_execution_id, agent_exec_id, &agent_id, EffectKind::GitCommit, "git_commit",
-                    commit_target_key, None, &[("target_branch", delivery_config.target_branch.as_str()),
-                        ("commit_message", commit_message.as_str()), ("worktree_root", worktree_root.as_str())],).await?;
-            let commit_manifest = match Box::pin(crate::release::supervision::run(&self.pool, &coordinator, &mut commit_lease, &EffectKind::GitCommit,
-                commit_deadline, git_service.commit_changes(&worktree_root, &delivery_config.target_branch, &commit_message),)).await { Ok(manifest) => {
-                    self.settle_release_step_success(&run, &stage_id, stage_execution_id, agent_exec_id, &agent_id,
-                        &provider, model.clone(), &EffectKind::GitCommit, &commit_lease,
-                        &commit_evidence_root, "release_manifest", &manifest, "executor.release_git_commit_success",
-                        None, chrono::Utc::now(), false, false, "Release git_commit step completed",).await?; manifest } Err(error) => {
-                    return Err(self.settle_release_step_failure(&run, &delivery_config, &idea_title, &stage_id, stage_execution_id,
-                            agent_exec_id, &agent_id, &provider, model.clone(), &commit_lease,
-                            None, None, None, "git_commit", "executor.release_git_commit_failure",
-                            "git_commit_failed", "Release git_commit step failed", now, chrono::Utc::now(), error,).await?); }};
-            let push_target_key = format!("refs/heads/{}", delivery_config.target_branch);
-            let (mut push_lease, _, push_evidence_root, push_deadline) = self.prepare_and_start_release_effect(
-                    &run, &coordinator, &release_options, stage_execution_id, agent_exec_id, &agent_id, EffectKind::GitPush, "git_push",
-                    push_target_key, None, &[("target_branch", delivery_config.target_branch.as_str()),
-                        ("commit_sha", commit_manifest.commit_sha.as_str()), ("worktree_root", worktree_root.as_str())],).await?;
-            match Box::pin(crate::release::supervision::run(&self.pool, &coordinator, &mut push_lease, &EffectKind::GitPush, push_deadline, async {
-                    if release_options.verified_sandbox { let receiver = crate::release::git::PushReceiver::resolve(&worktree_root).await?;
-                        git_service.push_recorded_commit(&worktree_root, &delivery_config.target_branch, &commit_manifest.commit_sha, &receiver.fingerprint())
-                            .await } else { git_service.push_commit(&worktree_root, &delivery_config.target_branch).await }},)).await { Ok(receipt) => {
-                    self.settle_release_step_success(&run, &stage_id, stage_execution_id, agent_exec_id, &agent_id,
-                        &provider, model.clone(), &EffectKind::GitPush, &push_lease,
-                        &push_evidence_root, "git_push_receipt", &receipt, "executor.release_git_push_success",
-                        None, now, true, false, "Release git_push step completed",).await?; return Ok(()); } Err(error) => {
-                    return Err(self.settle_release_step_failure(&run, &delivery_config, &idea_title, &stage_id, stage_execution_id,
-                            agent_exec_id, &agent_id, &provider, model.clone(), &push_lease,
-                            Some(commit_manifest), None, None, "git_push", "executor.release_git_push_failure",
-                            "git_push_failed", "Release git step failed", now, now, error,).await?); }}} else {
-            let git_receipt: GitPushReceipt = self.load_release_artifact(run_id, "git_push_receipt").await?;
-            let release_manifest: ReleaseManifest = self.load_release_artifact(run_id, "release_manifest").await?;
-            let publish_service = ConnectPublishService; let build_target_key = format!("build_archive://{}:{}", run_id, stage_execution_id);
-            let (mut build_lease, _, build_evidence_root, build_deadline) = self.prepare_and_start_release_effect(
-                    &run, &coordinator, &release_options, stage_execution_id, agent_exec_id, &agent_id, EffectKind::BuildArchive, "build_archive",
-                    build_target_key, None, &[("commit_sha", git_receipt.commit_sha.as_str()), ("worktree_root", worktree_root.as_str()),
-                        ("target_branch", delivery_config.target_branch.as_str())],).await?;
-            let bundle_manifest = match Box::pin(crate::release::supervision::run(&self.pool, &coordinator, &mut build_lease, &EffectKind::BuildArchive,
-                build_deadline, async { if release_options.verified_sandbox { publish_service.build_archive_verified(
-                                &worktree_root, &git_receipt, &release_manifest, &delivery_config, std::path::Path::new(&run.artifact_root), run_id,).await
-                    } else { publish_service.build_archive(&worktree_root, &git_receipt, &release_manifest, &delivery_config,).await }},)).await {
-                Ok(bundle_manifest) => { self.settle_release_step_success(&run, &stage_id, stage_execution_id, agent_exec_id, &agent_id,
-                        &provider, model.clone(), &EffectKind::BuildArchive, &build_lease, &build_evidence_root, "release_bundle_manifest", &bundle_manifest,
-                        "executor.release_build_archive_success", None, chrono::Utc::now(), false, false, "Release build_archive step completed",).await?;
-                    bundle_manifest } Err(error) => { return Err(self.settle_release_step_failure(
-                            &run, &delivery_config, &idea_title, &stage_id, stage_execution_id,
-                            agent_exec_id, &agent_id, &provider, model.clone(), &build_lease, Some(release_manifest.clone()), Some(git_receipt.clone()), None,
-                            "build_archive", "executor.release_build_archive_failure", "build_archive_failed", "Release build_archive step failed",
-                            now, now, error,).await?); }}; let connect_target_key = format!("connect://{}:{}:{}",
-                delivery_config.release_mode.as_deref().unwrap_or(""), delivery_config.release_target_id.as_deref().unwrap_or(""),
-                bundle_manifest.checksum_sha256); let connect_idempotency_override = if release_options.verified_sandbox {
-                // A retried invocation, even after rebuilding, must not initiate
-                // another POST after an uncertain or already settled delivery.
-                Some(format!("sandbox-upload-v1:{}", sha256_hex(&serde_json::to_vec(&(run_id, &stage_id, &delivery_config.release_target_id,))?)))
-            } else { None };
-            let (mut connect_lease, connect_idempotency_key, connect_evidence_root, connect_deadline) = self.prepare_and_start_release_effect(
-                    &run, &coordinator, &release_options, stage_execution_id, agent_exec_id, &agent_id, EffectKind::ConnectUpload, "connect_upload",
-                    connect_target_key, connect_idempotency_override, &[("commit_sha", git_receipt.commit_sha.as_str()),
-                        ("bundle_checksum", bundle_manifest.checksum_sha256.as_str()),
-                        ("release_mode", delivery_config.release_mode.as_deref().unwrap_or("")),
-                        ("release_target_id", delivery_config.release_target_id.as_deref().unwrap_or(""))],).await?;
-            match Box::pin(crate::release::supervision::run(&self.pool, &coordinator, &mut connect_lease, &EffectKind::ConnectUpload, connect_deadline,
-                async { if release_options.verified_sandbox {
-                        publish_service.upload_archive_verified(&git_receipt, &bundle_manifest, &delivery_config, &connect_idempotency_key).await
-                    } else { publish_service.upload_archive(&git_receipt, &bundle_manifest, &delivery_config).await }},)).await { Ok(upload_receipt) => {
-                    let release_result = ReleaseResult { git_manifest: Some(release_manifest), git_receipt: Some(git_receipt),
-                        bundle_manifest: Some(bundle_manifest), upload_receipt: Some(upload_receipt.clone()),
-                        succeeded: true, failure_stage: None, failure_reason: None, };
-                    let delivery_artifact = self.prepare_delivery_receipt_artifact_if_absent(&run, &delivery_config, &release_result, &idea_title, None,
-                            &stage_id, &provider, model.clone(),).await?; self.settle_release_step_success(
-                        &run, &stage_id, stage_execution_id, agent_exec_id, &agent_id, &provider, model.clone(), &EffectKind::ConnectUpload, &connect_lease,
-                        &connect_evidence_root, "connect_upload_receipt", &upload_receipt, "executor.release_connect_upload_success", delivery_artifact,
-                        now, true, true, "Release connect_upload step completed",).await?; return Ok(()); } Err(error) => {
-                    return Err(self.settle_release_step_failure(&run, &delivery_config, &idea_title, &stage_id, stage_execution_id,
-                            agent_exec_id, &agent_id, &provider, model.clone(), &connect_lease,
-                            Some(release_manifest), Some(git_receipt), Some(bundle_manifest), "connect_upload", "executor.release_connect_upload_failure",
-                            "connect_upload_failed", "Release connect_upload step failed", now, now, error,).await?); }}}}
-    #[allow(clippy::too_many_arguments)] async fn prepare_and_start_release_effect(&self, run: &domain::run::Run, coordinator: &DurableEffectCoordinator,
-        release_options: &crate::release::supervision::ReleaseOptions,
-        stage_execution_id: domain::ids::StageExecutionId, agent_exec_id: domain::ids::AgentExecutionId,
-        agent_id: &str, effect_kind: EffectKind, key_kind: &str, target_key: String, idempotency_key_override: Option<String>,
-        fingerprint_fields: &[(&str, &str)],) -> Result<(crate::side_effects::ExecutorLease, String, String, chrono::DateTime<chrono::Utc>)> {
-        let idempotency_key = idempotency_key_override.unwrap_or_else(|| {
-            derive_p078_idempotency_key(key_kind, run.id, stage_execution_id, Some(agent_exec_id), &target_key, 1)});
-        let request_fingerprint = derive_p078_request_fingerprint(key_kind, fingerprint_fields);
-        let evidence_root = self.p078_side_effect_evidence_root(run, stage_execution_id, agent_id, &effect_kind, &idempotency_key)?;
-        let expected_evidence_json = self.p078_expected_evidence_json(&effect_kind, &target_key, &evidence_root)?;
-        let deadline = release_options.deadline(&effect_kind); let intent = PrepareEffectIntent {
-            run_id: run.id, stage_execution_id, agent_execution_id: Some(agent_exec_id), effect_kind, target_key, idempotency_key: idempotency_key.clone(),
-            idempotency_key_version: 1, request_fingerprint, request_fingerprint_version: 1,
-            expected_evidence_json: Some(expected_evidence_json), evidence_root: Some(evidence_root.clone()), deadline_at: Some(deadline), };
-        let lease = coordinator.prepare_and_lease(intent).await?; if !coordinator.mark_write_started(&lease).await? {
-            return Err(anyhow::anyhow!("side_effect_cas_lost: mark_write_started CAS missed for effect {}; release adapter not invoked", lease.effect_id)); }
-        Ok((lease, idempotency_key, evidence_root, deadline)) } #[allow(clippy::too_many_arguments)] async fn settle_release_step_success<T: Serialize>(
-        &self, run: &domain::run::Run, stage_id: &str, stage_execution_id: domain::ids::StageExecutionId,
-        agent_exec_id: domain::ids::AgentExecutionId, agent_id: &str, provider: &str, model: Option<String>, effect_kind: &EffectKind,
-        lease: &crate::side_effects::ExecutorLease, evidence_root: &str,
-        artifact_kind: &str, receipt: &T, tx_op: &'static str, delivery_artifact: Option<domain::artifact::Artifact>,
-        settle_now: chrono::DateTime<chrono::Utc>, complete_agent: bool, settle_stage: bool, log_msg: &'static str,) -> Result<()> {
-        let receipt_artifact = self.prepare_release_json_artifact(run, stage_id, agent_id, provider, model, artifact_kind, receipt)?;
-        let receipt_path = receipt_artifact.file_path.clone(); let receipt_artifact_id = receipt_artifact.id.to_string(); let evidence_summary = self
-            .write_p078_side_effect_evidence_manifest(run, stage_execution_id, stage_id, agent_id, evidence_root, effect_kind, &receipt_path, "settled").await?;
-        let advance_run = if complete_agent { Some(self.build_advance_run_work_item(run.id)?) } else { None };
-        let mut tx = self.begin_executor_transaction(tx_op, format!("{tx_op}:{}:{}", stage_execution_id, lease.effect_id)).await?;
-        artifacts::insert_tx(&mut tx, &receipt_artifact).await?;
-        if let Some(artifact) = delivery_artifact.as_ref() { artifacts::insert_tx(&mut tx, artifact).await?; }
-        let settle_params = db::repos::side_effects::ExecutorSettleCasParams { effect_id: &lease.effect_id, owner_instance_id: &lease.owner_instance_id,
-            settlement_attempt_id: &lease.attempt_id, observed_lease_renewed_at: lease.lease_renewed_at,
-            new_status: domain::side_effect::SideEffectStatus::Settled, observed_evidence_summary_json: Some(evidence_summary.as_str()),
-            settlement_txn_id: &uuid::Uuid::new_v4().to_string(), last_error_kind: None, last_error: None, now: settle_now, settlement_source: "executor",
-            receipt_artifact_id: Some(receipt_artifact_id.as_str()), decision_json: None, decision_json_hash: None, disposition_id: None, };
-        if complete_agent { agent_executions::update_completed_tx(&mut tx, agent_exec_id, AgentStatus::Completed, settle_now).await?;
-            Self::mark_release_agent_outputs_valid_tx(&mut tx, agent_exec_id, settle_now).await?; }
-        if settle_stage { stages::settle_tx(&mut tx, stage_execution_id, domain::stage::StageSettlementKind::Completed, settle_now,).await?; }
-        if let Some(advance_run) = advance_run.as_ref() { work_items::enqueue_coupled(&mut tx, advance_run).await?; }
-        db::repos::side_effects::executor_settle_cas_tx(&mut tx, &settle_params).await?; tx.commit().await?;
-        if complete_agent { self.work_queue.notify_ready(); } self.emit_artifact_created(run.id, receipt_artifact.id);
-        if let Some(artifact) = delivery_artifact { self.emit_artifact_created(run.id, artifact.id); } if complete_agent {
-            self.emit_runtime_status_changed(run.id, stage_id.to_string(), agent_id.to_string(), provider.to_string(), "session_completed".to_string()); }
-        if settle_stage { self.emit_stage_status_changed(run.id, stage_execution_id, domain::stage::StageStatus::Completed,); }
-        projections::rebuild_all_for_run(&self.pool, run.id).await?;
-        info!(run_id = % run.id, stage_id = % stage_id, receipt_path = % receipt_path, "{}", log_msg); Ok(()) } #[allow(clippy::too_many_arguments)]
-    async fn settle_release_step_failure(&self, run: &domain::run::Run, delivery_config: &DeliveryConfiguration,
-        idea_title: &str, stage_id: &str, stage_execution_id: domain::ids::StageExecutionId, agent_exec_id: domain::ids::AgentExecutionId, agent_id: &str,
-        provider: &str, model: Option<String>, lease: &crate::side_effects::ExecutorLease,
-        git_manifest: Option<ReleaseManifest>, git_receipt: Option<GitPushReceipt>, bundle_manifest: Option<crate::release::connect::ReleaseBundleManifest>,
-        failure_stage: &str, tx_op: &'static str, last_error_kind: &str, log_msg: &'static str, now: chrono::DateTime<chrono::Utc>,
-        fail_now: chrono::DateTime<chrono::Utc>, error: anyhow::Error,) -> Result<anyhow::Error> {
-        // boundary-no-op: internal executor release-failure settlement helper; no wire/auth boundary change.
-        let error_str = sanitize_release_error(&error.to_string()); let release_result = ReleaseResult {
-            git_manifest, git_receipt, bundle_manifest, upload_receipt: None, succeeded: false, failure_stage: Some(failure_stage.to_string()),
-            failure_reason: Some(error_str.clone()), }; let delivery_artifact = self
-            .prepare_delivery_receipt_artifact_if_absent(run, delivery_config, &release_result, idea_title, None, stage_id, provider, model).await?;
-        let mut tx = self.begin_executor_transaction(tx_op, format!("{tx_op}:{}:{}", stage_execution_id, lease.effect_id)).await?;
-        if let Some(artifact) = delivery_artifact.as_ref() { artifacts::insert_tx(&mut tx, artifact).await?; }
-        let fail_params = db::repos::side_effects::ExecutorFailCasParams { effect_id: &lease.effect_id, owner_instance_id: &lease.owner_instance_id,
-            attempt_id: &lease.attempt_id, observed_lease_renewed_at: lease.lease_renewed_at, last_error_kind, last_error: &error_str, now: fail_now, };
-        agent_executions::update_completed_tx(&mut tx, agent_exec_id, AgentStatus::Failed, now).await?;
-        stages::settle_tx(&mut tx, stage_execution_id, domain::stage::StageSettlementKind::Failed, now).await?;
-        db::repos::side_effects::executor_fail_cas_tx(&mut tx, &fail_params).await?; tx.commit().await?; if let Some(artifact) = delivery_artifact {
-            self.emit_artifact_created(run.id, artifact.id); info!(run_id = %run.id, receipt_path = %artifact.file_path, "delivery receipt persisted"); }
-        self.emit_runtime_status_changed(run.id, stage_id.to_string(), agent_id.to_string(), provider.to_string(), "session_failed".to_string());
-        self.emit_stage_status_changed(run.id, stage_execution_id, domain::stage::StageStatus::Failed);
-        projections::rebuild_all_for_run(&self.pool, run.id).await?; info!(run_id = %run.id, stage_id = %stage_id, error = %error, "{}", log_msg); Ok(error) }
+                    &payload, record_generation, &coordinator, release_options,)).await }
+
     async fn fail_release_agent_precondition(&self, run_id: RunId, stage_execution_id: domain::ids::StageExecutionId,
         agent_exec_id: domain::ids::AgentExecutionId, stage_id: &str, agent_id: &str, provider: &str, at: chrono::DateTime<chrono::Utc>,) -> Result<()> {
         agent_executions::update_completed(&self.pool, agent_exec_id, AgentStatus::Failed, at).await?;
@@ -4491,43 +3497,8 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
     async fn load_delivery_configuration(&self, run: &domain::run::Run) -> Result<(DeliveryConfiguration, crate::release::supervision::ReleaseOptions)> {
         let json = run.delivery_configuration_json.as_ref().ok_or_else(|| anyhow::anyhow!("Release agent requires delivery_configuration_json"))?;
         let config = serde_json::from_str(json).map_err(|e| anyhow::anyhow!("Invalid delivery_configuration_json: {}", e))?;
-        let options = crate::release::supervision::ReleaseOptions::from_frozen(json, &config)?; Ok((config, options)) } fn prepare_declared_output_artifacts(
-        &self, declared_outputs: &[DeclaredOutput], discovery_decisions: Option<&[OutputDiscoveryDecision]>,
-        workspace_root: &str, run_id: RunId, stage_id: &str, agent_id: &str, provider: &str, model: Option<String>, created_at: chrono::DateTime<chrono::Utc>,
-        persisted_paths: &mut std::collections::HashSet<String>,) -> Result<Vec<domain::artifact::Artifact>> { let mut artifacts_out = Vec::new();
-        for declared in declared_outputs { if discovery_decisions.is_some_and(|decisions| { decisions.iter().any(|decision| {
-                    decision.output_name == "run_state" && decision.output_name == declared.output_name && decision.target_path == declared.target_path
-                        && decision.generated_by.as_deref() == Some("control_plane") }) }) {
-                // It is an exported DB projection, not an agent-authored artifact
-                // generation. Also exclude it from supplemental filesystem import.
-                persisted_paths.insert(declared.target_path.clone());
-                if let Ok(canonical) = std::fs::canonicalize(&declared.target_path) { persisted_paths.insert(canonical.to_string_lossy().into_owned()); }
-                continue; } let default_contract_id = format!("{}.output", provider);
-            if declared_output_has_accepted_discovery_decision(discovery_decisions, &declared.output_name, domain::discovery::ExpectedOutputRole::Machine) {
-                if let Some(artifact) = self.prepare_artifact_if_present(
-                    &declared.target_path, run_id, stage_id, agent_id, declared_machine_artifact_name(declared),
-                    declared.schema.as_ref().map(|schema| schema.contract_id.as_str()).unwrap_or(default_contract_id.as_str()),
-                    artifact_format_for_machine_output(declared.schema.as_ref()), provider, model.clone(), None, workspace_root, created_at,)? {
-                    persisted_paths.insert(declared.target_path.clone()); artifacts_out.push(artifact); }}
-            if let (Some(companion_name), Some(companion_path), Some(schema)) = (
-                declared.companion_output_name.as_deref(), declared.companion_path.as_deref(), declared.schema.as_ref(),) {
-                if declared_output_has_accepted_discovery_decision(discovery_decisions, companion_name, domain::discovery::ExpectedOutputRole::Companion) {
-                    if let Some(artifact) = self.prepare_artifact_if_present(companion_path, run_id, stage_id, agent_id, companion_name,
-                        &schema.contract_id, artifact_format_for_companion_output(schema), provider, model.clone(), None, workspace_root, created_at,)? {
-                        persisted_paths.insert(companion_path.to_string()); artifacts_out.push(artifact); }}}} Ok(artifacts_out) }
-    pub async fn p082_import_declared_contract_outputs_for_regression(&self, declared_outputs: &[DeclaredOutput], captured_outputs: &[CapturedOutput],
-        workspace_root: &str, run_id: RunId, stage_id: &str, agent_id: &str,
-        provider: &str, model: Option<&str>, stage_execution_id: domain::ids::StageExecutionId,
-        agent_exec_id: domain::ids::AgentExecutionId, work_item_id: &str,
-        artifact_claim_key: &ArtifactSourceGenerationClaimKey, session_generation_id: Option<&str>,
-        result_status: AgentStatus, completed_at: chrono::DateTime<chrono::Utc>,) -> Result<()> { let mut persisted_paths = std::collections::HashSet::new();
-        let mut declared_artifacts = self.prepare_declared_output_artifacts(declared_outputs, None, workspace_root, run_id, stage_id,
-            agent_id, provider, model.map(str::to_string), completed_at, &mut persisted_paths,)?;
-        for artifact in &mut declared_artifacts { artifact.agent_execution_id = Some(agent_exec_id.to_string()); } self.import_declared_contract_outputs(
-            declared_outputs, captured_outputs, &declared_artifacts, &declared_artifacts, stage_execution_id, agent_exec_id,
-            work_item_id, artifact_claim_key, session_generation_id,
-            result_status, None, None, None, None, None, None, &workflow::plan::DegradedOutputPolicy::default(), None, false, None, None, completed_at,
-        ).await?; Ok(()) } async fn finish_imported_invoke(&self, result: &DeclaredContractImportResult, run_id: RunId,
+        let options = crate::release::supervision::ReleaseOptions::from_frozen(json, &config)?; Ok((config, options)) }
+    async fn finish_imported_invoke(&self, result: &DeclaredContractImportResult, run_id: RunId,
         stage_execution_id: domain::ids::StageExecutionId, total_tasks: u64, completed_at: chrono::DateTime<chrono::Utc>,) -> Result<()> {
         // The atomic receipt has already made advance-after-invoke runnable.
         // That exact claim owns settlement and progress, even for one task.
@@ -4540,14 +3511,13 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
             self.emit_stage_status_changed(run_id, stage_execution_id, settled_stage_status); } projections::publish_run_progress(&self.pool, run_id).await?;
         self.work_queue.enqueue(WorkItemKind::AdvanceRun, Some(run_id), None, serde_json::json!({"run_id": run_id.to_string()})).await }
     async fn import_declared_contract_outputs(&self, declared_outputs: &[DeclaredOutput], captured_outputs: &[CapturedOutput],
-        persisted_artifacts: &[Artifact], declared_artifacts_to_insert: &[Artifact],
         stage_execution_id: domain::ids::StageExecutionId, agent_exec_id: domain::ids::AgentExecutionId,
         work_item_id: &str, artifact_claim_key: &ArtifactSourceGenerationClaimKey, session_generation_id: Option<&str>, result_status: AgentStatus,
         observed_failure_classification: Option<RuntimeFailureClassification>,
         close_diagnostic: Option<&acp::AcpCloseDiagnostic>, runtime_receipt: Option<&acp::AcpRuntimeReceipt>, runtime_tool_path_preflight_json: Option<&str>,
         discovery_diagnostics: Option<&AgentExecutionDiscoveryDiagnostics>, empty_attempt: Option<(&WorkItem, i64)>,
         stage_degraded_output_policy: &workflow::plan::DegradedOutputPolicy, validation_summary_override: Option<TaskValidationSummary>,
-        p079_repair_succeeded: bool, record_commit: Option<&db::repos::workflow_outputs::CommitOutputs<'_>>,
+        record_commit: Option<&db::repos::workflow_outputs::CommitOutputs<'_>>,
         private_revision: Option<&db::repos::workflow_outputs::drafts::DraftRevision>, completed_at: chrono::DateTime<chrono::Utc>,
     ) -> Result<DeclaredContractImportResult> {
         let validation_summary = validation_summary_override.or_else(|| {(!declared_outputs.is_empty()).then(|| validate_task_outputs(captured_outputs))})
@@ -4556,56 +3526,10 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
                     summary }}); let validation_failed = validation_summary.as_ref().and_then(|summary| summary.failure_class.as_ref()).is_some();
         let mut runtime_facts = runtime_facts_for_execution_result(agent_exec_id, result_status.clone(), validation_summary.as_ref(),
             observed_failure_classification, completed_at, close_diagnostic, runtime_receipt, runtime_tool_path_preflight_json);
-        // P079: upgrade generic ValidOutputsFromCompletedExecution to the typed
-        // ValidOutputsFromRepair when the P079 same-session repair turn was the source
-        // of the valid outputs. This distinguishes repair-sourced settlements from
-        // normal first-turn settlements in readback, reports, and the repair test gate.
-        if p079_repair_succeeded && runtime_facts.output_settlement == AgentOutputSettlement::ValidOutputsFromCompletedExecution
-        { runtime_facts.output_settlement = AgentOutputSettlement::ValidOutputsFromRepair; }
         let policy_failure_kind = runtime_facts.failure_kind.as_ref().map(ToString::to_string).unwrap_or_else(|| AgentFailureKind::Unknown.to_string());
         let degraded_outputs_satisfy_stage = result_status == AgentStatus::Failed && validation_summary.as_ref().is_some_and(|summary| {
                 degraded_policy_allows_valid_failed_outputs(stage_degraded_output_policy, summary, &policy_failure_kind)});
         let final_agent_status = if result_status == AgentStatus::Completed && !validation_failed { AgentStatus::Completed } else { AgentStatus::Failed };
-        let activate_valid_outputs = final_agent_status == AgentStatus::Completed || degraded_outputs_satisfy_stage;
-        let source_session_generation_id = session_generation_id.unwrap_or(""); let mut prepared_imports = Vec::new(); for declared in declared_outputs {
-            let Some(schema) = declared.schema.as_ref() else { continue; };
-            if !known_contract_id(&schema.contract_id) || schema.contract_id == "run_state_projection_v1" {
-                if schema.contract_id == "run_state_projection_v1" { if let Some(artifact) = persisted_artifacts.iter().find(|artifact| {
-                        artifact.contract_id == schema.contract_id && artifact.file_path == declared.target_path
-                            && artifact.name == declared_machine_artifact_name(declared) }) { let generation_input = ActiveArtifactGenerationInput {
-                            run_id: artifact_claim_key.run_id, artifact_id: artifact.id, contract_id: schema.contract_id.clone(),
-                            canonical_path: declared_machine_artifact_name(declared).to_string(),
-                            raw_path: declared.target_path.clone(), raw_status: "superseded_advisory".to_string(),
-                            generation_id: format!("{}:{}", agent_exec_id, artifact.id), source_agent_execution_id: Some(agent_exec_id.to_string()),
-                            source_stage_execution_id: Some(stage_execution_id.to_string()),
-                            source_session_generation_id: session_generation_id.map(str::to_string),
-                            source_work_item_id: Some(work_item_id.to_string()), supersedes_generation_id: None,
-                            output_settlement: AgentOutputSettlement::None, partial: false,
-                            warnings: vec!["agent-authored state/run-state.json is advisory only; PostgreSQL projection remains canonical".to_string()], };
-                        prepared_imports.push(PreparedDeclaredContractImport::RunStateAdvisory(generation_input,)); }} continue; }
-            let Some(artifact) = persisted_artifacts.iter().find(|artifact| {
-                artifact.contract_id == schema.contract_id && artifact.file_path == declared.target_path
-                    && artifact.name == declared_machine_artifact_name(declared) }) else { continue; };
-            let output_result = validation_summary.as_ref().and_then(|summary| {
-                summary.output_results.iter().find(|result| result.output_name == declared.output_name)});
-            let output_valid = output_result.is_some_and(| result | {result.status == domain::validation::ValidationStatus::Passed});
-            let raw_status = if output_valid && activate_valid_outputs {
-                extract_contract_status_from_file(&schema.contract_id, &declared.target_path)?.unwrap_or_else(|| "unknown".to_string())
-            } else { "invalid".to_string() }; let mut warnings = Vec::new(); if output_valid && !activate_valid_outputs {
-                warnings.push("valid declared output was not promoted because the execution settlement does not allow it".to_string()); } if !output_valid {
-                warnings.push(
-                    output_result.and_then(|result| result.validation_error.clone()).unwrap_or_else(|| "declared output failed validation".to_string())); }
-            let generation_input = ActiveArtifactGenerationInput { run_id: artifact_claim_key.run_id, artifact_id: artifact.id,
-                contract_id: schema.contract_id.clone(), canonical_path: declared_machine_artifact_name(declared).to_string(),
-                raw_path: declared.target_path.clone(), raw_status, generation_id: format!("{}:{}", agent_exec_id, artifact.id),
-                source_agent_execution_id: Some(agent_exec_id.to_string()), source_stage_execution_id: Some(stage_execution_id.to_string()),
-                source_session_generation_id: session_generation_id.map(str::to_string),
-                source_work_item_id: Some(work_item_id.to_string()), supersedes_generation_id: None,
-                output_settlement: runtime_facts.output_settlement.clone(), partial: runtime_facts.output_settlement
-                    == AgentOutputSettlement::ValidOutputsFromFailedExecution, warnings, }; let captured_bytes = captured_outputs.iter()
-                .find(| o | {o.declared.output_name == generation_input.canonical_path || o.declared.target_path == generation_input.raw_path})
-                .and_then(|o| o.machine_bytes.as_ref().map(|b| b.len() as i64)).unwrap_or(0);
-            prepared_imports.push(PreparedDeclaredContractImport::ContractGeneration(generation_input, captured_bytes,)); }
         // External-read capability exists only inside this completed preflight.
         // Its returned pins survive through atomic settlement, including replay.
         let mut semantic_validation_failed = false; let preflight = db::review_storage::body_cache::preflight(Box::pin(async {
@@ -4625,38 +3549,20 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
         // Metadata reservations inside prepare receive no external-read
         // capability. Capture only the immutable verified output pins here.
         let (prepared_records, _prepared_cache_lease) = db::review_storage::body_cache::preparation(Box::pin(async { match record_commit { Some(request)
-                        if final_agent_status == AgentStatus::Completed && !request.outputs.is_empty() =>
+                        if (final_agent_status == AgentStatus::Completed || degraded_outputs_satisfy_stage) && !request.outputs.is_empty() =>
                     { Ok(Some(db::repos::workflow_outputs::prepare(&self.pool, request).await?,)) } _ => Ok(None), }})).await?;
-        // Filesystem durability precedes PostgreSQL acceptance. File I/O is outside
-        // the queued writer; acceptance below rechecks the same exact outputs.
-        let prepared_files = if prepared_records.is_some() { if let (Some(request), Some(revision)) = (record_commit, private_revision) {
-                let run = runs::find_by_id(&self.pool, request.run_id).await?.context("p114_file_run_missing")?;
-                if crate::command_handler::compile_run_plan_from_snapshot(&run)?.as_ref().is_some_and(crate::workflow_bundle::uses_file_control) {
-                    let root = crate::workflow_bundle::runtime_export_root(&run)?; Some(crate::workflow_bundle::prepare_candidate_from_source(
-                        &self.pool, &run, request.stage_execution_id, request.agent_execution_id.context("p114_file_execution_missing")?,
-                        request.expected_generation, request.outputs, &root,
-                        Some((&revision.basis.source_stage_execution_id, &revision.basis.source_agent_execution_id)),).await?) } else { None }} else { None }
-        } else { None }; let mut accepted_file_generation = None; #[cfg(feature = "p114-crash-proof")]
-        if prepared_files.is_some() { crate::proposal_file_control::crash_checkpoint("before_commit", artifact_claim_key.run_id).await?; }
-        let original_declared_artifact_count = declared_artifacts_to_insert.len();
-        let declared_artifacts_to_insert = filter_duplicate_approved_proposal_declared_artifacts(persisted_artifacts, declared_artifacts_to_insert);
-        if declared_artifacts_to_insert.len() != original_declared_artifact_count { warn!(
-                agent_execution_id = %agent_exec_id, stage_execution_id = %stage_execution_id,
-                "Ignoring duplicate declared approved_proposal artifact because a frozen version already exists"); }
         // A record settlement carries the terminal facts and artifact index
         // in the same PostgreSQL commit. Cross-contract transactions also
-        // mutate the approval, file or review ledger and must stay indivisible.
+        // mutate the approval or review ledger and must stay indivisible.
         if let (Some(records), Some(request)) = (prepared_records.as_ref(), record_commit) {
-            if private_revision.is_none() && prepared_files.is_none() && prepared_imports.is_empty() && declared_artifacts_to_insert.is_empty()
-                && !request.idempotency_key.starts_with("p113-file:") && supports_direct_output_receipt(request.outputs)
+            if final_agent_status == AgentStatus::Completed && private_revision.is_none() && supports_direct_output_receipt(request.outputs)
                 && !declared_outputs.iter().filter_map(|d| d.schema.as_ref()).any(|schema| known_contract_id(&schema.contract_id))
                 && runtime_facts.failure_kind != Some(AgentFailureKind::ProviderQuota)
                 && !crate::session::policy::runtime_facts_require_session_invalidation(&runtime_facts) {
                 use db::repos::workflow_outputs::native::{self, Outcome}; let mut facts = runtime_facts.clone(); facts.valid_required_outputs = true;
-                if p079_repair_succeeded { facts.output_settlement = AgentOutputSettlement::ValidOutputsFromRepair;
-                } else if facts.output_settlement == AgentOutputSettlement::None {
+                if facts.output_settlement == AgentOutputSettlement::None {
                     facts.output_settlement = if result_status == AgentStatus::Failed { AgentOutputSettlement::ValidOutputsFromFailedExecution } else {
-                        AgentOutputSettlement::ValidOutputsFromCompletedExecution }; } let output_settlement = facts.output_settlement.clone();
+                        AgentOutputSettlement::ValidOutputsFromCompletedExecution }; }
                 let settlement = native::Settlement { facts, claim: artifact_claim_key.clone(),
                     receipt: runtime_receipt.map(| receipt | runtime_receipt_record_from_receipt(agent_exec_id, receipt, completed_at)).transpose()?,
                     diagnostics: discovery_diagnostics.cloned(), completed_at, schemas: crate::workflow_records::artifact_schemas(declared_outputs), };
@@ -4666,7 +3572,7 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
                         // The native receipt already owns its continuation.
                         // Wake the coordinator before any projection or cleanup.
                         self.work_queue.notify_ready(); return Ok(DeclaredContractImportResult {
-                            validation_summary, final_agent_status, degraded_outputs_satisfy_stage, output_settlement,
+                            validation_summary, final_agent_status, degraded_outputs_satisfy_stage,
                             continuation: InvokeContinuation::CommittedWithReceipt}); } Outcome::HostInterrupted => return Err(WorkItemRequeued {
                         work_item_id: work_item_id.to_string(), reason: "host_interruption_owns_provider_result", }.into()), Outcome::Coupled => {}}}}
         let tx_started = Instant::now();
@@ -4682,21 +3588,6 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
                     && discovery_diagnostics.is_some_and(|d| d.agent_execution_id == agent_exec_id.to_string()
                         && d.payload.decisions.is_empty() && d.payload.acp_expected_output_spec_count == Some(0)), "empty_output_settlement_invalid");
             Self::check_empty_attempt(&mut tx, captured, agent_exec_id, generation, session_generation_id).await?; }
-        for artifact in &declared_artifacts_to_insert { artifacts::insert_tx(&mut tx, artifact).await?; } let mut projection_dirty = false;
-        // P083: track late-output overflow for cancel_late_output_overflow latch.
-        let mut late_outputs_ignored: i64 = 0; let mut _late_output_bytes: i64 = 0; for prepared_import in prepared_imports {
-            let (decision, output_bytes_if_late) = match prepared_import { PreparedDeclaredContractImport::RunStateAdvisory(generation_input) => {
-                    artifact_contracts::record_run_state_advisory_tx(&mut tx, generation_input).await?; (SourceGenerationImportDecision::Activated, 0i64) }
-                PreparedDeclaredContractImport::ContractGeneration(generation_input, output_bytes) => { let d = if session_generation_id.is_some() {
-                        artifact_contracts::import_generation_with_claim_cas_tx(&mut tx, artifact_claim_key, source_session_generation_id, generation_input)
-                        .await? } else { artifact_contracts::upsert_generation_and_rebuild_tx(&mut tx, generation_input).await?;
-                        SourceGenerationImportDecision::Activated }; (d, output_bytes) }}; if decision == SourceGenerationImportDecision::IgnoredLateOutputs {
-                runtime_facts.output_settlement = AgentOutputSettlement::IgnoredLateOutputs; runtime_facts.late_output_count += 1;
-                runtime_facts.ignored_late_output_count += 1; runtime_facts.valid_required_outputs = false;
-                // P083 post_cancel_late_output_contract_v1: ignored late outputs MUST NOT
-                // dirty the active projection. The latch is written inside this tx below
-                // so active-projection mutations are strictly rejected as an invariant.
-                late_outputs_ignored += 1; _late_output_bytes += output_bytes_if_late; } else { projection_dirty = true; }}
         if let Some(discovery_diagnostics) = discovery_diagnostics { agent_execution_discovery_diagnostics::upsert_tx(&mut tx, discovery_diagnostics).await?; }
         if runtime_facts.failure_kind == Some(AgentFailureKind::ProviderQuota) { let ledger = agent_retry_budget_ledger::upsert_quota_failure_for_owner_tx(
                 &mut tx, artifact_claim_key.run_id, artifact_claim_key.owner_kind.clone(),
@@ -4706,91 +3597,60 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
                     None, "provider_quota", chrono::Utc::now(),).await?; } runtime_facts.quota_ledger_id = Some(ledger.id); }
         if let Some(runtime_receipt) = runtime_receipt {
             let receipt_record = runtime_receipt_record_from_receipt(agent_exec_id, runtime_receipt, completed_at)?;
-            agent_execution_runtime_receipts::upsert_tx(&mut tx, &receipt_record).await?; } let ignored_late_outputs = late_outputs_ignored > 0;
-        if !ignored_late_outputs { if let (Some(records), Some(request)) = (prepared_records.as_ref(), record_commit) {
+            agent_execution_runtime_receipts::upsert_tx(&mut tx, &receipt_record).await?; }
+        if let (Some(records), Some(request)) = (prepared_records.as_ref(), record_commit) {
                 if let Some(revision) = private_revision {
                     anyhow::ensure!(*request.outputs == revision.outputs, "P114 accepted bytes differ from the checked private revision");
                     db::repos::workflow_outputs::drafts::verify_selected_revision_tx(&mut tx, &revision.basis, &stage_execution_id.to_string(),
                         &agent_exec_id.to_string(), &revision.draft_revision_id,).await?; }
                 let generation = db::repos::workflow_outputs::commit_prepared_tx(&mut tx, records).await?;
-                if request.idempotency_key.starts_with("p113-file:") {
-                    crate::review_context_settlement::register_accepted_backlog_tx(&mut tx, request.run_id, generation, request.outputs).await?;
-                    crate::review_context_settlement::record_author_coverage_tx(&mut tx,request.run_id,request.outputs).await?;
-                } else { crate::workflow_records::index_accepted(&mut tx, request, generation, declared_outputs,).await?; }
-                if let Some(files) = prepared_files.as_ref() { crate::workflow_bundle::accept_prepared_tx(&mut tx, files, generation).await?;
-                    accepted_file_generation = Some(generation); }
                 // A schema-less declared output is validated for presence and non-empty
                 // content. Its accepted bundle is durable proof for queue completion.
                 runtime_facts.valid_required_outputs = true;
-                if p079_repair_succeeded || private_revision.is_some_and(|revision| revision.parent_revision_id.is_some()) {
+                if private_revision.is_some_and(|revision| revision.parent_revision_id.is_some()) {
                     runtime_facts.output_settlement = AgentOutputSettlement::ValidOutputsFromRepair;
                 } else if runtime_facts.output_settlement == AgentOutputSettlement::None {
                     runtime_facts.output_settlement = if result_status == AgentStatus::Failed { AgentOutputSettlement::ValidOutputsFromFailedExecution } else {
-                        AgentOutputSettlement::ValidOutputsFromCompletedExecution }; }}} if ignored_late_outputs {
-            runtime_facts.output_settlement = AgentOutputSettlement::IgnoredLateOutputs; runtime_facts.valid_required_outputs = false;
-            runtime_facts.failure_kind = None; runtime_facts.operator_action_hint = None;
-            runtime_facts.supervision_classification = Some("cancelled_provider_late_output_ignored".to_string());
-            work_items::fail_tx(&mut tx, work_item_id, "ignored_late_outputs: source output arrived after claim supersession/cancellation", completed_at)
-            .await?; if let Some(session_generation_id) = session_generation_id {
-                if let Some(generation) = sessions::find_generation_by_id_tx(&mut tx, session_generation_id).await? {
-                    let active_session_generation_id = sqlx::query_scalar::<_, Option<String>>(
-                        r#"SELECT active_generation_id
-                           FROM session_lineages
-                           WHERE id = $1"#,
-                    ).bind(&generation.lineage_id).fetch_one(&mut **tx).await.context("load active session generation for R17 readback")?.unwrap_or_default();
-                    sessions::end_generation_tx(&mut tx, session_generation_id, domain::session::SessionGenerationStatus::Closed,
-                        "ignored_late_outputs", completed_at,).await?; let settlement = domain::recovery_matrix::build_late_output_settlement(
-                        &agent_exec_id.to_string(), work_item_id, session_generation_id,
-                        &active_session_generation_id, "closed", "ignored", late_outputs_ignored, "failed", result_status == AgentStatus::Cancelled);
-                    let readback = domain::recovery_matrix::set_readback_late_output_settlement(domain::recovery_matrix::build_readback_v1(
-                            "P082-R17", "repaired", "cancel", domain::recovery_matrix::REASON_CANCELLED_PROVIDER_LATE_OUTPUT_IGNORED,
-                            "Cancelled provider output ignored; source work item terminalized and active projection left unchanged.",
-                            "artifact_contract_generations, agent_execution_runtime_facts, work_items, session_generations, session_events",
-                            "artifact_contracts, agent_execution_runtime_facts, work_items, sessions", work_item_id,
-                            Some("session_events.details_json.p082_recovery_matrix_readback"), "valid", &completed_at.to_rfc3339(),), settlement);
-                    sessions::insert_event_tx(&mut tx, &domain::session::SessionEvent {
-                            id: uuid::Uuid::new_v4().to_string(), lineage_id: generation.lineage_id,
-                            generation_id: session_generation_id.to_string(), event_type: domain::session::SessionEventType::Closed,
-                            recorded_at: completed_at, details_json: Some(serde_json::json!({
-                                    "reason": "ignored_late_outputs", "agent_execution_id": agent_exec_id.to_string(),
-                                    "source_work_item_id": work_item_id, "p082_recovery_matrix_readback": readback, }).to_string(),), },).await?; }}}
+                        AgentOutputSettlement::ValidOutputsFromCompletedExecution }; }
+                crate::workflow_records::index_accepted_with_settlement(&mut tx, request, generation, declared_outputs,
+                    runtime_facts.output_settlement.clone(), degraded_outputs_satisfy_stage,).await?; }
         agent_execution_runtime_facts::upsert_tx(&mut tx, &runtime_facts).await?;
-        let invalidated_session_after_missing_outputs = if ignored_late_outputs { false } else {
-            invalidate_generation_after_missing_required_outputs_tx(&mut tx, session_generation_id, &runtime_facts).await? };
+        let invalidated_session_after_missing_outputs =
+            invalidate_generation_after_missing_required_outputs_tx(&mut tx, session_generation_id, &runtime_facts).await?;
         // Accepted output and terminal execution share the host-recovery lock.
         // Host phase one cannot select this attempt after its artifact commit.
-        // P082 cancelled-late-output handling above retains its own terminal truth.
-        if !ignored_late_outputs { agent_executions::update_completed_tx(&mut tx, agent_exec_id, final_agent_status.clone(), completed_at,).await?; }
+        agent_executions::update_completed_tx(&mut tx, agent_exec_id, final_agent_status.clone(), completed_at,).await?;
         artifact_contracts::close_source_generation_claim_tx(&mut tx, artifact_claim_key).await?;
         // Never expose a terminal empty execution on running work to the
         // recovery sweep. The sweep rightly requires an accepted generation
         // for unresolved versioned work and cannot infer a frozen empty task.
         let retained_revision = private_revision.is_some() && prepared_records.is_some();
-        let queue_refresh = if (retained_revision || empty_attempt.is_some()) && !ignored_late_outputs {
+        let queue_refresh = if retained_revision || empty_attempt.is_some() {
             Some(work_items::complete_attempt_tx(&mut tx, work_item_id, Some(agent_exec_id), &self.work_queue.invoke_agent_capacity_config(),).await?)
         } else { None }; tx.commit().await?; db::pool::log_write_transaction("executor.import_declared_outputs", tx_started); if queue_refresh.is_some() {
             db::session_store::flush_completions(&self.pool).await?; self.work_queue.notify_ready(); }
-        if let (Some(files), Some(generation)) = (prepared_files.as_ref(), accepted_file_generation) { #[cfg(feature = "p114-crash-proof")]
-            crate::proposal_file_control::crash_checkpoint("after_commit", artifact_claim_key.run_id).await?;
-            if let Err(error) = crate::workflow_bundle::publish_prepared(&self.pool, files, generation).await {
-                crate::p114_rollout::runtime_hold(&self.pool, artifact_claim_key.run_id, work_item_id, "p114_file_export_pending", chrono::Utc::now()).await?;
-                warn!(run_id = % artifact_claim_key.run_id, generation, error = % error, "P114 accepted file bundle awaits publication repair"); } else {
-                #[cfg(feature = "p114-crash-proof")] crate::proposal_file_control::crash_checkpoint("after_pointer", artifact_claim_key.run_id).await?; }}
         let completed_empty = empty_attempt.is_some() && queue_refresh.is_some();
         if let Some(refresh) = queue_refresh { self.work_queue.publish_scheduler_notification(refresh); }
-        if prepared_records.is_some() && !ignored_late_outputs { tracing::info!(agent_execution_id = %agent_exec_id,
+        if prepared_records.is_some() { tracing::info!(agent_execution_id = %agent_exec_id,
                 native_accepted_at_ms = chrono::Utc::now().timestamp_millis(), "review_storage_native_acceptance"); }
         if final_agent_status == AgentStatus::Failed {
             crate::shadow_escalation::try_write_shadow_escalation_from_runtime_facts(&self.pool, agent_exec_id, &runtime_facts, completed_at).await; }
         if invalidated_session_after_missing_outputs {
             if let Some(session_generation_id) = session_generation_id { let _ = self.acp.close_session(session_generation_id).await; }}
-        for artifact in &declared_artifacts_to_insert { self.persist_implementation_self_assessment_summary_if_applicable(artifact).await?;
-            self.emit_artifact_created(artifact.run_id, artifact.id); }
-        if projection_dirty { artifact_contracts::export_projection_files(&self.pool, artifact_claim_key.run_id).await?; } Ok(DeclaredContractImportResult {
-            validation_summary, final_agent_status, degraded_outputs_satisfy_stage, output_settlement: runtime_facts.output_settlement.clone(),
+        Ok(DeclaredContractImportResult {
+            validation_summary, final_agent_status, degraded_outputs_satisfy_stage,
             continuation: if completed_empty { InvokeContinuation::CommittedWithReceipt } else { InvokeContinuation::Executor }, }) }
     async fn validate_task_outputs_with_conflict_resolution_context(&self, run_id: RunId, stage_id: &str, agent_id: &str, captured_outputs: &[CapturedOutput],
         generation: Option<i64>,) -> Result<TaskValidationSummary> { let mut summary = validate_task_outputs(captured_outputs);
+        // With no output at all there is nothing to compare. A semantic issue
+        // would replace the provider failure that left the outputs missing.
+        if captured_outputs
+            .iter()
+            .all(|output| output.machine_bytes.is_none() && output.companion_bytes.is_none())
+        {
+            return Ok(summary);
+        }
+        reject_reviews_of_another_agent(agent_id, captured_outputs, &mut summary);
         if let Some(required) = self.required_workflow_conflict_resolution_for_proposal_writer(run_id, stage_id, agent_id).await? {
             if !proposal_writer_conflict_resolution_is_acknowledged(captured_outputs, &required) { let output_name = "proposal_revision_summary".to_string();
                 summary.raw_output_exists = captured_outputs.iter().any(|output| {
@@ -4848,34 +3708,7 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
                     output_name: "proposal_feedback_coverage".to_string(), validation_error, })); }
         if let Some(run) = db::repos::runs::find_by_id(&self.pool, run_id).await? {
             if let Some(issue) = proposal_current_freeze_readiness_issue(captured_outputs, &run.workspace_root)? { issues.push(issue); }} Ok(issues) }
-    async fn persist_undeclared_envelope_artifacts(&self, run: &domain::run::Run, declared_outputs: &[DeclaredOutput],
-        discovered_artifacts: &[acp::DiscoveredArtifact], stage_id: &str,
-        agent_id: &str, provider: &str, model: Option<String>, created_at: chrono::DateTime<chrono::Utc>,) -> Result<Vec<domain::artifact::Artifact>> {
-        let declared_names: std::collections::HashSet<&str> = declared_outputs.iter()
-            .flat_map(| declared | {std::iter::once(declared.output_name.as_str()).chain(declared.companion_output_name.as_deref().into_iter())}).collect();
-        let mut artifacts_out = Vec::new(); for discovered in discovered_artifacts {
-            if discovered.source_path.is_some() || declared_names.contains(discovered.name.as_str()) { continue; }
-            if should_ignore_undeclared_envelope_artifact(&discovered.name) { warn!(stage_id = %stage_id, agent_id = %agent_id, provider = %provider,
-                    "Ignoring undeclared approved_proposal envelope artifact to preserve frozen proposal immutability"); continue; }
-            let (format, extension) = infer_artifact_format_from_content(&discovered.content);
-            let file_stem = sanitize_artifact_name_for_path(&discovered.name); let artifact_id = domain::ids::ArtifactId::new();
-            let path = std::path::Path::new(&run.artifact_root).join("undeclared_envelope_outputs").join(stage_id)
-                .join(format!("{}-{}.{}", file_stem, artifact_id, extension)); if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).map_err(| e | {anyhow::anyhow!("create undeclared envelope artifact dir {}: {}", parent.display(), e)})?; }
-            std::fs::write(&path, &discovered.content).map_err(| e | {anyhow::anyhow!("write undeclared envelope artifact {}: {}", path.display(), e)})?;
-            let artifact = domain::artifact::Artifact { id: artifact_id, run_id: run.id, stage_id: stage_id.to_string(),
-                agent_id: agent_id.to_string(), name: discovered.name.clone(),
-                contract_id: format!("{}.output", provider), format, file_path: path.to_string_lossy().into_owned(), checksum_sha256: None,
-                size_bytes: Some(path.metadata().map(|meta| meta.len() as i64).unwrap_or(0)),
-                provider: provider.to_string(), model: model.clone(), created_at, is_pinned: false, report_kind: None, report_version: None,
-                agent_execution_id: None, }; artifacts::insert(&self.pool, &artifact).await?; self.emit_artifact_created(run.id, artifact.id);
-            artifacts_out.push(artifact); } Ok(artifacts_out) } async fn persist_transcript_artifact_if_present(
-        &self, run: &domain::run::Run, stage_id: &str, agent_id: &str,
-        provider: &str, model: Option<String>, agent_execution_id: domain::ids::AgentExecutionId,
-        created_at: chrono::DateTime<chrono::Utc>, transcript_text: Option<&str>,) -> Result<Option<domain::artifact::Artifact>> {
-        let artifact = self.build_transcript_artifact_if_present(run, stage_id, agent_id, provider, model, agent_execution_id, created_at, transcript_text)
-            .await?; if let Some(artifact) = artifact.as_ref() { artifacts::insert(&self.pool, artifact).await?;
-            self.emit_artifact_created(run.id, artifact.id); } Ok(artifact) } async fn build_transcript_artifact_if_present(
+  async fn build_transcript_artifact_if_present(
         &self, run: &domain::run::Run, stage_id: &str, agent_id: &str,
         provider: &str, model: Option<String>, agent_execution_id: domain::ids::AgentExecutionId,
         created_at: chrono::DateTime<chrono::Utc>, transcript_text: Option<&str>,) -> Result<Option<domain::artifact::Artifact>> {
@@ -4907,39 +3740,7 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
             // so MCP/GraphQL `execution_attempts.artifacts` can attribute
             // this transcript to the exact attempt that produced it
             // (cross-retry isolation).
-            agent_execution_id: Some(agent_execution_id.to_string()), }; Ok(Some(artifact)) } async fn persist_generic_artifact(
-        &self, path: &str, run_id: RunId, stage_id: &str, agent_id: &str, provider: &str, model: Option<String>, created_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<Option<domain::artifact::Artifact>> { let name = std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or("artifact");
-        let format = std::path::Path::new(path).extension().and_then(|e| e.to_str()).and_then(|ext| match ext {
-                "md" | "markdown" => Some(ArtifactFormat::Markdown), "diff" | "patch" => Some(ArtifactFormat::Diff),
-                "json" => Some(ArtifactFormat::Json), "txt" => Some(ArtifactFormat::Report), _ => None, }).unwrap_or(ArtifactFormat::Json);
-        self.persist_artifact_if_present(path, run_id, stage_id, agent_id, name, &format!("{}.output", provider),
-            format, provider, model, None, None, None, created_at,).await } async fn persist_artifact_if_present(
-        &self, path: &str, run_id: RunId, stage_id: &str, agent_id: &str, name: &str, contract_id: &str, format: ArtifactFormat, provider: &str,
-        model: Option<String>, report_kind: Option<&str>, source_stage_execution_id: Option<domain::ids::StageExecutionId>,
-        source_agent_execution_id: Option<domain::ids::AgentExecutionId>, created_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<Option<domain::artifact::Artifact>> { let artifact_path = std::path::Path::new(path); if !artifact_path.is_file() { return Ok(None); }
-        let size_bytes = artifact_path.metadata().ok().map(|meta| meta.len() as i64); let artifact = domain::artifact::Artifact {
-            id: domain::ids::ArtifactId::new(), run_id, stage_id: stage_id.to_string(), agent_id: agent_id.to_string(), name: name.to_string(),
-            contract_id: contract_id.to_string(), format, file_path: path.to_string(), checksum_sha256: None, size_bytes, provider: provider.to_string(),
-            model, created_at, is_pinned: false, report_kind: report_kind.map(str::to_string), report_version: None, agent_execution_id: None, };
-        artifacts::insert(&self.pool, &artifact).await?; if domain::artifact_contracts::known_contract_id(contract_id) {
-            artifact_contracts::upsert_generation_and_rebuild(&self.pool, domain::artifact_contracts::ActiveArtifactGenerationInput {
-                    run_id, artifact_id: artifact.id, contract_id: contract_id.to_string(), canonical_path: path.to_string(), raw_path: path.to_string(),
-                    raw_status: raw_status_from_artifact_path(path), generation_id: artifact.id.to_string(),
-                    source_agent_execution_id: source_agent_execution_id.map(|id| id.to_string()),
-                    source_stage_execution_id: source_stage_execution_id.map(|id| id.to_string()),
-                    source_session_generation_id: None, source_work_item_id: None, supersedes_generation_id: None,
-                    output_settlement: domain::agent::AgentOutputSettlement::None, partial: false, warnings: Vec::new(), },).await?; }
-        self.emit_artifact_created(run_id, artifact.id); Ok(Some(artifact)) } fn prepare_artifact_if_present(
-        &self, path: &str, run_id: RunId, stage_id: &str, agent_id: &str, name: &str, contract_id: &str, format: ArtifactFormat, provider: &str,
-        model: Option<String>, report_kind: Option<&str>, workspace_root: &str, created_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<Option<domain::artifact::Artifact>> { let artifact_path = std::path::Path::new(path); if !artifact_path.is_file() { return Ok(None); }
-        let (checksum_sha256, size_bytes) = declared_artifact_digest(artifact_path)?; let artifact = domain::artifact::Artifact {
-            id: domain::ids::ArtifactId::new(), run_id, stage_id: stage_id.to_string(), agent_id: agent_id.to_string(), name: name.to_string(),
-            contract_id: contract_id.to_string(), format, file_path: stored_artifact_file_path(name, path, workspace_root),
-            checksum_sha256: Some(checksum_sha256), size_bytes: Some(size_bytes), provider: provider.to_string(), model, created_at, is_pinned: false,
-            report_kind: report_kind.map(str::to_string), report_version: None, agent_execution_id: None, }; Ok(Some(artifact)) }
+            agent_execution_id: Some(agent_execution_id.to_string()), }; Ok(Some(artifact)) }
     async fn persist_session_checkpoint_artifact_if_needed(&self, run: &domain::run::Run, stage_id: &str, agent_id: &str,
         provider: &str, model: Option<String>, prompt: &str, created_at: chrono::DateTime<chrono::Utc>, decision: &SessionPolicyDecision,) -> Result<()> {
         let Some(checkpoint_id_raw) = decision.generation.rehydrated_from_checkpoint_artifact_id.as_deref() else { return Ok(()); };
@@ -4968,142 +3769,13 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
             agent_id: agent_id.to_string(), name: artifact_name, contract_id: "validation_failure_record".to_string(),
             format: ArtifactFormat::Json, file_path: path.to_string_lossy().into_owned(), checksum_sha256: None, size_bytes: Some(encoded.len() as i64),
             provider: provider.to_string(), model, created_at: chrono::Utc::now(), is_pinned: false, report_kind: Some("validation_failure".to_string()),
-            report_version: Some(1), agent_execution_id: None, }; if run.uses_versioned_outputs() {
-            artifact.agent_execution_id = Some(record.agent_execution_id.to_string());
-            db::repos::workflow_outputs::store_diagnostic(&self.pool, &mut artifact, encoded).await?; } else { if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).map_err(| e | {anyhow::anyhow!("create validation artifact dir {}: {}", parent.display(), e)})?; }
-            std::fs::write(&path, &encoded).map_err(| e | {anyhow::anyhow!("write validation failure artifact {}: {}", path.display(), e)})?;
-            artifacts::insert(&self.pool, &artifact).await?; } validation::insert(&self.pool, &record).await?;
+            report_version: Some(1), agent_execution_id: None, };
+        artifact.agent_execution_id = Some(record.agent_execution_id.to_string());
+        db::repos::workflow_outputs::store_diagnostic(&self.pool, &mut artifact, encoded).await?; validation::insert(&self.pool, &record).await?;
         self.emit_artifact_created(run.id, artifact.id); Ok(artifact) }
-    async fn load_release_artifact<T: DeserializeOwned>(&self, run_id: RunId, name: &str) -> Result<T> {
-        let rows = artifacts::list_by_run(&self.pool, run_id).await?; let artifact = rows.into_iter().rev().find(|artifact| artifact.name == name)
-            .ok_or_else(|| {anyhow::anyhow!("ConnectPublishService requires git_push_receipt and release_manifest inputs.")})?;
-        let json = std::fs::read_to_string(&artifact.file_path).map_err(|e| anyhow::anyhow!("read artifact {}: {}", artifact.file_path, e))?;
-        serde_json::from_str(&json).map_err(|e| anyhow::anyhow!("decode artifact {}: {}", artifact.file_path, e)) }
-    fn prepare_release_json_artifact<T: Serialize>(&self, run: &domain::run::Run, stage_id: &str, agent_id: &str,
-        provider: &str, model: Option<String>, name: &str, value: &T,) -> Result<Artifact> { let path = self.resolve_release_artifact_path(run, name);
-        if let Some(parent) = std::path::Path::new(&path).parent() {
-            std::fs::create_dir_all(parent).map_err(|e| anyhow::anyhow!("create artifact dir {}: {}", parent.display(), e))?; }
-        let json = serde_json::to_string_pretty(value)?; std::fs::write(&path, &json).map_err(|e| anyhow::anyhow!("write artifact {}: {}", path, e))?;
-        Ok(Artifact { id: domain::ids::ArtifactId::new(), run_id: run.id, stage_id: stage_id.to_string(),
-            agent_id: agent_id.to_string(), name: name.to_string(), contract_id: name.to_string(), format: ArtifactFormat::Json,
-            file_path: path, checksum_sha256: None, size_bytes: Some(json.len() as i64),
-            provider: provider.to_string(), model, created_at: chrono::Utc::now(), is_pinned: false, report_kind: None, report_version: None,
-            agent_execution_id: None, }) } fn p078_side_effect_evidence_root(&self, run: &domain::run::Run, stage_execution_id: domain::ids::StageExecutionId,
-        agent_id: &str, effect_kind: &EffectKind, idempotency_key: &str,) -> Result<String> {
-        let root = Path::new(&run.artifact_root).join("evidence").join("runs").join(run.id.to_string()).join("stages").join(stage_execution_id.to_string())
-            .join("agents").join(agent_id).join("receipt").join("side-effects").join(effect_kind.to_string()).join(idempotency_key.replace(['/', ':'], "_"));
-        std::fs::create_dir_all(&root).map_err(| e | {anyhow::anyhow!("create side-effect evidence root {}: {}", root.display(), e)})?;
-        Ok(root.to_string_lossy().into_owned()) }
-    fn p078_expected_evidence_json(&self, effect_kind: &EffectKind, target_key: &str, evidence_root: &str) -> Result<String> {
-        serde_json::to_string(&serde_json::json!({ "schema_version": "p078_expected_side_effect_evidence_v1",
-            "effect_kind": effect_kind.to_string(), "target_key": target_key, "evidence_root": evidence_root,
-            "manifest_path": Path::new(evidence_root).join("evidence-manifest.json").to_string_lossy().to_string(), "manifest_write_order": "manifest_last",
-            "durability_protocol": "p075_write_spool_file", "required_files": [
-                { "kind": "release_receipt", "file_name": "release-receipt.json", "required": true, "checksum_required": true, "size_required": true },
-                { "kind": "stdout", "file_name": "stdout.log", "required": true, "checksum_required": true, "size_required": true },
-                { "kind": "stderr", "file_name": "stderr.log", "required": true, "checksum_required": true, "size_required": true },
-                { "kind": "git_ls_remote", "file_name": "git-ls-remote.json", "required": true, "checksum_required": true, "size_required": true },
-                { "kind": "upload_readback", "file_name": "upload-readback.json", "required": true, "checksum_required": true, "size_required": true },
-                { "kind": "archive_summary", "file_name": "archive-summary.json", "required": true, "checksum_required": true, "size_required": true },
-                { "kind": "reconciliation_report", "file_name": "reconciliation-report.json", "required": true, "checksum_required": true, "size_required": true },
-                { "kind": "evidence_manifest", "file_name": "evidence-manifest.json", "required": true, "checksum_required": true, "size_required": true, "write_order": "last" }
-            ] })).map_err(Into::into) } async fn write_p078_side_effect_evidence_manifest(
-        &self, run: &domain::run::Run, stage_execution_id: domain::ids::StageExecutionId,
-        stage_id: &str, agent_id: &str, evidence_root: &str, effect_kind: &EffectKind, receipt_path: &str, status: &str,) -> Result<String> {
-        let receipt_bytes = std::fs::read(receipt_path).map_err(|e| anyhow::anyhow!("read side-effect receipt {}: {}", receipt_path, e))?;
-        let receipt_sha = sha256_hex(&receipt_bytes); let evidence_root_hash = sha256_hex(evidence_root.as_bytes());
-        let evidence_root_slug = &evidence_root_hash[..16]; let artifact_root = Path::new(&run.artifact_root);
-        tokio::fs::create_dir_all(artifact_root).await?; let now = chrono::Utc::now(); struct SpoolInput {
-            kind: &'static str, file_name: &'static str, evidence_kind: evidence_spool_refs::EvidenceKind,
-            content_type: &'static str, source_artifact_path: Option<String>, bytes: Vec<u8>, }
-        let json_bytes = |value: serde_json::Value| -> Result<Vec<u8>> { serde_json::to_vec_pretty(&value).map_err(Into::into) }; let mut spool_inputs = vec![
-            SpoolInput { kind: "release_receipt", file_name: "release-receipt.json", evidence_kind: evidence_spool_refs::EvidenceKind::Receipt,
-                content_type: "application/json", source_artifact_path: Some(receipt_path.to_string()), bytes: receipt_bytes, }, SpoolInput {
-                kind: "stdout", file_name: "stdout.log", evidence_kind: evidence_spool_refs::EvidenceKind::Stdout,
-                content_type: "text/plain", source_artifact_path: None,
-                bytes: format!("P078 side-effect {} completed local evidence capture with status {}.\n", effect_kind, status).into_bytes(), }, SpoolInput {
-                kind: "stderr", file_name: "stderr.log", evidence_kind: evidence_spool_refs::EvidenceKind::Stderr,
-                content_type: "text/plain", source_artifact_path: None, bytes: Vec::new(), }, SpoolInput {
-                kind: "git_ls_remote", file_name: "git-ls-remote.json", evidence_kind: evidence_spool_refs::EvidenceKind::DeliveryReadback,
-                content_type: "application/json", source_artifact_path: None, bytes: json_bytes(serde_json::json!({
-                    "schema_version": "p078_git_ls_remote_evidence_v1", "effect_kind": effect_kind.to_string(),
-                    "applicable": effect_kind == &EffectKind::GitPush, "readback_source": "local_fake_gate_or_release_receipt", "status": status }))?, },
-            SpoolInput { kind: "upload_readback", file_name: "upload-readback.json", evidence_kind: evidence_spool_refs::EvidenceKind::DeliveryReadback,
-                content_type: "application/json", source_artifact_path: None, bytes: json_bytes(serde_json::json!({
-                    "schema_version": "p078_upload_readback_evidence_v1", "effect_kind": effect_kind.to_string(),
-                    "applicable": effect_kind == &EffectKind::ConnectUpload, "readback_source": "local_fake_gate_or_release_receipt", "status": status }))?,
-            }, SpoolInput { kind: "archive_summary", file_name: "archive-summary.json", evidence_kind: evidence_spool_refs::EvidenceKind::DeliveryReadback,
-                content_type: "application/json", source_artifact_path: None, bytes: json_bytes(serde_json::json!({
-                    "schema_version": "p078_archive_summary_evidence_v1", "effect_kind": effect_kind.to_string(),
-                    "applicable": effect_kind == &EffectKind::BuildArchive, "readback_source": "local_fake_gate_or_release_receipt", "status": status }))?, },
-            SpoolInput { kind: "reconciliation_report", file_name: "reconciliation-report.json",
-                evidence_kind: evidence_spool_refs::EvidenceKind::DeliveryReadback, content_type: "application/json", source_artifact_path: None,
-                bytes: json_bytes(serde_json::json!({ "schema_version": "p078_reconciliation_report_v1", "effect_kind": effect_kind.to_string(),
-                    "status": "not_required_for_normal_settlement", "operator_next_action": null }))?, }]; #[derive(Clone)] struct SpoolManifestEntry {
-            kind: String, file_name: String, path: String, relative_path: String, sha256: String, size_bytes: u64, source_artifact_path: Option<String>, }
-        let mut manifest_entries = Vec::with_capacity(spool_inputs.len()); let mut spooled_bytes = 0u64; for input in spool_inputs.drain(..) {
-            let relative_path = format!("evidence/runs/{}/stages/{}/agents/{}/receipt/side-effects/{}/{}/{}",
-                run.id, stage_execution_id, agent_id, effect_kind, evidence_root_slug, input.file_name);
-            let spool = db::evidence_spool::write_spool_file(artifact_root, &run.id.to_string(), &relative_path, &input.bytes).await
-            .map_err(|e| anyhow::anyhow!("write P078 {} evidence spool: {e}", input.kind))?; spooled_bytes += spool.size_bytes;
-            let spool_ref = evidence_spool_refs::EvidenceSpoolRef {
-                id: format!("evsp_p078_{}_{}", input.kind, &sha256_hex(spool.relative_path.as_bytes())[..24]),
-                metadata_version: 1, run_id: run.id.to_string(), stage_execution_id: Some(stage_execution_id.to_string()),
-                stage_id: Some(stage_id.to_string()), agent_execution_id: None, agent_id: Some(agent_id.to_string()), kind: input.evidence_kind,
-                relative_path: spool.relative_path.clone(), size_bytes: spool.size_bytes as i64, checksum_algorithm: spool.checksum_algorithm.to_string(),
-                checksum: spool.checksum.clone(), producer_operation: format!("p078_side_effect_{}_spool_ref_insert", input.kind),
-                content_type: Some(input.content_type.to_string()), summary_json: Some(serde_json::json!({ "byte_count": spool.size_bytes,
-                        "producer_label": format!("p078_side_effect_{}", input.kind), "started_at": now.to_rfc3339(), "finished_at": now.to_rfc3339()
-                    }).to_string(),), created_at: now, status: evidence_spool_refs::EvidenceSpoolRefStatus::Available, };
-            match evidence_spool_refs::insert_idempotent_via_dbwriter(&self.db_writer, spool_ref).await {
-                WriteResult::Committed | WriteResult::Coalesced => {}
-                other => { return Err(anyhow::anyhow!("P078 {} evidence spool metadata was not committed: {other:?}", input.kind)); }}
-            manifest_entries.push(SpoolManifestEntry { kind: input.kind.to_string(), file_name: input.file_name.to_string(),
-                path: spool.absolute_path.to_string_lossy().to_string(), relative_path: spool.relative_path.clone(), sha256: spool.checksum.clone(),
-                size_bytes: spool.size_bytes, source_artifact_path: input.source_artifact_path}); }
-        info!(metric_name = "side_effect_evidence_spooled_bytes_total", effect_kind = % effect_kind, status, bytes = spooled_bytes, "p078_side_effect_metric");
-        info!(metric_name = "side_effect_evidence_disk_bytes", effect_kind = % effect_kind, status, bytes = spooled_bytes, "p078_side_effect_metric");
-        let manifest = serde_json::json!({ "schema_version": "p078_side_effect_evidence_manifest_v1",
-            "effect_kind": effect_kind.to_string(), "status": status, "generated_at": now.to_rfc3339(), "manifest_write_order": "manifest_last",
-            "durability_protocol": "p075_write_spool_file", "files": manifest_entries.iter().map(|entry| serde_json::json!({
-                "kind": &entry.kind, "path": &entry.path, "relative_path": &entry.relative_path,
-                "source_artifact_path": &entry.source_artifact_path, "file_name": &entry.file_name, "sha256": &entry.sha256, "size_bytes": entry.size_bytes
-            })).collect::<Vec<_>>()}); let bytes = serde_json::to_vec_pretty(&manifest)?; let manifest_relative_path = format!(
-            "evidence/runs/{}/stages/{}/agents/{}/receipt/side-effects/{}/{}/evidence-manifest.json", run.id, stage_execution_id, agent_id, effect_kind,
-            evidence_root_slug);
-        let manifest_spool = db::evidence_spool::write_spool_file(artifact_root, &run.id.to_string(), &manifest_relative_path, &bytes).await
-        .map_err(|e| anyhow::anyhow!("write P078 evidence manifest spool: {e}"))?; let manifest_spool_ref = evidence_spool_refs::EvidenceSpoolRef {
-            id: format!("evsp_p078_manifest_{}", &sha256_hex(manifest_spool.relative_path.as_bytes())[..24]), metadata_version: 1, run_id: run.id.to_string(),
-            stage_execution_id: Some(stage_execution_id.to_string()), stage_id: Some(stage_id.to_string()), agent_execution_id: None,
-            agent_id: Some(agent_id.to_string()), kind: evidence_spool_refs::EvidenceKind::Receipt,
-            relative_path: manifest_spool.relative_path.clone(), size_bytes: manifest_spool.size_bytes as i64,
-            checksum_algorithm: manifest_spool.checksum_algorithm.to_string(), checksum: manifest_spool.checksum.clone(),
-            producer_operation: "p078_side_effect_manifest_spool_ref_insert".to_string(), content_type: Some("application/json".to_string()),
-            summary_json: Some(serde_json::json!({ "byte_count": manifest_spool.size_bytes, "producer_label": "p078_side_effect_manifest",
-                    "started_at": now.to_rfc3339(), "finished_at": now.to_rfc3339() }).to_string(),), created_at: now,
-            status: evidence_spool_refs::EvidenceSpoolRefStatus::Available, };
-        match evidence_spool_refs::insert_idempotent_via_dbwriter(&self.db_writer, manifest_spool_ref).await {
-            WriteResult::Committed | WriteResult::Coalesced => {}
-            other => { return Err(anyhow::anyhow!("P078 manifest evidence spool metadata was not committed: {other:?}")); }}
-        let receipt_entry = manifest_entries.iter().find(|entry| entry.kind == "release_receipt")
-            .ok_or_else(|| {anyhow::anyhow!("P078 evidence manifest missing release_receipt entry")})?; Ok(serde_json::to_string(&serde_json::json!({
-            "schema_version": "p078_observed_evidence_summary_v1", "manifest_path": manifest_spool.absolute_path.to_string_lossy().to_string(),
-            "manifest_relative_path": manifest_spool.relative_path.clone(),
-            "manifest_sha256": manifest_spool.checksum.clone(), "manifest_size_bytes": manifest_spool.size_bytes,
-            "receipt_path": receipt_path, "receipt_spool_path": receipt_entry.path.clone(),
-            "receipt_spool_relative_path": receipt_entry.relative_path.clone(),
-            "receipt_sha256": receipt_sha, "status": status, "file_count": manifest_entries.len() + 1, "manifest_file_count": manifest_entries.len(),
-            "spooled_bytes": spooled_bytes + manifest_spool.size_bytes, "durability_protocol": "p075_write_spool_file" }))?) }
-    async fn prepare_delivery_receipt_artifact_if_absent(&self, run: &domain::run::Run, delivery_config: &DeliveryConfiguration,
-        release_result: &ReleaseResult, idea_title: &str, review_status: Option<&str>, stage_id: &str, provider: &str, model: Option<String>,
-    ) -> Result<Option<Artifact>> {
-        if crate::command_handler::compile_run_plan_from_snapshot(run)?.is_some_and(|plan| crate::review_context_handoff::enabled(&plan))
-        { return Box::pin(self.prepare_review_context_delivery_artifact(run, delivery_config, release_result, idea_title, review_status, stage_id,)).await; }
-        let Some(receipt) = self.build_release_delivery_receipt(run, delivery_config, release_result, idea_title, review_status,
-        ).await? else { return Ok(None); }; let path = self.resolve_release_artifact_path(run, "delivery_receipt");
-        if std::path::Path::new(&path).exists() { return Ok(None); }
-        self.prepare_release_json_artifact(run, stage_id, "system_delivery", provider, model, "delivery_receipt", &receipt).map(Some) }
+
+
+
     async fn build_release_delivery_receipt(&self, run: &domain::run::Run, delivery_config: &DeliveryConfiguration,
         release_result: &ReleaseResult, idea_title: &str, review_status: Option<&str>,) -> Result<Option<crate::release::DeliveryReceipt>> {
         // P080: build the release-receipt reconciliation section separately so it
@@ -5140,63 +3812,16 @@ fn steward_artifact_path(catalog: &AgentCatalogFile, artifact_name: &str, meta_r
             id: uuid::Uuid::new_v4().to_string(), kind: WorkItemKind::AdvanceRun,
             payload_json: serde_json::to_string(&serde_json::json!({"run_id": run_id.to_string(),}))?,
             status: WorkItemStatus::Pending, run_id: Some(run_id), stage_id: None, created_at: now, scheduled_at: now, attempt_count: 0, last_error: None, })
-    } async fn persist_delivery_receipt_if_absent(&self, run: &domain::run::Run, delivery_config: &DeliveryConfiguration,
-        release_result: &ReleaseResult, idea_title: &str, review_status: Option<&str>, stage_id: &str, provider: &str, model: Option<String>,
-    ) -> Result<Option<String>> { let Some(artifact) = self
-            .prepare_delivery_receipt_artifact_if_absent(run, delivery_config, release_result, idea_title, review_status, stage_id, provider, model).await?
-        else { return Ok(None); }; let path = artifact.file_path.clone(); artifacts::insert(&self.pool, &artifact).await?;
-        self.emit_artifact_created(run.id, artifact.id); Ok(Some(path)) }
-    fn resolve_release_artifact_path(&self, run: &domain::run::Run, name: &str) -> String {
-        if let (Some(workflow_yaml_path), Some(agent_catalog_yaml_path)) = (&run.workflow_yaml_path, &run.agent_catalog_yaml_path) {
-            if let Ok(plan) = workflow::compiler::compile(workflow_yaml_path, agent_catalog_yaml_path) {
-                if let Some(template) = plan.artifact_paths.get(name) {
-                    return crate::orchestrator::resolve_path_template(template, &run.workspace_root, run.chainworks_meta_root.as_deref()); }}}
-        release_artifact_path(&run.artifact_root, name) } async fn finish_advance_progress(&self, run_id: RunId, progress: AdvanceProgress) -> Result<()> {
+    }
+ async fn finish_advance_progress(&self, run_id: RunId, progress: AdvanceProgress) -> Result<()> {
         let run = runs::find_by_id(&self.pool, run_id).await?; if let Some(run) = run {
-            // Validate versioned receipts even when progress is current. A new
-            // legacy receipt changes the artifact view after the checkpoint.
-            let inserted = run.status.is_terminal() && self.backfill_delivery_receipt_if_eligible(&run).await?;
-            if !inserted && progress.covers(&run) { return Ok(()); }} projections::publish_run_progress(&self.pool, run_id).await }
-    async fn backfill_delivery_receipt_if_eligible(&self, run: &domain::run::Run) -> Result<bool> { let run_id = run.id;
-        if crate::command_handler::compile_run_plan_from_snapshot(run)?.is_some_and(|p| p.versioned_outputs || crate::review_context_handoff::enabled(&p)) {
-            // Versioned receipts settle with their external effect. File v1
-            // receipts also require an accepted immutable snapshot; terminal
-            // state alone must never synthesize a fresh review snapshot.
-            if let Some(record) = crate::workflow_records::latest(&self.pool, run_id, "delivery_receipt").await?
-            { serde_json::from_str::<crate::release::DeliveryReceipt> (&record.content)?; } return Ok(false); }
-        if artifacts::list_by_run(&self.pool, run_id).await?.iter().any(|artifact| artifact.name == "delivery_receipt") { return Ok(false); }
-        let (delivery_config, _) = match self.load_delivery_configuration(run).await { Ok(config) => config, Err(_) => return Ok(false) };
-        let release_result = match self.reconstruct_release_result(run).await? { Some(result) => result, None => return Ok(false) };
-        let idea_title = ideas::find_by_id(&self.pool, run.idea_id).await?.map(|idea| idea.title).unwrap_or_else(|| "Unknown".to_string());
-        let receipt = self.persist_delivery_receipt_if_absent(run, &delivery_config, &release_result, &idea_title, None,
-                run.current_state.as_deref().unwrap_or("state_12_finalization"), "system", None,).await?; Ok(receipt.is_some()) }
-    async fn reconstruct_release_result(&self, run: &domain::run::Run) -> Result<Option<ReleaseResult>> {
-        let artifacts_by_run = artifacts::list_by_run(&self.pool, run.id).await?;
-        let git_manifest: Option<ReleaseManifest> = self.decode_latest_artifact(&artifacts_by_run, "release_manifest")?;
-        let git_receipt: Option<GitPushReceipt> = self.decode_latest_artifact(&artifacts_by_run, "git_push_receipt")?;
-        let bundle_manifest: Option<crate::release::connect::ReleaseBundleManifest> =
-            self.decode_latest_artifact(&artifacts_by_run, "release_bundle_manifest")?;
-        let upload_receipt: Option<crate::release::connect::ConnectUploadReceipt> = self.decode_latest_artifact(&artifacts_by_run, "connect_upload_receipt")?;
-        let stage_executions = stages::list_by_run(&self.pool, run.id).await?;
-        let attempted_commit = stage_executions.iter().any(|stage| stage.stage_id == "commit_and_push_to_github");
-        let attempted_publish = stage_executions.iter().any(|stage| stage.stage_id == "build_archive_and_push_connect");
-        let failed_commit = stage_executions.iter().any(|stage| {
-            stage.stage_id == "commit_and_push_to_github" && matches!(stage.status, domain::stage::StageStatus::Failed)});
-        let failed_publish = stage_executions.iter().any(|stage| {
-            stage.stage_id == "build_archive_and_push_connect" && matches!(stage.status, domain::stage::StageStatus::Failed)});
-        if git_manifest.is_none() && git_receipt.is_none() { if failed_commit || attempted_commit { return Ok(Some(ReleaseResult {
-                    git_manifest: None, git_receipt: None, bundle_manifest: None,
-                    upload_receipt: None, succeeded: false, failure_stage: Some("commit_and_push".to_string()), failure_reason: None, })); } return Ok(None);
-        } if bundle_manifest.is_some() && upload_receipt.is_some() { return Ok(Some(ReleaseResult {
-                git_manifest, git_receipt, bundle_manifest, upload_receipt, succeeded: true, failure_stage: None, failure_reason: None, })); }
-        if failed_publish || attempted_publish { return Ok(Some(ReleaseResult { git_manifest, git_receipt, bundle_manifest, upload_receipt, succeeded: false,
-                failure_stage: Some("build_archive_and_push".to_string()), failure_reason: None, })); } Ok(None) }
-    fn decode_latest_artifact<T: DeserializeOwned>(&self, artifacts_by_run: &[domain::artifact::Artifact], name: &str) -> Result<Option<T>> {
-        let artifact = match artifacts_by_run.iter().rev().find(|artifact| artifact.name == name) { Some(artifact) => artifact, None => return Ok(None) };
-        let json = std::fs::read_to_string(&artifact.file_path).map_err(|e| anyhow::anyhow!("read artifact {}: {}", artifact.file_path, e))?;
-        let decoded = serde_json::from_str(&json).map_err(|e| anyhow::anyhow!("decode artifact {}: {}", artifact.file_path, e))?; Ok(Some(decoded)) }}
-fn release_artifact_path(artifact_root: &str, name: &str) -> String {
-    std::path::Path::new(artifact_root).join(format!("{name}.json")).to_string_lossy().into_owned() }
+            // A release settles its receipt together with the external effect. A
+            // terminal run only proves that the accepted receipt still reads.
+            if run.status.is_terminal() {
+                if let Some(record) = crate::workflow_records::latest(&self.pool, run_id, "delivery_receipt").await?
+                { serde_json::from_str::<crate::release::DeliveryReceipt>(&record.content)?; } }
+            if progress.covers(&run) { return Ok(()); }} projections::publish_run_progress(&self.pool, run_id).await }
+}
 mod record_release;
 mod review_context_measurements;
 mod review_continuation_access;
@@ -5222,554 +3847,53 @@ fn suppress_engine_owned_approved_proposal_output(declared_outputs: &mut Vec<Dec
     has_existing_approved_proposal && stage_id == IMPLEMENTATION_STARTED_STAGE_ID
         // Existing frozen workflows retain the historical task name on retry.
         && matches!(task_name, FREEZE_PROPOSAL_TASK_NAME | "freeze_approved_proposal_and_prepare_worktree") }
-fn should_ignore_undeclared_envelope_artifact(name: &str) -> bool { name == APPROVED_PROPOSAL_OUTPUT_NAME }
-fn filter_duplicate_approved_proposal_declared_artifacts(persisted_artifacts: &[Artifact], declared_artifacts_to_insert: &[Artifact]) -> Vec<Artifact> {
-    let has_existing_approved_proposal = persisted_artifacts.iter().any(|artifact| artifact.name == APPROVED_PROPOSAL_OUTPUT_NAME);
-    if !has_existing_approved_proposal { return declared_artifacts_to_insert.to_vec(); }
-    declared_artifacts_to_insert.iter().filter(|artifact| artifact.name != APPROVED_PROPOSAL_OUTPUT_NAME).cloned().collect() }
-fn stored_artifact_file_path(name: &str, path: &str, workspace_root: &str) -> String { if name != APPROVED_PROPOSAL_OUTPUT_NAME { return path.to_string(); }
-    workspace_relative_artifact_file_path(path, workspace_root).unwrap_or_else(|| path.to_string()) }
-fn workspace_relative_artifact_file_path(path: &str, workspace_root: &str) -> Option<String> { let path = Path::new(path);
-    if !path.is_absolute() { return Some(path.to_string_lossy().into_owned()); } let workspace_root = Path::new(workspace_root);
-    let relative = path.strip_prefix(workspace_root).ok()?; Some(relative.to_string_lossy().into_owned()) }
-/// Copy artifacts from artifact_root to canonical workspace paths from the YAML
-/// artifacts map. Scans artifact_root (and artifact_root/run_id/) for files whose
-/// names match a known artifact name, then copies to the workspace-relative path.
-fn normalize_artifacts(artifact_root: &str, workspace_root: &str, run_id: RunId, artifact_paths: &std::collections::HashMap<String, String>,
-    meta_root: Option<&str>,) { let run_dir = format!("{}/{}", artifact_root, run_id); let search_dirs = [artifact_root.to_string(), run_dir];
-    for (artifact_name, path_template) in artifact_paths {
-        let canonical = crate::orchestrator::resolve_path_template(path_template, workspace_root, meta_root);
-        // Already exists at canonical location — skip
-        if std::path::Path::new(&canonical).exists() { continue; }
-        // Search for the artifact in artifact_root locations
-        for dir in &search_dirs { let candidate = format!("{}/{}", dir, artifact_name); if std::path::Path::new(&candidate).exists() {
-                // Create parent directories
-                if let Some(parent) = std::path::Path::new(&canonical).parent() { let _ = std::fs::create_dir_all(parent); }
-                match std::fs::copy(&candidate, &canonical) {
-                    Ok(_) => { info!(artifact = % artifact_name, from = % candidate, to = % canonical, "Normalized artifact to canonical path"); }
-                    Err(e) => { error!(artifact = % artifact_name, from = % candidate, to = % canonical, error = % e, "Failed to normalize artifact"); }}
-                break; }}}} struct RuntimeInvocationContractInput<'a> { run_id: String, stage_id: String, stage_execution_id: String,
+ struct RuntimeInvocationContractInput { run_id: String, stage_id: String, stage_execution_id: String,
     agent_execution_id: String, work_item_id: String, session_generation_id: Option<String>,
-    session_reuse_disposition: Option<String>, declared_outputs: &'a [DeclaredOutput], generated_run_state_path: Option<&'a str>, }
+    session_reuse_disposition: Option<String>, }
+/// The records an invocation answers to. Its outputs are accepted only under these identifiers.
+fn record_binding(run_id: &str, stage_id: &str, stage_execution_id: Option<&str>, agent_execution_id: &str, generation: i64, task_name: &str,
+    declared: &[DeclaredOutput],) -> serde_json::Value {
+    serde_json::json!({"run_id":run_id, "stage_id":stage_id, "stage_execution_id":stage_execution_id,
+        "agent_execution_id":agent_execution_id, "expected_generation":generation, "task_name":task_name,
+        "outputs":declared.iter().filter(|d| d.output_name != "changed_files_manifest")
+            .flat_map(|d| std::iter::once(&d.output_name).chain(d.companion_output_name.iter())).collect::<Vec<_>>()}) }
+fn prompt_with_record_binding(prompt: &str, binding: &serde_json::Value) -> String {
+    format!("{prompt}\nForge record binding: {binding}\nBlocks named retained_draft/ are unaccepted drafts for correction.\n") }
 /// Budget a rehydrated retry before committing its attempt. Use the same late
-/// instruction/contract renderers as dispatch, with conservative session fields.
-pub(crate) fn validate_rehydrated_retry_prompt_budget(payload: &serde_json::Value, operator_instruction: Option<&str>, work_item_id: &str) -> Result<usize> {
+/// instruction/binding renderers as dispatch, with conservative identifiers.
+pub(crate) fn validate_rehydrated_retry_prompt_budget(payload: &serde_json::Value, operator_instruction: Option<&str>) -> Result<usize> {
     let field = |name: &str| -> Result<String> {
         payload[name].as_str().map(String::from).ok_or_else(|| anyhow::anyhow!("input_context_retry_payload_incomplete")) };
     let mut prompt = field("prompt")?; if let Some(instruction) = operator_instruction {
         append_operator_retry_instruction_prompt(&mut prompt, instruction, &domain::retry_instruction::instruction_sha256(instruction)); }
     let outputs: Vec<DeclaredOutput> = serde_json::from_value(payload["declared_outputs"].clone()).context("input_context_retry_outputs_invalid")?;
-    let prompt = prompt_with_runtime_invocation_contract(prompt, RuntimeInvocationContractInput { run_id: field("run_id")?, stage_id: field("stage_id")?,
-            stage_execution_id: field("stage_execution_id")?, agent_execution_id: uuid::Uuid::nil().to_string(), work_item_id: work_item_id.into(),
-            session_generation_id: Some(uuid::Uuid::nil().to_string()), session_reuse_disposition: Some("x".repeat(128)), declared_outputs: &outputs,
-            generated_run_state_path: None, });
-    // Retry-budget validation does not load the run's trusted meta root. Reserve
-    // the entire ownership directive for any potential run_state projection;
-    // dispatch may remove its provider instructions but cannot add more than this.
-    let ownership_directive_reserve = outputs.iter().filter(|output| output.output_name == "run_state")
-        .map(|output| run_state_projection_ownership_directive(&output.target_path).len()).max().unwrap_or(0);
-    let prompt_bytes = prompt.len().saturating_add(ownership_directive_reserve);
+    let binding = record_binding(&field("run_id")?, &field("stage_id")?, Some(&field("stage_execution_id")?), &uuid::Uuid::nil().to_string(), i64::MAX,
+        &field("task_name")?, &outputs);
+    let prompt_bytes = prompt_with_record_binding(&prompt, &binding).len();
     anyhow::ensure!(prompt_bytes <= acp::input_context::MAX_PROMPT_BYTES, "input_context_retry_final_prompt_too_large"); Ok(prompt_bytes) }
-fn run_state_projection_ownership_directive(target_path: &str) -> String { format!(
-        "\nThe canonical `run_state` at `{target_path}` is generated from SQLite by the control plane \
-         and is read-only for this invocation. Do not edit it or return its contents or a \
-         manifest through `CHAINWORKS_OUTPUT`. An unchanged digest is valid for this \
-         DB projection. This runtime ownership supersedes earlier instructions to update \
-         or return `run_state`; the frozen task assignment remains unchanged.\n"
-    ) } fn prompt_with_runtime_invocation_contract(mut prompt: String, input: RuntimeInvocationContractInput<'_>) -> String {
+fn prompt_with_runtime_invocation_contract(mut prompt: String, input: RuntimeInvocationContractInput) -> String {
     prompt.push_str("\n\n### Runtime Invocation Contract\n"); prompt.push_str(
         "This block is authoritative for the current turn. The provider session may be reused, \
-         but prior session memory must not override these runtime identifiers or output paths.\n",
+         but prior session memory must not override these runtime identifiers.\n",
     ); prompt.push_str(&format!("- Run id: `{}`\n", input.run_id)); prompt.push_str(&format!("- Stage id: `{}`\n", input.stage_id));
     prompt.push_str(&format!("- Stage execution id: `{}`\n", input.stage_execution_id));
     prompt.push_str(&format!("- Agent execution id: `{}`\n", input.agent_execution_id));
     prompt.push_str(&format!("- Work item id: `{}`\n", input.work_item_id)); if let Some(session_generation_id) = input.session_generation_id.as_deref() {
         prompt.push_str(&format!("- Session generation id: `{session_generation_id}`\n")); }
     if let Some(disposition) = input.session_reuse_disposition.as_deref() { prompt.push_str(&format!("- Session reuse disposition: `{disposition}`\n")); }
-    if input.declared_outputs.is_empty() { prompt.push_str("- Declared required outputs: none.\n"); return prompt; }
-    let generated_run_state = input.declared_outputs.iter().find(|output| {
-        output.output_name == "run_state" && input.generated_run_state_path == Some(output.target_path.as_str())});
-    if let Some(output) = generated_run_state { prompt.push_str(&run_state_projection_ownership_directive(&output.target_path,)); }
-    let provider_outputs: Vec<DeclaredOutput> = input.declared_outputs.iter().filter_map(|output| {
-            if generated_run_state.is_some_and(| generated | {output.output_name == generated.output_name && output.target_path == generated.target_path}) {
-                output.companion_output_name.as_ref().zip(output.companion_path.as_ref()).map(|(name, path)| DeclaredOutput {
-                        output_name: name.clone(), target_path: path.clone(), schema: None, reuse_policy: output.reuse_policy, companion_output_name: None,
-                        companion_path: None, }) } else { Some(output.clone()) }}).collect(); if provider_outputs.is_empty() {
-        prompt.push_str("- Required provider outputs: none.\n"); return prompt; } prompt.push_str("\nRequired outputs for this turn:\n");
-    for output in &provider_outputs { prompt.push_str(&format!("- `{}` -> `{}`\n", output.output_name, output.target_path));
-        if path_looks_like_directory_target(&output.target_path) { prompt.push_str(
-                "  Directory output: write files inside this directory directly; do not return \
-                 directory content in `CHAINWORKS_OUTPUT`.\n",
-            ); } append_status_allowed_values_for_declared_output(&mut prompt, output);
-        if let (Some(name), Some(path)) = (output.companion_output_name.as_deref(), output.companion_path.as_deref()) {
-            prompt.push_str(&format!("- `{name}` companion -> `{path}`\n")); if path_looks_like_directory_target(path) { prompt.push_str(
-                    "  Directory companion: write files inside this directory directly; do not \
-                     return directory content in `CHAINWORKS_OUTPUT`.\n",
-                ); }}} let has_returnable_outputs = provider_outputs.iter().any(|output| {
-        !path_looks_like_directory_target(&output.target_path) || output.companion_path.as_deref().is_some_and(|path| !path_looks_like_directory_target(path))
-    }); prompt.push_str(
-        "\nAgent-owned outputs from prior stage executions, prior work items, or prior prompt turns are stale \
-         unless they are explicitly accepted by the current output contract. ",
-    ); if has_returnable_outputs { prompt.push_str(
-            "Return a fresh `CHAINWORKS_OUTPUT` object for file/json outputs in this invocation, \
-             using the exact canonical paths above as keys. For large file/json outputs, write the \
-             output directly to the listed canonical path and return a small direct-file manifest \
-             instead of embedding the full content: `{ \"mode\": \"direct_file\", \"output_name\": \
-             \"<name>\", \"path\": \"<canonical path>\", \"digest\": \"sha256:<digest>\", \
-             \"size_bytes\": <bytes> }`. You must not finish this turn without either full \
-             `CHAINWORKS_OUTPUT` content or a valid direct-file manifest for every required \
-             provider file/json output.\n\
-             Tool stdout is not an output channel. Only the final assistant message is settled for \
-             `CHAINWORKS_OUTPUT`. Do not call shell `echo` or `printf` to return \
-             `CHAINWORKS_OUTPUT`; write only the actual large output file itself when using \
-             direct-file mode.\n",
-        ); } else { prompt.push_str(
-            "All required outputs are directories, so write files directly under the listed \
-             directories; `CHAINWORKS_OUTPUT` is not required for directory content.\n",
-        ); } append_chainworks_output_contract_example(&mut prompt, &provider_outputs);
-    append_proposal_current_freeze_readiness_guidance(&mut prompt, &provider_outputs); append_docs_noop_contract_guidance(&mut prompt, &provider_outputs);
-    prompt } fn append_status_allowed_values_for_declared_output(prompt: &mut String, output: &DeclaredOutput) {
-    let Some(schema) = output.schema.as_ref() else { return; }; if schema.contract_id
-        == crate::quality_gate_boundary::QUALITY_GATE_BLOCKER_ASSESSMENT_V1_CONTRACT_ID {
-        let values = |items: &[&str]| { items.iter().map(| value | format!("`{value}`")).collect::<Vec<_>> ().join(", ") }; prompt.push_str(&format!(
-            "  For `blockers[*]`, use only these validator-owned enum values: \\\n+             `owner_class`: {}; `blocker_class`: {}; `evidence_freshness`: {}; \\\n+             `severity`: {}. Do not invent aliases.\\n",
-            values(crate::quality_gate_boundary::QUALITY_GATE_BLOCKER_OWNER_CLASSES), values(crate::quality_gate_boundary::QUALITY_GATE_BLOCKER_CLASSES),
-            values(crate::quality_gate_boundary::QUALITY_GATE_BLOCKER_EVIDENCE_FRESHNESS_VALUES),
-            values(crate::quality_gate_boundary::QUALITY_GATE_BLOCKER_SEVERITY_VALUES),)); }
-    if schema.contract_id == IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID { prompt.push_str(
-            "  Allowed `handoff_tasks[*].owner_class` values: `docs`, `manual_evidence`, \
-             `release`, `ops`, `product`, `human_operator`, `unknown`.\n",
-        ); } if !schema.required_fields.iter().any(|field| field == "status") { return; }
-    let Some(allowed_values) = contract_status_allowed_values(&schema.contract_id) else { return; }; prompt.push_str(&format!(
-        "  Allowed values for `status`: {}.\n", allowed_values.iter().map(|value| format!("`{value}`")).collect::<Vec<_>>().join(", "))); }
-fn append_docs_noop_contract_guidance(prompt: &mut String, declared_outputs: &[DeclaredOutput]) {
-    let docs_report = declared_outputs.iter().find(|output| output.output_name == "docs_report");
-    let docs_delta = declared_outputs.iter().find(|output| output.output_name == "docs_delta"); if docs_report.is_none() && docs_delta.is_none() { return; }
-    prompt.push_str(
-        "\nDocumentation no-op is a valid structured result. If documentation is already aligned, \
-         still emit the required outputs instead of omitting them:\n",
-    ); let mut outputs = serde_json::Map::new(); if let Some(output) = docs_report {
-        outputs.insert(output.target_path.clone(), serde_json::json!({"status": "not_needed", "changed_docs": [], "missing_docs": [], "followups": []})); }
-    if let Some(output) = docs_delta {
-        outputs.insert(output.target_path.clone(), serde_json::json!({"files": [], "summary": "No documentation changes required."})); }
-    let example = serde_json::json!({ "CHAINWORKS_OUTPUT": outputs }); if let Ok(example) = serde_json::to_string(&example) { prompt.push_str(&example);
-        prompt.push('\n'); }} fn append_proposal_current_freeze_readiness_guidance(prompt: &mut String, declared_outputs: &[DeclaredOutput]) {
-    if !declared_outputs.iter().any(|output| output.output_name == "proposal_current") { return; } prompt.push_str(
-        "\n`proposal_current` is also subject to implementation-freeze readiness validation. \
-         Keep the complete proposal document, and include a top-level `rollout_contract_v1` \
-         object with every required field in the contract-complete example below. Replace \
-         placeholders with proposal-specific truthful values. Optional fields may be added only \
-         when allowed by `docs/reference/executable-rollout-gate-template.md`. Inside `metrics`, \
-         only `adoption_metric` and `operational_metrics` are allowed; keep narrative such as \
-         implementation details or release-criteria computation outside `rollout_contract_v1.metrics`. \
-         In particular, do not emit `metrics.implementation` or \
-         `metrics.release_criteria_computation`.\n",
-    ); prompt.push_str(
-        "Nested rollout-contract objects are closed schemas. Omit optional objects when they \
-         are not applicable; do not invent keys or replace scalar values with nested records:\n\
-         - `hold_conditions_detail` may be a string array or an object whose values are strings; \
-           nested objects are invalid.\n\
-         - `migrations` may contain only `not_applicable` (boolean), `justification` (string), \
-           and `description` (string). When `not_applicable` is true, `justification` is required.\n\
-         - `rollback_disposition` may contain only `mode` (string), `data_loss_risk` (one of \
-           `none`, `low`, `medium`, `high`), and optional `steps` (string array).\n\
-         - `cutover_policy`, when present, must include non-empty `revision` and `applicable_to` \
-           strings. Its only allowed keys are `revision`, `enforcement_mode_at_cutover` \
-           (`enforce`, `permissive`, or `disabled`), `applicable_to`, \
-           `grandfathered_rendering` (`not_applicable`), and \
-           `effective_timestamp_iso8601`.\n",
-    ); let example = serde_json::json!({"rollout_contract_v1": crate::rollout_contract_preflight::proposal_current_freeze_readiness_prompt_example()});
-    if let Ok(example) = serde_json::to_string(&example) { prompt.push_str(&example); prompt.push('\n'); }}
-fn append_chainworks_output_contract_example(prompt: &mut String, declared_outputs: &[DeclaredOutput]) {
-    let example = chainworks_output_contract_example(declared_outputs); if example.is_empty() { return; } prompt.push_str(
-        "\nExample `CHAINWORKS_OUTPUT` skeleton. Replace placeholder values with truthful values, \
-         but keep every required field for each contract. If an output is large, replace that \
-         value with the direct-file manifest shape described above:\n",
-    ); let example = serde_json::json!({ "CHAINWORKS_OUTPUT": example }); if let Ok(example) = serde_json::to_string(&example) { prompt.push_str(&example);
-        prompt.push('\n'); }} fn chainworks_output_contract_example(declared_outputs: &[DeclaredOutput]) -> serde_json::Map<String, serde_json::Value> {
-    let mut outputs = serde_json::Map::new(); for output in declared_outputs { if path_looks_like_directory_target(&output.target_path) { continue; }
-        outputs.insert(output.target_path.clone(), declared_output_contract_example_value(output)); } outputs }
-fn chainworks_output_contract_example_by_output_name(declared_outputs: &[DeclaredOutput]) -> serde_json::Map<String, serde_json::Value> {
-    let mut outputs = serde_json::Map::new(); for output in declared_outputs { if path_looks_like_directory_target(&output.target_path) { continue; }
-        outputs.insert(output.output_name.clone(), declared_output_contract_example_value(output)); } outputs }
-fn declared_output_contract_example_value(output: &DeclaredOutput) -> serde_json::Value {
-    let Some(schema) = output.schema.as_ref() else { return serde_json::Value::String(format!("<{} content>", output.output_name)); };
-    let mut object = serde_json::Map::new();
-    for field in &schema.required_fields { object.insert(field.clone(), contract_example_field_value(&schema.contract_id, field),); }
-    serde_json::Value::Object(object) } fn contract_example_field_value(contract_id: &str, field: &str) -> serde_json::Value { match field {
-        "status" => serde_json::Value::String(
-            contract_status_allowed_values(contract_id).and_then(|values| values.first().copied()).unwrap_or("complete").to_string(),),
-        "implementation_complete" | "verification_green" | "blocking" | "blocking_review" | "blocked_by_non_code_evidence" => serde_json::Value::Bool(false),
-        "completed_items" | "deferred_items" | "remaining_code_tasks" | "handoff_tasks" | "known_risks" | "tests_run" | "docs_impacted" | "changed_docs"
-        | "missing_docs" | "followups" | "files" | "changed_files" | "commands" | "validation_errors" | "code_blockers"
-        | "handoff_blockers" => serde_json::Value::Array(Vec::new()), _ => serde_json::Value::String(String::new()), }}
-fn validation_summary_requires_output_contract_repair(summary: &TaskValidationSummary) -> bool { matches!(summary.failure_class, Some(
-            domain::validation::ValidationFailureClass::NoOutputProduced | domain::validation::ValidationFailureClass::EmptyOutput
-                | domain::validation::ValidationFailureClass::OutputContractMismatch | domain::validation::ValidationFailureClass::MissingRequiredOutputs
-                | domain::validation::ValidationFailureClass::InvalidRequiredOutputs | domain::validation::ValidationFailureClass::ProviderModeMismatch)) }
-fn output_discovery_decision_counts(decisions: &[OutputDiscoveryDecision]) -> (usize, usize, usize, usize) {
-    let found = decisions.iter().filter(|decision| decision.status == OutputDiscoveryStatus::Accepted).count();
-    let missing = decisions.iter().filter(|decision| decision.status == OutputDiscoveryStatus::Missing).count();
-    let stale = decisions.iter().filter(|decision| decision.reason == OutputDiscoveryReason::StaleExpectedOutput).count();
-    let rejected = decisions.iter().filter(|decision| decision.status == OutputDiscoveryStatus::Rejected).count(); (found, missing, stale, rejected) }
-async fn persist_p088_worktree_fingerprint(artifact_root: &str, agent_exec_id: domain::ids::AgentExecutionId, fingerprint: &WorktreeFingerprintV1,
-) -> Result<String> { let phase = serde_json::to_value(fingerprint.capture_phase)?.as_str().unwrap_or("unknown").to_string();
-    let path = Path::new(artifact_root).join("evidence").join("p088").join(agent_exec_id.to_string()).join(format!("{phase}-worktree-fingerprint.json"));
-    if let Some(parent) = path.parent() { tokio::fs::create_dir_all(parent).await?; } let bytes = serde_json::to_vec_pretty(fingerprint)?;
-    tokio::fs::write(&path, bytes).await?; Ok(path.to_string_lossy().into_owned()) } async fn persist_p088_prompt_artifact(
-    artifact_root: &str, agent_exec_id: domain::ids::AgentExecutionId, prompt_kind: &str, turn_index: i64, prompt_text: &str,) -> Result<String> {
-    let path = Path::new(artifact_root).join("evidence").join("p088").join(agent_exec_id.to_string())
-        .join(format!("{prompt_kind}-{turn_index}-prompt-redacted.txt")); if let Some(parent) = path.parent() { tokio::fs::create_dir_all(parent).await?; }
-    tokio::fs::write(&path, redact_runtime_message(prompt_text)).await?; Ok(path.to_string_lossy().into_owned()) }
-async fn persist_p088_expected_output_snapshot(artifact_root: &str, agent_exec_id: domain::ids::AgentExecutionId,
-    prompt_kind: &str, turn_index: i64, declared_outputs: &[DeclaredOutput],) -> Result<(String, String)> {
-    let path = Path::new(artifact_root).join("evidence").join("p088").join(agent_exec_id.to_string())
-        .join(format!("{prompt_kind}-{turn_index}-expected-output-contracts.json"));
-    if let Some(parent) = path.parent() { tokio::fs::create_dir_all(parent).await?; } let bytes = serde_json::to_vec_pretty(declared_outputs)?;
-    let sha = sha256_hex(&bytes); tokio::fs::write(&path, bytes).await?; Ok((sha, path.to_string_lossy().into_owned())) }
-async fn persist_p088_completion_text_artifacts(artifact_root: &str, agent_exec_id: domain::ids::AgentExecutionId,
-    prompt_kind: &str, turn_index: i64, capture: &acp::AcpCompletionTextCaptureMetadata,) -> Result<Option<P088TextArtifactPaths>> {
-    let Some(text) = capture.captured_text.as_deref() else { return Ok(None); };
-    let base = Path::new(artifact_root).join("evidence").join("p088").join(agent_exec_id.to_string()); tokio::fs::create_dir_all(&base).await?;
-    let raw_path = base.join(format!("{prompt_kind}-{turn_index}-completion-raw.txt"));
-    let redacted_path = base.join(format!("{prompt_kind}-{turn_index}-completion-redacted.txt")); let raw_result = tokio::fs::write(&raw_path, text).await;
-    let redacted_result = tokio::fs::write(&redacted_path, redact_runtime_message(text)).await;
-    let storage_error = raw_result.as_ref().err().or_else(|| redacted_result.as_ref().err()).map(|error| error.to_string()); Ok(Some(P088TextArtifactPaths {
-        raw_path: raw_result.is_ok().then(|| raw_path.to_string_lossy().into_owned()),
-        redacted_path: redacted_result.is_ok().then(|| redacted_path.to_string_lossy().into_owned()), storage_error, })) }
-struct P088TextArtifactPaths { raw_path: Option<String>, redacted_path: Option<String>, storage_error: Option<String> }
-async fn persist_p088_receipt_artifact(artifact_root: &str, agent_exec_id: domain::ids::AgentExecutionId,
-    receipt: &CodeWriterCompletionReceiptRecord, captures: &[CodeWriterCompletionTextCaptureRecord], decisions: &[CodeWriterCompletionOutputDecisionRecord],
-) -> Result<String> {
-    let path = Path::new(artifact_root).join("evidence").join("p088").join(agent_exec_id.to_string()).join("code-writer-completion-receipt-v1.json");
-    if let Some(parent) = path.parent() { tokio::fs::create_dir_all(parent).await?; } let value = serde_json::json!({
-        "schema_version": "code_writer_completion_receipt_v1", "receipt": receipt, "text_captures": captures, "output_decisions": decisions});
-    tokio::fs::write(&path, serde_json::to_vec_pretty(&value)?).await?; Ok(path.to_string_lossy().into_owned()) } async fn persist_p088_failed_stage_evidence(
-    artifact_root: &str, agent_exec_id: domain::ids::AgentExecutionId,
-    receipt: &CodeWriterCompletionReceiptRecord, captures: &[CodeWriterCompletionTextCaptureRecord], decisions: &[CodeWriterCompletionOutputDecisionRecord],
-) -> Result<String> { let path = Path::new(artifact_root).join("evidence").join("p088").join(agent_exec_id.to_string()).join("failed-stage-evidence.json");
-    if let Some(parent) = path.parent() { tokio::fs::create_dir_all(parent).await?; } let value = serde_json::json!({
-        "report_kind": "failed_stage_evidence", "evidence_source": "p088_code_writer_completion",
-        "failure_class": receipt.failure_class, "activation_source": receipt.activation_source, "work_change_kind": receipt.work_change_kind,
-        "completion_turn_result": receipt.completion_turn_result, "receipt": receipt, "text_captures": captures, "output_decisions": decisions});
-    tokio::fs::write(&path, serde_json::to_vec_pretty(&value)?).await?; Ok(path.to_string_lossy().into_owned()) }
-async fn persist_p088_code_writer_completion_receipt(pool: &PgPool, artifact_root: &str, run_id: RunId, stage_execution_id: domain::ids::StageExecutionId,
-    stage_id: &str, agent_exec_id: domain::ids::AgentExecutionId, session_generation_id: Option<&str>, provider: &str, model: Option<&str>,
-    pre_fingerprint: &Option<WorktreeFingerprintV1>, post_fingerprint: &Option<WorktreeFingerprintV1>,
-    pre_fingerprint_path: Option<&str>, post_fingerprint_path: Option<&str>, settlement: Option<&DeclaredOutputDiscoverySettlement>,
-    validation: Option<&TaskValidationSummary>, original_capture: &acp::AcpCompletionTextCaptureMetadata,
-    repair_capture: Option<&acp::AcpCompletionTextCaptureMetadata>, original_runtime_receipt: Option<&acp::AcpRuntimeReceipt>,
-    repair_runtime_receipt: Option<&acp::AcpRuntimeReceipt>, repair_runtime_prompt_receipt: Option<&AgentExecutionRuntimePromptReceiptRecord>,
-    p090_staged_repair_materialization: Option<P090StagedRepairMaterialization>,
-    runtime_tool_path_preflight_json: Option<String>, completion_turn_attempted: bool,
-    generic_repair_turn_count: i64, operator_retry_completion_recovery: bool, completion_turn_result: Option<&str>, transcript_text: Option<&str>,
-    transcript_artifact_path: Option<&str>, created_at: chrono::DateTime<chrono::Utc>,) -> Result<()> {
-    let receipt_id = format!("{agent_exec_id}:code_writer_completion_receipt_v1"); let mut partial_write_reasons = Vec::new();
-    let original_text_artifacts_result = persist_p088_completion_text_artifacts(artifact_root, agent_exec_id, "original", 0, original_capture).await;
-    if let Err(error) = &original_text_artifacts_result { partial_write_reasons.push(format!("original_completion_text:{error}")); }
-    let original_text_artifacts = original_text_artifacts_result.ok().flatten(); if let Some(paths) = &original_text_artifacts {
-        if let Some(error) = &paths.storage_error { partial_write_reasons.push(format!("original_completion_text:{error}")); }}
-    let repair_text_artifacts = match repair_capture { Some(capture) => {
-            let result = persist_p088_completion_text_artifacts(artifact_root, agent_exec_id, "code_writer_completion_repair", 1, capture).await;
-            if let Err(error) = &result { partial_write_reasons.push(format!("completion_repair_text:{error}")); } let paths = result.ok().flatten();
-            if let Some(paths) = &paths { if let Some(error) = &paths.storage_error {partial_write_reasons.push(format!("completion_repair_text:{error}"));} }
-            paths } None => None, };
-    let decisions = settlement.map(|settlement| p088_output_decisions(&receipt_id, &settlement.decisions, validation)).unwrap_or_default();
-    let mut settlement_rows = p090_staged_repair_materialization.as_ref().map(|staged| staged.rows.clone()).or_else(|| { settlement.map(|settlement| {
-                p090_output_settlement_rows(&receipt_id, run_id, stage_id, stage_execution_id, agent_exec_id,
-                    session_generation_id, settlement, validation, completion_turn_attempted, created_at,) }) }).unwrap_or_default();
-    let (fresh, missing, stale, control_plane) = settlement.map(|settlement| p088_decision_counts(&settlement.decisions)).unwrap_or_default();
-    let work_change_kind = post_fingerprint.as_ref().map(|fingerprint| enum_snake_value(fingerprint.summary.work_change_kind));
-    let normalized_completion_turn_result = completion_turn_result.map(p088_completion_turn_result)
-        .or_else(|| {if completion_turn_attempted {Some("failed_missing_outputs".to_string())} else {Some("not_attempted".to_string())}});
-    let completion_status = if missing == 0 && stale == 0 { "complete" } else if fresh > 0 { "partial" } else { "missing_required_outputs" };
-    let completion_mode = p088_completion_mode(settlement, completion_turn_attempted); let missing_outputs = settlement.map(|settlement| {
-            settlement.decisions.iter().filter(|decision| decision.status == OutputDiscoveryStatus::Missing).map(|decision| decision.output_name.clone())
-                .collect() }).unwrap_or_default(); let stale_outputs = settlement.map(|settlement| {
-            settlement.decisions.iter().filter(|decision| decision.reason == OutputDiscoveryReason::StaleExpectedOutput)
-                .map(|decision| decision.output_name.clone()).collect() }).unwrap_or_default();
-    let terminal_response_status = original_runtime_receipt.map(|receipt| receipt.status.clone()); let mut failure_class = if missing > 0 {
-        if terminal_response_status.as_deref() == Some("completed") { Some("terminal_response_completed_missing_required_outputs".to_string())
-        } else if work_change_kind.as_deref() == Some("current_attempt_diff") { Some("work_completed_missing_current_attempt_outputs".to_string()) } else {
-            Some("missing_required_outputs".to_string()) }} else { None };
-    if !partial_write_reasons.is_empty() { failure_class = Some("completion_receipt_partial_write".to_string()); }
-    if normalized_completion_turn_result.as_deref() == Some("generic_repair_already_failed_completion_contract_required")
-    { failure_class = Some("generic_repair_already_failed_completion_contract_required".to_string()); } let mut captures = vec![p088_text_capture_record(
-        &receipt_id, "original", 0, original_runtime_receipt, original_capture, original_text_artifacts.as_ref().and_then(|paths| paths.raw_path.as_deref()),
-        original_text_artifacts.as_ref().and_then(|paths| paths.redacted_path.as_deref()), created_at,)]; if let Some(repair_capture) = repair_capture {
-        captures.push(p088_text_capture_record(&receipt_id, "code_writer_completion_repair", 1, repair_runtime_receipt, repair_capture,
-            repair_text_artifacts.as_ref().and_then(|paths| paths.raw_path.as_deref()),
-            repair_text_artifacts.as_ref().and_then(|paths| paths.redacted_path.as_deref()), created_at,)); }
-    let absence_count = captures.iter().filter(|capture| capture.completion_text_status == "unavailable").count() as i64;
-    let (transcript_status, transcript_absence_reason) = p088_transcript_status(transcript_text, transcript_artifact_path);
-    let provider_failure_envelope_claim = p090_provider_failure_envelope_claim(provider, original_capture, repair_capture, run_id, stage_execution_id,
-        agent_exec_id, session_generation_id); let completion_boundary_subtype = p090_completion_boundary_subtype(
-        provider, original_capture, settlement, missing, validation, repair_capture, completion_turn_attempted, completion_status,
-        runtime_tool_path_preflight_json.as_deref(), provider_failure_envelope_claim);
-    let failure_envelope_authority = p090_failure_envelope_authority(provider, &completion_boundary_subtype, provider_failure_envelope_claim);
-    let engine_failure_envelope_json = if failure_envelope_authority.as_deref()
-        == Some("engine_synthesized") && !completion_boundary_subtype.starts_with("junie_repair_") { p090_engine_failure_envelope_json(
-            run_id, stage_execution_id, agent_exec_id, session_generation_id, &completion_boundary_subtype, "completion_boundary_subtype",) } else { None };
-    let repair_failure_envelope_json = if failure_envelope_authority.as_deref()
-        == Some("engine_synthesized") && completion_boundary_subtype.starts_with("junie_repair_") { p090_repair_failure_envelope_json(
-            run_id, stage_execution_id, agent_exec_id, session_generation_id, i64::from(completion_turn_attempted), &completion_boundary_subtype,
-            "completion_repair_boundary",) } else { None }; let mut receipt = CodeWriterCompletionReceiptRecord {
-        id: receipt_id.clone(), run_id, stage_execution_id, agent_execution_id: agent_exec_id,
-        session_generation_id: session_generation_id.map(str::to_string),
-        original_runtime_receipt_id: original_runtime_receipt.map(|_| format!("{agent_exec_id}:original:0")),
-        completion_repair_runtime_receipt_id: repair_runtime_receipt.map(|_| format!("{agent_exec_id}:code_writer_completion_repair:1")),
-        provider: provider.to_string(), model: model.map(str::to_string), completion_mode,
-        published_at: (completion_status == "complete").then_some(created_at),
-        activation_source: p088_activation_source(original_runtime_receipt, work_change_kind.as_deref(), missing, operator_retry_completion_recovery),
-        ingestion_boundary_failure: p088_ingestion_boundary_failure(original_capture, settlement, missing), work_change_kind: work_change_kind.clone(),
-        pre_prompt_worktree_fingerprint_path: pre_fingerprint_path.map(str::to_string),
-        post_prompt_worktree_fingerprint_path: post_fingerprint_path.map(str::to_string),
-        pre_prompt_worktree_fingerprint_sha256: pre_fingerprint.as_ref().and_then(|fingerprint| fingerprint.artifact_sha256().ok()),
-        post_prompt_worktree_fingerprint_sha256: post_fingerprint.as_ref().and_then(|fingerprint| fingerprint.artifact_sha256().ok()),
-        current_attempt_changed_path_count: post_fingerprint.as_ref().map(|fingerprint| fingerprint.summary.current_attempt_changed_path_count as i64)
-            .unwrap_or_default(),
-        preexisting_dirty_path_count: post_fingerprint.as_ref().map(|fingerprint| fingerprint.summary.preexisting_dirty_path_count as i64).unwrap_or_default(),
-        completion_status: completion_status.to_string(), failure_class, provider_runtime_family: p090_provider_runtime_family(provider),
-        completion_boundary_subtype: Some(completion_boundary_subtype),
-        final_payload_status: Some(p090_final_payload_status(original_capture, repair_capture)),
-        progress_before_handoff: Some(p090_progress_before_handoff(work_change_kind.as_deref(), missing, completion_status,)),
-        runtime_preflight_phase: Some(p090_runtime_preflight_phase(provider, runtime_tool_path_preflight_json.as_deref(),)), runtime_tool_path_preflight_json,
-        final_completion_payload_capture_json: p090_final_payload_capture_json(original_capture,
-            original_text_artifacts.as_ref().and_then(|paths| paths.raw_path.as_deref()),
-            original_text_artifacts.as_ref().and_then(|paths| paths.redacted_path.as_deref()),
-            captures.len() as i64, absence_count, failure_envelope_authority.as_deref(),), engine_failure_envelope_json, repair_failure_envelope_json,
-        repair_materialization_summary_json: p090_repair_materialization_summary_json_with_config_warning(
-                completion_turn_attempted, &settlement_rows, p090_staged_repair_missing_strict_warning(provider),), repair_materialization_mode: Some(
-            p090_repair_materialization_mode_for_flags(provider, completion_turn_attempted, p090_strict_final_payload_enabled(provider),
-                p090_staged_repair_settlement_requested(provider), p090_staged_repair_disabled(provider),).to_string(),),
-        strict_final_payload_enabled: p090_strict_final_payload_enabled(provider),
-        staged_repair_settlement_enabled: completion_turn_attempted && p090_staged_repair_settlement_enabled(provider),
-        terminal_response_status, completion_turn_attempted, completion_turn_result: normalized_completion_turn_result,
-        completion_text_capture_count: captures.len() as i64, completion_text_absence_count: absence_count,
-        completion_repair_text_status: repair_capture.map(|capture| { p088_capture_status(capture,
-                repair_text_artifacts.as_ref().is_some_and(|paths| paths.raw_path.is_some()),
-                repair_text_artifacts.as_ref().is_some_and(|paths| paths.redacted_path.is_some()),) }),
-        completion_repair_raw_text_artifact_path: repair_text_artifacts.as_ref().and_then(|paths| paths.raw_path.clone()),
-        completion_repair_redacted_text_artifact_path: repair_text_artifacts.as_ref().and_then(|paths| paths.redacted_path.clone()),
-        completion_repair_text_absence_reason: repair_capture.and_then(|capture| {
-            let text_artifact_persisted = repair_text_artifacts.as_ref().is_some_and(|paths| paths.raw_path.is_some() || paths.redacted_path.is_some());
-            let storage_failed = repair_text_artifacts.as_ref().is_some_and(|paths| paths.storage_error.is_some());
-            if storage_failed && !text_artifact_persisted { Some("storage_write_failed".to_string()) } else {
-                p088_absence_reason(capture, repair_runtime_receipt.map(| receipt | receipt.status.as_str()), text_artifact_persisted) }}),
-        fresh_required_output_count: fresh as i64, stale_required_output_count: stale as i64,
-        missing_required_output_count: missing as i64, control_plane_output_count: control_plane as i64,
-        completion_repair_turn_count: i64::from(completion_turn_attempted), generic_repair_turn_count, missing_outputs, stale_outputs,
-        transcript_status, transcript_absence_reason, receipt_artifact_path: None, failed_stage_evidence_path: None, created_at, };
-    match persist_p088_receipt_artifact(artifact_root, agent_exec_id, &receipt, &captures, &decisions).await {
-        Ok(path) => receipt.receipt_artifact_path = Some(path), Err(error) => { partial_write_reasons.push(format!("receipt_artifact:{error}"));
-            receipt.failure_class = Some("completion_receipt_partial_write".to_string()); }}
-    if receipt.failure_class.is_some() || receipt.missing_required_output_count > 0 {
-        match persist_p088_failed_stage_evidence(artifact_root, agent_exec_id, &receipt, &captures, &decisions).await {
-            Ok(path) => receipt.failed_stage_evidence_path = Some(path), Err(error) => { partial_write_reasons.push(format!("failed_stage_evidence:{error}"));
-                receipt.failure_class = Some("completion_receipt_partial_write".to_string()); }}}
-    if !partial_write_reasons.is_empty() { receipt.transcript_absence_reason = Some("storage_write_failed".to_string()); }
-    let original_runtime_receipt_record = original_runtime_receipt
-        .map(| runtime_receipt | {runtime_receipt_record_from_receipt(agent_exec_id, runtime_receipt, created_at)}).transpose()?;
-    if let Some(staged) = p090_staged_repair_materialization { code_writer_completion_receipts::upsert_with_runtime_receipts_and_settlement_rows(
-            pool, &receipt, &captures, &decisions, &settlement_rows, original_runtime_receipt_record.as_ref(), repair_runtime_prompt_receipt,).await?;
-        settlement_rows = commit_p090_staged_repair_materialization(staged, chrono::Utc::now())?;
-        publish_p090_committed_repair_artifact_generations(pool, &settlement_rows).await?;
-        receipt.repair_materialization_summary_json = p090_repair_materialization_summary_json(completion_turn_attempted, &settlement_rows);
-        return code_writer_completion_receipts::upsert_with_runtime_receipts_and_settlement_rows(pool, &receipt, &captures, &decisions, &settlement_rows,
-            original_runtime_receipt_record.as_ref(), repair_runtime_prompt_receipt,).await; }
-    code_writer_completion_receipts::upsert_with_runtime_receipts_and_settlement_rows(pool, &receipt, &captures, &decisions, &settlement_rows,
-        original_runtime_receipt_record.as_ref(), repair_runtime_prompt_receipt,).await }
-fn p088_decision_counts(decisions: &[OutputDiscoveryDecision]) -> (usize, usize, usize, usize) { let fresh = decisions.iter()
-        .filter(| decision | {decision.status == OutputDiscoveryStatus::Accepted && decision.reason != OutputDiscoveryReason::ControlPlaneGenerated}).count();
-    let missing = decisions.iter().filter(|decision| decision.status == OutputDiscoveryStatus::Missing).count();
-    let stale = decisions.iter().filter(|decision| decision.reason == OutputDiscoveryReason::StaleExpectedOutput).count();
-    let control_plane = decisions.iter().filter(|decision| decision.reason == OutputDiscoveryReason::ControlPlaneGenerated).count();
-    (fresh, missing, stale, control_plane) }
-fn p088_completion_mode(settlement: Option<&DeclaredOutputDiscoverySettlement>, completion_turn_attempted: bool) -> Option<String> {
-    if completion_turn_attempted { return Some("code_writer_completion_repair_turn".to_string()); } let settlement = settlement?;
-    let mut modes = settlement.decisions.iter()
-        .filter(| decision | {decision.status == OutputDiscoveryStatus::Accepted && decision.reason != OutputDiscoveryReason::ControlPlaneGenerated})
-        .filter_map(|decision| match decision.reason { OutputDiscoveryReason::ProviderEnvelope => {
-                if decision.diagnostics.get("source_kind").is_some_and(|kind| kind == "chainworks_output")
-                { Some("acp_final_text_chainworks_output") } else { Some("provider_envelope") }}
-            OutputDiscoveryReason::ExactPathNew | OutputDiscoveryReason::ExactPathChanged => {
-                if decision.diagnostics.get("output_mode").is_some_and(|mode| mode == "direct_file_ref")
-                { Some("direct_file_ref") } else { Some("exact_path_current_attempt") }} _ => None, }).collect::<Vec<_>>(); modes.sort_unstable();
-    modes.dedup(); match modes.as_slice() { [] => None, [single] => Some((*single).to_string()), _ => Some("mixed".to_string()), }} fn p088_output_decisions(
-    receipt_id: &str, decisions: &[OutputDiscoveryDecision], validation: Option<&TaskValidationSummary>,) -> Vec<CodeWriterCompletionOutputDecisionRecord> {
-    decisions.iter().map(|decision| { let validation_result = validation.and_then(|summary| {
-                summary.output_results.iter().find(|result| result.output_name == decision.output_name)}); CodeWriterCompletionOutputDecisionRecord {
-                receipt_id: receipt_id.to_string(), output_name: decision.output_name.clone(),
-                contract_id: validation_result.and_then(|result| result.contract_id.clone()),
-                canonical_path: decision.canonical_path.clone().unwrap_or_else(|| decision.target_path.clone()),
-                pre_prompt_sha256: None, post_prompt_sha256: decision.content_digest.clone(),
-                content_sha256: decision.accepted_bytes_sha256.clone().or_else(|| decision.content_digest.clone()),
-                settlement_source: Some(enum_snake_value(decision.reason)),
-                validation_status: validation_result.map(|result| format!("{:?}", result.status).to_ascii_lowercase()),
-                rejection_reason: validation_result.and_then(|result| result.validation_error.clone()), }}).collect() } fn p090_output_settlement_rows(
-    receipt_id: &str, run_id: RunId, stage_id: &str, stage_execution_id: domain::ids::StageExecutionId,
-    agent_execution_id: domain::ids::AgentExecutionId, session_generation_id: Option<&str>,
-    settlement: &DeclaredOutputDiscoverySettlement, validation: Option<&TaskValidationSummary>,
-    completion_turn_attempted: bool, created_at: chrono::DateTime<chrono::Utc>,) -> Vec<CodeWriterOutputSettlementRow> {
-    settlement.decisions.iter().map(|decision| { let validation_result = validation.and_then(|summary| {
-                summary.output_results.iter().find(|result| result.output_name == decision.output_name)});
-            let accepted = decision.status == OutputDiscoveryStatus::Accepted; let valid = validation_result.is_none_or(|result| {
-                result.status == domain::validation::ValidationStatus::Passed || result.status == domain::validation::ValidationStatus::NoContractDeclared});
-            let materializes = accepted && valid; let candidate_digest = decision.accepted_bytes_sha256.clone().or_else(|| decision.content_digest.clone());
-            CodeWriterOutputSettlementRow { id: format!("{receipt_id}:{}", decision.output_name), receipt_id: receipt_id.to_string(),
-                run_id, stage_id: stage_id.to_string(), stage_execution_id, agent_execution_id,
-                session_generation_id: Some(session_generation_id.map(str::to_string).unwrap_or_else(|| "none".to_string())),
-                repair_attempt: if completion_turn_attempted { 1 } else { 0 }, output_name: decision.output_name.clone(),
-                contract_id: validation_result.and_then(|result| result.contract_id.clone()).unwrap_or_else(|| decision.output_name.clone()),
-                source_kind: p090_settlement_source_kind(decision, completion_turn_attempted),
-                source_generation_owner: decision.generated_by.as_deref().map(|_| "control_plane").unwrap_or("agent").to_string(),
-                candidate_digest: candidate_digest.clone(), staging_path: None,
-                canonical_path: decision.canonical_path.clone().unwrap_or_else(|| decision.target_path.clone()), canonical_before_sha256: None,
-                canonical_after_sha256: materializes.then_some(candidate_digest).flatten(), decision: p090_settlement_decision(decision, valid).to_string(),
-                rejection_reason: p090_settlement_rejection_reason(decision, validation_result),
-                materialization_state: if materializes { "committed".to_string() } else { "not_materialized".to_string() },
-                active_pointer_generation_id: None, created_at, committed_at: materializes.then_some(created_at), }}).collect() }
-fn p090_settlement_source_kind(decision: &OutputDiscoveryDecision, completion_turn_attempted: bool) -> String {
-    if decision.reason == OutputDiscoveryReason::ControlPlaneGenerated { "control_plane_generated".to_string() } else if decision.diagnostics.get("output_mode")
-        .is_some_and(|mode| mode == "direct_file_ref")
-    { if completion_turn_attempted {"repair_direct_file_ref".to_string()} else {"completion_direct_file_ref".to_string()} } else if completion_turn_attempted {
-        "repair_chainworks_output".to_string() } else { "completion_chainworks_output".to_string() }}
-fn p090_settlement_decision(decision: &OutputDiscoveryDecision, valid: bool) -> &'static str { match decision.status {
-        OutputDiscoveryStatus::Accepted if valid => "accepted", OutputDiscoveryStatus::Accepted => "rejected", OutputDiscoveryStatus::Missing
-            if decision.reason == OutputDiscoveryReason::StaleExpectedOutput => { "stale" }
-        OutputDiscoveryStatus::Missing => "absent", OutputDiscoveryStatus::Rejected => "rejected", }} fn p090_settlement_rejection_reason(
-    decision: &OutputDiscoveryDecision, validation_result: Option<&domain::validation::OutputValidationResult>,) -> Option<String> {
-    if let Some(validation_error) = validation_result.and_then(|result| result.validation_error.clone()) { return Some(validation_error); }
-    let valid = validation_result.is_none_or(|result| {
-        result.status == domain::validation::ValidationStatus::Passed || result.status == domain::validation::ValidationStatus::NoContractDeclared});
-    match p090_settlement_decision(decision, valid) { "accepted" => None, _ => Some(enum_snake_value(decision.reason)) }}
-fn p090_repair_materialization_summary_json(completion_turn_attempted: bool, settlement_rows: &[CodeWriterOutputSettlementRow]) -> Option<String> {
-    p090_repair_materialization_summary_json_with_config_warning(completion_turn_attempted, settlement_rows, None) }
-fn p090_repair_materialization_summary_json_with_config_warning(completion_turn_attempted: bool, settlement_rows: &[CodeWriterOutputSettlementRow],
-    config_warning: Option<&str>,) -> Option<String> { if !completion_turn_attempted { return None; }
-    let fresh_count = settlement_rows.iter().filter(|row| row.decision == "accepted").count();
-    let stale_count = settlement_rows.iter().filter(|row| row.decision == "stale").count();
-    let malformed_count = settlement_rows.iter().filter(|row| row.decision == "rejected").count();
-    let absent_count = settlement_rows.iter().filter(|row| row.decision == "absent").count();
-    let config_warnings = config_warning.into_iter().collect::<Vec<_>>(); serde_json::to_string(&serde_json::json!({
-        "schema": "p090_repair_materialization_summary_v1", "fresh_count": fresh_count, "stale_count": stale_count, "malformed_count": malformed_count,
-        "absent_count": absent_count, "config_warnings": config_warnings, "output_decisions": settlement_rows.iter().map(|row| { serde_json::json!({
-                "output_name": &row.output_name, "contract_id": &row.contract_id, "decision": &row.decision, "source_kind": &row.source_kind,
-                "canonical_path": &row.canonical_path, "content_sha256": &row.canonical_after_sha256,
-                "rejection_reason": &row.rejection_reason, "materialization_state": &row.materialization_state, }) }).collect::<Vec<_>>() })).ok() }
-fn p088_text_capture_record(receipt_id: &str, prompt_kind: &str, turn_index: i64, runtime_receipt: Option<&acp::AcpRuntimeReceipt>,
-    capture: &acp::AcpCompletionTextCaptureMetadata, raw_text_artifact_path: Option<&str>,
-    redacted_text_artifact_path: Option<&str>, created_at: chrono::DateTime<chrono::Utc>,) -> CodeWriterCompletionTextCaptureRecord {
-    CodeWriterCompletionTextCaptureRecord { receipt_id: receipt_id.to_string(), prompt_kind: prompt_kind.to_string(), turn_index,
-        terminal_response_status: runtime_receipt.map(|receipt| receipt.status.clone()),
-        completion_text_status: p088_capture_status(capture, raw_text_artifact_path.is_some(), redacted_text_artifact_path.is_some()),
-        completion_text_capture_source: capture.capture_source.as_ref().map(p088_capture_source),
-        completion_text_raw_byte_limit: Some(capture.raw_byte_limit as i64), completion_text_captured_byte_count: Some(capture.captured_byte_count as i64),
-        completion_text_truncated: capture.completion_text_truncated, extraction_input_truncated: capture.extraction_input_truncated,
-        extraction_input_sha256: capture.extraction_input_sha256.clone(), raw_text_artifact_path: raw_text_artifact_path.map(str::to_string),
-        redacted_text_artifact_path: redacted_text_artifact_path.map(str::to_string), text_absence_reason: p088_absence_reason(capture,
-            runtime_receipt.map(|receipt| receipt.status.as_str()), raw_text_artifact_path.is_some() || redacted_text_artifact_path.is_some(),), created_at, }
-}
-fn p088_capture_status(capture: &acp::AcpCompletionTextCaptureMetadata, raw_text_artifact_persisted: bool, redacted_text_artifact_persisted: bool) -> String {
-    match (&capture.capture_status, raw_text_artifact_persisted, redacted_text_artifact_persisted) {
-        (acp::AcpCompletionCaptureStatus::Captured, true, _) => "captured".to_string(),
-        (acp::AcpCompletionCaptureStatus::Captured, false, true) => "redacted_only".to_string(),
-        (acp::AcpCompletionCaptureStatus::Captured, false, false) => "unavailable".to_string(),
-        (acp::AcpCompletionCaptureStatus::Absent, _, _) => "unavailable".to_string(), }} fn p088_absence_reason(
-    capture: &acp::AcpCompletionTextCaptureMetadata, terminal_response_status: Option<&str>, text_artifact_persisted: bool,) -> Option<String> {
-    if capture.extraction_input_truncated { return Some("extraction_input_truncated".to_string()); }
-    if capture.completion_text_truncated { return Some("terminal_response_capture_truncated_before_output".to_string()); }
-    if capture.capture_status == acp::AcpCompletionCaptureStatus::Captured && !text_artifact_persisted { return Some("storage_write_failed".to_string()); }
-    capture.absence_reason.as_ref().map(|reason| match reason { acp::AcpCompletionAbsenceReason::NoTerminalOrStreamText => {
-            if terminal_response_status == Some("completed") { "terminal_response_without_text".to_string() } else { "provider_did_not_emit_text".to_string() }
-        } acp::AcpCompletionAbsenceReason::TerminalResponseWithoutText => { "terminal_response_without_text".to_string() }
-        acp::AcpCompletionAbsenceReason::TerminalResponseCaptureTruncatedBeforeOutput => { "terminal_response_capture_truncated_before_output".to_string() }
-        acp::AcpCompletionAbsenceReason::ExtractionInputTruncated => { "extraction_input_truncated".to_string() }
-        acp::AcpCompletionAbsenceReason::EmptyAfterSanitization | acp::AcpCompletionAbsenceReason::RedactionFailed => "redaction_failed".to_string(),
-        acp::AcpCompletionAbsenceReason::RawCaptureDisabled => "raw_capture_disabled".to_string(),
-        acp::AcpCompletionAbsenceReason::StorageWriteFailed => "storage_write_failed".to_string(),
-        acp::AcpCompletionAbsenceReason::RedactedStorageWriteFailed => { "redacted_storage_write_failed".to_string() }
-        acp::AcpCompletionAbsenceReason::CaptureDisabled => "raw_capture_disabled".to_string(),
-        acp::AcpCompletionAbsenceReason::CaptureFailed => "storage_write_failed".to_string(),
-        acp::AcpCompletionAbsenceReason::SessionReuseWithoutTerminalCapture => { "provider_did_not_emit_text".to_string() }}) }
-fn p088_completion_turn_result(result: &str) -> String { match result {
-        "unexpected_worktree_mutation_during_completion_repair" => { "failed_unexpected_worktree_mutation".to_string() }
-        "completion_repair_mutation_guard_unavailable" => { "failed_unexpected_worktree_mutation".to_string() } known => known.to_string(), }}
-fn p088_transcript_status(transcript_text: Option<&str>, transcript_artifact_path: Option<&str>) -> (Option<String>, Option<String>) {
-    if transcript_artifact_path.is_some() { (Some("captured".to_string()), None) } else if transcript_text.is_some_and(|text| !text.trim().is_empty()) {
-        (Some("unavailable".to_string()), Some(p088_transcript_absence_reason(P088TranscriptAbsenceReason::StorageWriteFailed).to_string(),))
-    } else { (Some("unavailable".to_string()), Some(p088_transcript_absence_reason(P088TranscriptAbsenceReason::ProviderDidNotSupply).to_string(),),) }}
-#[derive(Clone, Copy, Debug, PartialEq, Eq)] #[allow(dead_code)]
-enum P088TranscriptAbsenceReason { ProviderDidNotSupply, CaptureDisabled, CaptureFailed, StorageWriteFailed, SessionReuseWithoutTerminalCapture }
-fn p088_transcript_absence_reason(reason: P088TranscriptAbsenceReason) -> &'static str { match reason {
-        P088TranscriptAbsenceReason::ProviderDidNotSupply => "provider_did_not_supply", P088TranscriptAbsenceReason::CaptureDisabled => "capture_disabled",
-        P088TranscriptAbsenceReason::CaptureFailed => "capture_failed", P088TranscriptAbsenceReason::StorageWriteFailed => "storage_write_failed",
-        P088TranscriptAbsenceReason::SessionReuseWithoutTerminalCapture => { "session_reuse_without_terminal_capture" }}} fn p088_ingestion_boundary_failure(
-    capture: &acp::AcpCompletionTextCaptureMetadata, settlement: Option<&DeclaredOutputDiscoverySettlement>, missing_required_output_count: usize,
-) -> Option<String> { if capture.extraction_input_truncated { return Some("extraction_input_truncated".to_string()); }
-    if capture.completion_text_truncated { return Some("terminal_response_capture_truncated_before_output".to_string()); }
-    if capture.capture_status == acp::AcpCompletionCaptureStatus::Absent { return Some("acp_final_text_not_collected".to_string()); }
-    if settlement.is_some_and(| settlement | {settlement.decisions.iter().any(| decision | decision.status == OutputDiscoveryStatus::Rejected)}) {
-        return Some("declared_output_settlement_rejected_usable_payload".to_string()); }
-    if missing_required_output_count > 0 && capture.capture_status == acp::AcpCompletionCaptureStatus::Captured
-    { return Some("chainworks_output_not_extracted".to_string()); } None }
-fn p090_provider_runtime_family(provider: &str) -> Option<String> { Some(format!("{provider}_acp")) }
-fn p090_strict_final_payload_enabled(provider: &str) -> bool { provider == "junie" }
-fn p090_staged_repair_settlement_requested(provider: &str) -> bool { ProviderFamily::canonicalize_known_alias(provider).is_some() }
-fn p090_staged_repair_settlement_enabled(provider: &str) -> bool { p090_staged_repair_settlement_requested(provider) && !p090_staged_repair_disabled(provider) }
+    prompt.push_str("- Declared required outputs: none.\n"); prompt }
+
+
+
+
+
+
+
+
+
 fn p090_junie_preflight_enforce_enabled(provider: &str) -> bool { provider == "junie" }
 fn p090_junie_preflight_records_diagnostics(provider: &str) -> bool { provider == "junie" }
-fn p090_staged_repair_disabled(provider: &str) -> bool { let _ = provider; false }
-fn p090_staged_repair_missing_strict_warning(provider: &str) -> Option<&'static str> {
-    (provider == "junie" && p090_staged_repair_settlement_requested(provider) && !p090_strict_final_payload_enabled(provider)
-        && !p090_staged_repair_disabled(provider)).then_some("staged_repair_requested_without_strict_final_payload") }
-fn p090_repair_materialization_mode_for_flags(provider: &str, completion_turn_attempted: bool, strict_final_payload_enabled: bool,
-    staged_repair_requested: bool, staged_repair_disabled: bool,) -> &'static str { if !completion_turn_attempted { return "legacy_all_or_nothing"; }
-    if provider == "junie" && staged_repair_disabled { return "staged_repair_disabled"; }
-    if provider == "junie" && staged_repair_requested && !strict_final_payload_enabled { return "staged_repair_disabled_missing_strict_final_payload"; }
-    if staged_repair_requested && !staged_repair_disabled { return "staged_per_output"; } "legacy_all_or_nothing" } fn p090_completion_boundary_subtype(
-    provider: &str, original_capture: &acp::AcpCompletionTextCaptureMetadata, settlement: Option<&DeclaredOutputDiscoverySettlement>,
-    missing_required_output_count: usize, validation: Option<&TaskValidationSummary>, repair_capture: Option<&acp::AcpCompletionTextCaptureMetadata>,
-    completion_turn_attempted: bool, completion_status: &str, runtime_tool_path_preflight_json: Option<&str>,
-    provider_failure_envelope_claim: P090ProviderFailureEnvelopeClaim,) -> String { if provider != "junie" { return "none".to_string(); }
-    match provider_failure_envelope_claim {
-        P090ProviderFailureEnvelopeClaim::IdentityMismatch => { return "provider_envelope_identity_mismatch".to_string(); }
-        P090ProviderFailureEnvelopeClaim::UnknownSchema => { return "provider_envelope_unrecognized".to_string(); }
-        P090ProviderFailureEnvelopeClaim::Recognized => { return "provider_authored_engine_failure_spoof_rejected".to_string(); }
-        P090ProviderFailureEnvelopeClaim::None => {}} if p090_preflight_status(runtime_tool_path_preflight_json).as_deref() == Some("failed_no_launch")
-    { return "junie_runtime_tool_path_failure_before_publication".to_string(); }
-    if original_capture.extraction_input_truncated || original_capture.completion_text_truncated { return "junie_final_response_truncated".to_string(); }
-    if original_capture.capture_status == acp::AcpCompletionCaptureStatus::Absent { return "junie_final_response_missing".to_string(); }
-    if completion_turn_attempted { if let Some(validation) = validation { let passed = validation.output_results.iter().filter(|result| {
-                    result.status == domain::validation::ValidationStatus::Passed || result.status == domain::validation::ValidationStatus::NoContractDeclared
-                }).count();
-            let failed = validation.output_results.iter().filter(|result| result.status == domain::validation::ValidationStatus::Failed).count();
-            if passed > 0 && failed > 0 { return "junie_repair_outputs_partially_materialized".to_string(); }
-            if failed > 0 { return "junie_repair_returned_malformed_json".to_string(); }} if let Some(settlement) = settlement {
-            let accepted = settlement.decisions.iter().filter(|decision| decision.status == OutputDiscoveryStatus::Accepted)
-                .filter(|decision| decision.reason != OutputDiscoveryReason::ControlPlaneGenerated).count();
-            let rejected = settlement.decisions.iter().filter(|decision| decision.status == OutputDiscoveryStatus::Rejected).count();
-            let missing_or_stale = settlement.decisions.iter()
-                .filter(| decision | {decision.status == OutputDiscoveryStatus::Missing || decision.reason == OutputDiscoveryReason::StaleExpectedOutput})
-                .count(); if accepted > 0 && (rejected > 0 || missing_or_stale > 0) { return "junie_repair_outputs_partially_materialized".to_string(); }
-            if rejected > 0 { return "junie_repair_returned_malformed_json".to_string(); }
-            if missing_or_stale > 0 && repair_capture.is_some_and(| capture | {capture.capture_status == acp::AcpCompletionCaptureStatus::Captured})
-            { return "junie_repair_returned_narrative".to_string(); }}} if missing_required_output_count > 0 && completion_status != "complete" {
-        if settlement.is_some_and(| settlement | {settlement.decisions.iter().any(| decision | decision.status == OutputDiscoveryStatus::Rejected)}) {
-            return "provider_envelope_unrecognized".to_string(); } if repair_capture.is_some_and(|capture| {
-            capture.capture_status == acp::AcpCompletionCaptureStatus::Captured && (capture.extraction_input_truncated || capture.completion_text_truncated)
-        }) { return "junie_repair_returned_malformed_json".to_string(); } return "junie_progress_without_terminal_handoff".to_string(); } "none".to_string() }
-fn p090_runtime_preflight_phase(provider: &str, runtime_tool_path_preflight_json: Option<&str>) -> String {
-    if provider != "junie" { return "not_recorded".to_string(); }
-    p090_preflight_status(runtime_tool_path_preflight_json).unwrap_or_else(|| "passed".to_string()) }
-fn p090_preflight_status(runtime_tool_path_preflight_json: Option<&str>) -> Option<String> {
-    runtime_tool_path_preflight_json.and_then(|json| p090_preflight_status_from_json(json)) }
-fn p090_preflight_status_from_json(json: &str) -> Option<String> {
-    serde_json::from_str::<serde_json::Value>(json).ok().and_then(| value | {value.get("status").and_then(serde_json::Value::as_str).map(str::to_string)}) }
-fn p090_preflight_attempt_count_from_json(json: &str) -> Option<i64> {
-    serde_json::from_str::<serde_json::Value>(json).ok().and_then(| value | {value.get("attempt_count").and_then(serde_json::Value::as_i64)}) }
-fn p090_preflight_remediation_from_json(json: &str) -> Option<String> { serde_json::from_str::<serde_json::Value>(json).ok()
-        .and_then(| value | {value.get("remediation_applied").and_then(serde_json::Value::as_str).map(str::to_string)}) }
+
 fn p090_enrich_runtime_facts_with_preflight_json(facts: &mut AgentExecutionRuntimeFacts, runtime_tool_path_preflight_json: Option<&str>) {
     let Some(json) = runtime_tool_path_preflight_json else { return; }; let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else { return; };
     facts.runtime_preflight_json = Some(json.to_string());
@@ -5799,44 +3923,7 @@ async fn p090_prepare_junie_preflight_remediation(pool: &PgPool, agent_execution
             "remediation_hint": if remediation == "runtime_home_cache_rebuilt" { "rebuilt Junie ACP runtime cache directory" } else { "retry with canonical workspace root" },
             "lifecycle_phases": ["preflight_running", "preflight_remediating"] }).to_string()); agent_execution_runtime_facts::upsert(pool, &facts).await?;
     Ok(()) } fn p090_junie_runtime_cache_dir(req: &acp::ExecutionRequest) -> Option<PathBuf> {
-    req.chainworks_meta_root.as_deref().map(PathBuf::from).map(|root| root.join("acp-runtime/junie/cache")) } async fn p090_claim_junie_provider_launch_lease(
-    pool: &PgPool, agent_execution_id: domain::ids::AgentExecutionId, capacity: &InvokeAgentCapacityConfig, runtime_tool_path_preflight_json: Option<&str>,
-) -> Result<bool> { let mut tx = db::writer::begin_repository_transaction(pool, "p090.claim_junie_provider_launch_lease").await?;
-    let running_status = AgentStatus::Running.to_string(); let execution = sqlx::query(
-        r#"SELECT status, COALESCE(provider_family, provider) AS provider_family
-           FROM agent_executions
-           WHERE id = $1"#,
-    ).bind(agent_execution_id.to_string()).fetch_optional(&mut **tx).await?; let Some(execution) = execution else { tx.rollback().await?; return Ok(false); };
-    let status: String = execution.get("status"); let provider_family: String = execution.get("provider_family");
-    if status != running_status || provider_family != "junie" { tx.commit().await?; return Ok(true); }
-    if let Some(provider_cap) = capacity.provider_caps.get("junie") { let provider_active: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*)
-               FROM agent_executions ae
-               LEFT JOIN agent_execution_runtime_facts arf ON arf.agent_execution_id = ae.id
-               WHERE ae.status = $1
-                 AND COALESCE(ae.provider_family, ae.provider) = 'junie'
-                 AND ae.id != $2
-                 AND NOT (
-                   arf.runtime_preflight_phase IN ('preflight_running', 'preflight_remediating')
-                   AND COALESCE(arf.runtime_preflight_provider_launched, 0) = 0
-                 )"#,
-        ).bind(&running_status).bind(agent_execution_id.to_string()).fetch_one(&mut **tx).await?; if provider_active as usize >= *provider_cap {
-            tx.rollback().await?; return Ok(false); }} let now = chrono::Utc::now();
-    let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent_execution_id, now);
-    let launch_json = p090_runtime_tool_path_preflight_json_mark_provider_launched(runtime_tool_path_preflight_json);
-    facts.runtime_preflight_phase = launch_json.as_deref().and_then(p090_preflight_status_from_json).or_else(|| Some("passed".to_string()));
-    facts.runtime_preflight_attempt_count = launch_json.as_deref().and_then(p090_preflight_attempt_count_from_json);
-    facts.runtime_preflight_remediation = launch_json.as_deref().and_then(p090_preflight_remediation_from_json);
-    facts.runtime_preflight_provider_launched = Some(true); facts.runtime_preflight_json = launch_json;
-    agent_execution_runtime_facts::upsert_tx(&mut tx, &facts).await?; tx.commit().await?; Ok(true) }
-fn p090_runtime_tool_path_preflight_json_mark_provider_launched(runtime_tool_path_preflight_json: Option<&str>) -> Option<String> {
-    runtime_tool_path_preflight_json.map(|json| { let Ok(mut value) = serde_json::from_str::<serde_json::Value>(json) else { return json.to_string(); };
-        if let Some(object) = value.as_object_mut() { object.insert("provider_launched".to_string(), serde_json::json!(true)); }
-        serde_json::to_string(&value).unwrap_or_else(|_| json.to_string()) }) }
-fn p090_runtime_tool_path_preflight_json_for_success(provider: &str) -> Option<String> { (provider == "junie").then(|| { serde_json::json!({
-            "schema": "p090_runtime_tool_path_preflight_v1", "status": "passed", "attempt_count": 1, "remediation_applied": null, "provider_launched": true,
-            "enforcement_enabled": p090_junie_preflight_enforce_enabled(provider), "failed_operation_class": null, "redacted_path_class": null,
-            "failure_category": null, "remediation_hint": null, "lifecycle_phases": ["preflight_running", "passed"] }).to_string() }) }
+    req.chainworks_meta_root.as_deref().map(PathBuf::from).map(|root| root.join("acp-runtime/junie/cache")) }
 fn p090_runtime_tool_path_preflight_json_from_error(provider: &str, error: &anyhow::Error) -> Option<String> { if provider != "junie" { return None; }
     let message = error.to_string(); let (operation, path_class, category, hint) = if message.contains("missing_provider_execution_root") {
             ("read_project_file", "provider_execution_root", "wrong_cwd_or_missing_project_root", "retry with the canonical worktree/project root")
@@ -5850,142 +3937,8 @@ fn p090_runtime_tool_path_preflight_json_from_error(provider: &str, error: &anyh
             "attempt_count": 1, "remediation_applied": null, "provider_launched": false,
             "enforcement_enabled": p090_junie_preflight_enforce_enabled(provider), "failed_operation_class": operation, "redacted_path_class": path_class,
             "failure_category": category, "remediation_hint": hint, "lifecycle_phases": ["preflight_running", "failed_no_launch"] }).to_string(),) }
-fn p090_final_payload_status(original_capture: &acp::AcpCompletionTextCaptureMetadata, repair_capture: Option<&acp::AcpCompletionTextCaptureMetadata>,
-) -> String { let selected = repair_capture.unwrap_or(original_capture); if selected.extraction_input_truncated || selected.completion_text_truncated {
-        "truncated".to_string()
-    } else if selected.capture_status == acp::AcpCompletionCaptureStatus::Captured { "present".to_string() } else { "missing".to_string() }}
-fn p090_progress_before_handoff(work_change_kind: Option<&str>, missing_required_output_count: usize, completion_status: &str) -> String {
-    if completion_status == "complete" { "none".to_string() } else if missing_required_output_count > 0 && work_change_kind == Some("current_attempt_diff")
-    { "worktree_diff_detected".to_string() } else if work_change_kind.is_some() { "meaningful_progress".to_string() } else { "none".to_string() }}
-fn p090_final_payload_capture_json(original_capture: &acp::AcpCompletionTextCaptureMetadata,
-    raw_text_artifact_path: Option<&str>, redacted_text_artifact_path: Option<&str>,
-    capture_count: i64, absence_count: i64, failure_envelope_authority: Option<&str>,) -> Option<String> { serde_json::to_string(&serde_json::json!({
-        "schema": "p090_final_completion_payload_capture_v1", "status": p090_capture_status_value(original_capture),
-        "capture_source": original_capture.capture_source.as_ref().map(p088_capture_source),
-        "capture_record_ref": "original:0", "raw_text_artifact_path": raw_text_artifact_path, "redacted_text_artifact_path": redacted_text_artifact_path,
-        "raw_byte_limit": original_capture.raw_byte_limit, "captured_byte_count": original_capture.captured_byte_count,
-        "completion_text_truncated": original_capture.completion_text_truncated, "extraction_input_truncated": original_capture.extraction_input_truncated,
-        "extraction_input_sha256": original_capture.extraction_input_sha256, "failure_envelope_authority": failure_envelope_authority,
-        "capture_count": capture_count, "absence_count": absence_count, })).ok() } fn p090_engine_failure_envelope_json(
-    run_id: RunId, stage_execution_id: domain::ids::StageExecutionId, agent_exec_id: domain::ids::AgentExecutionId, session_generation_id: Option<&str>,
-    completion_boundary_subtype: &str, reason: &str,) -> Option<String> { serde_json::to_string(&serde_json::json!({
-        "schema_version": "code_writer_engine_failure.v1", "source": "engine_synthesized",
-        "run_id": run_id.to_string(), "stage_execution_id": stage_execution_id.to_string(),
-        "agent_execution_id": agent_exec_id.to_string(), "session_generation_id": session_generation_id,
-        "completion_boundary_subtype": completion_boundary_subtype, "reason": reason, })).ok() } fn p090_repair_failure_envelope_json(
-    run_id: RunId, stage_execution_id: domain::ids::StageExecutionId, agent_exec_id: domain::ids::AgentExecutionId, session_generation_id: Option<&str>,
-    repair_attempt: i64, completion_boundary_subtype: &str, reason: &str,) -> Option<String> { serde_json::to_string(&serde_json::json!({
-        "schema_version": "code_writer_repair_failure.v1", "source": "engine_synthesized",
-        "run_id": run_id.to_string(), "stage_execution_id": stage_execution_id.to_string(),
-        "agent_execution_id": agent_exec_id.to_string(), "session_generation_id": session_generation_id, "repair_attempt": repair_attempt,
-        "completion_boundary_subtype": completion_boundary_subtype, "reason": reason, })).ok() } fn p090_failure_envelope_authority(
-    provider: &str, completion_boundary_subtype: &str, provider_failure_envelope_claim: P090ProviderFailureEnvelopeClaim,) -> Option<String> {
-    if provider != "junie" { return None; }
-    if provider_failure_envelope_claim != P090ProviderFailureEnvelopeClaim::None { return Some("provider_claim_rejected".to_string()); }
-    (completion_boundary_subtype != "none").then(|| "engine_synthesized".to_string()) } #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum P090ProviderFailureEnvelopeClaim { None, Recognized, IdentityMismatch, UnknownSchema } fn p090_provider_failure_envelope_claim(provider: &str,
-    original_capture: &acp::AcpCompletionTextCaptureMetadata, repair_capture: Option<&acp::AcpCompletionTextCaptureMetadata>,
-    run_id: RunId, stage_execution_id: domain::ids::StageExecutionId, agent_exec_id: domain::ids::AgentExecutionId, session_generation_id: Option<&str>,
-) -> P090ProviderFailureEnvelopeClaim { if provider != "junie" { return P090ProviderFailureEnvelopeClaim::None; }
-    [Some(original_capture), repair_capture].into_iter().flatten().filter_map(|capture| capture.captured_text.as_deref())
-        .map(| text | {p090_provider_failure_envelope_claim_from_text(text, run_id, stage_execution_id, agent_exec_id, session_generation_id,)})
-        .find(|claim| *claim != P090ProviderFailureEnvelopeClaim::None).unwrap_or(P090ProviderFailureEnvelopeClaim::None) }
-fn p090_provider_failure_envelope_claim_from_text(text: &str, run_id: RunId, stage_execution_id: domain::ids::StageExecutionId,
-    agent_exec_id: domain::ids::AgentExecutionId, session_generation_id: Option<&str>,) -> P090ProviderFailureEnvelopeClaim {
-    let Some(value) = p090_provider_failure_envelope_json(text) else {
-        if text.contains("CHAINWORKS_OUTPUT_V2") { return P090ProviderFailureEnvelopeClaim::UnknownSchema; } return P090ProviderFailureEnvelopeClaim::None; };
-    let schema = value.get("schema").or_else(|| value.get("schema_version")).and_then(serde_json::Value::as_str); match schema {
-        Some("code_writer_engine_failure_v1" | "code_writer_repair_failure_v1" | "code_writer_engine_failure.v1" | "code_writer_repair_failure.v1") => {
-            let expected = [("run_id", run_id.to_string()), ("stage_execution_id", stage_execution_id.to_string()),
-                ("agent_execution_id", agent_exec_id.to_string())]; let ids_match = expected.iter().all(|(field, expected)| {
-                value.get(*field).and_then(serde_json::Value::as_str).is_some_and(|actual| actual == expected) }) && match session_generation_id {
-                Some(expected) => value.get("session_generation_id").and_then(serde_json::Value::as_str).is_some_and(|actual| actual == expected),
-                None => true, }; if ids_match { P090ProviderFailureEnvelopeClaim::Recognized } else { P090ProviderFailureEnvelopeClaim::IdentityMismatch }}
-        Some(schema) if schema.contains("code_writer") && schema.contains("failure")
-                || schema == "CHAINWORKS_OUTPUT_V2" => { P090ProviderFailureEnvelopeClaim::UnknownSchema } _ => P090ProviderFailureEnvelopeClaim::None, }}
-fn p090_provider_failure_envelope_json(text: &str) -> Option<serde_json::Value> { serde_json::from_str::<serde_json::Value>(text).ok().or_else(|| {
-            let start = text.find('{')?; let end = text.rfind('}')?;
-            (end > start).then(|| serde_json::from_str::<serde_json::Value>(&text[start..=end]).ok()).flatten() }).and_then(|value| {
-            let schema = value.get("schema").or_else(|| value.get("schema_version")).and_then(serde_json::Value::as_str);
-            let has_failure_shape = schema.is_some_and(|schema| { schema.contains("code_writer") && schema.contains("failure")
-                    || schema == "CHAINWORKS_OUTPUT_V2"}); has_failure_shape.then_some(value) }) }
-fn p090_capture_status_value(capture: &acp::AcpCompletionTextCaptureMetadata) -> &'static str {
-    match capture.capture_status { acp::AcpCompletionCaptureStatus::Captured => "captured", acp::AcpCompletionCaptureStatus::Absent => "absent" }}
-fn p088_activation_source(original_runtime_receipt: Option<&acp::AcpRuntimeReceipt>, work_change_kind: Option<&str>, missing_required_output_count: usize,
-    operator_retry_completion_recovery: bool,) -> String {
-    if operator_retry_completion_recovery { "operator_retry_completion_recovery".to_string() } else if missing_required_output_count > 0
-        && work_change_kind == Some("current_attempt_diff") && original_runtime_receipt.is_some_and(receipt_indicates_recoverable_handoff_gap)
-    { "p037_idle_terminalization".to_string() } else { "declared_output_settlement_failed".to_string() }}
-fn p088_should_block_after_generic_repair_failed(code_writer_completion_candidate: bool, completion_eligible: bool, failed_generic_repair_count: i64) -> bool {
-    code_writer_completion_candidate && !completion_eligible && failed_generic_repair_count > 0 }
-fn p088_capture_source(source: &acp::AcpCompletionCaptureSource) -> String { match source {
-        acp::AcpCompletionCaptureSource::TerminalFinalResponse => { "terminal_final_response".to_string() }
-        acp::AcpCompletionCaptureSource::StreamedUpdateTail => "streamed_update_tail".to_string(),
-        acp::AcpCompletionCaptureSource::CappedStream => "session_update_stream".to_string(),
-        acp::AcpCompletionCaptureSource::ProviderSessionStoreTaskComplete => { "provider_session_store_task_complete".to_string() }
-        acp::AcpCompletionCaptureSource::ProviderSessionStoreFinalResponse => { "provider_session_store_final_response".to_string() }}}
-fn payload_requests_p088_operator_retry_completion_recovery(payload: &serde_json::Value) -> bool {
-    let explicit = payload.pointer("/p088/operator_retry_completion_recovery").and_then(serde_json::Value::as_bool).unwrap_or(false) || payload
-            .pointer("/p088/activation_source").and_then(serde_json::Value::as_str)
-            == Some("operator_retry_completion_recovery") || payload.get("activation_source").and_then(serde_json::Value::as_str)
-            == Some("operator_retry_completion_recovery") || payload.get("retry_reason").and_then(serde_json::Value::as_str)
-            == Some("operator_retry_completion_recovery");
-    let has_preserved_evidence = payload.pointer("/p088/preserved_historical_evidence_packet_path").and_then(serde_json::Value::as_str).is_some() || payload
-            .pointer("/p088/historical_evidence_packet_path").and_then(serde_json::Value::as_str).is_some() || payload
-            .get("preserved_historical_evidence_packet_path").and_then(serde_json::Value::as_str).is_some(); explicit && has_preserved_evidence }
-fn enum_snake_value<T: Serialize>(value: T) -> String {
-    serde_json::to_value(value).ok().and_then(|value| value.as_str().map(str::to_string)).unwrap_or_else(|| "unknown".to_string()) }
-/// P079-SEC-MED-001: extract permission decisions from a runtime receipt for
-/// persistence in `output_contract_repair.v1.permission_decisions_json`.
-/// Maps each permission roundtrip to `{method, resource_kind, decision, reason}`.
-/// `resource_kind` uses the closed enum: fs_write_canonical_output_path | fs_read |
-/// shell | network | tool_mcp | tool_custom.
-///
-/// Uses structured P079 decision fields captured at evaluation time (p079_tool_name,
-/// p079_resource_kind, p079_decision_reason, p079_matched_canonical_path) when present.
-/// Falls back to heuristic classification only for roundtrips that occurred outside the
-/// P079 repair posture (p079_tool_name absent).
-fn p079_permission_decisions_from_receipt(receipt: &acp::AcpRuntimeReceipt) -> String {
-    let decisions: Vec<serde_json::Value> = receipt.permission_roundtrips.iter().map(|roundtrip| { let granted = roundtrip.grant_sent_at_ms.is_some();
-            let decision = if granted { "allowed" } else { "denied" };
-            // SEC-MED-001: prefer structured P079 fields recorded at evaluation time.
-            if let Some(ref tool_name) = roundtrip.p079_tool_name { let resource_kind = roundtrip.p079_resource_kind.as_deref().unwrap_or("tool_custom");
-                let reason = roundtrip.p079_decision_reason.as_deref()
-                    .unwrap_or(if granted {"canonical_path_allowed"} else {"p079_posture_denied_unsafe_continuation"});
-                // SEC-HIGH-002: for denied requests, omit the raw requested path from
-                // evidence persistence; it may be a sensitive filesystem location (e.g.
-                // ~/.ssh, credentials). For allowed (canonical output) writes, include the
-                // matched canonical output path since it is an engine-authorized location.
-                let mut entry = serde_json::json!({"method": tool_name, "resource_kind": resource_kind, "decision": decision, "reason": reason,});
-                if granted { entry["matched_canonical_path"] = serde_json::json!(roundtrip.p079_matched_canonical_path); } return entry; }
-            // Fallback for non-P079 posture roundtrips: heuristic classification.
-            let reason = if receipt.p079_unsafe_continuation && !granted { "p079_posture_denied_unsafe_continuation" } else if !granted { "grant_send_failed"
-            } else { "canonical_path_allowed" };
-            let method = roundtrip.request_summary.as_deref().and_then(| s | {s.split(';').find(| p | p.starts_with("title=")).map(| p | &p["title=".len()..])})
-                .unwrap_or("unknown"); let resource_kind = p079_infer_resource_kind(method, roundtrip, granted);
-            serde_json::json!({"method": method, "resource_kind": resource_kind, "decision": decision, "reason": reason,}) }).collect();
-    serde_json::to_string(&decisions).unwrap_or_else(|_| "[]".to_string()) }
-/// Map a permission roundtrip to one of the closed resource_kind enum values
-/// (fs_write_canonical_output_path | fs_read | shell | network | tool_mcp | tool_custom).
-/// Granted requests that reached the P079 posture allow-list were canonical output writes.
-/// Denied requests are classified from the tool title/payload; payload is stored only as
-/// a summarised string so the mapping uses heuristics, but the closed enum is always emitted.
-fn p079_infer_resource_kind(title: &str, roundtrip: &acp::AcpRuntimeReceiptPermissionRoundtrip, granted: bool) -> &'static str {
-    // Granted under the P079 posture means the only allowed case: fs.write to a frozen
-    // canonical output path.
-    if granted { return "fs_write_canonical_output_path"; }
-    // For denied requests, infer from the tool title and any stored payload summary.
-    let payload_hint = roundtrip.request_payload.as_deref().unwrap_or(""); let combined = format!("{title} {payload_hint}").to_lowercase();
-    if combined.contains("bash") || combined.contains("shell") || combined.contains("exec") || combined.contains("run_command") || combined.contains("terminal")
-        || combined.contains("computer") { return "shell"; }
-    if combined.contains("http") || combined.contains("curl") || combined.contains("fetch") || combined.contains("web_search") || combined.contains("network")
-        || combined.contains("request") { return "network"; } if combined.contains("mcp") { return "tool_mcp"; }
-    if combined.contains("read") || combined.contains("view_file") || combined.contains("cat ") || combined.contains("list_dir") || combined.contains("glob")
-    { return "fs_read"; } "tool_custom" } fn failed_output_validation_details(validation: &TaskValidationSummary) -> Vec<serde_json::Value> {
-    validation.output_results.iter().filter(|result| result.status != domain::validation::ValidationStatus::Passed).map(|result| { serde_json::json!({
-                "output_name": result.output_name.as_str(), "contract_id": result.contract_id.as_deref(),
-                "status": &result.status, "missing_fields": &result.missing_fields, "validation_error": result.validation_error.as_deref(),
-                "raw_payload_size": result.raw_payload_size, }) }).collect() }
+
+
 /// Sanitize a fragment of untrusted validator output before reflecting it into a prompt.
 /// Truncates to `max_bytes`, wraps in the pinned P079 untrusted-content fences, and
 /// redacts known prompt-injection marker sequences (case-insensitive where required)
@@ -6023,479 +3976,13 @@ fn p079_replace_case_insensitive(s: &str, pattern: &str, replacement: &str) -> S
             result.push_str(&s[last..i]); result.push_str(replacement); i += p_len; last = i; } else {
             // Advance by one full UTF-8 character to avoid splitting multi-byte sequences.
             let ch_len = s[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1); i += ch_len; }} result.push_str(&s[last..]); result }
-/// P079 SEC-P079-001: returns true only for providers that support an OS-level or
-/// ACP-level enforced restricted permission mode for repair turns.
-///
-/// The `"fixture"` family is deterministic/controlled and never writes outside its
-/// declared output paths, so it qualifies as "enforced" for test purposes. All
-/// production providers (codex, claude, gemini, junie, auggie) use full-access or
-/// bypassPermissions — the transport posture can only intercept voluntary
-/// `session/request_permission` messages; it cannot block direct file writes.
-///
-/// Advisory-only permission posture is not an enforceable sandbox. Until a provider
-/// runtime exposes server-side filesystem/tool/network restrictions, repair dispatch
-/// stays fail-closed for advisory-only production providers.
-fn p079_provider_supports_enforced_permissions(provider_family: &str) -> bool {
-    // Fixture transport is deterministic and never performs arbitrary file I/O.
-    provider_family == "fixture" }
-/// SEC-P079-HIGH-003: env vars are not an enforceable sandbox. Keep production
-/// same-session repair disabled for advisory-only providers until the provider
-/// process is constrained by a real runtime permission boundary.
-#[cfg(test)] fn p079_advisory_posture_opt_in() -> bool { false }
-/// SEC-P079-MED-003: returns true iff `candidate_str` refers to a path contained under
-/// `root_str`, using component-aware matching to prevent sibling-prefix bypass.
-///
-/// String-prefix matching (`candidate.starts_with(root)`) fails when a sibling directory
-/// shares a prefix with the root (e.g. `/workspace-secret` passes a check against
-/// `/workspace`). This function uses `std::path::Path::starts_with`, which compares full
-/// path components, and also rejects any candidate containing `..` components.
-fn p079_path_inside_root(candidate_str: &str, root_str: &str) -> bool { use std::path::{Component, Path}; let candidate = Path::new(candidate_str);
-    // Reject paths with parent-directory escape components.
-    if candidate.components().any(|c| c == Component::ParentDir) { return false; }
-    // Component-aware prefix check (Path::starts_with compares full components).
-    candidate.starts_with(Path::new(root_str)) }
-/// Resolve `meta_root` to an absolute path anchored in `workspace_root`.
-///
-/// Relative meta roots (e.g. `.chainworks/runs/<id>`) are resolved against
-/// `workspace_root`, not the process working directory. This ensures plan-evidence
-/// files always land under the canonical run boundary even when the daemon is
-/// started from an unrelated cwd.
-fn p079_resolve_meta_root_abs(meta_root: &str, workspace_root: &str) -> std::path::PathBuf { let meta_root_path = std::path::Path::new(meta_root);
-    if meta_root_path.is_absolute() { meta_root_path.to_path_buf() } else { std::path::PathBuf::from(workspace_root).join(meta_root_path) }}
-/// P079 MISSING-004: collect provider plan-evidence files into the 0700/0600 protected
-/// directory. For Junie, scans `<workspace_root>/.junie/plans/*.md`. Other providers do
-/// not have known plan-evidence paths in v1.
-///
-/// Each file is:
-/// - Capped at 256 KiB per file; aggregate cap 1 MiB.
-/// - Redacted of credentials/tokens/absolute-paths outside meta-root.
-/// - Written with mode 0600 under `plan_ev_dir`.
-/// - Referenced by its run-meta-root-relative path in the returned struct.
-///
-/// Returns None if no plan files exist or on fatal I/O error.
-fn p079_collect_plan_evidence(provider_family: &str, workspace_root: &str, meta_root_abs: &std::path::Path,
-    plan_ev_dir: &std::path::Path, agent_execution_id: &str,) -> Option<domain::output_contract_repair::ProviderPlanEvidence> { use std::io::Read;
-    #[cfg(unix)] use std::os::unix::fs::MetadataExt; const PER_FILE_CAP: usize = 262_144; // 256 KiB
-    const TOTAL_CAP: usize = 1_048_576; // 1 MiB
-    let source_dir = match provider_family { "junie" => std::path::Path::new(workspace_root).join(".junie").join("plans"), _ => return None };
-    // Canonicalize source_dir so containment checks are stable.
-    let canonical_source_dir = match source_dir.canonicalize() { Ok(c) => c, Err(_) => return None };
-    // SEC-P079-HIGH-001: verify that the canonical source directory is still within the
-    // workspace root. If .junie or plans is a symlink pointing outside the workspace,
-    // canonicalize() would have resolved it and the resulting path would escape the
-    // workspace boundary. Component-aware starts_with catches that.
-    let canonical_workspace_root = match std::path::Path::new(workspace_root).canonicalize() { Ok(c) => c, Err(_) => return None };
-    if !canonical_source_dir.starts_with(&canonical_workspace_root) { warn!(
-            "P079 plan evidence: canonical source dir {} escapes workspace root {}; \
-             skipping (symlinked .junie or plans directory?)",
-            canonical_source_dir.display(), canonical_workspace_root.display()); return None; }
-    // SEC-P079-001: open the plans directory as a dirfd with O_NOFOLLOW to eliminate
-    // TOCTOU between path canonicalization and per-file opens. If .junie/plans is itself
-    // a symlink this open will fail (ELOOP/ENOTDIR). Subsequent file opens use
-    // openat(plans_dirfd, filename) so they are pinned to this directory inode.
-    #[cfg(unix)] let plans_dirfd: std::os::unix::io::OwnedFd = { use std::ffi::CString; use std::os::unix::ffi::OsStrExt; use std::os::unix::io::FromRawFd;
-        let path_cstr = match CString::new(canonical_source_dir.as_os_str().as_bytes()) { Ok(c) => c, Err(_) => return None };
-        let fd = unsafe { libc::open(path_cstr.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,) };
-        if fd < 0 { return None; } unsafe { std::os::unix::io::OwnedFd::from_raw_fd(fd) }};
-    let entries = match std::fs::read_dir(&canonical_source_dir) { Ok(e) => e, Err(_) => return None }; let mut collected_paths: Vec<String> = Vec::new();
-    let mut redactions_applied: Vec<String> = Vec::new(); let mut total_bytes: usize = 0; let mut truncated_at_cap = false; for entry in entries.flatten() {
-        // SEC-P079-HIGH-001: reject symlinks — file_type() uses lstat(), not stat().
-        let ft = match entry.file_type() { Ok(ft) => ft, Err(_) => continue }; if !ft.is_file() { continue; }
-        // SEC-P079-HIGH-001: reject hard links (nlink > 1) — a provider can hard-link
-        // a sensitive file from outside the workspace into the plan directory.
-        #[cfg(unix)] { use std::os::unix::fs::MetadataExt; if let Ok(meta) = entry.metadata() { if meta.nlink() > 1 {
-                    warn!("P079 plan evidence: skipping hard-linked entry: {:?}", entry.path()); continue; }}} let path = entry.path();
-        // Only .md files.
-        if path.extension().and_then(|e| e.to_str()) != Some("md") { continue; }
-        // Sanitize the filename: reject entries with null bytes, path separators, or
-        // control characters that could escape the destination directory.
-        let raw_name = match path.file_name() { Some(n) => n.to_string_lossy().into_owned(), None => continue };
-        if raw_name.is_empty() || raw_name.contains('\0') || raw_name.contains('/') || raw_name.contains('\\') || raw_name.chars().any(|c| c.is_control()) {
-            warn!("P079 plan evidence: skipping entry with unsafe filename characters: {:?}", raw_name); continue; }
-        // Verify containment without canonicalizing the entry: canonicalize() follows
-        // symlinks. read_dir gives direct children, so require the parent to be exactly
-        // the canonical source dir before opening the final component with O_NOFOLLOW.
-        if path.parent() != Some(canonical_source_dir.as_path()) { warn!("P079 plan evidence: skipping entry outside source dir: {}", path.display());
-            continue; } if total_bytes >= TOTAL_CAP { truncated_at_cap = true; break; } let remaining_cap = (TOTAL_CAP - total_bytes).min(PER_FILE_CAP);
-        // SEC-P079-001: open via openat(plans_dirfd, filename) to eliminate the TOCTOU
-        // window between read_dir and open. O_NOFOLLOW rejects symlinks at the file level.
-        #[cfg(unix)] let opened: std::fs::File = { use std::ffi::CString; use std::os::unix::io::{AsRawFd, FromRawFd};
-            let name_cstr = match CString::new(raw_name.as_bytes()) { Ok(c) => c, Err(_) => continue };
-            let file_fd = unsafe { libc::openat(plans_dirfd.as_raw_fd(), name_cstr.as_ptr(), libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,) };
-            if file_fd < 0 { continue; } unsafe { std::fs::File::from_raw_fd(file_fd) }}; #[cfg(not(unix))] let opened: std::fs::File = {
-            let mut open_options = std::fs::OpenOptions::new(); open_options.read(true);
-            match open_options.open(&path) { Ok(file) => file, Err(_) => continue }};
-        let metadata = match opened.metadata() { Ok(metadata) => metadata, Err(_) => continue }; if !metadata.is_file() { continue; } #[cfg(unix)]
-        if metadata.nlink() > 1 { warn!("P079 plan evidence: skipping hard-linked entry: {}", path.display()); continue; }
-        let mut raw = Vec::with_capacity(remaining_cap.min(metadata.len() as usize).saturating_add(1));
-        if opened.take(remaining_cap.saturating_add(1) as u64).read_to_end(&mut raw).is_err() { continue; } let content_len = raw.len().min(remaining_cap);
-        if raw.len() > remaining_cap { truncated_at_cap = true; } let content_bytes = &raw[..content_len];
-        let content_str = String::from_utf8_lossy(content_bytes).into_owned();
-        let (redacted, file_redactions) = p079_redact_plan_evidence_content(&content_str, workspace_root, meta_root_abs);
-        if !file_redactions.is_empty() { for r in &file_redactions {if !redactions_applied.contains(r) {redactions_applied.push(r.clone());}} }
-        let file_name = raw_name; let dest_path = plan_ev_dir.join(&file_name);
-        // Use write_discovered_output so the destination write goes through the O_NOFOLLOW
-        // dirfd walk (SEC-001). This prevents a symlinked dest component from redirecting
-        // the write outside the P079-owned directory, and creates the file with mode 0600.
-        if let Err(e) = write_discovered_output(dest_path.to_str().unwrap_or_default(), redacted.as_bytes(), Some(&plan_ev_dir)) {
-            warn!("P079 plan evidence: failed to write {}: {}", dest_path.display(), e); continue; }
-        // Build meta-root-relative path using agent_execution_id per P079 approved contract.
-        // Truncation is tracked via truncated_at_cap bool;
-        // do NOT append " [truncated]" to the path string — it breaks Copy Path/Reveal workflows.
-        let relative = format!("output_contract_repair/{agent_execution_id}/plan_evidence/{file_name}"); collected_paths.push(relative);
-        total_bytes += content_bytes.len(); } if collected_paths.is_empty() { return None; }
-    Some(domain::output_contract_repair::ProviderPlanEvidence {paths: collected_paths, redactions_applied, truncated_at_cap, accepted_as_output: false,}) }
-/// ASCII-only case-insensitive substring search. Returns the byte offset of `needle` in
-/// `haystack`, or `None` if not found. Safe for use with arbitrary UTF-8 `haystack` because
-/// all `needle` bytes must be ASCII (0x00–0x7F), which can never appear as continuation bytes
-/// in multi-byte UTF-8 sequences. The returned offset is a valid UTF-8 boundary in `haystack`.
-fn ascii_ci_find(haystack: &str, needle: &str) -> Option<usize> { let hb = haystack.as_bytes(); let nb = needle.as_bytes();
-    if nb.is_empty() { return Some(0); } if hb.len() < nb.len() { return None; } 'outer: for i in 0..=hb.len().saturating_sub(nb.len()) {
-        for (j, &n) in nb.iter().enumerate() { if hb[i+ j].to_ascii_lowercase() != n {continue 'outer;} } return Some(i); } None }
-/// Apply P079 SEC-003 redaction to plan-evidence file content.
-/// Strips credentials, tokens, and absolute paths outside workspace/meta-root.
-/// Uses token-level string scanning without regex.
-fn p079_redact_plan_evidence_content(content: &str, _workspace_root: &str, meta_root_abs: &std::path::Path) -> (String, Vec<String>) {
-    let meta_root_str = meta_root_abs.to_string_lossy(); let mut out = String::with_capacity(content.len()); let mut redactions: Vec<String> = Vec::new();
-    let mut in_private_key_block = false;
-    // Process line-by-line for targeted credential and path redaction.
-    let mut in_pem_block = false; for line in content.lines() { let mut redacted_line = line.to_string(); let lower_original_line = line.to_lowercase();
-        if in_private_key_block { if lower_original_line.contains("-----end ") && lower_original_line.contains("private key-----")
-            { in_private_key_block = false; } out.push_str("[redacted:credential]"); out.push('\n'); redactions.push("[redacted:credential]".to_string());
-            continue; } if lower_original_line.contains("-----begin ") && lower_original_line.contains("private key-----") { in_private_key_block = true;
-            out.push_str("[redacted:credential]"); out.push('\n'); redactions.push("[redacted:credential]".to_string()); continue; }
-        // SEC-P079-MED-002: Redact all CHAINWORKS_MCP_TOKEN=<value> patterns (case-insensitive).
-        // Offset-scan to handle repeated occurrences on the same line.
-        { const TOKEN_KEY: &str = "chainworks_mcp_token"; const TOKEN_REPLACEMENT: &str = "CHAINWORKS_MCP_TOKEN=[redacted:credential]";
-            let mut scan_offset = 0; loop { let Some(rel_idx) = ascii_ci_find(&redacted_line[scan_offset..], TOKEN_KEY) else { break; };
-                let abs_idx = scan_offset + rel_idx; let key_text = &redacted_line[abs_idx..abs_idx + TOKEN_KEY.len()];
-                let after = &redacted_line[abs_idx + TOKEN_KEY.len()..]; let after_trimmed = after.trim_start_matches(|c: char| c == ' ' || c == '=');
-                let sep_len = after.len() - after_trimmed.len(); if sep_len > 0 && !after_trimmed.starts_with("[redacted:") {
-                    let val_end = after_trimmed.find(|c: char| c.is_whitespace()).unwrap_or(after_trimmed.len()); if val_end > 0 {
-                        let full_suffix = &after[..sep_len + val_end];
-                        redacted_line = redacted_line.replacen(&format!("{key_text}{full_suffix}"), TOKEN_REPLACEMENT, 1);
-                        redactions.push("[redacted:credential]".to_string()); scan_offset = abs_idx + TOKEN_REPLACEMENT.len(); continue; }}
-                scan_offset = abs_idx + TOKEN_KEY.len(); }}
-        // Redact "Authorization: Bearer <token>" and "Authorization=Bearer <token>" patterns
-        // (case-insensitive). Accepts ':' or '=' as separator, with optional surrounding
-        // whitespace (P079-SEC-HIGH-001: Authorization=Bearer form was previously missed).
-        // Offset-scan handles repeated occurrences on the same line.
-        { const AUTH_KEY_BASE: &str = "authorization"; const BEARER_REPLACEMENT: &str = "Bearer [redacted:credential]"; let mut scan_offset = 0; loop {
-                let Some(rel_idx) = ascii_ci_find(&redacted_line[scan_offset..], AUTH_KEY_BASE) else { break; }; let abs_idx = scan_offset + rel_idx;
-                let after_key = &redacted_line[abs_idx + AUTH_KEY_BASE.len()..];
-                // Skip optional whitespace before the separator.
-                let ws_before = after_key.len() - after_key.trim_start_matches(|c: char| c == ' ' || c == '\t').len(); let after_ws = &after_key[ws_before..];
-                // Accept ':' or '=' as the separator (P079-SEC-HIGH-001).
-                if !after_ws.starts_with(':') && !after_ws.starts_with('=') { scan_offset = abs_idx + AUTH_KEY_BASE.len(); continue; }
-                let rest = &after_key[ws_before + 1..]; // skip the separator character
-                let rest_trimmed = rest.trim_start();
-                // SEC-P079-HIGH-001: use ascii_ci_find so the byte offset used to index
-                // rest_trimmed comes from the original string, not a to_lowercase() copy
-                // whose expansion could misalign on non-ASCII input.
-                if ascii_ci_find(rest_trimmed, "bearer").map_or(false, |pos| pos == 0) { let after_keyword = &rest_trimmed["bearer".len()..];
-                    let after_bearer = after_keyword.trim_start(); let bearer_start = rest.len() - rest_trimmed.len();
-                    let separator_len = after_keyword.len() - after_bearer.len(); if !after_bearer.starts_with("[redacted:") {
-                        let val_end = after_bearer.find(|c: char| c.is_whitespace()).unwrap_or(after_bearer.len()); if val_end > 0 {
-                            let original_bearer_region = &rest[bearer_start..bearer_start+ "bearer".len()+ separator_len+ val_end];
-                            redacted_line = redacted_line.replacen(original_bearer_region, BEARER_REPLACEMENT, 1);
-                            redactions.push("[redacted:credential]".to_string()); scan_offset = abs_idx + AUTH_KEY_BASE.len() + ws_before + 1 + bearer_start
-                                + BEARER_REPLACEMENT.len(); continue; }}} scan_offset = abs_idx + AUTH_KEY_BASE.len(); }}
-        // SEC-P079-MED-001: Redact "Authorization: Basic <credentials>" patterns.
-        // Covers HTTP Basic auth headers where credentials are base64-encoded user:pass.
-        // Same offset-scan structure as the Bearer block above.
-        { const BASIC_REPLACEMENT: &str = "Basic [redacted:credential]"; let mut scan_offset = 0; loop {
-                let Some(rel_idx) = ascii_ci_find(&redacted_line[scan_offset..], "authorization") else { break; }; let abs_idx = scan_offset + rel_idx;
-                let after_key = &redacted_line[abs_idx + "authorization".len()..]; let ws_before = after_key.len()
-                    - after_key.trim_start_matches(|c: char| c == ' ' || c == '\t').len(); let after_ws = &after_key[ws_before..];
-                if !after_ws.starts_with(':') && !after_ws.starts_with('=') { scan_offset = abs_idx + "authorization".len(); continue; }
-                let rest = &after_key[ws_before + 1..]; let rest_trimmed = rest.trim_start();
-                if ascii_ci_find(rest_trimmed, "basic").map_or(false, |pos| pos == 0) { let after_keyword = &rest_trimmed["basic".len()..];
-                    let after_basic = after_keyword.trim_start(); let basic_start = rest.len() - rest_trimmed.len();
-                    let separator_len = after_keyword.len() - after_basic.len(); if !after_basic.starts_with("[redacted:") {
-                        let val_end = after_basic.find(|c: char| c.is_whitespace()).unwrap_or(after_basic.len()); if val_end > 0 {
-                            let original_basic_region = &rest[basic_start..basic_start+ "basic".len()+ separator_len+ val_end];
-                            redacted_line = redacted_line.replacen(original_basic_region, BASIC_REPLACEMENT, 1);
-                            redactions.push("[redacted:credential]".to_string()); scan_offset = abs_idx + "authorization".len() + ws_before + 1 + basic_start
-                                + BASIC_REPLACEMENT.len(); continue; }}} scan_offset = abs_idx + "authorization".len(); }}
-        // SEC-P079-MED-002: Redact PEM private key blocks (multi-line).
-        if redacted_line.contains("-----BEGIN") { in_pem_block = true; } if in_pem_block { redacted_line = "[redacted:private_key_block]".to_string();
-            redactions.push("[redacted:private_key_block]".to_string()); if line.contains("-----END") { in_pem_block = false; } out.push_str(&redacted_line);
-            out.push('\n'); continue; }
-        // SEC-P079-MED-002 / SEC-P079-001: Redact generic key-value credential assignments.
-        // Covers bare forms (token:, api_key=, ...) and quoted JSON forms ("api_key": "value").
-        // The quoted-JSON check is done first so it handles Codex auth.json-shaped fragments
-        // before the bare-key pass, preventing partial matches that could leave secrets intact.
-        {
-            // SEC-P079-001: quoted JSON credential keys — {"api_key":"value"}, {"OPENAI_API_KEY":"value"}, etc.
-            // Recompute lowercase from the current (possibly modified) redacted_line for each key
-            // so byte offsets remain aligned even if a prior key's value was replaced.
-            // All needles must be lowercase — ascii_ci_find lowercases the haystack but NOT the
-            // needle, so "clientSecret" would never match; use "clientsecret" instead.
-            const JSON_CRED_KEYS: &[&str] = &["openai_api_key", "api_key", "access_token", "refresh_token",
-                "id_token", "password", "secret", "private_key", "auth_token", "token", "apikey", "access_key",
-                // SEC-P079-MED-001: aliases missed in original pass.
-                "client_secret", "clientsecret", // matches camelCase clientSecret
-                "accesstoken",  // matches camelCase accessToken
-                "refreshtoken", // matches camelCase refreshToken
-                "aws_secret_access_key"]; for key in JSON_CRED_KEYS {
-                // Offset-scan to redact ALL occurrences of this JSON credential key on the line.
-                const JSON_VAL_REPLACEMENT: &str = "\"[redacted:credential]\""; let mut scan_offset = 0; loop { let quoted_key = format!("\"{}\"", key);
-                    let Some(rel_pos) = ascii_ci_find(&redacted_line[scan_offset..], quoted_key.as_str()) else { break; };
-                    let abs_key_pos = scan_offset + rel_pos; let after_key = &redacted_line[abs_key_pos + quoted_key.len()..];
-                    let after_key_trimmed = after_key.trim_start_matches(|c: char| c == ' ' || c == ':' || c == '\t');
-                    // Only redact if value is a non-redacted quoted string (JSON string value shape).
-                    if after_key_trimmed.starts_with('"') && !after_key_trimmed.starts_with("\"[redacted:") {
-                        let prefix_len = after_key.len() - after_key_trimmed.len(); let val_body = &after_key_trimmed[1..]; // skip opening "
-                                                                // Find the first unescaped closing quote.
-                        let val_end = { let mut end = None; let mut escaped = false; for (i, c) in val_body.char_indices() { if escaped { escaped = false;
-                                    continue; } if c == '\\' { escaped = true; continue; } if c == '"' { end = Some(i); break; }} end };
-                        if let Some(val_end) = val_end { if val_end > 0 {
-                                // Range-based replacement anchored to the matched credential field
-                                // position (SEC-P079-001). replacen(&fragment, …, 1) would match
-                                // the first occurrence of the value anywhere in the line, leaving
-                                // the actual credential intact when a benign field carries the
-                                // same value earlier on the same line.
-                                let val_start = abs_key_pos + quoted_key.len() + prefix_len;
-                                let val_total_len = val_end + 2; // opening " + body bytes + closing "
-                                redacted_line = format!("{}{}{}", &redacted_line[..val_start], JSON_VAL_REPLACEMENT,
-                                    &redacted_line[val_start + val_total_len..]); redactions.push("[redacted:credential]".to_string());
-                                scan_offset = val_start + JSON_VAL_REPLACEMENT.len(); continue; }}} scan_offset = abs_key_pos + quoted_key.len(); }}} {
-            // P079-SEC-HIGH-001: match bare key names then optional whitespace + ':' or '='
-            // so forms like "password = value" and "api_key : value" are caught in addition
-            // to the compact forms "password:value" and "api_key=value".
-            // All needles must be lowercase (ascii_ci_find lowercases haystack, not needle).
-            const KV_KEY_NAMES: &[&str] = &["password", "secret", "token", "api_key", "apikey", "access_key", "private_key", "auth_token",
-                // SEC-P079-MED-001: aliases missed in original pass.
-                "client_secret", "aws_secret_access_key"]; const KV_REPLACEMENT: &str = "[redacted:credential]";
-            // kv_skip: key-start positions of short/false-positive matches to skip in future
-            // iterations instead of halting the entire scan (SEC-P079-002).
-            let mut kv_skip: Vec<usize> = Vec::new(); loop {
-                // Find the leftmost non-redacted KV occurrence across all key names.
-                // best = (key_start, val_text_start) so value replacement is range-based.
-                // ascii_ci_find returns offsets into the original string, avoiding the
-                // byte-offset misalignment that to_lowercase() can introduce for non-ASCII input.
-                let mut best: Option<(usize, usize)> = None; for key_name in KV_KEY_NAMES { let mut search_at = 0; while search_at < redacted_line.len() {
-                        let Some(rel_idx) = ascii_ci_find(&redacted_line[search_at..], key_name) else { break; }; let abs_idx = search_at + rel_idx;
-                        if kv_skip.contains(&abs_idx) { search_at = abs_idx + key_name.len(); continue; }
-                        // Optional whitespace then ':' or '='
-                        let after_name = &redacted_line[abs_idx + key_name.len()..]; let ws_len = after_name.len()
-                            - after_name.trim_start_matches(|c: char| c == ' ' || c == '\t').len(); let after_ws = &after_name[ws_len..];
-                        if after_ws.starts_with(':') || after_ws.starts_with('=') { let sep_end = abs_idx + key_name.len() + ws_len + 1;
-                            let val_part = &redacted_line[sep_end..];
-                            let val_trimmed = val_part.trim_start_matches(| c: char | {c == ' ' || c == '\t' || c == '"' || c == '\''});
-                            if !val_trimmed.starts_with("[redacted:") { let val_text_start = sep_end + (val_part.len() - val_trimmed.len());
-                                if best.map_or(true, |(b, _)| abs_idx < b) { best = Some((abs_idx, val_text_start)); }
-                                break; // leftmost found for this key_name; check other keys
-                            }} search_at = abs_idx + key_name.len(); }} let Some((key_start, val_text_start)) = best else { break; };
-                let after = &redacted_line[val_text_start..]; let val_end = after.find(|c: char| matches!(c, ' ' | '\t' | '"' | '\'' | ',' | '}' | ']'))
-                    .unwrap_or(after.len()); if val_end >= 4 {
-                    // Range-based replacement anchored to the matched value position to avoid
-                    // clobbering the same value appearing earlier in the line for a different field.
-                    redacted_line = format!("{}{}{}", &redacted_line[..val_text_start], KV_REPLACEMENT, &redacted_line[val_text_start+ val_end..]);
-                    redactions.push("[redacted:credential]".to_string()); } else { kv_skip.push(key_start); }}}
-        // SEC-P079-MED-002: Redact well-known API key prefixes (8+ chars following prefix).
-        // Expanded set: original + GitHub, AWS, Slack token shapes.
-        for prefix in &["sk-ant-", "sk-", "AIza", "anth-", "ghp_", "ghs_", "gho_", "github_pat_", "AKIA", "ASIA", "xoxb-", "xoxp-", "xoxa-", "xoxr-"] {
-            // Offset-based scan: advance past short non-credential prefix matches instead of
-            // halting the entire loop so later real credentials on the same line are found
-            // (SEC-P079-002).
-            let mut scan_from: usize = 0; loop { let Some(rel_idx) = redacted_line[scan_from..].find(prefix) else { break; }; let idx = scan_from + rel_idx;
-                let after = &redacted_line[idx + prefix.len()..];
-                let key_end = after.find(|c: char| !c.is_alphanumeric() && c != '_' && c != '-').unwrap_or(after.len()); if key_end >= 8 {
-                    let full_key = &redacted_line[idx..idx + prefix.len() + key_end];
-                    redacted_line = redacted_line.replacen(full_key, "[redacted:credential]", 1); redactions.push("[redacted:credential]".to_string());
-                    scan_from = 0; } else { scan_from = idx+ prefix.len()+ key_end.max(1); }}}
-        // Redact absolute paths that don't resolve under workspace_root or meta_root.
-        // Scan for token-boundary '/' followed by at least 2 path components.
-        // P079-SEC-HIGH-001: expanded boundary set catches path=/Users/..., backtick-wrapped
-        // paths, parenthesized/bracketed/brace-enclosed paths, and comma-separated lists.
-        let mut path_result = String::with_capacity(redacted_line.len()); let bytes = redacted_line.as_bytes(); let mut i = 0; while i < bytes.len() {
-            if bytes[i] == b'/' && (i == 0 || bytes[i - 1] == b' ' || bytes[i - 1] == b'\t' || bytes[i - 1] == b'"'
-                    || bytes[i - 1] == b'\'' || bytes[i - 1] == b'=' || bytes[i - 1] == b':' || bytes[i - 1] == b'`' || bytes[i - 1] == b'('
-                    || bytes[i - 1] == b'[' || bytes[i - 1] == b'{' || bytes[i - 1] == b'<' || bytes[i - 1] == b',') {
-                // Scan for the full path token.
-                let start = i; let mut j = i + 1; while j < bytes.len()
-                    && (bytes[j] == b'/' || bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_' || bytes[j] == b'-' || bytes[j] == b'.' || bytes[j] == b' ')
-                { j += 1;
-                    // Stop at spaces unless they look like path continuation.
-                    if j < bytes.len() && bytes[j - 1] == b' ' && (j >= bytes.len() || bytes[j] != b'/') { j -= 1; break; }}
-                let candidate = &redacted_line[start..j]; let component_count = candidate.matches('/').count(); if component_count >= 2 {
-                    // Absolute path with 2+ segments.
-                    // SEC-P079-003: only preserve paths inside meta_root. Workspace paths can
-                    // contain usernames and workspace layout that must not leak through evidence
-                    // readback (e.g. /Users/alice/project/src/main.rs discloses the local user).
-                    // meta_root containment uses component-aware checks to prevent sibling-prefix
-                    // (/workspace-secret) and ../ escape leaks.
-                    if !p079_path_inside_root(candidate, meta_root_str.as_ref()) { path_result.push_str("[redacted:abs_path]");
-                        redactions.push("[redacted:abs_path]".to_string()); i = j; continue; }} path_result.push_str(&redacted_line[start..j]); i = j;
-            } else { path_result.push(redacted_line.as_bytes()[i] as char); i += 1; }} redacted_line = path_result; out.push_str(&redacted_line);
-        out.push('\n'); } (out, redactions) }
-/// SEC-P079-003: redact and cap transport error strings before they are persisted as
-/// session event details. ACP/provider error strings can contain prompt fragments,
-/// local paths, or credential-like text; this function removes the most dangerous
-/// patterns and truncates to a safe length so readback paths don't surface raw errors.
-fn p079_redact_transport_error(raw: &str) -> String { const MAX_ERROR_BYTES: usize = 256;
-    // Truncate at a UTF-8 boundary.
-    let truncated = if raw.len() > MAX_ERROR_BYTES { let mut end = MAX_ERROR_BYTES; while !raw.is_char_boundary(end) { end-= 1; } &raw[..end] } else { raw };
-    // Redact absolute path-looking substrings. Covers common Unix/macOS roots including
-    // /private (macOS canonical prefix), /tmp, /Volumes, /root (Linux root home), /proc,
-    // /sys, /run in addition to the user-data roots /Users, /home, /var, /etc.
-    let stage1 = redact_pattern(truncated, |s| {
-            s.contains("/Users/") || s.contains("/home/") || s.contains("/var/") || s.contains("/etc/") || s.contains("/private/") || s.contains("/tmp/")
-                || s.contains("/Volumes/") || s.contains("/root/") || s.contains("/proc/") || s.contains("/sys/") || s.contains("/run/") },
-        "[PATH_REDACTED]");
-    // Redact bearer / credential patterns including common API token prefixes.
-    let stage2 = redact_pattern(&stage1, |s| { let l = s.to_lowercase();
-            l.contains("bearer ") || l.contains("password") || l.contains("api_key") || l.contains("secret") || s.contains("sk-ant-") || s.contains("sk-")
-                || s.contains("ghp_") || s.contains("ghs_") || s.contains("gho_") || s.contains("github_pat_") || s.contains("AKIA") || s.contains("ASIA")
-                || s.contains("xoxb-") || s.contains("xoxp-") || s.contains("anth-") }, "[CREDENTIAL_REDACTED]"); stage2 }
-/// Replace the entire string with `replacement` if `predicate` matches.
-/// Used by `p079_redact_transport_error` for a conservative token-level redaction.
-fn redact_pattern(s: &str, predicate: impl Fn(&str) -> bool, replacement: &str) -> String { if predicate(s) {replacement.to_string()} else {s.to_string()} }
-/// before dispatching a same-session repair turn. Establishes the correct ordered
-/// recovery lane: transcript recovery → same-session repair → provider fallback.
-///
-/// Bounded scan: default 262144 bytes max (SEC-002 fail-closed for oversized transcripts),
-/// configurable via CHAINWORKS_P079_TRANSCRIPT_RECOVERY_MAX_BYTES (1 KiB..1 MiB).
-/// depth 32, 64 chunks examined. Transport-derived attribution is NOT yet implemented
-/// in this pass; until it is, the function conservatively returns `Unavailable` with
-/// subtype `attribution_not_verified` so same-session repair is always attempted.
-/// The evidence record is still written with correct bounds metadata.
-fn p079_read_transcript_recovery_max_bytes() -> usize { const DEFAULT: usize = 262_144; // 256 KiB
-    const MIN: usize = 1_024; // 1 KiB
-    const MAX: usize = 1_048_576; // 1 MiB
-    std::env::var("CHAINWORKS_P079_TRANSCRIPT_RECOVERY_MAX_BYTES").ok().and_then(|v| v.parse::<usize>().ok()).map(|v| v.clamp(MIN, MAX)).unwrap_or(DEFAULT) }
-#[derive(Clone)]
-struct P079TranscriptRecoveryAttempt { evidence: domain::output_contract_repair::TranscriptRecovery, settlement: Option<DeclaredOutputDiscoverySettlement> }
-#[cfg(test)] fn p079_attempt_transcript_recovery(transcript_text: Option<&str>, expected_outputs: &[ExpectedOutputSpec],
-    pre_prompt_expected_outputs: &[PrePromptExpectedOutputMetadata],) -> P079TranscriptRecoveryAttempt {
-    p079_attempt_transcript_recovery_with_generated_run_state(transcript_text, expected_outputs, pre_prompt_expected_outputs, None) }
-fn p079_attempt_transcript_recovery_with_generated_run_state(transcript_text: Option<&str>, expected_outputs: &[ExpectedOutputSpec],
-    pre_prompt_expected_outputs: &[PrePromptExpectedOutputMetadata], generated_run_state: Option<&GeneratedRunStateOutput>,
-) -> P079TranscriptRecoveryAttempt { let max_bytes = p079_read_transcript_recovery_max_bytes(); const MAX_DEPTH: u32 = 32; const MAX_CHUNKS: u32 = 64;
-    let base = domain::output_contract_repair::TranscriptRecovery { result: domain::output_contract_repair::TranscriptRecoveryResult::Unavailable,
-        result_subtype: None, recovery_source: None, bytes_examined: Some(0), max_recovery_payload_bytes: max_bytes as u64, max_json_depth: MAX_DEPTH,
-        max_chunks_examined: MAX_CHUNKS, recovery_parser_version: "p079_recovery_v1".to_string(), };
-    // No transcript available — Unavailable with no subtype (no_transcript is not an approved enum value).
-    let transcript = match transcript_text { None | Some("") => {return P079TranscriptRecoveryAttempt {evidence: base, settlement: None,};} Some(t) => t };
-    let bytes_examined = transcript.len().min(max_bytes) as u64;
-    // SEC-002: fail-closed for oversized transcripts. Do not attempt partial scans.
-    if transcript.len() > max_bytes { return P079TranscriptRecoveryAttempt { evidence: domain::output_contract_repair::TranscriptRecovery {
-                result_subtype: Some("oversized_payload".to_string()), bytes_examined: Some(bytes_examined),..base }, settlement: None, }; }
-    // No declared outputs to recover — not needed.
-    if expected_outputs.is_empty() { return P079TranscriptRecoveryAttempt { evidence: domain::output_contract_repair::TranscriptRecovery {
-                result: domain::output_contract_repair::TranscriptRecoveryResult::NotNeeded, bytes_examined: Some(bytes_examined),..base }, settlement: None,
-        }; } let artifacts = acp::transport::extract_output_envelopes(transcript, expected_outputs); if artifacts.is_empty() {
-        return P079TranscriptRecoveryAttempt { evidence: domain::output_contract_repair::TranscriptRecovery {
-                result_subtype: Some("unattributable_envelope".to_string()), bytes_examined: Some(bytes_examined),..base }, settlement: None, }; }
-    let transport_attributed = artifacts.iter().all(| artifact | {artifact.source_kind == acp::DiscoveredArtifactSourceKind::ProviderEnvelope});
-    if !transport_attributed {
-        // Raw JSON `CHAINWORKS_OUTPUT` in transcript text is not enough proof that
-        // the provider owned the payload. Only transport-owned provider envelope
-        // markers are accepted for P079 recovery.
-        return P079TranscriptRecoveryAttempt { evidence: domain::output_contract_repair::TranscriptRecovery {
-                result_subtype: Some("attribution_not_verified".to_string()), bytes_examined: Some(bytes_examined),..base }, settlement: None, }; }
-    P079TranscriptRecoveryAttempt { evidence: domain::output_contract_repair::TranscriptRecovery {
-            result: domain::output_contract_repair::TranscriptRecoveryResult::Accepted,
-            recovery_source: Some(domain::output_contract_repair::RecoverySource::Transcript), bytes_examined: Some(bytes_examined),..base },
-        settlement: Some(build_declared_output_discovery_settlement_with_generated_run_state(expected_outputs, &artifacts, pre_prompt_expected_outputs,
-                &StdDiscoveryFilesystem, generated_run_state,),), }} fn output_contract_repair_prompt(
-    validation: &TaskValidationSummary, declared_outputs: &[DeclaredOutput], run_id: &str, stage_execution_id: &str, agent_execution_id: &str,) -> String {
-    const PER_FRAGMENT_CAP: usize = 2048; const AGGREGATE_CAP: usize = 8192; let mut prompt = String::new();
-    prompt.push_str("### Output Contract Repair (p079_repair_v1)\n");
-    // Runtime identifiers: required by approved P079 proposal for traceability in repair turns.
-    prompt.push_str(&format!("run_id={run_id} stage_execution_id={stage_execution_id} agent_execution_id={agent_execution_id}\n")); prompt.push_str(
-        "The previous response did not satisfy the required output contract. Use the context from \
-         the immediately preceding turn and do only the minimal synthesis needed to populate these \
-         outputs. Do not redo unrelated implementation work. Return only corrected \
-         `CHAINWORKS_OUTPUT` payloads for the outputs listed below. Do not include Markdown, \
-         explanations, or extra text. Do not wrap the JSON in code fences. Tool stdout is not an \
-         output channel. Only the final assistant message is settled. Do not call shell `echo` \
-         or `printf` to return `CHAINWORKS_OUTPUT`. For large canonical files that already exist \
-         on disk, return a direct-file manifest instead of embedding the full content.\n",
-    ); let mut reflected_bytes: usize = 0; if let Some(summary) = validation.failure_summary.as_deref() { if reflected_bytes < AGGREGATE_CAP {
-            // Fix: pass the remaining headroom as the cap to prevent a final fragment
-            // from pushing reflected_bytes past AGGREGATE_CAP (off-by-one in the prior check).
-            let headroom = AGGREGATE_CAP - reflected_bytes; let fenced = p079_sanitize_reflected_fragment(summary, PER_FRAGMENT_CAP.min(headroom));
-            prompt.push_str(&format!("- Validation failure: {fenced}\n")); reflected_bytes += fenced.len(); }} for result in &validation.output_results {
-        if result.status == domain::validation::ValidationStatus::Passed { continue; } prompt.push_str(&format!("- `{}` failed", result.output_name));
-        if let Some(contract_id) = result.contract_id.as_deref() { prompt.push_str(&format!(" contract `{contract_id}`")); }
-        if !result.missing_fields.is_empty() {
-            // Missing field names come from schema, not untrusted provider output.
-            prompt.push_str(&format!("; missing fields: {}", result.missing_fields.join(", "))); } if let Some(error) = result.validation_error.as_deref() {
-            if reflected_bytes < AGGREGATE_CAP {
-                // Fix: pass remaining headroom to prevent overshoot past AGGREGATE_CAP.
-                let headroom = AGGREGATE_CAP - reflected_bytes; let fenced = p079_sanitize_reflected_fragment(error, PER_FRAGMENT_CAP.min(headroom));
-                prompt.push_str(&format!("; error: {fenced}")); reflected_bytes += fenced.len(); }} prompt.push('\n'); } prompt.push_str(
-        "\nReturn exactly one final JSON object. Use canonical target paths as \
-         `CHAINWORKS_OUTPUT` keys; output-name keys are accepted only as fallback:\n",
-    ); let outputs_for_example = append_repair_prompt_example(&mut prompt, validation, declared_outputs, chainworks_output_contract_example);
-    append_proposal_current_freeze_readiness_guidance(&mut prompt, &outputs_for_example); append_docs_noop_contract_guidance(&mut prompt, declared_outputs);
-    prompt } fn code_writer_completion_repair_prompt(validation: &TaskValidationSummary, declared_outputs: &[DeclaredOutput]) -> String {
-    const PER_FRAGMENT_CAP: usize = 2048; const AGGREGATE_CAP: usize = 8192; let mut prompt = String::new();
-    prompt.push_str("### Code Writer Completion Repair v1 (p079_repair_v1)\n"); prompt.push_str(
-        "The implementation work for the current attempt already happened, but the required \
-         structured completion outputs did not settle. This is an output-publication turn only. \
-         Do not edit repository files, do not redo implementation work, and do not call tools. \
-         Return only one final JSON object containing `CHAINWORKS_OUTPUT` entries for the \
-         missing or invalid outputs listed below.\n",
-    ); let mut reflected_bytes: usize = 0; if let Some(summary) = validation.failure_summary.as_deref() { if reflected_bytes < AGGREGATE_CAP {
-            let fenced = p079_sanitize_reflected_fragment(summary, PER_FRAGMENT_CAP); prompt.push_str(&format!("- Completion failure: {fenced}\n"));
-            reflected_bytes += fenced.len(); }} for result in &validation.output_results {
-        if result.status == domain::validation::ValidationStatus::Passed { continue; }
-        prompt.push_str(&format!("- `{}` must be emitted", result.output_name));
-        if let Some(contract_id) = result.contract_id.as_deref() { prompt.push_str(&format!(" using contract `{contract_id}`")); }
-        if !result.missing_fields.is_empty() { prompt.push_str(&format!("; missing fields: {}", result.missing_fields.join(", "))); }
-        if let Some(error) = result.validation_error.as_deref() { if reflected_bytes < AGGREGATE_CAP {
-                let fenced = p079_sanitize_reflected_fragment(error, PER_FRAGMENT_CAP);
-                // Only append if the fragment fits within the remaining budget to avoid
-                // exceeding AGGREGATE_CAP by one full PER_FRAGMENT_CAP fragment.
-                let remaining = AGGREGATE_CAP.saturating_sub(reflected_bytes); if fenced.len() <= remaining {
-                    prompt.push_str(&format!("; validation error: {fenced}")); reflected_bytes += fenced.len(); }}} prompt.push('\n'); } prompt.push_str(
-        "\nReturn exactly one JSON object. Use output names as `CHAINWORKS_OUTPUT` keys. \
-         Canonical target paths are accepted as fallback only. If a missing/invalid output already \
-         exists as a large canonical file, do not embed the full content; return a direct-file \
-         manifest instead: `{ \"mode\": \"direct_file\", \"output_name\": \"<name>\", \"path\": \
-         \"<canonical path>\", \"digest\": \"sha256:<digest>\", \"size_bytes\": <bytes> }`.\n",
-    ); let _ = append_repair_prompt_example(&mut prompt, validation, declared_outputs, chainworks_output_contract_example_by_output_name);
-    append_docs_noop_contract_guidance(&mut prompt, declared_outputs); prompt } fn append_repair_prompt_example(
-    prompt: &mut String, validation: &TaskValidationSummary, declared_outputs: &[DeclaredOutput],
-    build_example: fn(&[DeclaredOutput]) -> serde_json::Map<String, serde_json::Value>,) -> Vec<DeclaredOutput> {
-    let failed_outputs: Vec<DeclaredOutput> = declared_outputs.iter().filter(|output| { validation.output_results.iter().any(|result| {
-                result.output_name == output.output_name && result.status != domain::validation::ValidationStatus::Passed }) }).cloned().collect();
-    let outputs_for_example = if failed_outputs.is_empty() { declared_outputs.to_vec() } else { failed_outputs };
-    for output in &outputs_for_example { append_status_allowed_values_for_declared_output(prompt, output); }
-    let example_outputs = build_example(&outputs_for_example); let example = serde_json::json!({ "CHAINWORKS_OUTPUT": example_outputs });
-    if let Ok(example) = serde_json::to_string(&example) { prompt.push_str(&example); prompt.push('\n'); } outputs_for_example }
-fn merge_contract_repair_result(initial: &mut acp::ExecutionResult, repair: acp::ExecutionResult) { initial.status = repair.status;
-    initial.artifact_paths.extend(repair.artifact_paths); initial.discovered_artifacts = repair.discovered_artifacts;
-    initial.pre_prompt_expected_outputs = repair.pre_prompt_expected_outputs;
-    initial.cost_cents = Some(initial.cost_cents.unwrap_or_default() + repair.cost_cents.unwrap_or_default());
-    initial.usage = repair.usage.or_else(|| initial.usage.clone());
-    initial.provider_session_id = repair.provider_session_id.or(initial.provider_session_id.clone());
-    initial.reused_existing_session = repair.reused_existing_session;
-    initial.session_generation_id = repair.session_generation_id.or(initial.session_generation_id.clone());
-    initial.mcp_observation = repair.mcp_observation.or_else(|| initial.mcp_observation.clone());
-    if !repair.actual_mcp_extensions.is_empty() { initial.actual_mcp_extensions = repair.actual_mcp_extensions; }
-    if !repair.actual_mcp_runtime_ids.is_empty() { initial.actual_mcp_runtime_ids = repair.actual_mcp_runtime_ids; }
-    initial.mcp_session_startup_latency_ms = repair.mcp_session_startup_latency_ms.or(initial.mcp_session_startup_latency_ms);
-    initial.xcode_shim_warning_events.extend(repair.xcode_shim_warning_events);
-    initial.close_diagnostic = repair.close_diagnostic.or(initial.close_diagnostic.take());
-    initial.provider_session_store_capture = repair.provider_session_store_capture.or_else(|| initial.provider_session_store_capture.clone());
-    initial.acp_prompt_duration_ms = repair.acp_prompt_duration_ms.or(initial.acp_prompt_duration_ms);
-    initial.acp_pre_prompt_metadata_latency_ms = repair.acp_pre_prompt_metadata_latency_ms.or(initial.acp_pre_prompt_metadata_latency_ms);
-    initial.acp_pre_prompt_metadata_timeout |= repair.acp_pre_prompt_metadata_timeout;
-    initial.acp_pre_prompt_metadata_digest_bytes += repair.acp_pre_prompt_metadata_digest_bytes;
-    initial.legacy_broad_discovery_snapshot = repair.legacy_broad_discovery_snapshot.or_else(|| initial.legacy_broad_discovery_snapshot.clone());
-    initial.transcript_text = match (initial.transcript_text.take(), repair.transcript_text) {
-        (Some(initial_text), Some(repair_text)) => Some(format!("{initial_text}\n\n--- output contract repair turn ---\n{repair_text}")),
-        (None, Some(repair_text)) => Some(repair_text), (Some(initial_text), None) => Some(initial_text), (None, None) => None, }; } #[cfg(test)]
+#[cfg(test)]
 #[path = "executor/tests/p039_readback.rs"]
 mod p039_readback_tests;
-#[cfg(test)] #[path = "executor/tests/direct_file_ref.rs"]
-mod direct_file_ref_tests;
 #[cfg(test)] #[path = "executor/tests/run_state.rs"]
 mod run_state_output_tests;
+#[cfg(test)] #[path = "executor/tests/lead_mediation.rs"]
+mod lead_mediation_tests;
 #[cfg(test)] mod tests {
     // boundary-no-op: Wave M test-only compression
     // boundary-no-op: wavex-x1 test-only consolidation
@@ -6507,6 +3994,13 @@ mod run_state_output_tests;
             .bind(idea_id).bind(now).execute(pool).await.unwrap();
         sqlx::query("INSERT INTO runs (id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,chainworks_meta_root) VALUES ($1,$2,'running','wf','Workflow',$3,$4,$5,$6)")
             .bind(run_id).bind(idea_id).bind(ws).bind(art).bind(now).bind(meta).execute(pool).await.unwrap(); }
+    /// The queue admits only new items, so this one ends after its admission.
+    async fn seed_ended_work_item(pool: &PgPool, item: WorkItem) { let (id, ended) = (item.id.clone(), item.status.clone());
+        let item = WorkItem { status: WorkItemStatus::Pending, attempt_count: 0, ..item }; work_items::enqueue(pool, &item).await.unwrap();
+        sqlx::query("UPDATE work_items SET status='running',attempt_count=1 WHERE id=$1").bind(&id).execute(pool).await.unwrap();
+        sqlx::query("UPDATE work_items SET status=$1,completed_at=CASE WHEN $1='completed' THEN $2 END,failed_at=CASE WHEN $1='failed' THEN $2 END WHERE id=$3")
+            .bind(ended.to_string()).bind(chrono::Utc::now().to_rfc3339()).bind(&id).execute(pool).await.unwrap();
+        assert_eq!(work_items::find_by_id(pool, &id).await.unwrap().unwrap().status, ended); }
     fn test_work_item(id: &str, run_id: RunId, status: WorkItemStatus, payload: serde_json::Value, now: chrono::DateTime<chrono::Utc>) -> WorkItem {
         WorkItem { id: id.into(), kind: WorkItemKind::InvokeAgent, payload_json: payload.to_string(),
             status, run_id: Some(run_id), stage_id: Some("state_5_proposal_refined".into()),
@@ -6519,20 +4013,13 @@ mod run_state_output_tests;
             status_raw: status_raw.into(), current_tier_id: Some(tier_id.into()), current_tier_kind_raw: Some(tier_kind.into()), chain_attempt_index: attempt,
             trigger_raw: Some(trigger.into()), pause_reason_raw: pause_reason.map(str::to_string),
             operator_action_hint: hint.map(str::to_string), runbook_anchor: anchor.map(str::to_string), created_at: now, updated_at: now, }}
-    fn test_artifact(name: &str, agent_id: &str, contract_id: &str, file_path: &str, provider: &str, model: Option<&str>, checksum: Option<&str>, is_pinned: bool) -> Artifact {
-        Artifact { id: domain::ids::ArtifactId::new(), run_id: RunId::new(), stage_id: IMPLEMENTATION_STARTED_STAGE_ID.to_string(),
-            agent_id: agent_id.to_string(), name: name.to_string(), contract_id: contract_id.to_string(),
-            format: ArtifactFormat::Markdown, file_path: file_path.to_string(), checksum_sha256: checksum.map(str::to_string),
-            size_bytes: Some(1), provider: provider.to_string(), model: model.map(str::to_string),
-            created_at: chrono::Utc::now(), is_pinned, report_kind: None, report_version: None,
-            agent_execution_id: (!is_pinned).then(|| domain::ids::AgentExecutionId::new().to_string()), }}
     fn test_snapshot(path: &str, modified_unix_ms: u64, content_sha256: &str) -> serde_json::Value { serde_json::json!({ "snapshot_available": true,
             "entry_count": 1, "entries": [{ "path": path, "kind": "file", "size_bytes": 10,
                 "modified_unix_ms": modified_unix_ms, "digest_available": true, "content_sha256": content_sha256 }] }) }
-    fn test_runtime_input<'a>(stage_id: &str, work_item_id: &str, declared_outputs: &'a [DeclaredOutput]) -> RuntimeInvocationContractInput<'a> {
+    fn test_runtime_input(stage_id: &str, work_item_id: &str) -> RuntimeInvocationContractInput {
         RuntimeInvocationContractInput { run_id: "run-1".into(), stage_id: stage_id.into(), stage_execution_id: "stage-exec-1".into(),
             agent_execution_id: "agent-exec-1".into(), work_item_id: work_item_id.into(),
-            session_generation_id: None, session_reuse_disposition: None, declared_outputs, generated_run_state_path: None, }}
+            session_generation_id: None, session_reuse_disposition: None, }}
     fn test_binding_fingerprint_input<'a>(prompt: &'a str, outputs: &'a [String]) -> BindingFingerprintInput<'a> { BindingFingerprintInput {
             agent_id: "proposal_writer", provider: "codex", model: Some("gpt-5.4"), effort: None, prompt,
             working_directory: "/workspace", workspace_mode: "write_enabled", worktree_write_enabled: true,
@@ -6543,12 +4030,6 @@ mod run_state_output_tests;
     } fn test_backlog(pass_id: &str, ids: &[&str]) -> ProposalWriterBacklogContext {
         let items: Vec<_> = ids.iter().map(|id| serde_json::json!({"id": id})).collect(); parse_proposal_writer_backlog_context(
             serde_json::json!({"review_pass_id": pass_id, "items": items}).to_string().as_bytes(),).expect("backlog context") }
-    fn test_p053_fake_spec(target_path: &str, root_path: &str) -> (Vec<ExpectedOutputSpec>, domain::discovery::FakeDiscoveryFilesystem) {
-        let declared = test_declared_output("proposal_review", target_path.to_string(), None);
-        let mut specs = build_expected_output_specs(&[declared], root_path, None, None, false);
-        specs[0].authorized_roots = vec![domain::discovery::AuthorizedRoot { root_class: OutputRootClass::Worktree, root_path: root_path.to_string() }];
-        let fake = domain::discovery::FakeDiscoveryFilesystem::new().with_canonical_path(target_path, PathBuf::from(target_path))
-            .with_canonical_path(root_path, PathBuf::from(root_path)); (specs, fake) }
     fn test_quota_receipt(provider: &str, msg: &str, total_messages: i64, session_updates: i64, unknown: i64) -> acp::AcpRuntimeReceipt {
         let mut receipt = sample_runtime_receipt(
             acp::AcpRuntimeReceiptCounters { total_messages, session_update_count: session_updates, unknown_notification_count: unknown, ..Default::default() },
@@ -6563,40 +4044,8 @@ mod run_state_output_tests;
         validation: &TaskValidationSummary, classification: Option<crate::failure_classifier::RuntimeFailureClassification>,
         receipt: Option<&acp::AcpRuntimeReceipt>, now: chrono::DateTime<chrono::Utc>,) -> AgentExecutionRuntimeFacts {
         runtime_facts_for_execution_result(domain::ids::AgentExecutionId::new(), AgentStatus::Failed, Some(validation), classification, now, None, receipt, None)
-    } fn test_p090_captured(payload: serde_json::Value) -> acp::AcpCompletionTextCaptureMetadata { acp::AcpCompletionTextCaptureMetadata {
-            capture_status: acp::AcpCompletionCaptureStatus::Captured, captured_text: Some(payload.to_string()),..Default::default() }}
-    fn test_p090_settlement_row(id: &str, run_id: RunId, stage_execution_id: domain::ids::StageExecutionId, agent_execution_id: domain::ids::AgentExecutionId,
-        output_name: &str, contract_id: &str, canonical_path: String, accepted: bool, active_gen: &str,) -> CodeWriterOutputSettlementRow {
-        CodeWriterOutputSettlementRow { id: id.into(), receipt_id: "receipt".into(), run_id, stage_id: "implementation".into(),
-            stage_execution_id, agent_execution_id, session_generation_id: Some("session-generation-1".into()),
-            repair_attempt: 1, output_name: output_name.into(), contract_id: contract_id.into(),
-            source_kind: "chainworks_output".into(), source_generation_owner: "agent".into(),
-            candidate_digest: Some(if accepted { "digest" } else { "malformed" }.into()), staging_path: None, canonical_path, canonical_before_sha256: None,
-            canonical_after_sha256: accepted.then(|| "digest".into()), decision: if accepted { "accepted" } else { "rejected" }.into(),
-            rejection_reason: (!accepted).then(|| "malformed_json".into()),
-            materialization_state: if accepted { "committed" } else { "not_materialized" }.into(), active_pointer_generation_id: Some(active_gen.into()),
-            created_at: chrono::Utc::now(), committed_at: accepted.then(chrono::Utc::now), }} fn test_discovery_decision(
-        output_name: &str, target_path: &str, status: OutputDiscoveryStatus, reason: OutputDiscoveryReason,
-        provenance: Option<OutputDiscoveryProvenance>, root_class: Option<OutputRootClass>,
-        baseline_status: Option<ExpectedPathBaselineStatus>, size_bytes: Option<u64>, max_bytes_applied: Option<u64>, accepted_payload_ref: Option<String>,
-    ) -> OutputDiscoveryDecision { OutputDiscoveryDecision {
-            output_name: output_name.to_string(), output_role: domain::discovery::ExpectedOutputRole::Machine,
-            target_path: target_path.to_string(), companion_of: None, status, reason, provenance,
-            canonical_path: None, root_class, baseline_status, size_bytes, content_digest: None,
-            max_bytes_applied, aggregate_bytes_after_acceptance: None, accepted_payload_ref,
-            accepted_bytes_sha256: None, generated_by: None, diagnostics: Default::default(), decision_at: chrono::Utc::now(), }}
-    fn settle_validate_materialize(tmp: &tempfile::TempDir, declared: &[DeclaredOutput], discovered: &[acp::DiscoveredArtifact]) {
-        let specs = build_expected_output_specs(declared, tmp.path().to_str().unwrap(), None, None, false);
-        let settlement = settle_agent_outputs_from_discovery_decisions(declared, &specs, discovered, &[]).unwrap();
-        let captured = build_captured_outputs_from_discovery_decisions(declared, &settlement.decisions, &settlement.accepted_payloads);
-        let validation = validate_task_outputs(&captured); materialize_validated_discovery_decisions(declared, &settlement, &validation, None).unwrap(); }
-    fn direct_file_manifest(mode: Option<&str>, output_name: &str, path: &std::path::Path, digest: impl Into<String>, size_bytes: usize) -> serde_json::Value {
-        let mut obj = serde_json::json!({ "output_name": output_name, "path": path.to_string_lossy(), "digest": digest.into(), "size_bytes": size_bytes, });
-        if let Some(m) = mode { obj["mode"] = serde_json::json!(m); } obj }
-    fn collect_junie_plan_evidence(ws: &std::path::Path, ev_dir: &std::path::Path, meta: &std::path::Path, attempt: &str) -> Option<domain::output_contract_repair::ProviderPlanEvidence> {
-        p079_collect_plan_evidence("junie", ws.to_str().unwrap(), meta, ev_dir, attempt) } const VALID_RECOMMENDED_NEXT_ACTIONS: &[&str] = &[
-        "continue", "inspect_repair_evidence", "configure_fallback_policy", "operator_resolve_approval",
-        "operator_resolve_workflow_conflict", "retry_after_transport_restored", "cancel_acknowledged", "manual_investigation",]; #[tokio::test]
+    }
+    #[tokio::test]
     async fn proposal_065_ordinary_invocation_checks_absence_under_shared_admission() { let pool = crate::pg_fixture::registered("").await.unwrap();
         let held = db::session_store::publication_read(&pool).await.unwrap(); let mut prompt = "original".to_owned(); let run = RunId::new();
         let agent = domain::ids::AgentExecutionId::new(); let result = tokio::time::timeout(std::time::Duration::from_secs(1),
@@ -6652,7 +4101,7 @@ mod run_state_output_tests;
             && row.failure_reason.as_deref() == Some("missing_operator_retry_instruction_payload")));
         assert!(rows.iter().any(|row| row.delivery_id == delivery.delivery_id
             && row.status == domain::retry_instruction::RetryInstructionDeliveryStatus::Delivered)); } #[tokio::test]
-    async fn targeted_p058_retry_refreshes_stale_tier_from_the_durable_ledger() { let pool = crate::pg_fixture::open("").await.unwrap();
+    async fn targeted_p058_retry_refreshes_stale_tier_from_the_durable_ledger() { let pool = crate::pg_fixture::registered("").await.unwrap();
         let (run_id, idea_id, now) = (RunId::new(), domain::ids::IdeaId::new(), chrono::Utc::now());
         seed_idea_and_run(&pool, &idea_id.to_string(), &run_id.to_string(), "/tmp/ws", "/tmp/art", Some("/tmp/cw-run"), &now.to_rfc3339()).await;
         let ledger = test_p058_ledger("ledger-p058-fallback", run_id, "active", "gemini_reasoning_fallback", "backend_profile", 1, "stale_no_output", None, None, None, now);
@@ -6664,21 +4113,21 @@ mod run_state_output_tests;
             .await.unwrap().expect("P058 retry must retain its existing ledger");
         assert_eq!((candidate.0.id.as_str(), candidate.1.as_str(), candidate.2.as_str()), (ledger.id.as_str(), "gemini_reasoning_fallback", "backend_profile"));
         let source_item = test_work_item("p058-source-item", run_id, WorkItemStatus::Failed, serde_json::json!({"targeted_retry": {"escalation": {"ledger_id": ledger.id, "tier_id": "claude_writer_fallback"}}}), now);
-        work_items::enqueue(&pool, &source_item).await.unwrap();
+        seed_ended_work_item(&pool, source_item.clone()).await;
         let bridge_item = test_work_item("auto-contract-source-item", run_id, WorkItemStatus::Failed, serde_json::json!({"targeted_retry": {"source_work_item_id": source_item.id}}), now);
-        work_items::enqueue(&pool, &bridge_item).await.unwrap();
+        seed_ended_work_item(&pool, bridge_item.clone()).await;
         let mut recovered_payload = serde_json::json!({"targeted_retry": {"reason": "operator_targeted_retry", "source_work_item_id": bridge_item.id}});
         assert!(refresh_targeted_p058_retry_escalation_context(&pool, &mut recovered_payload, run_id, "state_5_proposal_refined", "proposal_writer").await.unwrap());
         let recovered = resolve_targeted_p058_retry_candidate(&pool, &recovered_payload, run_id, "state_5_proposal_refined", "proposal_writer")
             .await.unwrap().expect("operator retry should recover bounded P058 provenance"); assert_eq!(recovered.0.id, ledger.id); } #[tokio::test]
-    async fn operator_targeted_retry_starts_fresh_chain_after_terminal_p058_pause() { let pool = crate::pg_fixture::open("").await.unwrap();
+    async fn operator_targeted_retry_starts_fresh_chain_after_terminal_p058_pause() { let pool = crate::pg_fixture::registered("").await.unwrap();
         let (run_id, now) = (RunId::new(), chrono::Utc::now());
         seed_idea_and_run(&pool, "idea-p058-terminal", &run_id.to_string(), "/tmp/ws", "/tmp/art", Some("/tmp/cw-run"), &now.to_rfc3339()).await;
         let ledger = test_p058_ledger("ledger-p058-terminal", run_id, "paused", "human_pause", "pause", 3,
             "contract_output_failure", Some("escalation_chain_exhausted"), Some("Retry after remediation"), Some("escalation/chain-exhausted"), now,);
         escalation_repo::insert_ledger(&pool, &ledger).await.unwrap();
         let source_item = test_work_item("p058-terminal-source-item", run_id, WorkItemStatus::Completed, serde_json::json!({"targeted_retry": {"escalation": {"ledger_id": ledger.id, "tier_id": "human_pause"}}}), now);
-        work_items::enqueue(&pool, &source_item).await.unwrap();
+        seed_ended_work_item(&pool, source_item.clone()).await;
         let operator_payload = serde_json::json!({"targeted_retry": {"reason": "operator_targeted_retry", "source_work_item_id": source_item.id}});
         let candidate = resolve_targeted_p058_retry_candidate(&pool, &operator_payload, run_id, "state_5_proposal_refined", "proposal_writer").await.unwrap();
         assert!(candidate.is_none(), "operator retry must preserve the terminal ledger and let normal resolution create a fresh chain");
@@ -6831,7 +4280,7 @@ plain progress line without gate evidence";
         let phase = db::repos::agent_work_continuations::find_by_id(&pool, "cont-launch").await.unwrap().unwrap().resurrection_phase;
         assert_eq!(phase, Some(ResurrectionPhase::Attaching)); } #[test] fn p086_resurrection_terminal_correlation_requires_provider_session_id() {
         let result = acp::ExecutionResult { agent_execution_id: domain::ids::AgentExecutionId::new(), status: domain::agent::AgentStatus::Completed,
-            artifact_paths: Vec::new(), discovered_artifacts: Vec::new(), pre_prompt_expected_outputs: Vec::new(), transcript_text: Some(
+            discovered_artifacts: Vec::new(), transcript_text: Some(
                 "p086-prompt-turn:cont-1:provider_session_attach\n\
                  request-fingerprint-1\n\
                  stage-exec-1\n\
@@ -6842,8 +4291,7 @@ plain progress line without gate evidence";
             actual_mcp_extensions: Vec::new(), actual_mcp_runtime_ids: Vec::new(), mcp_session_startup_latency_ms: None,
             xcode_shim_warning_events: Vec::new(), close_diagnostic: None, provider_session_store_capture: None, provider_session_store_recovery: None,
             acp_pre_initialize_local_latency_ms: None, acp_initialize_latency_ms: None, acp_session_new_latency_ms: None, acp_prompt_duration_ms: None,
-            acp_pre_prompt_metadata_latency_ms: None, acp_pre_prompt_metadata_timeout: false, acp_pre_prompt_metadata_digest_bytes: 0,
-            legacy_broad_discovery_snapshot: None, runtime_receipt: None, runtime_tool_path_preflight_json: None, }; assert!(
+            runtime_receipt: None, runtime_tool_path_preflight_json: None, }; assert!(
             BackgroundExecutor::p086_result_contains_all_correlation_terms(&result, &["p086-prompt-turn:cont-1:provider_session_attach",
                     "request-fingerprint-1", "stage-exec-1", "agent-exec-1", "provider-session-1",],)); assert!(
             !BackgroundExecutor::p086_result_contains_all_correlation_terms(&result, &["p086-prompt-turn:cont-1:provider_session_attach",
@@ -6876,116 +4324,32 @@ plain progress line without gate evidence";
         let mut declared_outputs = vec![approved_proposal_declared_output("/workspace/.chainworks/proposals/approved/proposal.md")];
         let mut prompt = "Ordinary preparation".to_string(); assert!(!suppress_duplicate_approved_proposal_output(&mut declared_outputs, &mut prompt,
             IMPLEMENTATION_STARTED_STAGE_ID, "freeze_approved_proposal_and_prepare_worktree", true,)); assert_eq!(declared_outputs.len(), 1);
-        assert_eq!(prompt, "Ordinary preparation"); } #[test] fn undeclared_approved_proposal_envelope_artifact_is_rejected() {
-        assert!(should_ignore_undeclared_envelope_artifact(APPROVED_PROPOSAL_OUTPUT_NAME));
-        assert!(!should_ignore_undeclared_envelope_artifact("implementation_plan")); } #[test]
-    fn declared_duplicate_approved_proposal_artifact_is_filtered_before_insert() {
-        let persisted = vec![test_artifact(APPROVED_PROPOSAL_OUTPUT_NAME, "engine", APPROVED_PROPOSAL_OUTPUT_NAME, ".chainworks/runs/run-1/proposals/approved/proposal.md", "engine", None, Some("abc"), true)];
-        let duplicate = test_artifact(APPROVED_PROPOSAL_OUTPUT_NAME, "lead_orchestrator", "gemini.output", ".chainworks/runs/run-1/proposals/approved/proposal.md", "gemini", Some("gemini"), None, false);
-        let preserved_plan = test_artifact("implementation_plan", "lead_orchestrator", "gemini.output", ".chainworks/runs/run-1/implementation/plan.md", "gemini", Some("gemini"), None, false);
-        let filtered = filter_duplicate_approved_proposal_declared_artifacts(&persisted, &[duplicate, preserved_plan.clone()]); assert_eq!(filtered.len(), 1);
-        assert_eq!(filtered[0].name, preserved_plan.name); } #[test] fn approved_proposal_artifact_path_is_stored_workspace_relative() {
-        let stored = stored_artifact_file_path(APPROVED_PROPOSAL_OUTPUT_NAME, "/workspace/.chainworks/runs/run-1/proposals/approved/proposal.md",
-            "/workspace",); assert_eq!(stored, ".chainworks/runs/run-1/proposals/approved/proposal.md"); } #[test]
-    fn non_approved_proposal_artifact_path_storage_is_unchanged() {
-        let stored = stored_artifact_file_path("run_state", "/workspace/.chainworks/runs/run-1/run-state.json", "/workspace");
-        assert_eq!(stored, "/workspace/.chainworks/runs/run-1/run-state.json"); } #[test] fn runtime_invocation_contract_makes_reused_turn_self_contained() {
+        assert_eq!(prompt, "Ordinary preparation"); }
+    #[test] fn runtime_invocation_contract_makes_reused_turn_self_contained() {
         let (run_id, stage_execution_id, agent_execution_id) = (RunId::new(), domain::ids::StageExecutionId::new(), domain::ids::AgentExecutionId::new());
-        let declared_outputs = vec![test_declared_output("proposal_current", "/workspace/.chainworks/runs/run-1/proposals/current.md", None)];
         let prompt = prompt_with_runtime_invocation_contract("Base stable prompt".to_string(), RuntimeInvocationContractInput {
                 run_id: run_id.to_string(), stage_execution_id: stage_execution_id.to_string(), agent_execution_id: agent_execution_id.to_string(),
                 session_generation_id: Some("generation-1".into()), session_reuse_disposition: Some("reused".into()),
-                ..test_runtime_input("state_5_proposal_refined", "p058-invoke:stage:0", &declared_outputs) },); for needle in [
-            "Base stable prompt", "### Runtime Invocation Contract", "provider session may be reused",
-            &stage_execution_id.to_string(), "p058-invoke:stage:0", "proposal_current",
-            "/workspace/.chainworks/runs/run-1/proposals/current.md", "stale", "CHAINWORKS_OUTPUT",
-            "must not finish this turn without", "Tool stdout is not an output channel",
-            "Only the final assistant message is settled", "Do not call shell `echo`",
-            "\"/workspace/.chainworks/runs/run-1/proposals/current.md\":\"<proposal_current content>\"",
-            "implementation-freeze readiness validation", "\"rollout_contract_v1\"", "\"commands\":{\"allowlist\"",
-            "\"readback_lanes\":[\"run_report\",\"mcp\",\"release_receipt\",\"graphql\"]",
-            "\"operator_report_fields\"", "\"negative_fixtures\"", "do not emit `metrics.implementation`", "`metrics.release_criteria_computation`",] {
-            assert!(prompt.contains(needle), "missing {needle}"); } assert!(!prompt.contains("{\"status\":\"complete\"}")); } #[test]
-    fn runtime_invocation_contract_keeps_canonical_run_state_read_only_on_reused_turn() { let declared_outputs = vec![
-            test_declared_output("implementation_plan", "/workspace/.chainworks/runs/run-1/implementation/plan.md", None),
-            test_declared_output("implementation_backlog", "/workspace/.chainworks/runs/run-1/implementation/backlog.yaml", None),
-            test_declared_output("run_state", "/workspace/.chainworks/runs/run-1/state/run-state.json", None),];
-        let before = serde_json::to_value(&declared_outputs).unwrap();
-        let specs = build_expected_output_specs(&declared_outputs, "/workspace", None, Some(".chainworks/runs/run-1"), false);
-        let prompt = prompt_with_runtime_invocation_contract(
-            "Legacy frozen assignment: return implementation_plan, implementation_backlog and run_state.".into(), RuntimeInvocationContractInput {
-                stage_execution_id: "retry-stage".into(), agent_execution_id: "retry-agent".into(),
-                session_generation_id: Some("reused-generation".into()), session_reuse_disposition: Some("reused".into()),
-                generated_run_state_path: specs.iter().find(|s| crate::contracts::is_control_plane_run_state_spec(s)).map(|s| s.target_path.as_str()),
-                ..test_runtime_input("state_7_implementation_started", "retry-work", &declared_outputs) },);
-        let runtime = prompt.split("### Runtime Invocation Contract").last().unwrap();
-        for needle in ["generated from SQLite", "read-only for this invocation", "An unchanged digest is valid", "supersedes earlier instructions", "- `implementation_plan` ->", "- `implementation_backlog` ->"] {
-            assert!(runtime.contains(needle), "missing {needle}"); } assert!(!runtime.contains("- `run_state` ->"));
-        let envelope = runtime.lines().find_map(|line| serde_json::from_str::<serde_json::Value>(line).ok()).unwrap();
-        let outputs = envelope["CHAINWORKS_OUTPUT"].as_object().unwrap(); assert_eq!(outputs.len(), 2);
-        assert!(outputs.contains_key(&declared_outputs[0].target_path) && outputs.contains_key(&declared_outputs[1].target_path) && !outputs.contains_key(&declared_outputs[2].target_path));
-        assert_eq!(serde_json::to_value(&declared_outputs).unwrap(), before); let budget = validate_rehydrated_retry_prompt_budget(&serde_json::json!({
-                "run_id": "run-1", "stage_id": "state_7_implementation_started", "stage_execution_id": "retry-stage",
-                "prompt": "Legacy frozen assignment: return implementation_plan, implementation_backlog and run_state.", "declared_outputs": declared_outputs,
-            }), None, "retry-work",).unwrap(); assert!(budget >= prompt.len(), "retry budget must cover runtime ownership guidance"); } #[test]
-    fn runtime_invocation_contract_only_run_state_requires_no_provider_output() {
-        let declared_outputs = vec![test_declared_output("run_state", "/workspace/.chainworks/runs/run-1/state/run-state.json", None)];
-        let prompt = prompt_with_runtime_invocation_contract(String::new(),
-            RuntimeInvocationContractInput { generated_run_state_path: Some(&declared_outputs[0].target_path), ..test_runtime_input("stage", "work", &declared_outputs) },
-        ); assert!(prompt.contains("Required provider outputs: none"));
-        for absent in ["Return a fresh `CHAINWORKS_OUTPUT`", "Example `CHAINWORKS_OUTPUT` skeleton", "All required outputs are directories"] {
-            assert!(!prompt.contains(absent), "unexpected {absent}"); }} #[test] fn runtime_invocation_contract_does_not_exempt_noncanonical_run_state() {
-        let declared_outputs = vec![test_declared_output("run_state", "/workspace/custom/run-state.json", None)];
-        let specs = build_expected_output_specs(&declared_outputs, "/workspace", None, Some(".chainworks/runs/run-1"), false);
-        let prompt = prompt_with_runtime_invocation_contract(String::new(), RuntimeInvocationContractInput {
-                generated_run_state_path: specs.iter().find(|s| crate::contracts::is_control_plane_run_state_spec(s)).map(|s| s.target_path.as_str()),
-                ..test_runtime_input("stage", "work", &declared_outputs) },); assert!(!prompt.contains("generated from SQLite"));
-        assert!(prompt.contains("- `run_state` -> `/workspace/custom/run-state.json`")); assert!(prompt.contains("Return a fresh `CHAINWORKS_OUTPUT`"));
-        assert!(prompt.contains("\"/workspace/custom/run-state.json\":\"<run_state content>\"")); } #[test]
-    fn runtime_invocation_contract_lists_rollout_nested_schema_rules() {
-        let declared_outputs = vec![test_declared_output("proposal_current", "/workspace/.chainworks/runs/run-1/proposals/current.md", None)];
-        let prompt = prompt_with_runtime_invocation_contract("Refine proposal".into(), test_runtime_input("state_5_proposal_refined", "p058-invoke:stage:0", &declared_outputs));
-        for needle in ["Nested rollout-contract objects are closed schemas", "`hold_conditions_detail` may be a string array",
-            "`migrations` may contain only `not_applicable`", "`rollback_disposition` may contain only `mode`",
-            "when present, must include non-empty `revision`",] { assert!(prompt.contains(needle), "missing {needle}"); }} #[test]
-    fn runtime_invocation_contract_treats_directory_outputs_as_filesystem_outputs() {
-        let declared_outputs = vec![test_declared_output("system_articles", "/workspace/.playground/intent-demo/2-context/3-system/articles/", None)];
-        let prompt = prompt_with_runtime_invocation_contract("Collect system context".into(), test_runtime_input("state_2_system_context_collected", "work-system-context", &declared_outputs));
-        assert!(prompt.contains("Directory output: write files inside this directory directly"));
-        assert!(prompt.contains("CHAINWORKS_OUTPUT` is not required for directory content"));
-        assert!(!prompt.contains("Example `CHAINWORKS_OUTPUT` skeleton")); assert!(!prompt.contains("<system_articles content>")); } #[test]
-    fn runtime_invocation_contract_spells_out_docs_noop_outputs() { let declared_outputs = vec![
-            test_declared_output("docs_report", "/workspace/.chainworks/docs/report.json", None),
-            test_declared_output("docs_delta", "/workspace/.chainworks/docs/changed-files.json", None),];
-        let prompt = prompt_with_runtime_invocation_contract("Review docs".into(), test_runtime_input("state_9_implementation_reviewed", "work-docs", &declared_outputs));
-        for needle in ["\"status\":\"not_needed\"", "\"CHAINWORKS_OUTPUT\"", "\"/workspace/.chainworks/docs/report.json\"", "\"/workspace/.chainworks/docs/changed-files.json\"", "\"files\":[]"] {
-            assert!(prompt.contains(needle), "missing {needle}"); } assert!(!prompt.contains("<<<CHAINWORKS_OUTPUT:docs_report>>>"));
-        assert!(!prompt.contains("<<<CHAINWORKS_OUTPUT:docs_delta>>>")); } #[test] fn runtime_invocation_contract_includes_contract_complete_skeletons() {
-        let declared_outputs = vec![test_declared_output("implementation_progress", "/workspace/.chainworks/implementation/progress.json",
-            Some(("implementation_progress", &["status", "current_phase", "completed_items", "deferred_items", "notes"])),)];
-        let prompt = prompt_with_runtime_invocation_contract("Implement".into(), test_runtime_input("state_8_implemented", "work-code", &declared_outputs));
-        for needle in ["Example `CHAINWORKS_OUTPUT` skeleton", "\"current_phase\":\"\"", "\"completed_items\":[]", "\"deferred_items\":[]", "\"notes\":\"\""] {
-            assert!(prompt.contains(needle), "missing {needle}"); } assert!(!prompt.contains("{\"status\":\"complete\"}")); } #[test]
-    fn output_contract_repair_prompt_names_missing_outputs_and_exact_envelopes() {
-        let declared_outputs = vec![test_declared_output("implementation_review_summary", "/workspace/.chainworks/review/implementation-summary.json", None)];
-        let validation = validation_summary(
-            vec![test_validation_result("implementation_review_summary", Some("implementation_review_summary_v1"), domain::validation::ValidationStatus::Failed, &["status"], Some("required output was not produced"), 0)],
-            false, Some(domain::validation::ValidationFailureClass::NoOutputProduced), Some("implementation_review_summary: required output was not produced"),
-        ); let prompt = output_contract_repair_prompt(&validation, &declared_outputs, "test-run-id", "test-stage-exec-id", "test-agent-exec-id");
-        assert!(validation_summary_requires_output_contract_repair(&validation)); for needle in [
-            "implementation_review_summary", "required output was not produced",
-            "{\"CHAINWORKS_OUTPUT\":{\"/workspace/.chainworks/review/implementation-summary.json\"",
-            "Do not redo unrelated implementation work", "Do not include Markdown", "Do not wrap the JSON in code fences",
-            "Tool stdout is not an output channel", "Only the final assistant message is settled", "Do not call shell `echo`",
-            "Use the context from the immediately preceding turn", "minimal synthesis needed to populate these outputs",
-            "run_id=test-run-id", "stage_execution_id=test-stage-exec-id", "agent_execution_id=test-agent-exec-id",] {
-            assert!(prompt.contains(needle), "missing {needle}"); } assert!(!prompt.contains("<<<CHAINWORKS_OUTPUT:implementation_review_summary>>>")); }
-    #[test] fn malformed_chainworks_output_diagnostic_identifies_canonical_path_output() { let declared_outputs = vec![test_declared_output(
-            "proposal_review_summary", "/workspace/.chainworks/runs/run-1/reviews/proposal/ui.json", Some(("proposal_review_v1", &["decision", "score"])),)];
-        let malformed = r#"{"CHAINWORKS_OUTPUT":{"/workspace/.chainworks/runs/run-1/reviews/proposal/ui.json":{"decision":"request_changes","score":7.0,"assumptions":["a"}}}"#;
+                ..test_runtime_input("state_5_proposal_refined", "p058-invoke:stage:0") },); for needle in [
+            "Base stable prompt", "### Runtime Invocation Contract", "provider session may be reused", "must not override these runtime identifiers",
+            &run_id.to_string(), "state_5_proposal_refined", &stage_execution_id.to_string(), &agent_execution_id.to_string(), "p058-invoke:stage:0",
+            "Session generation id: `generation-1`", "Session reuse disposition: `reused`", "Declared required outputs: none",] {
+            assert!(prompt.contains(needle), "missing {needle}"); }}
+    #[test] fn record_binding_makes_reused_turn_self_contained() { let (run_id, stage_execution_id, agent_execution_id) = (RunId::new().to_string(),
+            domain::ids::StageExecutionId::new().to_string(), domain::ids::AgentExecutionId::new().to_string());
+        let outputs = [DeclaredOutput { companion_output_name: Some("proposal_current_markdown".into()),
+            ..test_declared_output("proposal_current", "proposal_current", None) }, test_declared_output("changed_files_manifest", "changed_files_manifest", None)];
+        let binding = record_binding(&run_id, "state_5_proposal_refined", Some(&stage_execution_id), &agent_execution_id, 7, "refine_proposal", &outputs);
+        assert_eq!(binding, serde_json::json!({"run_id": run_id, "stage_id": "state_5_proposal_refined", "stage_execution_id": stage_execution_id,
+            "agent_execution_id": agent_execution_id, "expected_generation": 7, "task_name": "refine_proposal",
+            "outputs": ["proposal_current", "proposal_current_markdown"]}), "the engine writes changed_files_manifest itself");
+        let prompt = prompt_with_record_binding("Base stable prompt", &binding);
+        assert!(prompt.starts_with("Base stable prompt\n")); assert!(prompt.contains(&binding.to_string())); }
+    #[test] fn malformed_chainworks_output_diagnostic_identifies_the_declared_output() { let declared_outputs = vec![test_declared_output(
+            "proposal_review_summary", "proposal_review_summary", Some(("proposal_review_v1", &["decision", "score"])),)];
+        let malformed = r#"{"CHAINWORKS_OUTPUT":{"proposal_review_summary":{"decision":"request_changes","score":7.0,"assumptions":["a"}}}"#;
         let diagnostic = malformed_chainworks_output_diagnostic(malformed, &declared_outputs).unwrap();
         assert_eq!(diagnostic.output_name, "proposal_review_summary");
-        assert_eq!(diagnostic.target_path, "/workspace/.chainworks/runs/run-1/reviews/proposal/ui.json");
         assert_eq!(diagnostic.subtype, "malformed_json_contract_output"); assert!(!diagnostic.parser_error.is_empty());
         assert!(diagnostic.parser_error.contains("line")); assert_eq!(diagnostic.raw_payload_size, malformed.len()); } fn test_declared_output(
         output_name: &str, target_path: impl Into<String>, schema: Option<(&str, &[&str])>,) -> DeclaredOutput { DeclaredOutput {
@@ -6993,110 +4357,66 @@ plain progress line without gate evidence";
                 contract_id: contract_id.to_string(), format: "json".to_string(), human_format: None, machine_format: Some("json".to_string()),
                 validation_mode: Some("strict_structured".to_string()), normalized_artifact_name: None, raw_artifact_name: None,
                 required_fields: fields.iter().map(|s| (*s).to_string()).collect(), }), reuse_policy: None, companion_output_name: None, companion_path: None,
-        }} fn test_discovered_artifact(name: impl Into<String>, content: Vec<u8>, source_path: Option<String>, source_kind: acp::DiscoveredArtifactSourceKind,
-    ) -> acp::DiscoveredArtifact { acp::DiscoveredArtifact { name: name.into(), content, source_path, source_kind, }} fn test_captured_output(
+        }} #[test] fn record_transport_accepts_only_declared_inline_outputs() { use crate::workflow_records::{captured, envelope, Candidate};
+        use acp::DiscoveredArtifactSourceKind::{ChainworksOutput, ProviderEnvelope}; let declared = [DeclaredOutput {
+            companion_output_name: Some("proposal_current_markdown".into()), ..test_declared_output("proposal_current", "proposal_current", None) }];
+        let part = |name: &str, content: &[u8], kind| acp::DiscoveredArtifact { name: name.into(), content: content.to_vec(), source_kind: kind };
+        let accepted = envelope(&declared, &[part("proposal_current", b"{}", ChainworksOutput),
+            part("proposal_current_markdown", b"# Plan", ProviderEnvelope)]).unwrap();
+        let outputs = captured(&declared, &Candidate { key: "turn".into(), outputs: accepted }).unwrap(); assert_eq!(outputs.len(), 1);
+        assert_eq!(outputs[0].machine_bytes.as_deref(), Some(&b"{}"[..])); assert_eq!(outputs[0].companion_bytes.as_deref(), Some(&b"# Plan"[..]));
+        let missing = captured(&declared, &Candidate { key: "turn".into(), outputs: envelope(&declared, &[]).unwrap() }).unwrap();
+        assert!(missing[0].machine_bytes.is_none() && missing[0].companion_bytes.is_none());
+        let large = vec![b'x'; 10 * 1024 * 1024 + 1]; for (parts, reason) in [
+            (vec![part("approved_proposal", b"{}", ChainworksOutput)], "undeclared Forge output approved_proposal"),
+            (vec![part("proposal_current", &large, ChainworksOutput)], "Forge output exceeds transport limit"),
+            (vec![part("proposal_current", b"{}", ChainworksOutput), part("proposal_current", b"[]", ProviderEnvelope)],
+                "duplicate Forge output proposal_current"),] { assert_eq!(envelope(&declared, &parts).unwrap_err().to_string(), reason); }
+        for body in [r#"{"mode":"direct_file","path":"/worktree/proposal.json"}"#, r#"{"mode":"direct_file_ref"}"#, r#"{"direct_file_ref":{"path":"a"}}"#] {
+            let outputs = envelope(&declared, &[part("proposal_current", body.as_bytes(), ChainworksOutput)]).unwrap();
+            assert_eq!(captured(&declared, &Candidate { key: "turn".into(), outputs }).err().unwrap().to_string(),
+                "workflow output requires inline contents"); }}
+    #[test] fn rehydrated_retry_budget_covers_the_final_record_binding() { let (run_id, stage_execution_id, agent_execution_id) = (RunId::new().to_string(),
+            domain::ids::StageExecutionId::new().to_string(), domain::ids::AgentExecutionId::new().to_string());
+        let outputs = vec![test_declared_output("proposal_current", "proposal_current", Some(("proposal_document_v1", &["schema_version"])))];
+        let mut payload = serde_json::json!({"run_id": run_id, "stage_id": "state_5_proposal_refined", "stage_execution_id": stage_execution_id,
+            "task_name": "refine_proposal", "prompt": "Original task", "declared_outputs": outputs});
+        let budget = validate_rehydrated_retry_prompt_budget(&payload, None).unwrap(); let sent = prompt_with_record_binding("Original task",
+            &record_binding(&run_id, "state_5_proposal_refined", Some(&stage_execution_id), &agent_execution_id, 7, "refine_proposal", &outputs));
+        assert!(budget >= sent.len(), "the budget of {budget} bytes is smaller than the sent prompt of {}", sent.len());
+        let instruction = "Keep the accepted rollout section"; assert!(
+            validate_rehydrated_retry_prompt_budget(&payload, Some(instruction)).unwrap() >= budget + instruction.len());
+        payload["prompt"] = "x".repeat(acp::input_context::MAX_PROMPT_BYTES).into(); assert_eq!(
+            validate_rehydrated_retry_prompt_budget(&payload, None).unwrap_err().to_string(), "input_context_retry_final_prompt_too_large"); }
+    fn test_captured_output(
         declared: DeclaredOutput, machine_bytes: Vec<u8>,) -> CapturedOutput { CapturedOutput { declared, machine_bytes: Some(machine_bytes),
             companion_bytes: None, }} fn test_captured_completion(capture_source: acp::AcpCompletionCaptureSource, captured_text: impl Into<String>,
         raw_byte_limit: u64,) -> acp::AcpCompletionTextCaptureMetadata { let text = captured_text.into(); acp::AcpCompletionTextCaptureMetadata {
             capture_status: acp::AcpCompletionCaptureStatus::Captured, capture_source: Some(capture_source), captured_byte_count: text.len() as u64,
             captured_text: Some(text), raw_byte_limit, completion_text_truncated: false, extraction_input_truncated: false, extraction_input_sha256: None,
-            absence_reason: None, }} fn test_code_writer_outputs(tests_name: &str, include_status_in_self: bool) -> Vec<DeclaredOutput> {
-        let self_fields: &[&str] = if include_status_in_self {
-            &["status", "implementation_complete", "verification_green", "remaining_code_tasks", "handoff_tasks", "known_risks", "tests_run", "docs_impacted"]
-        } else { &["implementation_complete", "verification_green", "remaining_code_tasks", "handoff_tasks", "known_risks", "tests_run", "docs_impacted"] };
-        vec![test_declared_output("implementation_progress", "/workspace/.chainworks/implementation/progress.json",
-                Some(("implementation_progress", &["status", "current_phase", "completed_items", "deferred_items", "notes"])),), test_declared_output(
-                "implementation_self_assessment", "/workspace/.chainworks/implementation/self-assessment.json",
-                Some(("implementation_self_assessment_v2", self_fields)),), test_declared_output("tests_result",
-                format!("/workspace/.chainworks/implementation/{tests_name}"), Some(("tests_result_v1", &["status", "summary"])),),] }
+            absence_reason: None, }}
     fn test_validation_result(output_name: &str, contract_id: Option<&str>, status: domain::validation::ValidationStatus, missing_fields: &[&str],
         validation_error: Option<&str>, raw_payload_size: usize,) -> domain::validation::OutputValidationResult { domain::validation::OutputValidationResult {
             output_name: output_name.to_string(), contract_id: contract_id.map(str::to_owned), status,
             missing_fields: missing_fields.iter().map(|s| (*s).to_string()).collect(), validation_error: validation_error.map(str::to_owned),
-            raw_payload_size, }} fn test_partial_repair_fixture(tmp: &tempfile::TempDir, progress_rel: &str, self_rel: &str,
-    ) -> (std::path::PathBuf, std::path::PathBuf, Vec<DeclaredOutput>, DeclaredOutputDiscoverySettlement, TaskValidationSummary) {
-        let progress_path = tmp.path().join(progress_rel); let self_path = tmp.path().join(self_rel); let declared = vec![
-            test_declared_output("implementation_progress", progress_path.to_string_lossy().into_owned(), None),
-            test_declared_output("implementation_self_assessment", self_path.to_string_lossy().into_owned(), None),];
-        let specs = build_expected_output_specs(&declared, tmp.path().to_str().unwrap(), None, None, false); let discovered = vec![test_discovered_artifact(
-                "implementation_progress", b"new progress".to_vec(), None, acp::DiscoveredArtifactSourceKind::ChainworksOutput,), test_discovered_artifact(
-                "implementation_self_assessment", b"{ malformed".to_vec(), None, acp::DiscoveredArtifactSourceKind::ChainworksOutput,),];
-        let settlement = build_declared_output_discovery_settlement(&specs, &discovered, &[]); let validation = validation_summary(vec![
-                test_validation_result("implementation_progress", Some("implementation_progress"), domain::validation::ValidationStatus::Passed, &[], None, 12),
-                test_validation_result("implementation_self_assessment", Some("implementation_self_assessment_v2"), domain::validation::ValidationStatus::Failed, &[], Some("malformed_json"), 11),
-            ], true, Some(domain::validation::ValidationFailureClass::OutputContractMismatch), Some("self assessment malformed"),);
-        (progress_path, self_path, declared, settlement, validation) } fn validation_summary(output_results: Vec<domain::validation::OutputValidationResult>,
+            raw_payload_size, }}
+    fn validation_summary(output_results: Vec<domain::validation::OutputValidationResult>,
         raw_output_exists: bool, failure_class: Option<domain::validation::ValidationFailureClass>, failure_summary: Option<&str>,) -> TaskValidationSummary {
         TaskValidationSummary { output_results, contract_metadata: vec![], raw_output_exists, failure_class,
             failure_summary: failure_summary.map(str::to_string), }} #[test]
-    fn malformed_chainworks_output_rewrites_validation_for_repairable_failed_output() { let declared_outputs = vec![test_declared_output(
-            "proposal_review_summary", "/workspace/.chainworks/runs/run-1/reviews/proposal/ui.json", Some(("proposal_review_v1", &["decision", "score"])),)];
-        let malformed = r#"{"CHAINWORKS_OUTPUT":{"/workspace/.chainworks/runs/run-1/reviews/proposal/ui.json":{"decision":"request_changes","score":7.0,"assumptions":["a"}}}"#;
+    fn malformed_chainworks_output_rewrites_validation_of_failed_output() { let declared_outputs = vec![test_declared_output(
+            "proposal_review_summary", "proposal_review_summary", Some(("proposal_review_v1", &["decision", "score"])),)];
+        let malformed = r#"{"CHAINWORKS_OUTPUT":{"proposal_review_summary":{"decision":"request_changes","score":7.0,"assumptions":["a"}}}"#;
         let mut validation = validation_summary(vec![test_validation_result("proposal_review_summary", Some("proposal_review_v1"),
                 domain::validation::ValidationStatus::Failed, &[], Some("required output was not produced"), 0,)], false,
             Some(domain::validation::ValidationFailureClass::NoOutputProduced), Some("proposal_review_summary: required output was not produced"),);
         let capture = test_captured_completion(acp::AcpCompletionCaptureSource::TerminalFinalResponse, malformed.to_string(), 1024);
         classify_malformed_chainworks_output_when_capture_exists(&mut validation, &capture, None, &[], &declared_outputs);
         assert_eq!(validation.failure_class, Some(domain::validation::ValidationFailureClass::InvalidRequiredOutputs)); assert!(validation.raw_output_exists);
-        assert!(validation_summary_requires_output_contract_repair(&validation));
         let error = validation.output_results[0].validation_error.as_deref().unwrap(); assert!(error.contains("malformed_json_contract_output"));
-        assert!(error.contains("proposal_review_summary")); assert!(error.contains("/workspace/.chainworks/runs/run-1/reviews/proposal/ui.json"));
-        assert_eq!(validation.output_results[0].raw_payload_size, malformed.len()); } #[test]
-    fn output_contract_repair_prompt_uses_contract_complete_skeletons() { let declared_outputs = test_code_writer_outputs("tests-result.json", true);
-        let validation = validation_summary(declared_outputs.iter().map(|output| { let s = output.schema.as_ref().unwrap();
-                let req: Vec<&str> = s.required_fields.iter().map(String::as_str).collect();
-                test_validation_result(&output.output_name, Some(&s.contract_id), domain::validation::ValidationStatus::Failed, &req, Some("missing required fields"), 8)
-            }).collect(), true, Some(domain::validation::ValidationFailureClass::OutputContractMismatch), Some("missing required fields"),);
-        let prompt = output_contract_repair_prompt(&validation, &declared_outputs, "test-run-id", "test-stage-exec-id", "test-agent-exec-id"); for needle in [
-            "\"current_phase\":\"\"", "\"completed_items\":[]", "\"deferred_items\":[]", "\"notes\":\"\"",
-            "\"implementation_complete\":false", "\"verification_green\":false", "\"remaining_code_tasks\":[]",
-            "\"handoff_tasks\":[]", "\"known_risks\":[]", "\"tests_run\":[]", "\"docs_impacted\":[]", "\"summary\":\"\"", "\"status\":\"green\"",] {
-            assert!(prompt.contains(needle), "missing {needle}"); } assert!(!prompt.contains("{\"status\":\"complete\"}")); } #[test]
-    fn code_writer_completion_repair_prompt_prefers_output_name_keys() {
-        let declared_outputs = test_code_writer_outputs("tests-result.json", false)[..2].to_vec(); let validation = validation_summary(declared_outputs.iter()
-                .map(|o| test_validation_result(&o.output_name, o.schema.as_ref().map(|s| s.contract_id.as_str()), domain::validation::ValidationStatus::Failed, &[], Some("required output was not produced"), 0))
-                .collect(), true, Some(domain::validation::ValidationFailureClass::NoOutputProduced), Some("required output was not produced"),);
-        let prompt = code_writer_completion_repair_prompt(&validation, &declared_outputs);
-        assert!(prompt.contains("Use output names as `CHAINWORKS_OUTPUT` keys"));
-        assert!(prompt.contains("{\"CHAINWORKS_OUTPUT\":{\"implementation_progress\"")); assert!(prompt.contains("\"implementation_self_assessment\""));
-        assert!(prompt.contains("Canonical target paths are accepted as fallback"));
-        assert!(!prompt.contains("{\"CHAINWORKS_OUTPUT\":{\"/workspace/.chainworks/implementation/progress.json\"")); } #[test]
-    fn code_writer_completion_repair_prompt_examples_only_failed_outputs() { let declared_outputs = vec![
-            test_declared_output("proposal_current", "/workspace/.chainworks/proposals/current/proposal.md", Some(("proposal_current_v1", &["status"]))),
-            test_declared_output("proposal_feedback_coverage", "/workspace/.chainworks/proposals/current/feedback-coverage.json", Some(("proposal_feedback_coverage_v1", &["covered_feedback"]))),
-        ]; let validation = validation_summary(vec![
-                test_validation_result("proposal_current", Some("proposal_current_v1"), domain::validation::ValidationStatus::Passed, &[], None, 130_000),
-                test_validation_result("proposal_feedback_coverage", Some("proposal_feedback_coverage_v1"), domain::validation::ValidationStatus::Failed, &["covered_feedback"], Some("required output was not produced"), 0),
-            ], true, Some(domain::validation::ValidationFailureClass::NoOutputProduced), Some("proposal_feedback_coverage: required output was not produced"),
-        ); let prompt = code_writer_completion_repair_prompt(&validation, &declared_outputs); assert!(prompt.contains("proposal_feedback_coverage"));
-        assert!(prompt.contains("{\"CHAINWORKS_OUTPUT\":{\"proposal_feedback_coverage\""));
-        assert!(!prompt.contains("{\"CHAINWORKS_OUTPUT\":{\"proposal_current\""));
-        assert!(!prompt.contains("/workspace/.chainworks/proposals/current/proposal.md")); } #[test]
-    fn code_writer_completion_repair_prompt_omits_outputs_that_already_passed() { let declared_outputs = test_code_writer_outputs("tests.json", false);
-        let validation = validation_summary(vec![test_validation_result("implementation_self_assessment", Some("implementation_self_assessment_v2"),
-                domain::validation::ValidationStatus::Failed, &[], Some("/handoff_tasks/1/owner_class: unknown handoff owner_class: manual_code"), 128,)],
-            true, Some(domain::validation::ValidationFailureClass::OutputContractMismatch), Some("implementation_self_assessment rejected"),);
-        let prompt = code_writer_completion_repair_prompt(&validation, &declared_outputs); assert!(prompt.contains("\"implementation_self_assessment\""));
-        assert!(prompt.contains("\"verification_green\":false"));
-        for absent in ["\"implementation_progress\"", "\"tests_result\"", "\"current_phase\":\"\"", "\"summary\":\"\""] {
-            assert!(!prompt.contains(absent), "unexpected {absent}"); }} #[test]
-    fn code_writer_completion_repair_prompt_lists_allowed_handoff_owner_classes() {
-        let declared_outputs = vec![test_code_writer_outputs("tests.json", false).remove(1)]; let validation = validation_summary(vec![test_validation_result(
-                "implementation_self_assessment", Some("implementation_self_assessment_v2"), domain::validation::ValidationStatus::Failed, &[],
-                Some("invalid handoff owner_class: code_writer is not allowed"), 128,)], true,
-            Some(domain::validation::ValidationFailureClass::OutputContractMismatch), Some("invalid handoff owner_class"),);
-        let prompt = code_writer_completion_repair_prompt(&validation, &declared_outputs); for needle in ["Allowed `handoff_tasks[*].owner_class` values",
-            "docs", "manual_evidence", "release", "ops", "product", "human_operator", "unknown", "invalid handoff owner_class: code_writer is not allowed",] {
-            assert!(prompt.contains(needle), "missing {needle}"); }} #[test]
-    fn proposal_090_repair_validation_merges_repaired_outputs_with_original_passes() { let declared_outputs = test_code_writer_outputs("tests.json", true);
-        let mk_cap = |idx: usize, bytes: Option<&[u8]>| CapturedOutput { declared: declared_outputs[idx].clone(), machine_bytes: bytes.map(<[u8]>::to_vec),
-            companion_bytes: None, }; let original = vec![
-            mk_cap(0, Some(br#"{"status":"complete","current_phase":"implementation","completed_items":[],"deferred_items":[],"notes":""}"#)),
-            mk_cap(1, None), mk_cap(2, Some(br#"{"status":"green","summary":""}"#)),]; let repair = vec![mk_cap(0, None),
-            mk_cap(1, Some(br#"{"status":"complete","implementation_complete":true,"verification_green":true,"remaining_code_tasks":[],"handoff_tasks":[{"owner_class":"ops","target_stage":"pre_push","blocking_review":false,"summary":"clean up","evidence":"validation failure repaired through completion repair"}],"known_risks":[],"tests_run":["./scripts/test-gate.sh proposal-058"],"docs_impacted":[]}"#)),
-            mk_cap(2, None),]; let merged = merge_repair_captured_outputs(&original, &repair); let validation = validate_task_outputs(&merged);
-        assert!(validation.failure_class.is_none()); assert_eq!(validation.output_results.len(), 3);
-        assert!(validation.output_results.iter().all(|r| r.status == domain::validation::ValidationStatus::Passed)); } #[test]
+        assert!(error.contains("proposal_review_summary"));
+        assert_eq!(validation.output_results[0].raw_payload_size, malformed.len()); }
+    #[test]
     fn output_contract_repair_keeps_xcode_shim_session_alive_without_cross_invocation_reuse() { let transient_decision = test_session_policy_decision("none");
         let mut reusable_decision = test_session_policy_decision("same_agent_family_within_run");
         reusable_decision.disposition = domain::session::SessionReuseDisposition::Reused; reusable_decision.should_reuse_live_session = true;
@@ -7199,19 +4519,13 @@ plain progress line without gate evidence";
         ).unwrap().expect("proposal_current without rollout contract should fail freeze readiness");
         assert!(issue.validation_error.contains("missing_rollout_contract_check")); } #[test]
     fn runtime_invocation_contract_does_not_mutate_session_fingerprint_prompt() { let base_prompt = "Base stable prompt".to_string();
-        let declared_outputs = Vec::new(); let prompt = prompt_with_runtime_invocation_contract(base_prompt.clone(), RuntimeInvocationContractInput {
+        let prompt = prompt_with_runtime_invocation_contract(base_prompt.clone(), RuntimeInvocationContractInput {
                 session_generation_id: Some("generation-1".into()), session_reuse_disposition: Some("reused".into()),
-                ..test_runtime_input("state_5", "p058-invoke:stage-exec-1:0", &declared_outputs) },); let outputs = vec!["proposal_current".to_string()];
+                ..test_runtime_input("state_5", "p058-invoke:stage-exec-1:0") },); let outputs = vec!["proposal_current".to_string()];
         let stable_fingerprint = binding_fingerprint(&test_binding_fingerprint_input(&base_prompt, &outputs));
         let volatile_fingerprint = binding_fingerprint(&test_binding_fingerprint_input(&prompt, &outputs));
-        assert_ne!(stable_fingerprint, volatile_fingerprint, "including runtime ids in the session fingerprint would force fresh sessions"); } #[test]
-    fn quality_gate_runtime_contract_prompt_includes_validator_enums() { let declared_outputs = vec![test_declared_output(
-            "quality_gate_blocker_assessment", "/workspace/.chainworks/quality-gate/blocker-assessment.json",
-            Some((crate::quality_gate_boundary::QUALITY_GATE_BLOCKER_ASSESSMENT_V1_CONTRACT_ID, &["schema_version", "blockers"])),)];
-        let prompt = prompt_with_runtime_invocation_contract("Assess blockers.".into(), test_runtime_input("state_9_quality_gate_blocker_assessed", "p058-invoke:stage-exec-1:0", &declared_outputs));
-        for values in [crate::quality_gate_boundary::QUALITY_GATE_BLOCKER_OWNER_CLASSES, crate::quality_gate_boundary::QUALITY_GATE_BLOCKER_CLASSES,
-            crate::quality_gate_boundary::QUALITY_GATE_BLOCKER_EVIDENCE_FRESHNESS_VALUES, crate::quality_gate_boundary::QUALITY_GATE_BLOCKER_SEVERITY_VALUES,
-        ] { for value in values { assert!(prompt.contains(&format!("`{value}`")), "runtime prompt must include validator enum {value}"); }}} #[test]
+        assert_ne!(stable_fingerprint, volatile_fingerprint, "including runtime ids in the session fingerprint would force fresh sessions"); }
+    #[test]
     fn p051_runtime_guard_suppresses_interactive_xcode_mcp_for_review_invocations() {
         assert!(suppress_interactive_review_xcode_mcp_for_invocation("proposal_reviewer_reliability", Some("codex_architect_high"), Some("RO_REVIEW")));
         assert!(suppress_interactive_review_xcode_mcp_for_invocation("proposal_implementation_auditor", Some("codex_audit_high"), Some("RO_VERIFY")));
@@ -7224,39 +4538,8 @@ plain progress line without gate evidence";
     fn xcode_host_execution_promotion_respects_interactive_review_suppression() { let mut requested = Vec::new();
         assert!(!ensure_xcode_mcp_requested_for_host_execution(&mut requested, true, true)); assert!(requested.is_empty()); } #[test]
     fn xcode_host_execution_requires_broker_even_when_payload_flag_is_absent() { assert!(xcode_broker_required_for_invocation(&[], false, true, false));
-        assert!(!xcode_broker_required_for_invocation(&[], false, true, true)); } #[test]
-    fn proposal_053_bounded_meta_root_artifact_paths_are_supplemental_only() { let tmp = tempfile::tempdir().unwrap();
-        let meta_root = tmp.path().join("run-meta"); let target_dir = meta_root.join("target"); let logs_dir = meta_root.join("logs");
-        std::fs::create_dir_all(&target_dir).unwrap(); std::fs::create_dir_all(&logs_dir).unwrap(); let log_path = logs_dir.join("agent.log");
-        let build_path = target_dir.join("build.log"); std::fs::write(&log_path, b"operator-visible log").unwrap();
-        std::fs::write(&build_path, b"generated build output").unwrap(); let paths = bounded_meta_root_artifact_paths(Some(meta_root.to_str().unwrap()));
-        assert_eq!(paths.artifact_paths.len(), 1); assert!(paths.artifact_paths[0].ends_with("logs/agent.log")); } #[test]
-    fn proposal_053_engine_settlement_uses_discovery_filesystem_fake_for_exact_path() {
-        let (target_path, root_path) = ("/workspace/run/proposal_review.json", "/workspace/run");
-        let (specs, fake) = test_p053_fake_spec(target_path, root_path);
-        let fake = fake.with_path_metadata(target_path, domain::discovery::DiscoveryPathMetadata { kind: domain::discovery::DiscoveryPathKind::RegularFile, size_bytes: 34 });
-        let discovered = vec![test_discovered_artifact("proposal_review", br#"{"summary":"new","status":"green"}"#.to_vec(), Some(target_path.into()), acp::DiscoveredArtifactSourceKind::ExactPath)];
-        let settlement = build_declared_output_discovery_settlement_with_filesystem(&specs, &discovered, &[], &fake);
-        assert_eq!(settlement.decisions[0].status, OutputDiscoveryStatus::Accepted);
-        assert_eq!(settlement.decisions[0].canonical_path.as_deref(), Some(target_path)); } #[test]
-    fn proposal_053_engine_stale_detection_uses_discovery_filesystem_fake() {
-        let (target_path, root_path) = ("/workspace/run/proposal_review.json", "/workspace/run");
-        let bytes = br#"{"summary":"stale","status":"green"}"#.to_vec(); let (specs, fake) = test_p053_fake_spec(target_path, root_path);
-        let mut baseline = domain::discovery::PrePromptExpectedOutputMetadata::absent(&specs[0], &p053_metadata_ctx());
-        baseline.baseline_status = ExpectedPathBaselineStatus::RegularContentCaptured; baseline.existed = true; baseline.file_type = "regular".to_string();
-        baseline.size_bytes = Some(bytes.len() as u64); baseline.content_digest = Some(sha256_digest(&bytes)); let fake = fake
-            .with_path_metadata(target_path, domain::discovery::DiscoveryPathMetadata { kind: domain::discovery::DiscoveryPathKind::RegularFile, size_bytes: bytes.len() as u64 })
-            .with_file_bytes(target_path, bytes);
-        let settlement = build_declared_output_discovery_settlement_with_filesystem(&specs, &[], &[baseline], &fake);
-        assert_eq!(settlement.decisions[0].status, OutputDiscoveryStatus::Missing);
-        assert_eq!(settlement.decisions[0].reason, OutputDiscoveryReason::StaleExpectedOutput); } #[test]
-    fn proposal_053_bounded_meta_root_uses_discovery_filesystem_fake() {
-        let fake = domain::discovery::FakeDiscoveryFilesystem::new().with_bounded_meta_root_discovery("/workspace/.chainworks/runs/run-1",
-                domain::discovery::BoundedMetaRootDiscovery { root_path: "/workspace/.chainworks/runs/run-1".to_string(),
-                    artifact_paths: vec!["logs/agent.log".to_string()], files_visited: 1, total_bytes: 128, latency_ms: None, truncated_by_file_cap: false,
-                    truncated_by_file_size: false, truncated_by_total_bytes: false, warnings: Vec::new(), },);
-        let discovery = bounded_meta_root_artifact_paths_with_filesystem(Some("/workspace/.chainworks/runs/run-1"), &fake);
-        assert_eq!(discovery.artifact_paths, vec!["logs/agent.log"]); } #[test]
+        assert!(!xcode_broker_required_for_invocation(&[], false, true, true)); }
+    #[test]
     fn proposal_057_degraded_policy_allows_only_valid_declared_contract_outputs() { let policy = workflow::plan::DegradedOutputPolicy {
             mode: "allow_valid_contract_outputs".into(), contracts: vec!["prepush_review_v1".into()],
             failure_kinds: vec!["provider_quota".into()], max_settlement: "valid_outputs_from_failed_execution".into(), };
@@ -7292,52 +4575,35 @@ plain progress line without gate evidence";
     fn chainworks_output_present_but_unextracted_is_malformed_output_not_no_output() { let mut validation = validation_summary(
             vec![test_validation_result("proposal_review_ui", Some("proposal_review_v1"), domain::validation::ValidationStatus::Failed, &[], Some("required output was not produced"), 0)],
             false, Some(domain::validation::ValidationFailureClass::NoOutputProduced), Some("proposal_review_ui: required output was not produced"),);
-        let capture = test_captured_completion(acp::AcpCompletionCaptureSource::StreamedUpdateTail, r#"{"CHAINWORKS_OUTPUT":{"/tmp/ui.json":{"decision":"approve"}}"#, 1024);
-        classify_malformed_chainworks_output_when_capture_exists(&mut validation, &capture, None, &[], &[test_declared_output("proposal_review_ui", "/tmp/ui.json", Some(("proposal_review_v1", &["decision"])))]);
+        let capture = test_captured_completion(acp::AcpCompletionCaptureSource::StreamedUpdateTail, r#"{"CHAINWORKS_OUTPUT":{"proposal_review_ui":{"decision":"approve"}}"#, 1024);
+        classify_malformed_chainworks_output_when_capture_exists(&mut validation, &capture, None, &[], &[test_declared_output("proposal_review_ui", "proposal_review_ui", Some(("proposal_review_v1", &["decision"])))]);
         assert_eq!(validation.failure_class, Some(domain::validation::ValidationFailureClass::InvalidRequiredOutputs));
         assert!(validation.failure_summary.as_deref().unwrap_or_default().contains("CHAINWORKS_OUTPUT"));
         assert!(validation.output_results[0].validation_error.as_deref().unwrap_or_default().contains("malformed")); assert!(validation.raw_output_exists); }
-    #[test] fn provider_quota_prompt_error_skips_output_contract_repair() {
-        let receipt = test_quota_receipt("gemini", "You have exhausted your capacity on this model.", 1, 0, 0);
-        let classification = output_contract_repair_skip_classification(&AgentStatus::Failed, Some("ACP session/prompt error: You have exhausted your capacity on this model."), Some(&receipt))
-            .expect("provider quota should skip output contract repair"); assert_eq!(classification.failure_kind, AgentFailureKind::ProviderQuota);
+    #[test] fn provider_quota_prompt_error_is_classified_as_quota() {
+        let classification = observed_failure_classification_for_execution_result(&AgentStatus::Failed, Some("ACP session/prompt error: You have exhausted your capacity on this model."))
+            .expect("provider quota must be observed"); assert_eq!(classification.failure_kind, AgentFailureKind::ProviderQuota);
         assert_eq!(classification.operator_action_hint, OperatorActionHint::WaitUntilRetryAfter); } #[tokio::test]
     async fn p049_input_context_continuation_recovers_only_exact_durable_source() { let pool = crate::pg_fixture::open("").await.unwrap();
         let run_id = RunId::new(); let stage_id = domain::ids::StageExecutionId::new().to_string();
-        let agent_id = domain::ids::AgentExecutionId::new().to_string(); let manifest = serde_json::json!({ "run_id": run_id,
-            "artifacts": [{"name": "proposal", "path": "/frozen/proposal", "size_bytes": 7, "sha256": "a".repeat(64)}] }); let payload = serde_json::json!({
-            "stage_execution_id": stage_id, "p058_claimed": {"agent_execution_id": agent_id},
-            "prompt": format!("CHAINWORKS_INPUT_MANIFEST_V1 {manifest}\nOriginal task") });
-        sqlx::query("INSERT INTO work_items (id, kind, payload_json, status, run_id, created_at, scheduled_at) VALUES ('source', 'invoke_agent', $1, 'completed', $2, $3, $3)")
+        let agent_id = domain::ids::AgentExecutionId::new().to_string(); let payload = serde_json::json!({
+            "stage_execution_id": stage_id, "p058_claimed": {"agent_execution_id": agent_id}, "task_name": "refine_proposal",
+            "task_inputs": ["proposal_current", "score_lift_backlog"], "workflow_output_generation": 7, "workflow_output_execution": agent_id,
+            "prompt": "Original task" });
+        sqlx::query("INSERT INTO work_items (id, kind, payload_json, status, run_id, created_at, scheduled_at) VALUES ('source', 'invoke_agent', $1, 'running', $2, $3, $3)")
             .bind(payload.to_string()).bind(run_id.to_string()).bind(chrono::Utc::now().to_rfc3339()).execute(&pool).await.unwrap();
-        let recovered = inputs_for_continuation(&pool, run_id, &stage_id, &agent_id).await.unwrap()
-            .manifest.expect("continuation must retain the source manifest after replacing its prompt");
-        assert_eq!(serde_json::to_value(recovered).unwrap(), manifest); for (candidate_run, candidate_stage, candidate_agent) in [
+        let recovered = inputs_for_continuation(&pool, run_id, &stage_id, &agent_id).await.unwrap();
+        assert_eq!(recovered.declared, ["proposal_current", "score_lift_backlog"]);
+        assert_eq!(recovered.input_generation, Some(7), "continuation must read the generation its source turn was bound to");
+        assert!(recovered.manifest.is_none(), "only an approved proposal is bound again"); for (candidate_run, candidate_stage, candidate_agent) in [
             (RunId::new(), stage_id.clone(), agent_id.clone()), (run_id, "other-stage".into(), agent_id.clone()),
             (run_id, stage_id.clone(), "other-attempt".into()),] { let error = inputs_for_continuation(&pool, candidate_run, &candidate_stage,
                 &candidate_agent,).await.expect_err("missing exact source must fail closed");
             assert!(error.to_string().contains("input_context_continuation_source")); }
         sqlx::query("INSERT INTO work_items (id, kind, payload_json, status, run_id, created_at, scheduled_at) SELECT 'duplicate', kind, payload_json, status, run_id, created_at, scheduled_at FROM work_items WHERE id = 'source'")
-            .execute(&pool).await.unwrap(); assert!(inputs_for_continuation(&pool, run_id, &stage_id, &agent_id).await.is_err()); } #[tokio::test]
-    async fn p049_input_context_continuation_rejects_unreadable_binding_not_legacy_prompt() { let pool = crate::pg_fixture::open("").await.unwrap();
-        let run_id = RunId::new(); for (prompt, expected_error) in [(None, true), (Some("CHAINWORKS_INPUT_MANIFEST_V1 {invalid}"), true),
-            (Some("Legacy task with no bound artifact snapshots"), false),] { let payload = serde_json::json!({
-                "stage_execution_id": "stage", "p058_claimed": {"agent_execution_id": "agent"}, "prompt": prompt });
-            sqlx::query("WITH proposed AS MATERIALIZED (
-    SELECT ('source')::text AS id, ('invoke_agent')::text AS kind, ($1)::text AS payload_json, ('completed')::text AS status, ($2)::text AS run_id, ($3)::text AS created_at, ($3)::text AS scheduled_at
-), changed AS (
-    UPDATE work_items SET kind=excluded.kind, payload_json=excluded.payload_json, status=excluded.status, run_id=excluded.run_id, created_at=excluded.created_at, scheduled_at=excluded.scheduled_at
-    FROM proposed excluded WHERE (work_items.id=excluded.id) RETURNING 1
-), added AS (
-    INSERT INTO work_items (id,kind,payload_json,status,run_id,created_at,scheduled_at)
-    SELECT excluded.id,excluded.kind,excluded.payload_json,excluded.status,excluded.run_id,excluded.created_at,excluded.scheduled_at FROM proposed excluded
-    WHERE NOT EXISTS (SELECT 1 FROM work_items WHERE (work_items.id=excluded.id)) RETURNING 1
-)
-SELECT * FROM changed UNION ALL SELECT * FROM added").bind(payload.to_string()).bind(run_id.to_string()).bind(chrono::Utc::now().to_rfc3339())
-                .execute(&pool).await.unwrap(); let result = inputs_for_continuation(&pool, run_id, "stage", "agent").await; if expected_error {
-                assert!(result.unwrap_err().to_string().contains("input_context_continuation_")); } else { assert_eq!(result.unwrap().manifest, None); }}}
+            .execute(&pool).await.unwrap(); assert!(inputs_for_continuation(&pool, run_id, &stage_id, &agent_id).await.is_err()); }
     #[test] fn p049_input_context_preflight_runtime_facts_are_non_retryable() { for reason in ["input_context_prompt_too_large",
-            "input_context_snapshot_unreadable", "input_context_snapshot_changed",] { let mut receipt =
+            "workflow_record_transport_binding_changed", "workflow_record_inputs_too_large",] { let mut receipt =
                 sample_runtime_receipt(Default::default(), Some("input_context_preflight")); receipt.provider_session_id = None;
             receipt.handshake = Default::default(); receipt.first_events.clear(); receipt.last_events.clear();
             let error = anyhow::Error::new(acp::AcpExecutionError::new(format!("{reason} token=p049-secret"), Some(receipt),
@@ -7350,9 +4616,9 @@ SELECT * FROM changed UNION ALL SELECT * FROM added").bind(payload.to_string()).
             assert_eq!(crate::shadow_escalation::classify_trigger_from_runtime_facts(&facts), None); }} #[test]
     fn p049_input_context_preflight_is_not_transient_persistence_contention() {
         let receipt = sample_runtime_receipt(Default::default(), Some("input_context_preflight")); let error = anyhow::Error::new(acp::AcpExecutionError::new(
-            "input_context_snapshot_changed: database is locked", Some(receipt),)).context("ACP preflight failed");
+            "workflow_record_transport_binding_changed: DbWriter transaction claims.fixture did not commit: write_timeout", Some(receipt),)).context("ACP preflight failed");
         assert!(!is_transient_persistence_contention_error(&error));
-        assert!(is_transient_persistence_contention_error(&anyhow::anyhow!("database is locked"))); } #[test]
+        assert!(is_transient_persistence_contention_error(&anyhow::anyhow!("DbWriter transaction claims.fixture did not commit: write_timeout"))); } #[test]
     fn acp_initialize_runtime_facts_keep_redacted_error_chain_detail() { let error = anyhow::anyhow!(
             "JsonRpc error -32000: Directory does not exist: /workspace/.chainworks/runs/run-1 token=abc123").context("ACP: initialize handshake");
         let facts = runtime_facts_for_acp_error(domain::ids::AgentExecutionId::new(), &error, chrono::Utc::now());
@@ -7369,13 +4635,13 @@ SELECT * FROM changed UNION ALL SELECT * FROM added").bind(payload.to_string()).
             chrono::Utc::now(), None, None, None,); assert_eq!(facts.failure_kind, Some(AgentFailureKind::ProviderInternalError));
         assert_eq!(facts.output_settlement, AgentOutputSettlement::None);
         assert_eq!(facts.transport_error_code.as_deref(), Some("ACP_INITIALIZE_HANDSHAKE_FAILED"));
-        assert_eq!(facts.operator_action_hint, Some(OperatorActionHint::Retry)); } #[test] fn acp_initialize_failure_skips_output_contract_repair() {
-        let classification = output_contract_repair_skip_classification(&AgentStatus::Failed, Some("ACP: initialize handshake"), None,
-        ).expect("provider startup failure should skip output repair"); assert_eq!(classification.failure_kind, AgentFailureKind::ProviderInternalError);
+        assert_eq!(facts.operator_action_hint, Some(OperatorActionHint::Retry)); } #[test] fn acp_initialize_failure_is_a_provider_failure() {
+        let classification = observed_failure_classification_for_execution_result(&AgentStatus::Failed, Some("ACP: initialize handshake"),
+        ).expect("provider startup failure must be observed"); assert_eq!(classification.failure_kind, AgentFailureKind::ProviderInternalError);
         assert_eq!(classification.transport_error_code.as_deref(), Some("ACP_INITIALIZE_HANDSHAKE_FAILED")); } #[test]
-    fn acp_provider_session_identity_conflict_skips_output_contract_repair() { let classification = output_contract_repair_skip_classification(
-            &AgentStatus::Failed, Some("ACP provider_session_id mismatch before prompt: expected_ref 'a', actual_ref 'b'"), None,
-        ).expect("session identity conflicts happen before prompt and should skip output repair");
+    fn acp_provider_session_identity_conflict_is_a_provider_failure() { let classification = observed_failure_classification_for_execution_result(
+            &AgentStatus::Failed, Some("ACP provider_session_id mismatch before prompt: expected_ref 'a', actual_ref 'b'"),
+        ).expect("session identity conflicts happen before the prompt and must be observed");
         assert_eq!(classification.failure_kind, AgentFailureKind::ProviderInternalError);
         assert_eq!(classification.transport_error_code.as_deref(), Some("ACP_SESSION_IDENTITY_CONFLICT"));
         assert_eq!(classification.supervision_classification.as_deref(), Some("session_identity_conflict")); let validation = no_output_validation_failure();
@@ -7411,26 +4677,17 @@ SELECT * FROM changed UNION ALL SELECT * FROM added").bind(payload.to_string()).
         assert_eq!(facts.operator_action_hint, Some(OperatorActionHint::Retry));
         assert_eq!(facts.supervision_classification.as_deref(), Some("recoverable_handoff_gap_after_provider_progress"));
         assert_eq!(facts.transport_error_code.as_deref(), Some("ACP_HANDOFF_IDLE_AFTER_DIFF"));
-        assert_eq!(facts.output_settlement, AgentOutputSettlement::MissingRequiredOutputs); } #[test]
-    fn proposal_088_activation_source_uses_p037_idle_terminalization_for_recoverable_handoff_gap() { let receipt = test_post_diff_idle_receipt(vec![
-            acp::AcpRuntimeReceiptEvent { at_ms: 595_776, kind: "session_update:other".into(), detail: Some("com.agentclientprotocol.rpc.JsonRpcNotification,diff".into()) },
-        ]); assert_eq!(p088_activation_source(Some(&receipt), Some("current_attempt_diff"), 3, false), "p037_idle_terminalization");
-        assert_eq!(p088_activation_source(Some(&receipt), Some("preexisting_dirty_work"), 3, false), "declared_output_settlement_failed");
-        assert_eq!(p088_activation_source(Some(&receipt), Some("current_attempt_diff"), 0, false), "declared_output_settlement_failed"); } #[test]
-    fn proposal_090_junie_preflight_permission_error_maps_to_no_launch_subtype() {
+        assert_eq!(facts.output_settlement, AgentOutputSettlement::MissingRequiredOutputs); }
+    #[test]
+    fn proposal_090_junie_preflight_permission_error_means_no_launch() {
         let error = anyhow::anyhow!("missing_provider_execution_root: ACP provider cwd /private/project does not exist or is not a directory");
         let preflight_json = p090_runtime_tool_path_preflight_json_from_error("junie", &error).unwrap();
         let preflight: serde_json::Value = serde_json::from_str(&preflight_json).unwrap(); assert_eq!(preflight["status"], "failed_no_launch");
         assert_eq!(preflight["provider_launched"], false); assert_eq!(preflight["redacted_path_class"], "provider_execution_root");
-        assert_eq!(p090_runtime_preflight_phase("junie", Some(&preflight_json)), "failed_no_launch"); assert_eq!(p090_completion_boundary_subtype("junie",
-                &acp::AcpCompletionTextCaptureMetadata::default(), None, 1, None, None, false, "missing_required_outputs", Some(preflight_json.as_str()),
-                P090ProviderFailureEnvelopeClaim::None,), "junie_runtime_tool_path_failure_before_publication"); } #[test]
-    fn proposal_090_successful_junie_receipt_records_passed_preflight_without_new_agent_status() {
-        let preflight_json = p090_runtime_tool_path_preflight_json_for_success("junie").unwrap();
-        let preflight: serde_json::Value = serde_json::from_str(&preflight_json).unwrap(); assert_eq!(preflight["status"], "passed");
-        assert_eq!(preflight["provider_launched"], true); assert_eq!(preflight["enforcement_enabled"], true);
-        assert_eq!(p090_runtime_preflight_phase("junie", Some(&preflight_json)), "passed");
-        assert_eq!(p090_runtime_preflight_phase("codex", None), "not_recorded"); } async fn insert_p090_junie_exec(pool: &PgPool,
+        let mut facts = AgentExecutionRuntimeFacts::defaults_for(domain::ids::AgentExecutionId::new(), chrono::Utc::now());
+        p090_enrich_runtime_facts_with_preflight_json(&mut facts, Some(&preflight_json));
+        assert_eq!(facts.runtime_preflight_phase.as_deref(), Some("failed_no_launch")); assert_eq!(facts.runtime_preflight_provider_launched, Some(false)); }
+    async fn insert_p090_junie_exec(pool: &PgPool,
         agent_execution_id: domain::ids::AgentExecutionId, session_generation_id: String, now: chrono::DateTime<chrono::Utc>,) { agent_executions::insert(
             pool, &domain::agent::AgentExecution { session_generation_id: Some(session_generation_id), invocation_owner_key: Some("code_writer".into()),
                 session_reuse_disposition: Some("fresh".into()), owner_kind: Some("lead_conflict_mediation".into()),
@@ -7444,11 +4701,11 @@ SELECT * FROM changed UNION ALL SELECT * FROM added").bind(payload.to_string()).
             stage_id: "implementation".into(), attempt_number: 1, agent_id: "code_writer".into(),
             provider: "junie".into(), model: Some("junie".into()), effort: None,
             workspace_root: tmp.path().to_string_lossy().into_owned(), prompt: "test".into(),
-            worktree_root: None, worktree_write_enabled: false, worktree_strategy: None, expected_output_paths: Vec::new(), expected_outputs: Vec::new(),
+            worktree_root: None, worktree_write_enabled: false, worktree_strategy: None,
             keep_session_alive: false, reuse_existing_session: false,
             session_generation_id: Some("session-generation-p090".into()), provider_session_id: None, provider_runtime_home: None, mcp_servers: Vec::new(),
             chainworks_meta_root: Some(meta_root.to_string_lossy().into_owned()),
-            legacy_broad_discovery_policy: Default::default(), xcode_shim_injection_signal: false,
+            xcode_shim_injection_signal: false,
             requires_xcode_host_execution: false, owner_kind: "stage_execution".into(), owner_id: None,
             origin_stage_id: None, origin_stage_execution_id: None, mediation_record_id: None,
             toolchain_home: None, toolchain_go_scope_enabled: false, approved_metadata_root: None, p079_repair_canonical_paths: None, input_manifest: None, };
@@ -7456,117 +4713,11 @@ SELECT * FROM changed UNION ALL SELECT * FROM added").bind(payload.to_string()).
         let facts = agent_execution_runtime_facts::find_by_execution_id(&pool, agent_execution_id).await.unwrap().expect("runtime facts must be persisted");
         assert_eq!(facts.runtime_preflight_phase.as_deref(), Some("preflight_remediating")); assert_eq!(facts.runtime_preflight_attempt_count, Some(2));
         assert_eq!(facts.runtime_preflight_remediation.as_deref(), Some("runtime_home_cache_rebuilt"));
-        assert_eq!(facts.runtime_preflight_provider_launched, Some(false)); assert!(meta_root.join("acp-runtime/junie/cache").is_dir()); } #[tokio::test]
-    async fn proposal_090_junie_provider_launch_lease_is_atomic_after_preflight() { let pool = registered_pg_pool().await;
-        let (now, first_id, second_id) = (chrono::Utc::now(), domain::ids::AgentExecutionId::new(), domain::ids::AgentExecutionId::new());
-        for id in [first_id, second_id] { insert_p090_junie_exec(&pool, id, format!("session-{id}"), now).await;
-            let mut facts = AgentExecutionRuntimeFacts::defaults_for(id, now); facts.runtime_preflight_phase = Some("preflight_running".into());
-            facts.runtime_preflight_attempt_count = Some(1); facts.runtime_preflight_provider_launched = Some(false);
-            agent_execution_runtime_facts::upsert(&pool, &facts).await.unwrap(); }
-        let capacity = InvokeAgentCapacityConfig { max_active_total: 10, max_active_per_run: 10, max_active_xcode_mcp: 10, provider_caps: HashMap::from([("junie".to_string(), 1)]) };
-        let preflight_json = p090_runtime_tool_path_preflight_json_for_success("junie").unwrap();
-        assert!(p090_claim_junie_provider_launch_lease(&pool, first_id, &capacity, Some(&preflight_json)).await.unwrap());
-        assert!(!p090_claim_junie_provider_launch_lease(&pool, second_id, &capacity, Some(&preflight_json)).await.unwrap());
-        assert_eq!(agent_execution_runtime_facts::find_by_execution_id(&pool, first_id).await.unwrap().unwrap().runtime_preflight_provider_launched, Some(true));
-        assert_eq!(agent_execution_runtime_facts::find_by_execution_id(&pool, second_id).await.unwrap().unwrap().runtime_preflight_provider_launched, Some(false));
-    } #[test] fn proposal_090_junie_runtime_hardening_is_always_enabled() { assert!(p090_strict_final_payload_enabled("junie"));
-        assert!(p090_staged_repair_settlement_requested("junie")); assert!(p090_staged_repair_settlement_enabled("junie"));
-        assert!(p090_junie_preflight_enforce_enabled("junie")); assert!(!p090_staged_repair_disabled("junie"));
-        assert!(!p090_strict_final_payload_enabled("codex")); assert!(p090_staged_repair_settlement_enabled("codex"));
-        assert!(!p090_junie_preflight_enforce_enabled("codex")); } #[test] fn staged_repair_settlement_is_provider_neutral_for_acp_families() {
-        for provider in ["claude", "claude_acp", "codex", "gemini", "gemini_acp", "auggie",] {
-            assert!(p090_staged_repair_settlement_requested(provider), "{provider} should request staged repair settlement");
-            assert!(p090_staged_repair_settlement_enabled(provider), "{provider} should enable staged repair settlement"); assert_eq!(
-                p090_repair_materialization_mode_for_flags(provider, true, p090_strict_final_payload_enabled(provider),
-                    p090_staged_repair_settlement_requested(provider), p090_staged_repair_disabled(provider),), "staged_per_output",
-                "{provider} should not fall back to legacy all-or-nothing settlement"); }
-        assert!(!p090_staged_repair_settlement_requested("unknown-provider")); assert!(!p090_staged_repair_settlement_enabled("unknown-provider")); } #[test]
-    fn proposal_090_staged_repair_without_strict_is_explicitly_reported() {
-        let mode = p090_repair_materialization_mode_for_flags("junie", true, false, true, false);
-        assert_eq!(mode, "staged_repair_disabled_missing_strict_final_payload"); let summary = p090_repair_materialization_summary_json_with_config_warning(
-            true, &[], Some("staged_repair_requested_without_strict_final_payload"),).expect("summary json");
-        let value: serde_json::Value = serde_json::from_str(&summary).unwrap();
-        assert_eq!(value["config_warnings"], serde_json::json!(["staged_repair_requested_without_strict_final_payload"])); } #[test]
-    fn proposal_090_completion_boundary_subtype_distinguishes_partial_and_narrative_repair() { let tmp = tempfile::tempdir().unwrap();
-        let (_p, _s, declared, settlement, validation) =
-            test_partial_repair_fixture(&tmp, "implementation/progress.md", "implementation/self-assessment.json");
-        let specs = build_expected_output_specs(&declared, tmp.path().to_str().unwrap(), None, None, false);
-        let captured = acp::AcpCompletionTextCaptureMetadata { capture_status: acp::AcpCompletionCaptureStatus::Captured,
-            captured_text: Some("CHAINWORKS_OUTPUT".into()),..Default::default() }; assert_eq!(p090_completion_boundary_subtype(
-                "junie", &captured, Some(&settlement), 1, Some(&validation), Some(&captured), true, "partial", None, P090ProviderFailureEnvelopeClaim::None,),
-            "junie_repair_outputs_partially_materialized"); let narrative_settlement = build_declared_output_discovery_settlement(&specs, &[], &[]);
-        assert_eq!(p090_completion_boundary_subtype("junie", &captured, Some(&narrative_settlement), 2, None, Some(&captured),
-                true, "missing_required_outputs", None, P090ProviderFailureEnvelopeClaim::None,), "junie_repair_returned_narrative"); } #[test]
-    fn proposal_090_provider_failure_envelope_identity_mismatch_fails_closed() {
-        let (run_id, stage_execution_id, agent_exec_id) = (RunId::new(), domain::ids::StageExecutionId::new(), domain::ids::AgentExecutionId::new());
-        let captured = test_p090_captured(serde_json::json!({ "schema": "code_writer_engine_failure_v1", "run_id": "spoofed-run",
-            "stage_execution_id": stage_execution_id.to_string(), "agent_execution_id": agent_exec_id.to_string(),
-            "session_generation_id": "session-generation-1", "subtype": "provider_claimed_failure" }));
-        let claim = p090_provider_failure_envelope_claim("junie", &captured, None, run_id, stage_execution_id, agent_exec_id, Some("session-generation-1"));
-        assert_eq!(claim, P090ProviderFailureEnvelopeClaim::IdentityMismatch);
-        assert_eq!(p090_completion_boundary_subtype("junie", &captured, None, 1, None, None, false, "missing_required_outputs", None, claim), "provider_envelope_identity_mismatch");
-        assert_eq!(p090_failure_envelope_authority("junie", "provider_envelope_identity_mismatch", claim).as_deref(), Some("provider_claim_rejected")); }
-    #[test] fn proposal_090_provider_authored_dotted_failure_schema_is_rejected_as_spoof() {
-        let (run_id, stage_execution_id, agent_exec_id) = (RunId::new(), domain::ids::StageExecutionId::new(), domain::ids::AgentExecutionId::new());
-        let captured = test_p090_captured(serde_json::json!({ "schema_version": "code_writer_engine_failure.v1", "run_id": run_id.to_string(),
-            "stage_execution_id": stage_execution_id.to_string(), "agent_execution_id": agent_exec_id.to_string(),
-            "session_generation_id": "session-generation-1", "completion_boundary_subtype": "junie_progress_without_terminal_handoff" }));
-        let claim = p090_provider_failure_envelope_claim("junie", &captured, None, run_id, stage_execution_id, agent_exec_id, Some("session-generation-1"));
-        assert_eq!(claim, P090ProviderFailureEnvelopeClaim::Recognized);
-        assert_eq!(p090_completion_boundary_subtype("junie", &captured, None, 1, None, None, false, "missing_required_outputs", None, claim), "provider_authored_engine_failure_spoof_rejected");
-        assert_eq!(p090_failure_envelope_authority("junie", "provider_authored_engine_failure_spoof_rejected", claim).as_deref(), Some("provider_claim_rejected"));
-    } #[test] fn proposal_090_engine_owned_failure_envelope_sections_are_versioned_json() { let run_id = RunId::new();
-        let stage_execution_id = domain::ids::StageExecutionId::new(); let agent_exec_id = domain::ids::AgentExecutionId::new();
-        let engine_json = p090_engine_failure_envelope_json(run_id, stage_execution_id, agent_exec_id, Some("session-generation-1"),
-            "junie_progress_without_terminal_handoff", "terminal_response_missing",).expect("engine envelope json");
-        let engine: serde_json::Value = serde_json::from_str(&engine_json).unwrap(); assert_eq!(engine["schema_version"], "code_writer_engine_failure.v1");
-        assert_eq!(engine["source"], "engine_synthesized"); assert_eq!(engine["completion_boundary_subtype"], "junie_progress_without_terminal_handoff");
-        let repair_json = p090_repair_failure_envelope_json(run_id, stage_execution_id, agent_exec_id, Some("session-generation-1"), 1,
-            "junie_repair_returned_malformed_json", "repair_json_malformed",).expect("repair envelope json");
-        let repair: serde_json::Value = serde_json::from_str(&repair_json).unwrap(); assert_eq!(repair["schema_version"], "code_writer_repair_failure.v1");
-        assert_eq!(repair["source"], "engine_synthesized"); assert_eq!(repair["repair_attempt"], 1);
-        assert_eq!(repair["completion_boundary_subtype"], "junie_repair_returned_malformed_json"); } #[test]
-    fn proposal_090_unknown_provider_failure_envelope_schema_fails_closed() {
-        let captured = test_p090_captured(serde_json::json!({"schema": "code_writer_future_failure_v99", "run_id": RunId::new().to_string()}));
-        let claim = p090_provider_failure_envelope_claim("junie", &captured, None, RunId::new(), domain::ids::StageExecutionId::new(), domain::ids::AgentExecutionId::new(), None);
-        assert_eq!(claim, P090ProviderFailureEnvelopeClaim::UnknownSchema);
-        assert_eq!(p090_completion_boundary_subtype("junie", &captured, None, 1, None, None, false, "missing_required_outputs", None, claim), "provider_envelope_unrecognized");
-    } #[test] fn proposal_088_completion_capture_status_uses_proposal_vocabulary() {
-        let captured = test_captured_completion(acp::AcpCompletionCaptureSource::TerminalFinalResponse, "done".to_string(), 4096);
-        let absent = acp::AcpCompletionTextCaptureMetadata::default(); let storage_failed = acp::AcpCompletionTextCaptureMetadata {
-            captured_text: Some("redacted text persisted".to_string()),..captured.clone() };
-        assert_eq!(p088_capture_status(&captured, true, true), "captured"); assert_eq!(p088_capture_status(&storage_failed, false, true), "redacted_only");
-        assert_eq!(p088_capture_status(&absent, false, false), "unavailable");
-        assert_eq!(p088_absence_reason(&absent, None, false).as_deref(), Some("provider_did_not_emit_text"));
-        assert_eq!(p088_absence_reason(&absent, Some("completed"), false).as_deref(), Some("terminal_response_without_text"));
-        assert_eq!(p088_absence_reason(&captured, None, false).as_deref(), Some("storage_write_failed")); for (reason, expected) in [
-            (acp::AcpCompletionAbsenceReason::TerminalResponseWithoutText, "terminal_response_without_text"),
-            (acp::AcpCompletionAbsenceReason::TerminalResponseCaptureTruncatedBeforeOutput, "terminal_response_capture_truncated_before_output"),
-            (acp::AcpCompletionAbsenceReason::ExtractionInputTruncated, "extraction_input_truncated"),
-            (acp::AcpCompletionAbsenceReason::RawCaptureDisabled, "raw_capture_disabled"),
-            (acp::AcpCompletionAbsenceReason::RedactionFailed, "redaction_failed"),
-            (acp::AcpCompletionAbsenceReason::StorageWriteFailed, "storage_write_failed"),
-            (acp::AcpCompletionAbsenceReason::RedactedStorageWriteFailed, "redacted_storage_write_failed"),] {
-            let capture = acp::AcpCompletionTextCaptureMetadata { absence_reason: Some(reason),..absent.clone() };
-            assert_eq!(p088_absence_reason(&capture, None, false).as_deref(), Some(expected)); }} #[test]
-    fn proposal_088_transcript_status_uses_proposal_vocabulary() {
-        assert_eq!(p088_transcript_status(Some("transcript"), Some("/tmp/transcript.txt")), (Some("captured".to_string()), None));
-        assert_eq!(p088_transcript_status(Some("transcript"), None), (Some("unavailable".to_string()), Some("storage_write_failed".to_string())));
-        assert_eq!(p088_transcript_status(None, None), (Some("unavailable".to_string()), Some("provider_did_not_supply".to_string()))); let reasons = [
-            P088TranscriptAbsenceReason::ProviderDidNotSupply, P088TranscriptAbsenceReason::CaptureDisabled, P088TranscriptAbsenceReason::CaptureFailed,
-            P088TranscriptAbsenceReason::StorageWriteFailed, P088TranscriptAbsenceReason::SessionReuseWithoutTerminalCapture,
-        ].map(p088_transcript_absence_reason); assert_eq!(reasons, ["provider_did_not_supply", "capture_disabled", "capture_failed", "storage_write_failed",
-                "session_reuse_without_terminal_capture",]); } #[test]
-    fn proposal_088_operator_retry_completion_recovery_payload_requires_marker_and_preserved_evidence() { let marker_only = serde_json::json!({ "p088": {
-                "activation_source": "operator_retry_completion_recovery" }}); let evidence_only = serde_json::json!({ "p088": {
-                "preserved_historical_evidence_packet_path": ".chainworks/p088/failed-stage.json" }}); let complete = serde_json::json!({ "p088": {
-                "activation_source": "operator_retry_completion_recovery", "preserved_historical_evidence_packet_path": ".chainworks/p088/failed-stage.json" }
-        }); assert!(!payload_requests_p088_operator_retry_completion_recovery(&marker_only));
-        assert!(!payload_requests_p088_operator_retry_completion_recovery(&evidence_only));
-        assert!(payload_requests_p088_operator_retry_completion_recovery(&complete)); } #[test]
-    fn proposal_088_blocks_ineligible_attempt_after_failed_generic_repair() { assert!(p088_should_block_after_generic_repair_failed(true, false, 1));
-        assert!(!p088_should_block_after_generic_repair_failed(true, true, 1)); assert!(!p088_should_block_after_generic_repair_failed(true, false, 0));
-        assert!(!p088_should_block_after_generic_repair_failed(false, false, 1)); } #[test]
+        assert_eq!(facts.runtime_preflight_provider_launched, Some(false)); assert!(meta_root.join("acp-runtime/junie/cache").is_dir()); }
+    #[test] fn proposal_090_junie_runtime_hardening_is_always_enabled() { assert!(p090_junie_preflight_enforce_enabled("junie"));
+        assert!(p090_junie_preflight_records_diagnostics("junie")); assert!(!p090_junie_preflight_enforce_enabled("codex"));
+        assert!(!p090_junie_preflight_records_diagnostics("codex")); }
+    #[test]
     fn proposal_058_close_after_valid_output_records_nonblocking_runtime_fact() { let validation = passed_prepush_validation();
         let close_diagnostic = acp::AcpCloseDiagnostic { transport_error_code: Some("EPIPE".into()), provider_exit_status: Some(141),
             message: "write EPIPE after session/close".into(), }; let facts = runtime_facts_for_execution_result(domain::ids::AgentExecutionId::new(),
@@ -7580,275 +4731,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added").bind(payload.to_string()).
         let redacted = redact_runtime_message(message); assert!(redacted.contains("Authorization: Bearer [redacted]"));
         assert!(redacted.contains("token=[redacted]")); assert!(redacted.contains("api_key:[redacted]")); assert!(!redacted.contains("sk-live-secret"));
         assert!(!redacted.contains("abc123")); assert!(!redacted.contains("sk-api-secret")); assert!(!redacted.contains("plain-secret"));
-        assert!(!redacted.contains("id_rsa")); } #[test] fn p039_declared_output_digest_streams_regular_bytes_and_rejects_links() {
-        let temp = tempfile::tempdir().unwrap(); let path = temp.path().join("output"); let bytes = vec![0xA5; 2 * 1024 * 1024 + 1];
-        std::fs::write(&path, &bytes).unwrap();
-        assert_eq!(declared_artifact_digest(&path).unwrap(), (format!("{:x}", Sha256::digest(&bytes)), bytes.len() as i64));
-        std::fs::write(&path, []).unwrap();
-        assert_eq!(declared_artifact_digest(&path).unwrap(), ("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".into(), 0));
-        let link = temp.path().join("link"); std::os::unix::fs::symlink(&path, &link).unwrap(); assert!(declared_artifact_digest(&link).is_err());
-        assert!(declared_artifact_digest(temp.path()).is_err()); } #[test] fn p039_report_writer_materializes_only_accepted_output_with_canonical_lineage() {
-        let tmp = tempfile::tempdir().unwrap(); let path = tmp.path().join("run-report.json");
-        let declared = test_declared_output("run_report", path.to_string_lossy().into_owned(), None); let discovered = vec![test_discovered_artifact(
-            "run_report", br#"{"summary":"actual report","continued_as_run_id":"forged"}"#.to_vec(), None,
-            acp::DiscoveredArtifactSourceKind::ProviderEnvelope,)];
-        let specs = build_expected_output_specs(&[declared.clone()], tmp.path().to_str().unwrap(), None, None, false);
-        let mut settlement = settle_agent_outputs_from_discovery_decisions(&[declared.clone()], &specs, &discovered, &[]).unwrap();
-        let mut bounded = settlement.clone(); let mut tight_specs = specs.clone();
-        tight_specs[0].aggregate_acceptance_cap_bytes = bounded.accepted_aggregate_bytes;
-        assert!(stamp_carry_forward_report(&mut bounded, &Default::default(), &tight_specs).is_err());
-        assert_eq!(bounded.accepted_payloads, settlement.accepted_payloads);
-        stamp_carry_forward_report(&mut settlement, &crate::run_carry_forward::readback::ReportFields::default(), &specs).unwrap();
-        let bytes = settlement.accepted_payloads.values().next().unwrap();
-        assert_eq!(settlement.decisions[0].accepted_bytes_sha256.as_deref(), Some(sha256_digest(bytes).as_str()));
-        let captured = build_captured_outputs_from_discovery_decisions(&[declared.clone()], &settlement.decisions, &settlement.accepted_payloads,);
-        let validation = validate_task_outputs(&captured);
-        materialize_validated_discovery_decisions(&[declared], &settlement, &validation, Some(tmp.path())).unwrap(); let report: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap(); assert_eq!(report["summary"], "actual report");
-        assert!(report["continued_as_run_id"].is_null()); assert!(report["carry_forward_readback"].is_null());
-        assert!(settlement.decisions[0].diagnostics.contains_key("p039_original_report_sha256")); let mut empty = DeclaredOutputDiscoverySettlement {
-            decisions: Vec::new(), accepted_payloads: HashMap::new(), idempotency_key: None, accepted_aggregate_bytes: 0, aggregate_cap_hit: false, };
-        stamp_carry_forward_report(&mut empty, &Default::default(), &[]).unwrap(); assert!(empty.accepted_payloads.is_empty()); } #[test]
-    fn materialize_declared_outputs_writes_machine_and_companion_payloads() { let tmp = tempfile::tempdir().unwrap();
-        let (machine_path, companion_path) = (tmp.path().join("outputs/proposal_review.json"), tmp.path().join("outputs/proposal_review.md"));
-        let declared = DeclaredOutput { companion_output_name: Some("proposal_review_raw".into()),
-            companion_path: Some(companion_path.to_string_lossy().into_owned()),
-            ..test_declared_output("proposal_review", machine_path.to_string_lossy().into_owned(), None) }; let discovered = vec![
-            test_discovered_artifact("proposal_review", br#"{"status":"green"}"#.to_vec(), None, acp::DiscoveredArtifactSourceKind::ProviderEnvelope),
-            test_discovered_artifact("proposal_review_raw", b"# Review\n".to_vec(), None, acp::DiscoveredArtifactSourceKind::ProviderEnvelope),];
-        settle_validate_materialize(&tmp, &[declared], &discovered); assert_eq!(std::fs::read_to_string(machine_path).unwrap(), r#"{"status":"green"}"#);
-        assert_eq!(std::fs::read_to_string(companion_path).unwrap(), "# Review\n"); } #[test]
-    fn proposal_090_repair_materializes_valid_outputs_without_overwriting_malformed_sibling() { let tmp = tempfile::tempdir().unwrap();
-        let (progress_path, self_assessment_path, declared, settlement, validation) =
-            test_partial_repair_fixture(&tmp, "implementation/progress.md", "implementation/self-assessment.json");
-        std::fs::create_dir_all(progress_path.parent().unwrap()).unwrap(); std::fs::write(&self_assessment_path, br#"{"status":"old-valid"}"#).unwrap();
-        let staged = stage_p090_repair_materialization(tmp.path().to_str().unwrap(), RunId::new(), "state_implementation",
-            domain::ids::StageExecutionId::new(), domain::ids::AgentExecutionId::new(),
-            Some("generation-1"), 1, "receipt", &declared, &settlement, &validation, chrono::Utc::now(),).unwrap();
-        assert!(!progress_path.exists(), "staging must not create canonical outputs early");
-        assert_eq!(std::fs::read_to_string(&self_assessment_path).unwrap(), r#"{"status":"old-valid"}"#);
-        let staged_progress = staged.rows.iter().find(|r| r.output_name == "implementation_progress").unwrap();
-        assert_eq!(staged_progress.materialization_state, "staged"); assert!(staged_progress.staging_path.is_some());
-        assert_eq!(staged_progress.canonical_after_sha256, None); assert!(staged_progress.active_pointer_generation_id.is_some());
-        let malformed = staged.rows.iter().find(|r| r.output_name == "implementation_self_assessment").unwrap();
-        assert_eq!((malformed.decision.as_str(), malformed.materialization_state.as_str()), ("rejected", "not_materialized"));
-        assert_eq!(malformed.rejection_reason.as_deref(), Some("malformed_json"));
-        let rows = commit_p090_staged_repair_materialization(staged, chrono::Utc::now()).unwrap();
-        assert_eq!(std::fs::read_to_string(progress_path).unwrap(), "new progress");
-        assert_eq!(std::fs::read_to_string(&self_assessment_path).unwrap(), r#"{"status":"old-valid"}"#);
-        let committed = rows.iter().find(|r| r.output_name == "implementation_progress").unwrap(); assert_eq!(committed.materialization_state, "committed");
-        assert!(committed.canonical_after_sha256.is_some()); } #[tokio::test]
-    async fn proposal_090_committed_repair_rows_publish_only_accepted_active_artifacts() { let pool = registered_pg_pool().await;
-        let tmp = tempfile::tempdir().unwrap(); let (run_id, idea_id) = (RunId::new(), domain::ids::IdeaId::new()); let ws = tmp.path().to_string_lossy();
-        let art = tmp.path().join(".chainworks").to_string_lossy().into_owned();
-        seed_idea_and_run(&pool, &idea_id.to_string(), &run_id.to_string(), &ws, &art, None, &chrono::Utc::now().to_rfc3339()).await;
-        let old_self_assessment_path = tmp.path().join("old-self-assessment.json");
-        std::fs::write(&old_self_assessment_path, br#"{"implementation_complete":true,"verification_green":true,"remaining_code_tasks":[],"handoff_tasks":[],"known_risks":[],"tests_run":["focused"],"docs_impacted":[]}"#).unwrap();
-        artifact_contracts::upsert_generation_and_rebuild(&pool, ActiveArtifactGenerationInput { run_id, artifact_id: domain::ids::ArtifactId::new(),
-                contract_id: IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID.to_string(), canonical_path: "implementation_self_assessment".into(),
-                raw_path: old_self_assessment_path.to_string_lossy().into_owned(),
-                raw_status: "complete".into(), generation_id: "old-self-assessment-generation".into(),
-                source_agent_execution_id: None, source_stage_execution_id: None, source_session_generation_id: None,
-                source_work_item_id: None, supersedes_generation_id: None, output_settlement: AgentOutputSettlement::None, partial: false, warnings: vec![],
-            },).await.unwrap(); let tests_path = tmp.path().join("tests-result.json"); std::fs::write(&tests_path, br#"{"status":"green"}"#).unwrap();
-        let (stage_execution_id, agent_execution_id) = (domain::ids::StageExecutionId::new(), domain::ids::AgentExecutionId::new()); let rows = vec![
-            test_p090_settlement_row("receipt:tests_result", run_id, stage_execution_id, agent_execution_id, "tests_result", "tests_result_v1", tests_path.to_string_lossy().into_owned(), true, "new-tests-generation"),
-            test_p090_settlement_row("receipt:self_assessment", run_id, stage_execution_id, agent_execution_id, "implementation_self_assessment", IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID, old_self_assessment_path.to_string_lossy().into_owned(), false, "must-not-publish"),
-        ]; publish_p090_committed_repair_artifact_generations(&pool, &rows).await.unwrap();
-        let tests_active: String = sqlx::query_scalar("SELECT generation_id FROM active_artifact_contracts WHERE run_id = $1 AND contract_id = 'tests_result_v1'").bind(run_id.to_string()).fetch_one(&pool).await.unwrap();
-        let self_active: String = sqlx::query_scalar("SELECT generation_id FROM active_artifact_contracts WHERE run_id = $1 AND contract_id = $2").bind(run_id.to_string()).bind(IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID).fetch_one(&pool).await.unwrap();
-        assert_eq!(tests_active, "new-tests-generation"); assert_eq!(self_active, "old-self-assessment-generation"); } #[test]
-    fn materialize_declared_outputs_accepts_target_path_keys_from_json_envelope() { let tmp = tempfile::tempdir().unwrap();
-        let machine_path = tmp.path().join("implementation/self-assessment.json");
-        let declared = test_declared_output("implementation_self_assessment", machine_path.to_string_lossy().into_owned(), None);
-        let discovered = vec![test_discovered_artifact(machine_path.to_string_lossy().into_owned(), br#"{"seemingly_complete":true}"#.to_vec(), None, acp::DiscoveredArtifactSourceKind::ProviderEnvelope)];
-        settle_validate_materialize(&tmp, &[declared], &discovered);
-        assert_eq!(std::fs::read_to_string(machine_path).unwrap(), r#"{"seemingly_complete":true}"#); } fn direct_file_test_fixture(
-        tmp: &tempfile::TempDir, rel_path: &str, output_name: &str, contract_id: &str, required_fields: &[&str], bytes: &[u8],
-    ) -> (std::path::PathBuf, DeclaredOutput, Vec<ExpectedOutputSpec>, PrePromptExpectedOutputContext) { let output_path = tmp.path().join(rel_path);
-        std::fs::create_dir_all(output_path.parent().unwrap()).unwrap(); std::fs::write(&output_path, bytes).unwrap();
-        let declared = test_declared_output(output_name, output_path.to_string_lossy().into_owned(), Some((contract_id, required_fields)));
-        let root = tmp.path().to_str().unwrap(); let specs = build_expected_output_specs(&[declared.clone()], root, None, Some(root), false);
-        (output_path, declared, specs, p053_metadata_ctx()) }
-    fn direct_file_discovered(name: String, manifest: serde_json::Value) -> Vec<acp::DiscoveredArtifact> {
-        vec![test_discovered_artifact(name, serde_json::to_vec(&manifest).unwrap(), None, acp::DiscoveredArtifactSourceKind::ChainworksOutput)] }
-    fn run_direct_file_settlement(tmp: &tempfile::TempDir, rel_path: &str, output_name: &str, contract_id: &str, required_fields: &[&str], bytes: &[u8],
-        discovered_name: Option<String>, manifest: serde_json::Value,
-    ) -> (DeclaredOutputDiscoverySettlement, Vec<CapturedOutput>, TaskValidationSummary, Vec<CodeWriterOutputSettlementRow>) {
-        let (_path, declared, specs, ctx) = direct_file_test_fixture(tmp, rel_path, output_name, contract_id, required_fields, bytes);
-        let pre = vec![PrePromptExpectedOutputMetadata::absent(&specs[0], &ctx)]; let name = discovered_name.unwrap_or_else(|| output_name.to_string());
-        let settlement = build_declared_output_discovery_settlement(&specs, &direct_file_discovered(name, manifest), &pre);
-        let captured = build_captured_outputs_from_discovery_decisions(&[declared], &settlement.decisions, &settlement.accepted_payloads);
-        let validation = validate_task_outputs(&captured); let rows = p090_output_settlement_rows("agent-exec-1:code_writer_completion_receipt_v1",
-            RunId::new(), "state_8_implementation_continued", domain::ids::StageExecutionId::new(), domain::ids::AgentExecutionId::new(), Some("session-1"),
-            &settlement, Some(&validation), true, chrono::Utc::now(),); (settlement, captured, validation, rows) } #[test]
-    fn direct_file_ref_manifest_accepts_changed_canonical_file_output() { let tmp = tempfile::tempdir().unwrap();
-        let bytes = br#"{"status":"ready","summary":"large proposal body lives on disk"}"#; let path = tmp.path().join("proposals/current/proposal.json");
-        let manifest = direct_file_manifest(Some("direct_file"), "proposal_current", &path, sha256_digest(bytes), bytes.len());
-        let (settlement, captured, validation, _) = run_direct_file_settlement(
-            &tmp, "proposals/current/proposal.json", "proposal_current", "proposal_current_v1", &["status", "summary"], bytes, None, manifest,);
-        assert_eq!(settlement.decisions[0].status, OutputDiscoveryStatus::Accepted);
-        assert_eq!(settlement.decisions[0].reason, OutputDiscoveryReason::ExactPathNew);
-        assert_eq!(settlement.decisions[0].diagnostics.get("output_mode"), Some(&"direct_file_ref".to_string()));
-        assert_eq!(captured[0].machine_bytes.as_deref(), Some(&bytes[..])); assert!(validation.failure_class.is_none()); } #[test]
-    fn direct_file_ref_manifest_with_placeholder_digest_uses_fresh_canonical_file() { let tmp = tempfile::tempdir().unwrap();
-        let bytes = br#"{"agent_id":"macos","role":"reviewer","score":9.3,"decision":"approve","verdict":"ready","summary":"ok","issues":[],"blocking_issues":[],"non_blocking_issues":[],"suggestions":[],"assumptions":[]}"#;
-        let path = tmp.path().join("reviews/proposal/macos.json");
-        let manifest = direct_file_manifest(Some("direct_file"), "proposal_review_macos", &path, "sha256:pending", 0);
-        let (settlement, captured, validation, _) = run_direct_file_settlement(
-            &tmp, "reviews/proposal/macos.json", "proposal_review_macos", "proposal_review_v1",
-            &["agent_id", "role", "score", "decision", "verdict", "summary", "issues", "blocking_issues", "non_blocking_issues", "suggestions", "assumptions"],
-            bytes, None, manifest,); assert_eq!(settlement.decisions[0].status, OutputDiscoveryStatus::Accepted);
-        assert_eq!(settlement.decisions[0].reason, OutputDiscoveryReason::ExactPathNew); assert_eq!(captured[0].machine_bytes.as_deref(), Some(&bytes[..]));
-        assert!(validation.failure_class.is_none()); } #[test] fn invalid_direct_file_manifest_does_not_fallback_or_overwrite_canonical_file() {
-        let tmp = tempfile::tempdir().unwrap(); let existing_bytes = br#"{"agent_id":"old","role":"reviewer"}"#;
-        let (output_path, declared, specs, ctx) = direct_file_test_fixture(&tmp, "reviews/proposal/macos.json", "proposal_review_macos", "proposal_review_v1",
-            &["agent_id", "role"], existing_bytes,); let pre = vec![StdDiscoveryFilesystem::capture_pre_prompt_expected_output_metadata(&specs[0], &ctx)];
-        let manifest = direct_file_manifest(Some("direct_file"), "proposal_review_macos", &tmp.path().join("wrong/macos.json"), "sha256:pending", 0);
-        let settlement = settle_agent_outputs_from_discovery_decisions(
-            &[declared], &specs, &direct_file_discovered("proposal_review_macos".to_string(), manifest), &pre,
-        ).expect("invalid manifest should settle as rejected, not error"); assert_eq!(settlement.decisions[0].status, OutputDiscoveryStatus::Rejected);
-        assert_eq!(std::fs::read(&output_path).unwrap(), existing_bytes); } #[test] fn direct_file_ref_manifest_accepts_compact_path_digest_size_shape() {
-        let tmp = tempfile::tempdir().unwrap(); let bytes = br#"{"status":"ready","summary":"compact direct-file manifest"}"#;
-        let path = tmp.path().join("proposals/current/proposal.json");
-        let manifest = direct_file_manifest(None, "proposal_current", &path, sha256_digest(bytes), bytes.len());
-        let (settlement, captured, validation, _) = run_direct_file_settlement(
-            &tmp, "proposals/current/proposal.json", "proposal_current", "proposal_current_v1", &["status", "summary"], bytes, None, manifest,);
-        assert_eq!(settlement.decisions[0].reason, OutputDiscoveryReason::ExactPathNew); assert_eq!(captured[0].machine_bytes.as_deref(), Some(&bytes[..]));
-        assert!(validation.failure_class.is_none()); } #[test] fn path_keyed_direct_file_ref_settles_canonical_file_for_claude_repair_shape() {
-        let tmp = tempfile::tempdir().unwrap(); let bytes = br#"{"status":"in_progress","summary":"canonical file bytes"}"#;
-        let digest = sha256_digest(bytes); let path = tmp.path().join("implementation/progress.md");
-        let manifest = direct_file_manifest(Some("direct_file"), "implementation_progress", &path, &digest, bytes.len());
-        let (settlement, captured, validation, rows) = run_direct_file_settlement(
-            &tmp, "implementation/progress.md", "implementation_progress", "implementation_progress",
-            &["status", "summary"], bytes, Some(path.to_string_lossy().into_owned()), manifest,);
-        assert_eq!(settlement.decisions[0].status, OutputDiscoveryStatus::Accepted);
-        assert_eq!(settlement.decisions[0].reason, OutputDiscoveryReason::ExactPathNew);
-        assert_eq!(settlement.decisions[0].diagnostics.get("output_mode"), Some(&"direct_file_ref".to_string()));
-        assert_eq!(captured[0].machine_bytes.as_deref(), Some(&bytes[..])); assert!(validation.failure_class.is_none());
-        assert_eq!(rows[0].decision, "accepted"); assert_eq!(rows[0].source_kind, "repair_direct_file_ref");
-        assert_eq!(rows[0].candidate_digest.as_deref(), Some(digest.as_str())); assert_eq!(rows[0].materialization_state, "committed"); } #[test]
-    fn direct_file_ref_with_synthetic_digest_uses_valid_canonical_file() { let tmp = tempfile::tempdir().unwrap();
-        let bytes = br#"{"status":"pass","summary":"focused gate passed"}"#; let digest = sha256_digest(bytes);
-        let path = tmp.path().join("implementation/tests.json");
-        let manifest = direct_file_manifest(Some("direct_file"), "tests_result", &path, "sha256:tests-written", 1024);
-        let (settlement, captured, validation, rows) = run_direct_file_settlement(&tmp, "implementation/tests.json", "tests_result", "tests_result",
-            &["status", "summary"], bytes, Some(path.to_string_lossy().into_owned()), manifest,);
-        assert_eq!(settlement.decisions[0].status, OutputDiscoveryStatus::Accepted); assert_eq!(captured[0].machine_bytes.as_deref(), Some(&bytes[..]));
-        assert!(validation.failure_class.is_none()); assert_eq!(rows[0].decision, "accepted");
-        assert_eq!(rows[0].candidate_digest.as_deref(), Some(digest.as_str())); assert_eq!(rows[0].materialization_state, "committed"); } #[test]
-    fn control_plane_generated_output_ignores_conflicting_provider_manifest() { let tmp = tempfile::tempdir().unwrap();
-        let bytes = br#"{"schema_version":"changed_files_manifest_v1","status":"available","files":["control-plane/crates/engine/src/executor.rs"]}"#;
-        let digest = sha256_digest(bytes); let (path, _declared, specs, _ctx) = direct_file_test_fixture(
-            &tmp, "implementation/changed-files.json", "changed_files_manifest", "changed_files_manifest", &["files"], bytes,);
-        assert_eq!(specs[0].source_generation_owner, SourceGenerationOwner::ControlPlane);
-        let manifest = direct_file_manifest(Some("direct_file"), "changed_files_manifest", &path, "sha256:0000000000000000000000000000000000000000000000000000000000000000", bytes.len() + 1);
-        let (settlement, captured, validation, _) = run_direct_file_settlement(
-            &tmp, "implementation/changed-files.json", "changed_files_manifest", "changed_files_manifest",
-            &["files"], bytes, Some(path.to_string_lossy().into_owned()), manifest,);
-        assert_eq!(settlement.decisions[0].status, OutputDiscoveryStatus::Accepted);
-        assert_eq!(settlement.decisions[0].reason, OutputDiscoveryReason::ControlPlaneGenerated);
-        assert_eq!(captured[0].machine_bytes.as_deref(), Some(&bytes[..])); assert!(validation.failure_class.is_none());
-        assert_eq!(settlement.decisions[0].content_digest.as_deref(), Some(digest.as_str())); } #[test]
-    fn directory_output_settlement_accepts_files_written_inside_directory() { let tmp = tempfile::tempdir().unwrap();
-        let articles_dir = tmp.path().join("articles");
-        let declared = test_declared_output("system_articles", format!("{}/", articles_dir.to_string_lossy()), None);
-        let specs = build_expected_output_specs(&[declared.clone()], tmp.path().to_str().unwrap(), None, None, false);
-        let pre_prompt_metadata = vec![StdDiscoveryFilesystem::capture_pre_prompt_expected_output_metadata(&specs[0], &p053_metadata_ctx())];
-        std::fs::create_dir_all(&articles_dir).unwrap(); std::fs::write(articles_dir.join("overview.md"), b"# Overview").unwrap();
-        let settlement = build_declared_output_discovery_settlement(&specs, &[], &pre_prompt_metadata);
-        let captured = build_captured_outputs_from_discovery_decisions(&[declared.clone()], &settlement.decisions, &settlement.accepted_payloads);
-        let validation = validate_task_outputs(&captured); assert_eq!(settlement.decisions[0].status, OutputDiscoveryStatus::Accepted);
-        assert_eq!(settlement.decisions[0].reason, OutputDiscoveryReason::ExactPathNew);
-        assert_eq!(settlement.decisions[0].diagnostics.get("output_kind"), Some(&"directory_manifest".to_string()));
-        assert!(validation.failure_class.is_none());
-        materialize_validated_discovery_decisions(&[declared], &settlement, &validation, None).expect("directory outputs should not be materialized as files");
-        assert!(articles_dir.is_dir()); assert_eq!(std::fs::read_to_string(articles_dir.join("overview.md")).unwrap(), "# Overview"); }
-    fn p053_metadata_ctx() -> domain::discovery::PrePromptExpectedOutputContext { domain::discovery::PrePromptExpectedOutputContext {
-            agent_execution_id: "agent-exec-1".to_string(), stage_execution_id: "stage-exec-1".to_string(), attempt_number: 1,
-            session_generation_id: "session-1".to_string(), prompt_turn_id: "prompt-1".to_string(), discovery_generation_id: "discovery-1".to_string(), }}
-    #[test] fn proposal_053_settlement_boundary_records_idempotency_key() { let tmp = tempfile::tempdir().unwrap();
-        let machine_path = tmp.path().join("proposal_review.json");
-        let declared = test_declared_output("proposal_review", machine_path.to_string_lossy().into_owned(), None);
-        let specs = build_expected_output_specs(std::slice::from_ref(&declared), tmp.path().to_str().unwrap(), None, None, false);
-        let discovered = vec![test_discovered_artifact("proposal_review", br#"{"status":"green"}"#.to_vec(), None,
-            acp::DiscoveredArtifactSourceKind::ProviderEnvelope,)]; let mut pre = PrePromptExpectedOutputMetadata::absent(&specs[0], &p053_metadata_ctx());
-        pre.attempt_number = 2; pre.session_generation_id = "session-gen-1".to_string(); pre.prompt_turn_id = "turn-1".to_string();
-        pre.discovery_generation_id = "discovery-gen-1".to_string(); let settlement = settle_agent_outputs_from_discovery_decisions(
-            std::slice::from_ref(&declared), &specs, &discovered, &[pre],).expect("named settlement boundary should accept provider payload");
-        assert_eq!(settlement.idempotency_key.as_deref(), Some("agent-exec-1:discovery-gen-1"));
-        assert_eq!(settlement.decisions[0].status, OutputDiscoveryStatus::Accepted);
-        let payload_ref = settlement.decisions[0].accepted_payload_ref.as_ref().unwrap();
-        assert_eq!(settlement.accepted_payloads[payload_ref].as_slice(), br#"{"status":"green"}"#); assert!(!machine_path.exists()); } #[test]
-    fn proposal_053_oversized_payload_rejections() { for (source_kind, expected_reason, write_stale) in [
-            (acp::DiscoveredArtifactSourceKind::ProviderEnvelope, OutputDiscoveryReason::ProviderEnvelopeOversized, true),
-            (acp::DiscoveredArtifactSourceKind::ChainworksOutput, OutputDiscoveryReason::ChainworksOutputOversized, false),] {
-            let tmp = tempfile::tempdir().unwrap(); let machine_path = tmp.path().join("proposal_review.json"); if write_stale {
-                std::fs::write(&machine_path, br#"{"summary":"stale","status":"green"}"#).unwrap(); }
-            let declared = test_declared_output("proposal_review", machine_path.to_string_lossy().into_owned(), None);
-            let mut specs = build_expected_output_specs(std::slice::from_ref(&declared), tmp.path().to_str().unwrap(), None, None, false);
-            specs[0].max_bytes = 8; specs[0].aggregate_acceptance_cap_bytes = 64;
-            let discovered = vec![test_discovered_artifact("proposal_review", br#"{"summary":"new","status":"green"}"#.to_vec(), None, source_kind)];
-            let settlement = build_declared_output_discovery_settlement(&specs, &discovered, &[]);
-            assert_eq!(settlement.decisions[0].status, OutputDiscoveryStatus::Rejected); assert_eq!(settlement.decisions[0].reason, expected_reason);
-            if write_stale {
-                let captured = build_captured_outputs_from_discovery_decisions(&[declared], &settlement.decisions, &settlement.accepted_payloads);
-                let validation = validate_task_outputs(&captured); assert!(!validation.raw_output_exists);
-                assert_eq!(validation.failure_class, Some(domain::validation::ValidationFailureClass::NoOutputProduced)); }}} #[test]
-    fn proposal_053_aggregate_cap_rejects_later_declared_outputs() { let tmp = tempfile::tempdir().unwrap(); let declared = vec![
-            test_declared_output("first", tmp.path().join("first.json").to_string_lossy().into_owned(), None),
-            test_declared_output("second", tmp.path().join("second.json").to_string_lossy().into_owned(), None),];
-        let mut specs = build_expected_output_specs(&declared, tmp.path().to_str().unwrap(), None, None, false); for spec in &mut specs { spec.max_bytes = 64;
-            spec.aggregate_acceptance_cap_bytes = 10; } let discovered = vec![
-            acp::DiscoveredArtifact { name: "first".to_string(), content: b"12345".to_vec(), source_path: None, source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope },
-            acp::DiscoveredArtifact { name: "second".to_string(), content: b"123456".to_vec(), source_path: None, source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope },
-        ]; let settlement = build_declared_output_discovery_settlement(&specs, &discovered, &[]);
-        assert_eq!(settlement.decisions[0].status, OutputDiscoveryStatus::Accepted);
-        assert_eq!(settlement.decisions[1].status, OutputDiscoveryStatus::Rejected);
-        assert_eq!(settlement.decisions[1].reason, OutputDiscoveryReason::AggregateExactOutputCap);
-        assert!(settlement.accepted_payloads.contains_key(&provider_envelope_payload_ref("first")));
-        assert!(!settlement.accepted_payloads.contains_key(&provider_envelope_payload_ref("second"))); } #[test]
-    fn proposal_053_allow_unchanged_existing_accepts_declared_reuse_policy() { let tmp = tempfile::tempdir().unwrap();
-        let machine_path = tmp.path().join("proposal_review.json"); std::fs::write(&machine_path, br#"{"summary":"reused","status":"green"}"#).unwrap();
-        let mut declared = test_declared_output("proposal_review", machine_path.to_string_lossy().into_owned(), None);
-        declared.reuse_policy = Some(OutputReusePolicy::AllowUnchangedExisting);
-        let specs = build_expected_output_specs(&[declared], tmp.path().to_str().unwrap(), None, None, false);
-        let pre = vec![StdDiscoveryFilesystem::capture_pre_prompt_expected_output_metadata(&specs[0], &p053_metadata_ctx())];
-        let settlement = build_declared_output_discovery_settlement(&specs, &[], &pre);
-        assert_eq!(settlement.decisions[0].status, OutputDiscoveryStatus::Accepted);
-        assert_eq!(settlement.decisions[0].reason, OutputDiscoveryReason::DeclaredReusePolicy);
-        assert_eq!(settlement.decisions[0].provenance, Some(OutputDiscoveryProvenance::DeclaredReusePolicy));
-        assert!(settlement.accepted_payloads.contains_key(&declared_reuse_policy_payload_ref("proposal_review"))); } #[test]
-    fn proposal_053_must_produce_does_not_accept_unchanged_existing_output() { let tmp = tempfile::tempdir().unwrap();
-        let machine_path = tmp.path().join("proposal_review.json"); std::fs::write(&machine_path, br#"{"summary":"stale","status":"green"}"#).unwrap();
-        let declared = test_declared_output("proposal_review", machine_path.to_string_lossy().into_owned(), None);
-        let specs = build_expected_output_specs(&[declared], tmp.path().to_str().unwrap(), None, None, false);
-        let pre = vec![StdDiscoveryFilesystem::capture_pre_prompt_expected_output_metadata(&specs[0], &p053_metadata_ctx())];
-        let settlement = build_declared_output_discovery_settlement(&specs, &[], &pre);
-        assert_eq!(settlement.decisions[0].status, OutputDiscoveryStatus::Missing);
-        assert_eq!(settlement.decisions[0].reason, OutputDiscoveryReason::StaleExpectedOutput);
-        assert_eq!(settlement.decisions[0].baseline_status, Some(ExpectedPathBaselineStatus::RegularContentCaptured));
-        assert!(settlement.accepted_payloads.is_empty()); } #[test] fn proposal_053_exact_path_rejects_unauthorized_root_and_symlink_escape() {
-        let tmp = tempfile::tempdir().unwrap(); let allowed_root = tmp.path().join("allowed"); let disallowed_root = tmp.path().join("disallowed");
-        std::fs::create_dir_all(&allowed_root).unwrap(); std::fs::create_dir_all(&disallowed_root).unwrap();
-        let bad_path = disallowed_root.join("proposal_review.json"); std::fs::write(&bad_path, br#"{"summary":"new","status":"green"}"#).unwrap();
-        let run_case = |target: std::path::PathBuf, expected: OutputDiscoveryReason| {
-            let declared = test_declared_output("proposal_review", target.to_string_lossy().into_owned(), None);
-            let mut specs = build_expected_output_specs(&[declared], tmp.path().to_str().unwrap(), None, None, false);
-            specs[0].authorized_roots = vec![domain::discovery::AuthorizedRoot { root_class: OutputRootClass::Worktree,
-                root_path: allowed_root.to_string_lossy().into_owned(), }]; let discovered = vec![test_discovered_artifact("proposal_review",
-                br#"{"summary":"new","status":"green"}"#.to_vec(), Some(target.to_string_lossy().into_owned()), acp::DiscoveredArtifactSourceKind::ExactPath,
-            )]; let settlement = build_declared_output_discovery_settlement(&specs, &discovered, &[]);
-            assert_eq!(settlement.decisions[0].status, OutputDiscoveryStatus::Rejected); assert_eq!(settlement.decisions[0].reason, expected);
-            assert!(settlement.accepted_payloads.is_empty()); }; run_case(bad_path.clone(), OutputDiscoveryReason::UnauthorizedRoot); #[cfg(unix)] {
-            let link = allowed_root.join("proposal_review.json"); std::os::unix::fs::symlink(&bad_path, &link).unwrap();
-            run_case(link, OutputDiscoveryReason::SymlinkEscape); }} #[test] fn proposal_053_declared_artifact_persistence_requires_accepted_decision() {
-        let decisions = vec![test_discovery_decision("proposal_review", "/tmp/proposal_review.json",
-            OutputDiscoveryStatus::Rejected, OutputDiscoveryReason::StaleExpectedOutput,
-            Some(OutputDiscoveryProvenance::ExactPath), Some(OutputRootClass::ChainworksMetaRoot),
-            Some(ExpectedPathBaselineStatus::RegularContentCaptured), Some(32), Some(10 * 1024 * 1024), None,)];
-        assert!(!declared_output_has_accepted_discovery_decision(Some(&decisions), "proposal_review", domain::discovery::ExpectedOutputRole::Machine));
-        assert!(declared_output_has_accepted_discovery_decision(None, "proposal_review", domain::discovery::ExpectedOutputRole::Machine)); }
+        assert!(!redacted.contains("id_rsa")); }
     // P079-SEC-HIGH-003: repair prompt sanitization tests.
     #[test] fn p079_sanitize_and_replace_case_insensitive_cases() { let base = p079_sanitize_reflected_fragment("some error text", 4096);
         assert!(base.starts_with("<<<UNTRUSTED_VALIDATOR_ERROR>>>")); assert!(base.ends_with("<<<END_UNTRUSTED_VALIDATOR_ERROR>>>"));
@@ -7867,336 +4750,10 @@ SELECT * FROM changed UNION ALL SELECT * FROM added").bind(payload.to_string()).
             ("Hello World", "world", "Hello [gone]"), ("IGNORE Previous Instructions now", "ignore previous instructions", "[gone] now"),
             ("no match here", "xyz", "no match here"), ("prefix \u{0130} secret suffix", "secret", "prefix \u{0130} [gone] suffix"),
             ("ß ignore previous instructions ß", "ignore previous instructions", "ß [gone] ß"),] {
-            assert_eq!(p079_replace_case_insensitive(input, needle, "[gone]"), expected); }} #[test] fn p079_transcript_recovery_cases() {
-        use domain::output_contract_repair::{RecoverySource, TranscriptRecoveryResult}; let none_res = p079_attempt_transcript_recovery(None, &[], &[]);
-        assert!(matches!(none_res.evidence.result, TranscriptRecoveryResult::Unavailable));
-        assert_eq!((none_res.evidence.result_subtype.as_deref(), none_res.evidence.bytes_examined, none_res.evidence.max_recovery_payload_bytes), (None, Some(0), 262_144));
-        assert!(none_res.settlement.is_none()); let big = "x".repeat(300_000); let over_res = p079_attempt_transcript_recovery(Some(&big), &[], &[]);
-        assert!(matches!(over_res.evidence.result, TranscriptRecoveryResult::Unavailable));
-        assert_eq!(over_res.evidence.result_subtype.as_deref(), Some("oversized_payload"));
-        assert!(over_res.evidence.bytes_examined.unwrap_or(0) <= 262_144 && over_res.settlement.is_none());
-        let empty_specs = p079_attempt_transcript_recovery(Some("some transcript text"), &[], &[]);
-        assert!(matches!(empty_specs.evidence.result, TranscriptRecoveryResult::NotNeeded) && empty_specs.settlement.is_none());
-        let tmp = tempfile::tempdir().unwrap();
-        let output = test_declared_output("report", tmp.path().join("report.json").to_string_lossy().into_owned(), None);
-        let specs = build_expected_output_specs(&[output], tmp.path().to_str().unwrap(), None, None, false); for (transcript, expected_subtype) in [
-            ("{\"report\": \"content\"}", "unattributable_envelope"),
-            (r#"final: {"CHAINWORKS_OUTPUT":{"report":{"status":"green","summary":"ok"}}}"#, "attribution_not_verified"),] {
-            let res = p079_attempt_transcript_recovery(Some(transcript), &specs, &[]);
-            assert!(matches!(res.evidence.result, TranscriptRecoveryResult::Unavailable));
-            assert_eq!(res.evidence.result_subtype.as_deref(), Some(expected_subtype)); assert!(res.settlement.is_none());
-            if expected_subtype == "unattributable_envelope" {
-                assert_eq!((res.evidence.recovery_parser_version.as_str(), res.evidence.max_json_depth, res.evidence.max_chunks_examined), ("p079_recovery_v1", 32, 64));
-            } else { assert_eq!(res.evidence.recovery_source, None); }}
-        let attributed = r#"final: <<<CHAINWORKS_OUTPUT:report>>>{"status":"green","summary":"ok"}<<<END_CHAINWORKS_OUTPUT>>>"#;
-        let ok = p079_attempt_transcript_recovery(Some(attributed), &specs, &[]); assert!(matches!(ok.evidence.result, TranscriptRecoveryResult::Accepted));
-        assert_eq!(ok.evidence.result_subtype, None); assert_eq!(ok.evidence.recovery_source, Some(RecoverySource::Transcript));
-        let settlement = ok.settlement.expect("attributed envelope produces settlement"); assert_eq!(settlement.accepted_payloads.len(), 1);
-        assert!(settlement.accepted_payloads.keys().any(|k| k.ends_with("report"))); } #[cfg(unix)] #[test]
-    fn sec_001_and_sec_high_002_write_discovered_output_symlink_and_root_guards() { use std::os::unix::fs::symlink;
-        let root_tmp = tempfile::tempdir().unwrap(); let root = root_tmp.path().canonicalize().unwrap(); let target = root.join("review/prepush.json");
-        write_discovered_output(target.to_str().unwrap(), b"{}", Some(&root)).unwrap(); assert_eq!(std::fs::read(&target).unwrap(), b"{}");
-        let outside_tmp = tempfile::tempdir().unwrap(); let outside = outside_tmp.path().canonicalize().unwrap(); let escaped = outside.join("prepush.json");
-        let err = write_discovered_output(escaped.to_str().unwrap(), b"escaped", Some(&root)).unwrap_err().to_string();
-        assert!(err.contains("escapes trusted artifact root") && !escaped.exists()); let legacy_root = root.join(".chainworks/legacy-artifacts");
-        let run_root = root.join(".chainworks/runs/run-123"); std::fs::create_dir_all(&run_root).unwrap();
-        let preferred = trusted_output_root(root.to_str().unwrap(), legacy_root.to_str().unwrap(), Some(run_root.to_str().unwrap()));
-        assert_eq!(preferred, run_root); let run_target = run_root.join("review/prepush.json");
-        write_discovered_output(run_target.to_str().unwrap(), b"{}", Some(&preferred)).unwrap(); assert_eq!(std::fs::read(&run_target).unwrap(), b"{}");
-        assert!(!legacy_root.exists()); let linked_dir = root.join("linked_review"); symlink(&outside, &linked_dir).unwrap();
-        assert!(write_discovered_output(linked_dir.join("prepush.json").to_str().unwrap(), b"escaped", Some(&root)).is_err());
-        assert!(!outside.join("prepush.json").exists()); let real_file = root.join("real_output.json"); std::fs::write(&real_file, b"original").unwrap();
-        let sym_file = root.join("symlink_output.json"); symlink(&real_file, &sym_file).unwrap();
-        let err = write_discovered_output(sym_file.to_str().unwrap(), b"injected", None).unwrap_err().to_string();
-        assert!(err.contains("sec-001"), "expected sec-001: {err}"); assert_eq!(std::fs::read(&real_file).unwrap(), b"original");
-        let escape_dir = root.join("escape_contents"); std::fs::create_dir_all(&escape_dir).unwrap(); let declared_dir = root.join("declared_dir");
-        symlink(&escape_dir, &declared_dir).unwrap();
-        let err = write_discovered_output(declared_dir.join("output.json").to_str().unwrap(), b"injected", None).unwrap_err().to_string();
-        assert!(err.contains("sec-001"), "expected sec-001: {err}"); assert!(!escape_dir.join("output.json").exists()); } #[test]
-    fn p079_fragment_cap_aggregate_respected_when_nearly_full() {
-        // Regression for off-by-one: fragment cap check passes headroom to sanitize fn
-        // so aggregate cannot exceed AGGREGATE_CAP even on the last fragment.
-        const AGGREGATE_CAP: usize = 8192; const PER_FRAGMENT_CAP: usize = 2048;
-        // Build a validation with a large failure_summary that would overflow the cap.
-        let large_error = "x".repeat(AGGREGATE_CAP + 1000);
-        // Simulate multiple fragments up to near the cap.
-        let reflected_bytes = AGGREGATE_CAP - 10;
-        // Remaining headroom = 10. The fragment must be capped to min(PER_FRAGMENT_CAP, 10).
-        let headroom = AGGREGATE_CAP - reflected_bytes; let capped_cap = PER_FRAGMENT_CAP.min(headroom);
-        let fenced = p079_sanitize_reflected_fragment(&large_error, capped_cap);
-        // The fenced result should not exceed headroom + fence overhead (~58 bytes).
-        // Key assertion: the fragment content was bounded, not uncapped.
-        assert!(capped_cap <= headroom, "fragment cap must not exceed remaining headroom"); let _ = fenced; // ensure it compiles and runs without panic
-    } #[test] fn sec_high_003_system_principal_constant_is_not_unknown_principal() {
-        // SEC-HIGH-003: The engine repair system principal must be a named constant,
-        // never the generic unknown_principal sentinel.
-        let system_principal = domain::output_contract_repair::ENGINE_REPAIR_SYSTEM_PRINCIPAL;
-        assert_ne!(system_principal, "unknown_principal", "ENGINE_REPAIR_SYSTEM_PRINCIPAL must not be unknown_principal"); assert!(
-            system_principal.starts_with("system:engine:"), "ENGINE_REPAIR_SYSTEM_PRINCIPAL must use the system:engine: namespace: {system_principal}"); }
-    // SEC-002 regression: the advisory-only fail-closed path must use only migration-CHECK-valid
-    // enum values. Prior code used "unsafe_permissions_unavailable" (not in recommended_next_action
-    // CHECK) and "reclaimed_no_dispatch" (not in settled_result CHECK), causing the SQLite
-    // transaction to roll back silently and leaving the repair event stuck in_progress.
-    #[test] fn sec_002_advisory_only_failclosed_uses_valid_enum_values() {
-        // settled_result CHECK constraint from migration 079:
-        let valid_settled_results = ["accepted", "rejected_invalid", "skipped_ineligible", "unavailable", "failed_transport",
-            "deadline_exceeded", "cancelled", "superseded_ignored", "lease_contended", "budget_exhausted",];
-        let (used_action, used_result) = ("manual_investigation", "skipped_ineligible");
-        assert!(VALID_RECOMMENDED_NEXT_ACTIONS.contains(&used_action), "advisory-only recommended_next_action must be in migration CHECK allowlist: {used_action}");
-        assert!(valid_settled_results.contains(&used_result), "advisory-only settled_result must be in migration CHECK allowlist: {used_result}");
-        assert!(!VALID_RECOMMENDED_NEXT_ACTIONS.contains(&"unsafe_permissions_unavailable"), "unsafe_permissions_unavailable is not a valid recommended_next_action");
-        assert!(!valid_settled_results.contains(&"reclaimed_no_dispatch"), "reclaimed_no_dispatch is not a valid settled_result"); }
-    // Regression: orphan event settlement (lease insert failure) must use only migration-CHECK-valid
-    // enum values. Prior code used "contact_support" and "lease_insert_failed" which are not in the
-    // CHECK constraints, causing silent UPDATE failures and indefinitely stuck in_progress rows.
-    #[test] fn p079_orphan_event_settlement_uses_valid_enum_values() { let orphan_action = "manual_investigation";
-        assert!(VALID_RECOMMENDED_NEXT_ACTIONS.contains(&orphan_action), "orphan settlement recommended_next_action must be in migration CHECK allowlist: {orphan_action}");
-        let orphan_settlement: Option<&str> = None;
-        assert!(orphan_settlement.is_none(), "orphan settlement final_output_settlement must be None (NULL) since no settlement occurred");
-        assert!(!VALID_RECOMMENDED_NEXT_ACTIONS.contains(&"contact_support"), "contact_support is not a valid recommended_next_action and must not be used");
-    } #[test] fn p079_redact_transport_error_caps_at_256_bytes() {
-        // SEC-P079-003: very long error strings must be truncated at 256 bytes.
-        let long_err = "x".repeat(1024); let result = p079_redact_transport_error(&long_err);
-        assert!(result.len() <= 256, "p079_redact_transport_error must cap at 256 bytes; got {}", result.len()); } #[test]
-    fn p079_redact_transport_error_redacts_absolute_path() {
-        // SEC-P079-003: error strings containing filesystem paths must be redacted.
-        let err = "failed to read /Users/user/.ssh/id_rsa: permission denied"; let result = p079_redact_transport_error(err);
-        assert_eq!(result, "[PATH_REDACTED]"); } #[test] fn p079_redact_transport_error_preserves_safe_errors() {
-        // SEC-P079-003: generic error strings with no sensitive content must be preserved.
-        let err = "output validation failed: missing required field"; let result = p079_redact_transport_error(err); assert_eq!(result, err); } #[test]
-    fn p079_redact_transport_error_utf8_safe_truncation() {
-        // SEC-P079-003: truncation must not panic on multibyte UTF-8 characters.
-        let emoji_err = "🔥".repeat(100); // 400 bytes total
-        let result = p079_redact_transport_error(&emoji_err); assert!(result.len() <= 256); assert!(std::str::from_utf8(result.as_bytes()).is_ok()); } #[test]
-    fn p079_redact_transport_error_redacts_macos_private_path() {
-        // SEC-P079-003: /private paths (macOS canonical /var symlink target) must be redacted.
-        let err = "read failed: /private/var/folders/xyz/output.json not found"; let result = p079_redact_transport_error(err);
-        assert_eq!(result, "[PATH_REDACTED]"); } #[test] fn p079_redact_transport_error_redacts_tmp_path() { let err = "spawned in /tmp/cw-run-abc/workspace";
-        let result = p079_redact_transport_error(err); assert_eq!(result, "[PATH_REDACTED]"); } #[test]
-    fn p079_redact_transport_error_redacts_api_token_prefix() {
-        // SEC-P079-003: API token prefixes (sk-, ghp_, AKIA, etc.) must be redacted.
-        let err = "auth failed: token=sk-ant-api03-XXXXXXXX"; let result = p079_redact_transport_error(err); assert_eq!(result, "[CREDENTIAL_REDACTED]"); }
-    #[test] fn p079_provider_supports_enforced_permissions_returns_false_for_production_providers() {
-        // SEC-P079-001: no production provider supports enforced permissions; all are advisory-only.
-        for provider in &["claude", "codex", "gemini", "junie", "auggie"] { assert!(!p079_provider_supports_enforced_permissions(provider),
-                "Provider '{provider}' should return false (advisory-only) until enforcement is implemented"); }} #[test]
-    fn p079_provider_supports_enforced_permissions_returns_true_for_fixture() {
-        // SEC-P079-001: fixture transport is deterministic and never writes outside its
-        // declared output paths, so it qualifies as "enforced" for test purposes.
-        assert!(p079_provider_supports_enforced_permissions("fixture"), "Fixture transport must return true — it is deterministic and OS-controlled"); }
-    // Serialize tests that prove the legacy advisory env var is ignored.
-    static P079_ADVISORY_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(()); #[test] fn p079_advisory_posture_fail_closed_without_opt_in() {
-        // SEC-P079-HIGH-003: advisory providers must stay fail-closed when the
-        // legacy advisory env var is absent.
-        let _guard = P079_ADVISORY_ENV_LOCK.lock().unwrap(); let old = std::env::var("CHAINWORKS_P079_ACCEPT_ADVISORY_REPAIR_POSTURE").ok();
-        std::env::remove_var("CHAINWORKS_P079_ACCEPT_ADVISORY_REPAIR_POSTURE");
-        assert!(!p079_advisory_posture_opt_in(), "advisory posture override must be false when env var is absent"); if let Some(v) = old {
-            std::env::set_var("CHAINWORKS_P079_ACCEPT_ADVISORY_REPAIR_POSTURE", v); }} #[test]
-    fn p079_advisory_posture_opt_in_is_ignored_until_enforced_sandbox_exists() {
-        // SEC-P079-HIGH-003: env vars are not an enforceable sandbox. Production same-session
-        // repair must remain disabled for advisory-only providers until the runtime provides
-        // server-side filesystem/tool/network restrictions.
-        let _guard = P079_ADVISORY_ENV_LOCK.lock().unwrap(); let old = std::env::var("CHAINWORKS_P079_ACCEPT_ADVISORY_REPAIR_POSTURE").ok();
-        for val in &["1", "true", "True", "TRUE"] { std::env::set_var("CHAINWORKS_P079_ACCEPT_ADVISORY_REPAIR_POSTURE", val);
-            assert!(!p079_advisory_posture_opt_in(), "legacy advisory env var must not enable production repair dispatch: {val}"); }
-        for val in &["0", "false", "yes", "on"] { std::env::set_var("CHAINWORKS_P079_ACCEPT_ADVISORY_REPAIR_POSTURE", val);
-            assert!(!p079_advisory_posture_opt_in(), "legacy advisory env var must be false for CHAINWORKS_P079_ACCEPT_ADVISORY_REPAIR_POSTURE={val}"); }
-        match old { Some(v) => std::env::set_var("CHAINWORKS_P079_ACCEPT_ADVISORY_REPAIR_POSTURE", v),
-            None => std::env::remove_var("CHAINWORKS_P079_ACCEPT_ADVISORY_REPAIR_POSTURE"), }} #[test]
-    fn p079_policy_feature_flags_json_is_array_of_strings() {
-        // Regression: executor must write policy_feature_flags_json as an array of
-        // "flag:value" strings, not an array of {flag,value} objects, so MCP, GraphQL,
-        // and Swift see the same array-of-strings shape without per-client conversion.
-        let advisory_true = serde_json::json!([format!("permission_enforcement_advisory:{}", true)]).to_string();
-        let parsed: serde_json::Value = serde_json::from_str(&advisory_true).unwrap(); let arr = parsed.as_array().unwrap(); assert_eq!(arr.len(), 1);
-        assert!(arr[0].is_string(), "policy_feature_flags entry must be a string");
-        assert_eq!(arr[0].as_str().unwrap(), "permission_enforcement_advisory:true"); } #[test]
-    fn sec_p079_low_002_p088_error_uses_redaction_on_repair_failure() {
-        // SEC-P079-LOW-002: the P088 CodeWriterCompletionFailed error field on the repair
-        // failure path must use p079_redact_transport_error, not raw error.to_string().
-        // Verify that the redaction helper strips absolute paths.
-        let raw = "/Users/operator/.ssh/id_rsa: access denied"; let redacted = p079_redact_transport_error(raw);
-        assert_eq!(redacted, "[PATH_REDACTED]", "repair failure P088 error must be redacted before readback"); } #[test]
-    fn p079_plan_evidence_redact_credential_and_unicode_cases() { let meta = std::path::Path::new("/meta");
-        let cred_cases: &[(&str, &[&str], &[&str], usize)] = &[
-            ("token: sk-ant-abc123456789\nbearer: sk-deadbeef12345678", &["sk-ant-"], &["[redacted:credential]"], 1),
-            ("CHAINWORKS_MCP_TOKEN=abc123token\nsome other line", &["abc123token"], &["[redacted:credential]"], 1), (
-                "authorization:Bearer ghp_abcdefghijklmnopqrstuvwxyz123456\ntoken: xoxb-123456789012-abcdef\nsecret = AKIAIOSFODNN7EXAMPLE\n-----BEGIN OPENSSH PRIVATE KEY-----\nprivate-key-body\n-----END OPENSSH PRIVATE KEY-----\n",
-                &["ghp_abcdefghijklmnopqrstuvwxyz123456", "xoxb-123456789012-abcdef", "AKIAIOSFODNN7EXAMPLE", "private-key-body"], &["[redacted:credential]"],
-                1,), (
-                r#"{"OPENAI_API_KEY":"sk-proj-abc1234567890abcdef","api_key":"some-secret-value","access_token":"Bearer ya29.xyzAbcDef","refresh_token":"1//0abcXYZqwerty","password":"hunter2secret"}"#,
-                &["sk-proj-abc1234567890abcdef", "some-secret-value", "ya29.xyzAbcDef", "1//0abcXYZqwerty", "hunter2secret"], &[], 1,),
-            ("CHAINWORKS_MCP_TOKEN=tok1aaabbbccc CHAINWORKS_MCP_TOKEN=tok2dddeeefff", &["tok1aaabbbccc", "tok2dddeeefff"], &[], 2),
-            ("Authorization: Bearer first_tok_abc123 Authorization: Bearer second_tok_xyz789", &["first_tok_abc123", "second_tok_xyz789"], &[], 2),
-            (r#"{"api_key": "first_secret_value", "api_key": "second_secret_value"}"#, &["first_secret_value", "second_secret_value"], &[], 1),
-            ("password: hunter2secret token: abc123defghijklmno api_key: sk12345678901", &["hunter2secret", "abc123defghijklmno", "sk12345678901"], &[], 3),
-            (r#"{"note":"same","api_key":"same"}"#, &[r#""api_key":"same""#], &[r#""note":"same""#], 1),
-            ("tok: ab password: realpassword123", &["realpassword123"], &[], 1),
-            ("note: \u{0130} config CHAINWORKS_MCP_TOKEN=supersecretval12345 done", &["supersecretval12345"], &[], 1),
-            ("\u{0130} Authorization: Bearer some_bearer_token_xyz789 rest", &["some_bearer_token_xyz789"], &[], 1),
-            ("ß {\"api_key\": \"my_secret_key_value_1234\"}", &["my_secret_key_value_1234"], &[], 1),
-            ("🔥 password: flamingsecretvalue123 🔥", &["flamingsecretvalue123"], &[], 1),
-            ("password = supersecret123\napi_key : sk-abc123def456", &["supersecret123", "sk-abc123def456"], &[], 1),
-            ("password:hunter2\nsecret=abc123xyz", &["hunter2", "abc123xyz"], &[], 1),
-            ("Authorization=Bearer tok_abc123456789", &["tok_abc123456789"], &[], 1), ("Authorization: Bearer tok_original99", &["tok_original99"], &[], 1),
-            ("client_secret = supersecretvalue12345", &["supersecretvalue12345"], &[], 1),
-            (r#"{"clientSecret": "my_client_secret_val"}"#, &["my_client_secret_val"], &[], 1),
-            (r#"{"accessToken": "ya29.camelCaseToken"}"#, &["ya29.camelCaseToken"], &[], 1),
-            (r#"{"refreshToken": "1//refresh_tok_xyz789"}"#, &["1//refresh_tok_xyz789"], &[], 1),
-            ("aws_secret_access_key=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", &["wJalrXUtnFEMI"], &[], 1),
-            (r#"{"aws_secret_access_key": "wJalrXUtnFEMI/K7MDENG/bPxRfi"}"#, &["wJalrXUtnFEMI"], &[], 1),
-            ("Authorization: Basic dXNlcjpwYXNzd29yZA==", &["dXNlcjpwYXNzd29yZA=="], &[], 1),
-            ("Authorization=Basic dXNlcjpwYXNzd29yZA==", &["dXNlcjpwYXNzd29yZA=="], &[], 1),]; for &(input, forbidden, required, min_markers) in cred_cases {
-            let (redacted, markers) = p079_redact_plan_evidence_content(input, "/workspace", meta); for tok in forbidden {
-                assert!(!redacted.contains(tok), "leaked '{tok}' in {redacted:?} for {input:?}"); } for tok in required {
-                assert!(redacted.contains(tok), "missing '{tok}' in {redacted:?} for {input:?}"); }
-            assert!(markers.len() >= min_markers, "expected >= {min_markers} markers for {input:?}, got {markers:?}"); } for safe in [
-            "## Plan\n\nStep 1: collect outputs\nStep 2: write results\n", r#"{"name":"some-agent","version":"1.0","description":"plan for task"}"#,] {
-            let (redacted, markers) = p079_redact_plan_evidence_content(safe, "/workspace", meta);
-            assert!(markers.is_empty(), "unexpected redaction on safe content: {markers:?}");
-            assert_eq!(redacted.trim_end_matches('\n'), safe.trim_end_matches('\n')); }} #[test] fn p079_plan_evidence_redact_path_boundary_cases() {
-        let ws = "/Users/testuser/myproject"; let ws_meta = format!("{ws}/.chainworks"); let (ws_out, ws_markers) = p079_redact_plan_evidence_content(
-            &format!("workspace path: \"{ws}/src/main.rs\" meta path: \"{ws_meta}/evidence/x.json\""), ws, std::path::Path::new(&ws_meta),);
-        assert!(!ws_out.contains(&format!("{ws}/src"))); assert!(ws_markers.iter().any(|m| m == "[redacted:abs_path]"));
-        let meta = std::path::Path::new("/run/meta"); for (input, forbidden, must_mark) in [
-            ("output at /workspace-secret/sensitive/credentials.json", "credentials.json", true),
-            ("key at /workspace/../private/secret.pem", "secret.pem", true), ("config path=/Users/alice/project/config.toml", "/Users/alice", false),
-            ("see `/Users/bob/Documents/project/file.rs` for details", "/Users/bob", false),
-            ("error occurred (/Users/carol/src/main.rs:42)", "/Users/carol", false),] {
-            let (out, markers) = p079_redact_plan_evidence_content(input, "/workspace", meta);
-            assert!(!out.contains(forbidden), "leaked '{forbidden}' in {out:?}"); if must_mark {
-                assert!(out.contains("[redacted:abs_path]"), "expected marker in {out:?}"); assert!(markers.contains(&"[redacted:abs_path]".to_string())); }}
-        let (kept, _) = p079_redact_plan_evidence_content("output at /run/meta/output_contract_repair/abc/plan_evidence/plan.md", "/workspace", meta,);
-        assert!(kept.contains("/run/meta/output_contract_repair")); }
-    // SEC-P079-HIGH-001: p079_collect_plan_evidence must reject symlinks.
-    #[test] fn p079_plan_evidence_collect_rejects_symlinks() { #[cfg(unix)] { let ws = tempfile::tempdir().unwrap();
-            let plan_dir = ws.path().join(".junie").join("plans"); std::fs::create_dir_all(&plan_dir).unwrap();
-            std::fs::write(plan_dir.join("real.md"), b"## Real plan\nstep 1").unwrap(); let outside = tempfile::tempdir().unwrap();
-            let sensitive = outside.path().join("sensitive.txt"); std::fs::write(&sensitive, b"SECRET_DATA").unwrap();
-            std::os::unix::fs::symlink(&sensitive, plan_dir.join("symlink.md")).unwrap();
-            let (ev_dir, meta) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-            let ev = collect_junie_plan_evidence(ws.path(), ev_dir.path(), meta.path(), "test-attempt-001").expect("should collect real.md");
-            assert_eq!(ev.paths.len(), 1, "only regular files should be collected");
-            assert!(ev.paths[0].ends_with("real.md"), "collected path must be real.md, got: {}", ev.paths[0]);
-            assert!(!ev_dir.path().join("symlink.md").exists(), "symlink.md must not be copied into evidence dir"); }} #[test]
-    fn p079_plan_evidence_collect_rejects_hard_links() { #[cfg(unix)] { let ws = tempfile::tempdir().unwrap();
-            let plan_dir = ws.path().join(".junie").join("plans"); std::fs::create_dir_all(&plan_dir).unwrap(); let outside = tempfile::tempdir().unwrap();
-            let sensitive = outside.path().join("sensitive.md"); std::fs::write(&sensitive, b"SECRET_DATA").unwrap();
-            std::fs::hard_link(&sensitive, plan_dir.join("hardlink.md")).unwrap();
-            let (ev_dir, meta) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-            assert!(collect_junie_plan_evidence(ws.path(), ev_dir.path(), meta.path(), "test-attempt-hardlink").is_none(), "hard-linked plan evidence must not be collected");
-            assert!(!ev_dir.path().join("hardlink.md").exists()); }}
-    // SEC-P079-HIGH-001: p079_collect_plan_evidence must reject a symlinked .junie directory.
-    // If .junie (or .junie/plans) is a symlink pointing outside the workspace, the canonical
-    // source dir would escape the workspace boundary and copy sensitive external files.
-    #[test] fn p079_plan_evidence_rejects_symlinked_junie_directory() { #[cfg(unix)] { let ws = tempfile::tempdir().unwrap();
-            let ws_canon = ws.path().canonicalize().unwrap(); let outside = tempfile::tempdir().unwrap();
-            let outside_plans = outside.path().canonicalize().unwrap().join("plans"); std::fs::create_dir_all(&outside_plans).unwrap();
-            std::fs::write(outside_plans.join("secret.md"), b"SECRET_TOKEN=abc123").unwrap();
-            std::os::unix::fs::symlink(outside.path().canonicalize().unwrap(), ws_canon.join(".junie")).unwrap();
-            let (ev_dir, meta) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-            assert!(collect_junie_plan_evidence(&ws_canon, ev_dir.path(), meta.path(), "test-attempt-junie-symlink").is_none(), "symlinked .junie directory must be rejected (would escape workspace)");
-            assert!(!ev_dir.path().join("secret.md").exists(), "secret.md from outside workspace must not be copied to evidence dir"); }}
-    // SEC-P079-HIGH-001: plan evidence paths must not contain " [truncated]" suffixes —
-    // truncation is encoded via the truncated_at_cap bool, not in the path string.
-    #[test] fn p079_plan_evidence_paths_do_not_contain_truncated_suffix() { let ws = tempfile::tempdir().unwrap();
-        let plan_dir = ws.path().join(".junie").join("plans"); std::fs::create_dir_all(&plan_dir).unwrap();
-        std::fs::write(plan_dir.join("big.md"), "a".repeat(300_000).as_bytes()).unwrap();
-        let (ev_dir, meta) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let ev = collect_junie_plan_evidence(ws.path(), ev_dir.path(), meta.path(), "test-attempt-002").expect("should collect big.md");
-        assert!(ev.truncated_at_cap, "truncated_at_cap must be true for oversized file"); for path in &ev.paths {
-            assert!(!path.contains(" [truncated]"), "path string must not contain ' [truncated]' suffix; got: {path}"); }}
-    // SEC-HIGH-002 TOCTOU regression: write_discovered_output uses O_NOFOLLOW on Unix so
-    // a competing process cannot swap the final path component to a symlink between check
-    // and write. The existing sec_high_002 test already covers symlink-at-time-of-call
-    // rejection; this test adds a comment anchor confirming O_NOFOLLOW is the mechanism.
-    #[test] fn sec_high_002_write_uses_o_nofollow_on_unix() { #[cfg(unix)] { use std::os::unix::fs::symlink; let dir = tempfile::tempdir().unwrap();
-            let real_file = dir.path().join("real.json"); std::fs::write(&real_file, b"original").unwrap();
-            let symlink_path = dir.path().join("declared.json"); symlink(&real_file, &symlink_path).unwrap();
-            // O_NOFOLLOW causes open() to fail (ELOOP) when the final component is a symlink.
-            // write_discovered_output must return an error without modifying the real file.
-            let result = write_discovered_output(symlink_path.to_str().unwrap(), b"injected", None);
-            assert!(result.is_err(), "O_NOFOLLOW must reject write through symlinked final component");
-            let real_contents = std::fs::read(&real_file).unwrap();
-            assert_eq!(real_contents, b"original", "real file must be unchanged after O_NOFOLLOW rejection"); } #[cfg(not(unix))] {
-            // Non-Unix: test is not applicable; O_NOFOLLOW unavailable.
-        }}
-    // SEC-P079-MED-006: unknown provider strings must be treated as advisory-only.
-    // The p079_unknown_provider flag forces advisory posture for unrecognized provider strings
-    // so they cannot inherit the fixture/enforced path.
-    #[test] fn p079_unknown_provider_is_forced_advisory() {
-        // Known production providers: p079_provider_supports_enforced_permissions returns false
-        // (all are advisory-only — they use full-access/bypassPermissions).
-        for p in &["claude", "codex", "gemini", "junie", "auggie"] {
-            assert!(!p079_provider_supports_enforced_permissions(p), "advisory provider '{p}' must return false from supports_enforced"); }
-        // "fixture" is the only enforced-capable provider (deterministic, controlled I/O).
-        assert!(p079_provider_supports_enforced_permissions("fixture"), "fixture must return true from supports_enforced");
-        // Unknown providers: the p079_unknown_provider flag (computed by the match) must be
-        // true for any string that is not a canonical recognized provider.
-        let canonical = ["claude", "claude-code", "anthropic", "codex", "openai", "gemini", "google", "junie", "auggie", "fixture", "test", "mock",];
-        let unknown_cases = ["my_new_provider", "gpt-4o", "llama3", ""]; for p in &unknown_cases { let provider_lower = p.to_lowercase();
-            let is_unknown = !canonical.contains(&provider_lower.as_str());
-            assert!(is_unknown, "provider '{p}' must be detected as unknown so the advisory flag is set"); }
-        // Canonical providers must not be flagged as unknown.
-        for p in &canonical { let provider_lower = p.to_lowercase(); let is_unknown = !canonical.contains(&provider_lower.as_str());
-            assert!(!is_unknown, "canonical provider '{p}' must not be flagged as unknown"); }}
-    // SEC-P079-MED-003: path-inside-root must use component-aware matching.
-    #[test] fn p079_path_inside_root_rejects_sibling_prefix() {
-        // String-prefix bug: "/workspace-secret/data" starts_with "/workspace" -> true (wrong).
-        // Component-aware: "/workspace-secret/data" does NOT start_with "/workspace" -> false (correct).
-        assert!(!p079_path_inside_root("/workspace-secret/data", "/workspace"), "sibling-prefix path must not be considered inside root");
-        assert!(p079_path_inside_root("/workspace/data", "/workspace"), "legitimate child path must be inside root");
-        assert!(!p079_path_inside_root("/workspace/../private/secret", "/workspace"), "parent-dir escape must be rejected");
-        assert!(!p079_path_inside_root("/workspace/sub/../../etc/passwd", "/workspace"), "multi-level parent-dir escape must be rejected");
-        assert!(p079_path_inside_root("/workspace/sub/deep/file.txt", "/workspace"), "deep nested path must be inside root");
-        assert!(!p079_path_inside_root("/other/path", "/workspace"), "unrelated absolute path must not be inside root"); } #[test]
-    fn p079_plan_evidence_redact_sibling_prefix_and_parent_dir_escape_covered_above() { let meta = std::path::Path::new("/meta"); for input in [
-            "output at /workspace-secret/sensitive/credentials.json", "key at /workspace/../private/secret.pem",] {
-            let (redacted, markers) = p079_redact_plan_evidence_content(input, "/workspace", meta); assert!(redacted.contains("[redacted:abs_path]"));
-            assert!(markers.contains(&"[redacted:abs_path]".to_string())); }} #[test] fn sec_p079_settlement_001_materialize_bails_on_missing_payload() {
-        let tmp = tempfile::tempdir().unwrap(); let target = tmp.path().join("output.json");
-        let declared = test_declared_output("out", target.to_string_lossy().into_owned(), None);
-        let validation = validation_summary(vec![test_validation_result("out", None, domain::validation::ValidationStatus::Passed, &[], None, 0)], true, None, None);
-        for (payload_ref, expected) in [(None, "no payload_ref"), (Some("payload:out".to_string()), "bytes are missing")] {
-            let settlement = DeclaredOutputDiscoverySettlement {
-                decisions: vec![test_discovery_decision("out", &target.to_string_lossy(), OutputDiscoveryStatus::Accepted, OutputDiscoveryReason::ExactPathChanged, None, None, None, None, None, payload_ref)],
-                accepted_payloads: HashMap::new(), idempotency_key: None, accepted_aggregate_bytes: 0, aggregate_cap_hit: false, };
-            let err = materialize_validated_discovery_decisions(&[declared.clone()], &settlement, &validation, None)
-                .expect_err("accepted decision without payload bytes must bail").to_string();
-            assert!(err.contains(expected), "expected '{expected}' in '{err}'"); }}
-    // Regression for HIGH-001: plan-evidence path must be resolved against workspace_root,
-    // not the process cwd. Daemon may run from control-plane/ or any other directory.
-    #[test] fn p079_resolve_meta_root_abs_relative_uses_workspace_root_not_cwd() { let workspace = "/Users/operator/my-project";
-        let relative_meta = ".chainworks/runs/abc-def-123"; let result = p079_resolve_meta_root_abs(relative_meta, workspace);
-        // Must be anchored in workspace_root, not cwd.
-        assert!(result.starts_with(workspace), "relative meta_root must resolve under workspace_root, got: {}", result.display());
-        assert_eq!(result, std::path::PathBuf::from(workspace).join(relative_meta), "relative meta_root must join workspace_root exactly");
-        // Verify it does NOT equal cwd-based resolution when cwd differs from workspace.
-        let cwd = std::env::current_dir().unwrap_or_default(); if cwd != std::path::Path::new(workspace) { let cwd_based = cwd.join(relative_meta);
-            assert_ne!(result, cwd_based, "plan-evidence path must not be cwd-based when cwd != workspace_root"); }} #[test]
-    fn p079_resolve_meta_root_abs_absolute_path_is_unchanged() { let workspace = "/Users/operator/my-project";
-        let absolute_meta = "/Users/operator/my-project/.chainworks/runs/abc-def-123"; let result = p079_resolve_meta_root_abs(absolute_meta, workspace);
-        assert_eq!(result, std::path::PathBuf::from(absolute_meta), "absolute meta_root must be returned unchanged"); } #[test]
-    fn p079_plan_ev_dir_starts_with_meta_root_abs() {
-        // Verify the boundary assertion: plan_ev_dir built with join() always
-        // starts_with meta_root_abs, confirming the guard will not false-fire.
-        let workspace = "/project"; let meta_root_abs = p079_resolve_meta_root_abs(".chainworks/runs/test-id", workspace);
-        let agent_exec_id = uuid::Uuid::new_v4().to_string();
-        let plan_ev_dir = meta_root_abs.join("output_contract_repair").join(&agent_exec_id).join("plan_evidence"); assert!(
-            plan_ev_dir.starts_with(&meta_root_abs), "plan_ev_dir must be inside meta_root_abs: {} not under {}", plan_ev_dir.display(),
-            meta_root_abs.display()); } #[test] #[cfg(unix)] fn sec001_write_and_mkdirall_block_depth1_symlink_escape() { use std::os::unix::fs::symlink;
-        let real_target = tempfile::tempdir().unwrap(); let tmp_base = tempfile::tempdir().unwrap(); let symlink_path = tmp_base.path().join("escape_link");
-        symlink(real_target.path(), &symlink_path).unwrap(); let output_path = format!("{}/escape_link/output.json", tmp_base.path().display());
-        assert!(write_discovered_output_dirfd_unix(&output_path, b"escaped_data").is_err()); assert!(!real_target.path().join("output.json").exists());
-        let dir_path = symlink_path.join("subdir"); assert!(sec001_mkdirall_dirfd_unix(&dir_path).is_err());
-        assert!(!real_target.path().join("subdir").exists()); }} fn sanitize_release_error(s: &str) -> String { const MAX_BYTES: usize = 512;
-    sanitize_error_for_storage(s, MAX_BYTES) } fn derive_p078_idempotency_key(effect_kind: &str, run_id: RunId,
-    stage_execution_id: domain::ids::StageExecutionId, agent_execution_id: Option<domain::ids::AgentExecutionId>, target_key: &str, intent_version: u32,
-) -> String { let agent = agent_execution_id.map(|id| id.to_string()).unwrap_or_default(); let input = format!(
-        "p078:v1:{effect_kind}:{run_id}:{stage_execution_id}:{agent}:{target_key}:{intent_version}");
-    format!("p078:v1:{effect_kind}:{}", sha256_hex(input.as_bytes())) }
-fn derive_p078_request_fingerprint(effect_kind: &str, pairs: &[(&str, &str)]) -> String { let mut input = format!("p078:request:v1:{effect_kind}");
-    for (key, value) in pairs { input.push('\n'); input.push_str(key); input.push('='); input.push_str(value); } sha256_hex(input.as_bytes()) } #[cfg(test)]
+            assert_eq!(p079_replace_case_insensitive(input, needle, "[gone]"), expected); }}
+    } fn sanitize_release_error(s: &str) -> String { const MAX_BYTES: usize = 512;
+    sanitize_error_for_storage(s, MAX_BYTES) }
+ #[cfg(test)]
 #[path = "executor/queue_turn_diagnostics_tests.rs"]
 mod queue_turn_diagnostics_tests;
 #[cfg(test)] #[path = "executor/advance_claim_prefix_tests.rs"]

@@ -140,18 +140,6 @@ impl GitReleaseService {
         Ok(manifest)
     }
 
-    pub async fn push_commit(&self, worktree_root: &str, target_branch: &str,) -> Result<GitPushReceipt> {
-        let worktree = self.validate_worktree_and_branch(worktree_root, target_branch).await?;
-        let commit_sha = self.run_git(&["rev-parse", "HEAD"], worktree).await?.trim().to_string();
-
-        self.run_git(&["push", "origin", target_branch], worktree).await.map_err(|e| anyhow::anyhow!(GitReleaseError::PushFailed(e.to_string())))?;
-
-        let now = Utc::now();
-        let receipt = GitPushReceipt { commit_sha,
-            remote: "origin".to_string(), branch: target_branch.to_string(), status: "success".to_string(), failure_reason: None, timestamp: now, };
-        Ok(receipt)
-    }
-
     /// Push the exact commit from the accepted manifest. A lost push response
     /// is recoverable only when origin independently confirms the exact ref.
     pub(crate) async fn push_recorded_commit(&self, worktree_root: &str, branch: &str, commit_sha: &str, expected_receiver: &str,) -> Result<GitPushReceipt> {
@@ -173,12 +161,6 @@ impl GitReleaseService {
         Ok(GitPushReceipt { commit_sha: commit_sha.to_owned(),
             remote: "origin".into(), branch: branch.to_owned(), status: "success".into(), failure_reason: None, timestamp: Utc::now(),
         })
-    }
-
-    pub async fn commit_and_push(&self, worktree_root: &str, target_branch: &str, commit_message: &str,) -> Result<(ReleaseManifest, GitPushReceipt)> {
-        let manifest = self.commit_changes(worktree_root, target_branch, commit_message).await?;
-        let receipt = self.push_commit(worktree_root, target_branch).await?;
-        Ok((manifest, receipt))
     }
 
     async fn validate_worktree_and_branch<'a>(&self, worktree_root: &'a str, target_branch: &str,) -> Result<&'a Path> {

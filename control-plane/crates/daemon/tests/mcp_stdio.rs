@@ -38,7 +38,9 @@ impl McpClient {
         let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            // Nobody reads a stderr pipe here, and startup logs can fill one:
+            // macOS caps a pipe at 16 KiB when pipe memory is short.
+            .stderr(Stdio::inherit())
             .spawn()
             .expect("spawn control-plane in mcp mode");
         let stdin = child.stdin.take().expect("stdin should be piped");

@@ -801,14 +801,20 @@ pub async fn requeue_running_invoke_agent_on_startup_tx(tx: &mut Transaction<'_,
             Some("startup_repairs.notes.p082_recovery_matrix_readback"), projection_integrity, &scheduled_at_rfc3339,);
         let p082_readback_with_summary = domain::recovery_matrix::set_readback_startup_repair(p082_readback, p082_summary, None);
         let notes_json = serde_json::json!({ "p082_recovery_matrix_readback": p082_readback_with_summary, });
-        sqlx::query("SAVEPOINT p082_record_repair").execute(&mut **tx).await.context("create savepoint for P082 startup repair record")?;
-        let record_result = super::startup_repairs::record_tx(&mut **tx,
-            &repair_id, &run_id_for_repair, "p082_requeue_once", scheduled_at, Some(&notes_json.to_string()), ).await; if record_result.is_err() {
-            sqlx::query("ROLLBACK TO SAVEPOINT p082_record_repair").execute(&mut **tx).await.context("rollback savepoint for P082 startup repair conflict")?; }
-        sqlx::query("RELEASE SAVEPOINT p082_record_repair").execute(&mut **tx).await.context("release savepoint for P082 startup repair record")?;
-        if record_result.is_err() { let existing_notes: Option<String> =
-                sqlx::query_scalar("SELECT notes FROM startup_repairs WHERE id = $1").bind(&repair_id).fetch_optional(&mut **tx).await
-                    .context("load startup repair notes for P082 crash replay")?;
+        // A duplicate INSERT aborts a PostgreSQL transaction, including any
+        // subsequent attempt to classify the repair. Read the key while the
+        // startup writer owns this transaction. Never interpret a failed
+        // INSERT (including an unexpected concurrent insert) as a replay.
+        let prior: Option<(String, String, Option<String>)> =
+                sqlx::query_as(
+            "SELECT run_id, repair_kind, notes FROM startup_repairs WHERE id = $1 FOR UPDATE",
+        ).bind(&repair_id).fetch_optional(&mut **tx).await
+                    .context("load P082 startup repair before requeue")?;
+        if let Some((owner, kind, existing_notes)) = prior {
+            anyhow::ensure!(
+                owner == run_id_for_repair && matches!(kind.as_str(), "p082_requeue_once" | "requeue_once"),
+                "startup repair owner or kind mismatch"
+            );
             let existing_r01_replay = existing_notes.as_deref().and_then(|notes| serde_json::from_str::<serde_json::Value>(notes).ok())
                 .is_some_and(|notes_json| { notes_json.pointer("/p082_recovery_matrix_readback/scenario_id").and_then(|value| value.as_str())
                         == Some("P082-R01") && notes_json.pointer("/p082_recovery_matrix_readback/recovery_reason_code").and_then(|value| value.as_str())
@@ -828,7 +834,7 @@ pub async fn requeue_running_invoke_agent_on_startup_tx(tx: &mut Transaction<'_,
                             .and_then(|summary| summary.as_object_mut()) { summary.insert("replayed".to_string(), serde_json::Value::Bool(true));
                             summary.insert("next_retry_or_backoff_time".to_string(), serde_json::Value::String(scheduled_at_rfc3339.clone()),);
                             sqlx::query("UPDATE startup_repairs SET notes = $1 WHERE id = $2").bind(notes_json.to_string()).bind(&repair_id).execute(&mut **tx)
-                                .await.context("update startup_repairs notes for P082-R01 replay")?; } } } let updated = stamp_requeue_and_settle_tx(tx,
+                                .await.context("record P082 startup repair replay")?; } } } let updated = stamp_requeue_and_settle_tx(tx,
                     &item_id, &mut payload, serde_json::json!({ "requeued_at": scheduled_at_rfc3339.clone(),
                         "reason": reason, "startup_repair_id": repair_id, "source_command_journal_id": source_command_journal_id,
                         "source_work_item_id": item_id, "requeue_generation": 1, "max_requeue_generation": 1, "replayed": true, }),
@@ -861,7 +867,17 @@ pub async fn requeue_running_invoke_agent_on_startup_tx(tx: &mut Transaction<'_,
                    WHERE id = $4 AND status = $5"#,
             ).bind(WorkItemStatus::Failed.to_string()).bind(scheduled_at.to_rfc3339()).bind("startup_requeue_exhausted: generation 1 already consumed")
             .bind(&item_id).bind(WorkItemStatus::Running.to_string()).execute(&mut **tx).await
-            .context("fail running InvokeAgent work item on startup requeue exhaustion")?; continue; } let updated = stamp_requeue_and_settle_tx(tx,
+            .context("fail running InvokeAgent work item on startup requeue exhaustion")?; continue; }
+        super::startup_repairs::record_tx(
+            &mut **tx,
+            &repair_id,
+            &run_id_for_repair,
+            "p082_requeue_once",
+            scheduled_at,
+            Some(&notes_json.to_string()),
+        )
+        .await?;
+        let updated = stamp_requeue_and_settle_tx(tx,
             &item_id, &mut payload, serde_json::json!({ "requeued_at": scheduled_at_rfc3339.clone(),
                 "reason": reason, "startup_repair_id": repair_id, "source_command_journal_id": source_command_journal_id, "source_work_item_id": item_id,
                 "requeue_generation": 1, "max_requeue_generation": 1, }),
@@ -1725,12 +1741,6 @@ async fn quarantine_advance_work_item_tx(tx: &mut Transaction<'_, Postgres>, id:
     ).bind(WorkItemStatus::Failed.to_string()).bind(Utc::now().to_rfc3339()).bind(error_code).bind(id).bind(WorkItemKind::AdvanceRun.to_string())
     .bind(WorkItemStatus::Pending.to_string()).bind(WorkItemStatus::Running.to_string()).execute(&mut **tx).await
     .context("quarantine malformed targeted AdvanceRun payload")?; Ok(result.rows_affected()) }
-pub async fn fail_tx(tx: &mut Transaction<'_, Postgres>, id: &str, error: &str, now: DateTime<Utc>,) -> Result<()> {
-    let status = WorkItemStatus::Failed.to_string(); sqlx::query( r#"UPDATE work_items
-           SET status = $1, failed_at = $2, last_error = $3
-           WHERE id = $4 AND status IN ($5, $6)"#,
-    ).bind(status).bind(now.to_rfc3339()).bind(error).bind(id).bind(WorkItemStatus::Pending.to_string()).bind(WorkItemStatus::Running.to_string())
-    .execute(&mut **tx).await.context("fail work item")?; Ok(()) }
 pub async fn requeue_running_after_transient_persistence_contention(pool: &PgPool, id: &str, now: DateTime<Utc>, error: &str,
 ) -> Result<bool> { requeue_attempt_after_transient_persistence_contention(pool, id, now, error, None).await }
 pub async fn requeue_attempt_after_transient_persistence_contention(pool: &PgPool,
@@ -2267,14 +2277,12 @@ async fn advance_mutation_allowed_tx(tx: &mut Transaction<'_,Postgres>, id:&str)
     let attempt:Option<i64>=sqlx::query_scalar("SELECT attempt_count FROM work_items WHERE id=$1").bind(id).fetch_optional(&mut **tx).await?;
     let store=crate::writer::owner::connection_store(&mut **tx).await?;
     Ok(attempt.is_none_or(|attempt|crate::writer::owner::may_mutate(store.as_deref(),id,attempt))) }
-pub enum AdvanceAttemptFinish { Completed, Failed(String), Retry(String), DeferFileExport, }
+pub enum AdvanceAttemptFinish { Completed, Failed(String), Retry(String), }
 impl AdvanceAttemptFinish { pub(crate) fn fields(self, attempt: i64) -> (&'static str, &'static str, Option<String>, Option<String>) { match self {
             AdvanceAttemptFinish::Completed => ("work_items.complete", "completed", None, None),
             AdvanceAttemptFinish::Failed(error) => ("work_items.fail", "failed", Some(error), None), AdvanceAttemptFinish::Retry(error) => {
                 let delay = (1_i64 << attempt.clamp(0, 6)).min(60); ("work_items.requeue_transient_persistence_contention",
-                    "pending", Some(error), Some((Utc::now() + chrono::Duration::seconds(delay)).to_rfc3339()),) }
-            AdvanceAttemptFinish::DeferFileExport => ("p114.file_export_defer",
-                "pending", Some("p114_file_export_pending".to_owned()), Some((Utc::now() + chrono::Duration::seconds(1)).to_rfc3339()),), } } }
+                    "pending", Some(error), Some((Utc::now() + chrono::Duration::seconds(delay)).to_rfc3339()),) } } } }
 /// Only this exact claimed attempt may settle native coordination bookkeeping.
 pub async fn finish_advance_attempt(pool: &PgPool, id: &str, attempt: i64, finish: AdvanceAttemptFinish,) -> Result<bool> {
     let (operation, status, error, scheduled) = finish.fields(attempt);

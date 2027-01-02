@@ -11,7 +11,7 @@ use domain::{ ids::RunId, run_carry_forward::{canonical_digest, ContentDigest}, 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::PgPool;
-use std::{path::PathBuf, sync::Arc};
+use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
 
 #[derive(Debug, Clone)]
 pub struct ServiceConfig {
@@ -33,7 +33,9 @@ pub enum ServiceError {
 }
 
 pub struct CarryForwardService {
-    pool: PgPool, config: ServiceConfig, lane: PreparationLane,
+    pool: PgPool, config: ServiceConfig,
+    agents: Option<Arc<acp::AcpRuntimeManager>>,
+    lane: PreparationLane,
     // Reserve + enqueue is one local admission sequence. Durable DB constraints
     // separately serialize all service instances and survive process loss.
     admission: tokio::sync::Mutex<()>,
@@ -41,7 +43,14 @@ pub struct CarryForwardService {
 
 impl CarryForwardService {
     pub fn new(pool: PgPool, config: ServiceConfig) -> Self {
-        Self { lane: PreparationLane::new(pool.clone()), pool, config, admission: tokio::sync::Mutex::new(()), }
+        Self { lane: PreparationLane::new(pool.clone()), pool, config,
+            agents: None,
+            admission: tokio::sync::Mutex::new(()), }
+    }
+    /// The runtime whose idle agents a continued source gives up.
+    pub fn with_agents(mut self, agents: Arc<acp::AcpRuntimeManager>) -> Self {
+        self.agents = Some(agents);
+        self
     }
     pub fn enabled(&self) -> bool { self.config.enabled }
 
@@ -71,7 +80,7 @@ impl CarryForwardService {
                 let request: api::ContinuationPreviewRequest = decode(arguments)?;
                 self.read_source(principal, request.run_id.as_uuid().to_string()).await?;
                 let source = request.run_id;
-                match preview::preview(&self.pool, preview_input(request)?).await.map_err(|_| ServiceError::InvalidParams)?
+                match preview::preview_with_idle(&self.pool, preview_input(request)?, &self.idle_agents().await).await.map_err(|_| ServiceError::InvalidParams)?
                 {
                     preview::PreviewOutcome::Page { page, prepared } => { Ok(serde_json::to_value(preview::wire_page(&page, &prepared)?)?) }
                     preview::PreviewOutcome::Stale(stale) => Ok(serde_json::to_value(stale)?),
@@ -133,6 +142,35 @@ impl CarryForwardService {
             _ => Err(ServiceError::InvalidParams.into()), }
     }
 
+    /// Provider sessions that this daemon keeps open between prompts.
+    async fn idle_agents(&self) -> BTreeSet<String> {
+        match &self.agents {
+            Some(agents) => agents.idle_provider_sessions().await.into_values().collect(),
+            None => BTreeSet::new(),
+        }
+    }
+
+    /// Close the idle agents of a source that is about to be continued. The
+    /// reservation still demands the recorded end of every agent process.
+    async fn release_agents(&self, source: &str) -> Result<()> {
+        let Some(agents) = &self.agents else { return Ok(()) };
+        let idle = agents.idle_provider_sessions().await;
+        let sessions: Vec<_> = idle.values().cloned().collect();
+        let owned: BTreeSet<String> = sqlx::query_scalar("SELECT provider_session_id FROM provider_sessions WHERE run_id=$1 AND provider_session_id=ANY($2)")
+            .bind(source).bind(&sessions).fetch_all(&self.pool).await?.into_iter().collect();
+        let mut closing = tokio::task::JoinSet::new();
+        for (generation, _) in idle.into_iter().filter(|(_, session)| owned.contains(session)) {
+            let agents = agents.clone();
+            closing.spawn(async move { (agents.close_session(&generation).await, generation) });
+        }
+        while let Some(closed) = closing.join_next().await {
+            if let (Err(error), generation) = closed? {
+                tracing::warn!(session_generation_id=%generation,error=%error,"idle agent of a continued source was not closed");
+            }
+        }
+        Ok(())
+    }
+
     async fn read_source(&self, principal: &Principal, source: String) -> Result<()> {
         if !can_read(principal, &source) { return Err(ServiceError::Unauthorized.into()); }
         let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM runs WHERE id=$1)").bind(source).fetch_one(&self.pool).await?;
@@ -181,7 +219,7 @@ impl CarryForwardService {
         let mut value = serde_json::to_value(&request)?;
         for field in ["expected_plan_sha256", "caller_request_id", "reason"] { value.as_object_mut().expect("object").remove(field); }
         let input = preview_input(decode(value)?)?;
-        let prepared = match preview::preview(&self.pool, input).await.map_err(|_| ServiceError::InvalidParams)?
+        let prepared = match preview::preview_with_idle(&self.pool, input, &self.idle_agents().await).await.map_err(|_| ServiceError::InvalidParams)?
         { preview::PreviewOutcome::Page { prepared, .. } => prepared,
             preview::PreviewOutcome::Stale(_) => { return self.deny(id, &source, None, api::ContinuationReasonCode::PreviewStale).await }
             preview::PreviewOutcome::Held { holds } => {
@@ -195,6 +233,7 @@ impl CarryForwardService {
         if super::safe_files::SafeRoot::open(&self.config.owned_parent).is_err() {
             return self.deny(id, &source, None, api::ContinuationReasonCode::UnsafePath).await;
         }
+        self.release_agents(&source).await?;
         let witness = bare(&prepared.source_witness().semantic_sha256).to_owned();
         let finalizer = Arc::new(CarryForwardFinalizer::new(prepared)?);
         let guard = self.admission.lock().await;
@@ -237,7 +276,7 @@ impl CarryForwardService {
         let verified = tokio::time::timeout(std::time::Duration::from_secs(120), async {
             let manifest = super::read_verified_manifest(&op).await?;
             preview::verify_current_target(&self.pool, &manifest).await?;
-            verify_rollout(&manifest).await?;
+            verify_rollout(&self.pool, &manifest).await?;
             // Verification above is read-only and may race external writers. The
             // final material check plus transaction-local canonical witness is the
             // last admission check; operator-owned external writers must be quiet.
@@ -305,7 +344,7 @@ impl CarryForwardService {
         tokio::time::timeout(std::time::Duration::from_secs(120), async {
             let manifest = super::read_verified_manifest(&candidate).await?;
             preview::verify_current_target(&self.pool, &manifest).await?;
-            verify_rollout(&manifest).await?;
+            verify_rollout(&self.pool, &manifest).await?;
             super::read_verified_manifest(&candidate).await?;
             Ok::<_, anyhow::Error>(())
         }).await.context("continuation_budget_exceeded")??;
@@ -426,22 +465,21 @@ fn commit_error(error: anyhow::Error) -> anyhow::Error {
     if error.downcast_ref::<commands::CommitOutcomeUnknown>().is_some()
     { ServiceError::CommandOutcomeUnknown.into() } else { error }
 }
-async fn verify_rollout(manifest: &super::ManifestV1) -> Result<()> {
-    let m = manifest.clone();
+async fn verify_rollout(pool: &PgPool, manifest: &super::ManifestV1) -> Result<()> {
+    let (input, provenance) = manifest.inputs.iter().zip(&manifest.input_provenance)
+        .find(|(i, _)| i.role == domain::run_carry_forward::EntryRole::ExecutionSeed).context("artifact_provenance_invalid")?;
+    let bytes = super::records::carried(pool, provenance).await?.content.into_bytes();
+    let (m, input) = (manifest.clone(), input.clone());
     tokio::task::spawn_blocking(move || {
-        let input = m.inputs.iter().find(|i| i.role == domain::run_carry_forward::EntryRole::ExecutionSeed).context("artifact_provenance_invalid")?;
-        let root = super::safe_files::SafeRoot::open(&m.workspace.metadata_root)?;
-        let file = root.open_file(&input.target_relative_path)?;
-        anyhow::ensure!(file.metadata()?.len() <= 256 * 1024 * 1024, "continuation_budget_exceeded");
-        let mut bytes = Vec::new();
-        std::io::Read::read_to_end(&mut std::io::Read::take(file, 256 * 1024 * 1024 + 1), &mut bytes,)?;
-        anyhow::ensure!(bytes.len() <= 256 * 1024 * 1024, "continuation_budget_exceeded");
-        anyhow::ensure!(ContentDigest::of(&bytes) == input.content_sha256, "prepared_material_changed");
         let failures =
-            crate::rollout_contract_preflight::approved_proposal_rollout_contract_lint_failures(&bytes,
-                &m.workspace.metadata_root.join(&input.target_relative_path), m.workspace.checkout_root.to_str().context("unsafe_path")?,
+            crate::rollout_contract_preflight::approved_proposal_rollout_contract_lint_failures(
+                &bytes,
+                &m.workspace.metadata_root.join(&input.target_relative_path),
+                m.workspace.checkout_root.to_str().context("unsafe_path")?,
             )?;
         anyhow::ensure!(failures.is_empty(), "rollout_hold");
         Ok(())
-    }).await?
+    })
+    .await?
 }
+

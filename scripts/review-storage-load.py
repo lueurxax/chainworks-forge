@@ -32,7 +32,7 @@ TIERS = (10, 1)
 BACKUP_RPC_TRANSPORT_MARGIN_SECONDS = 1
 sys.path.insert(0,str(ROOT / "scripts"))
 from review_storage_fixture import (
-    Lab, Client, generic_catalog, frozen_mode, read, write, version, wait_for,
+    Lab, Client, generic_catalog, versioned_workflow, read, write, version, wait_for,
     EFFECT_QUERY, EFFECT_POLL_SECONDS, command_request, percentile, verify,
 )
 from source_fixture import LIVE_SCOPES
@@ -48,7 +48,7 @@ class StorageLab(Lab):
         super().__init__(binary, source_confined=True)
         self.postgres_port = postgres_port
 
-    def check_transport(self, run_id, mode):
+    def check_transport(self, run_id):
         """Read the frozen plan from its execution owner before releasing this fixture."""
         import uuid
         run = str(uuid.UUID(run_id))
@@ -89,12 +89,9 @@ class StorageLab(Lab):
             raise AssertionError(f"invalid frozen workflow hash for {run}")
         execution = json.loads(body)["workflow"].get("execution") or {}
         transport = execution.get("artifact_transport")
-        effective = transport or "files"
-        expected = {"api": "versioned_api", "files": "files"}[mode]
-        if effective != expected:
-            raise AssertionError(f"{run} froze {effective}, expected {expected}")
-        return {"run_id": run, "expected": expected, "stored_value": transport,
-                "effective": effective, "workflow_snapshot_hash": sha}
+        if transport != "versioned_api":
+            raise AssertionError(f"{run} froze {transport}, expected versioned_api")
+        return {"run_id": run, "artifact_transport": transport, "workflow_snapshot_hash": sha}
 
     def start(self):
         self._start_owner()
@@ -311,7 +308,6 @@ def postgres_operator_plans(lab, source_run, targets):
            'catalog_snapshot_json','catalog_snapshot_hash','project_key','risk_class','stack')
     source=lab.read('SELECT workspace_root,'+','.join(names)+' FROM runs WHERE id=?',(source_run,))[0]
     original=Path(source['workspace_root'])/'examples'
-    versioned = (json.loads(source['workflow_snapshot_json'])['workflow'].get('execution') or {}).get('artifact_transport') == 'versioned_api'
     links = []
     with lab.offline() as conn:
         for pair in targets:
@@ -330,8 +326,6 @@ def postgres_operator_plans(lab, source_run, targets):
                      str(workspace/'examples/agents/agents.yaml'),str(workspace/'.chainworks'),str(meta),rid])
                 conn.execute("UPDATE stage_executions SET stage_type='manual_gate',owner_agent='alpha',provider='codex' WHERE id=?",
                              (entry['stage'],))
-                if not versioned:
-                    continue
                 stage = entry['stage']
                 # command_targets created these rows before the frozen workflow
                 # was installed. Validate their original, untouched initial state.
@@ -445,10 +439,10 @@ def ready_fixture(lab, ordinal, backend, waves=PUBLICATION_WAVES):
                         "transitions":[{"to":"operator_done","when":"approval.granted == true"}]}
     stages["operator_done"] = {"type":"end","label":"Operator result","owner":"alpha"}
     stages["done"] = {"type":"end","label":"Done","owner":"alpha"}
-    workflow = frozen_mode({"schema_version":1,"workflow":{"id":"review-storage-load","name":"Review storage"},
-                            "initial_state":"ready","states":stages}, "api")
+    workflow = versioned_workflow({"schema_version":1,"workflow":{"id":"review-storage-load","name":"Review storage"},
+                                   "initial_state":"ready","states":stages})
     result, workspace = lab.spawn(
-        f"review-storage-{ordinal}", workflow, catalog, {"mode":"api","stages":specifications},
+        f"review-storage-{ordinal}", workflow, catalog, {"stages":specifications},
         "Controlled native review-history workload",
     )
     run = result.get("id")

@@ -138,19 +138,12 @@ Top-level structure parsed from `workflow.yaml`. Describes an explicit state mac
 WorkflowDefinition
 ├── schemaVersion: Int
 ├── workflow: WorkflowMeta
-├── discovery: DiscoveryConfig?
 ├── variables: [String: AnyCodableValue]?
 ├── failurePolicy: FailurePolicy?
 ├── scoring: ScoringConfig?
 ├── initialState: String
 └── states: [String: WorkflowState]
 ```
-
-#### `DiscoveryConfig`
-
-| Field | YAML Key | Type | Notes |
-|---|---|---|---|
-| `legacyBroadDiscoveryPolicy` | `legacy_broad_discovery_policy` | `String?` | `disabled` (default) or `workflow_opt_in` |
 
 #### `WorkflowState`
 

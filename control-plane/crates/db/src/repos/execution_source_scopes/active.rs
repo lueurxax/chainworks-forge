@@ -189,7 +189,7 @@ impl ActiveWorkflowExecution {
         }
         let stage_id: String = row.try_get("stage_id")?;
         let approval_granted = crate::repos::approvals::decision_for_attempt(
-            conn, run, &stage_id, Some(stage.parse()?), false,
+            conn, run, &stage_id, Some(stage.parse()?),
         ).await?.as_deref() == Some("granted");
         let facts = ExecutionFacts {
             approval_granted,

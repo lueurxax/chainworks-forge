@@ -14,6 +14,17 @@ pub struct Fixture {
     pub agent: String,
 }
 impl Fixture {
+    // Recovery verifies the live claim against both execution images.
+    pub fn claimed(run: RunId, stage: &str, agent: &str, item: &str) -> serde_json::Value {
+        json!({
+            "agent_execution_id": agent,
+            "artifact_claim_key": {
+                "run_id": run, "stage_execution_id": stage, "owner_kind": "stage_execution",
+                "owner_id": stage, "agent_execution_id": agent, "source_work_item_id": item
+            }
+        })
+    }
+
     pub async fn seed(url: &str) -> Result<Self> {
         Self::seed_with_body(url, "# Proposal\nold unique text\n").await
     }
@@ -31,6 +42,19 @@ impl Fixture {
             .await?;
         sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state) VALUES ($1,$2,'running','wf','wf','unused','unused','now','refine')").bind(run.to_string()).bind(idea).execute(&pool).await?;
         sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES ($1,$2,'refine','refine','running','now')").bind(&stage).bind(run.to_string()).execute(&pool).await?;
+        // The PostgreSQL owner pins both frozen snapshots before a retry
+        // can recover the prior execution's private submission.
+        let workflow = r#"{"workflow":{"execution":{"artifact_transport":"versioned_api"}},"initial_state":"refine","states":{"refine":{}}}"#;
+        let catalog = r#"{"catalog_snapshot_format_version":1,"agents":[{"id":"proposal_writer"}]}"#;
+        sqlx::query("UPDATE runs SET workflow_snapshot_json=$1, workflow_snapshot_hash=$2,
+                     catalog_snapshot_json=$3, catalog_snapshot_hash=$4 WHERE id=$5")
+            .bind(workflow)
+            .bind(db::evidence_spool::sha256_hex(workflow.as_bytes()))
+            .bind(catalog)
+            .bind(db::evidence_spool::sha256_hex(catalog.as_bytes()))
+            .bind(run.to_string())
+            .execute(&pool)
+            .await?;
         let backlog = BTreeMap::from([(
             "score_lift_backlog".into(),
             json!({"review_pass_id":"pass-a","items":[{"id":"A"},{"id":"B"}]}).to_string(),
@@ -49,8 +73,8 @@ impl Fixture {
         )
         .await?;
         sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES ($1,$2,$3,'proposal_writer','test','running','now')").bind(&agent).bind(&stage).bind(&stage).execute(&pool).await?;
-        let payload = json!({"task_name":"refine_proposal","agent_id":"proposal_writer","stage_execution_id":stage,"task_inputs":["score_lift_backlog"],"task_outputs":["proposal_current","proposal_revision_summary","proposal_feedback_coverage"],"workflow_output_generation":1,"workflow_output_execution":agent,"workflow_data_plane":"forge_api_v1","p058_claimed":{"agent_execution_id":agent}});
-        sqlx::query("INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at) VALUES ($1,'invoke_agent',$2,'running',$3,'refine','now','now')").bind(&agent).bind(payload.to_string()).bind(run.to_string()).execute(&pool).await?;
+        let payload = json!({"run_id":run,"stage_id":"refine","task_name":"refine_proposal","agent_id":"proposal_writer","stage_execution_id":stage,"task_inputs":["score_lift_backlog"],"task_outputs":["proposal_current","proposal_revision_summary","proposal_feedback_coverage"],"workflow_output_generation":1,"workflow_output_execution":agent,"workflow_data_plane":"forge_api_v1","p058_claimed":Self::claimed(run, &stage, &agent, &agent)});
+        sqlx::query("INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,attempt_count,created_at,scheduled_at) VALUES ($1,'invoke_agent',$2,'running',$3,'refine',1,'now','now')").bind(&agent).bind(payload.to_string()).bind(run.to_string()).execute(&pool).await?;
         sqlx::query("INSERT INTO artifact_source_generation_claims(run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at) VALUES ($1,$2,$2,$3,$3,'now','now')").bind(run.to_string()).bind(&stage).bind(&agent).execute(&pool).await?;
         let input = outputs::read_at(&pool, run, "score_lift_backlog", 1)
             .await?

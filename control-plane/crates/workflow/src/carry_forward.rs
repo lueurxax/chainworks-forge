@@ -254,17 +254,36 @@ pub fn validate_continuation_target_v1(mut plan: RunPlan) -> Result<Continuation
         .tasks
         .first()
         .context("target_profile_invalid: missing preparation task")?;
+    // The compiler transfers approval publication to the gate.
+    // Require both the original output declaration and the resulting pinned
+    // input. An arbitrary input carrying this name is not an approval.
+    let approved = "approved_proposal";
+    let approval_bound = {
+        let authored = &workflow["states"][&profile.preparation_state]["run"]["sequence"][0];
+        authored["task"] == profile.preparation_task
+            && authored["outputs"].as_array().is_some_and(|outputs| {
+                outputs
+                    .iter()
+                    .filter(|v| v.as_str() == Some(approved))
+                    .count()
+                    == 1
+            })
+            && first
+                .inputs
+                .iter()
+                .filter(|v| v.as_str() == approved)
+                .count()
+                == 1
+            && !first.outputs.iter().any(|v| v == approved)
+    };
     ensure!(
         first.task_name == profile.preparation_task
             && !first.parallel
             && first.inputs.contains(&profile.proposal_input)
-            && [
-                "approved_proposal",
-                "implementation_plan",
-                "implementation_backlog"
-            ]
-            .into_iter()
-            .all(|n| first.outputs.iter().any(|o| o == n))
+            && approval_bound
+            && ["implementation_plan", "implementation_backlog"]
+                .into_iter()
+                .all(|n| first.outputs.iter().any(|o| o == n))
             && prep
                 .tasks
                 .iter()

@@ -3,7 +3,6 @@ import Foundation
 nonisolated struct WorkflowDefinition: Codable, Sendable {
     let schemaVersion: Int
     let workflow: WorkflowMeta
-    let discovery: DiscoveryConfig?
     let variables: [String: AnyCodableValue]?
     let failurePolicy: FailurePolicy?
     let scoring: ScoringConfig?
@@ -12,29 +11,19 @@ nonisolated struct WorkflowDefinition: Codable, Sendable {
     var stateOrder: [String]? = nil
 
     enum CodingKeys: String, CodingKey {
-        case workflow, discovery, variables, scoring, states
+        case workflow, variables, scoring, states
         case schemaVersion = "schema_version", failurePolicy = "failure_policy", initialState = "initial_state"
     }
 
     init(
-        schemaVersion: Int, workflow: WorkflowMeta, discovery: DiscoveryConfig? = nil,
+        schemaVersion: Int, workflow: WorkflowMeta,
         variables: [String: AnyCodableValue]?, failurePolicy: FailurePolicy?, scoring: ScoringConfig?,
         initialState: String, states: [String: WorkflowState]
     ) {
-        self.schemaVersion = schemaVersion; self.workflow = workflow; self.discovery = discovery
+        self.schemaVersion = schemaVersion; self.workflow = workflow
         self.variables = variables; self.failurePolicy = failurePolicy; self.scoring = scoring
         self.initialState = initialState; self.states = states
     }
-}
-
-struct DiscoveryConfig: Codable, Sendable {
-    let legacyBroadDiscoveryPolicy: LegacyBroadDiscoveryPolicy?
-    enum CodingKeys: String, CodingKey { case legacyBroadDiscoveryPolicy = "legacy_broad_discovery_policy" }
-}
-
-enum LegacyBroadDiscoveryPolicy: String, Codable, Sendable {
-    case disabled
-    case workflowOptIn = "workflow_opt_in"
 }
 
 struct WorkflowMeta: Codable, Sendable {

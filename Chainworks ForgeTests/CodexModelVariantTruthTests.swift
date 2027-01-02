@@ -16,9 +16,13 @@ struct CodexModelVariantTruthTests {
         guard case .available = CodexModelVariantPolicyLoader.load(data: data) else { Issue.record("pinned bundled policy must load"); return }
     }
 
+    private func sourceRootURL() -> URL {
+        ProcessInfo.processInfo.environment["CHAINWORKS_TEST_SOURCE_ROOT"].map { URL(fileURLWithPath: $0) } ?? testRepositoryRootURL()
+    }
+
     @Test("Every resource failure is unavailable without a fallback matrix")
     func policyResourceFailuresFailClosed() throws {
-        let pinned = try Data(contentsOf: testRepositoryRootURL().appendingPathComponent("examples/agents/codex-model-variant-matrix.v1.json"))
+        let pinned = try Data(contentsOf: sourceRootURL().appendingPathComponent("examples/agents/codex-model-variant-matrix.v1.json"))
         var mutated = pinned; mutated[100] ^= 1
         for (data, reason) in [(nil as Data?, CodexModelVariantPolicyUnavailableReason.missingResource), (Data(), .policyBytesMismatch), (Data(pinned.dropLast()), .policyBytesMismatch), (Data("not-json\n".utf8), .policyBytesMismatch), (pinned + Data([0x0a]), .policyBytesMismatch), (mutated, .policyBytesMismatch)] {
             #expect(CodexModelVariantPolicyLoader.load(data: data) == .unavailable(reason))
@@ -234,7 +238,7 @@ struct CodexModelVariantTruthTests {
     }
 
     private func pinnedPolicy() throws -> CodexModelVariantPolicyAvailability {
-        let policy = CodexModelVariantPolicyLoader.load(data: try Data(contentsOf: testRepositoryRootURL().appendingPathComponent("examples/agents/codex-model-variant-matrix.v1.json")))
+        let policy = CodexModelVariantPolicyLoader.load(data: try Data(contentsOf: sourceRootURL().appendingPathComponent("examples/agents/codex-model-variant-matrix.v1.json")))
         guard case .available = policy else { Issue.record("source policy must load"); return .unavailable(.policySchemaInvalid) }
         return policy
     }

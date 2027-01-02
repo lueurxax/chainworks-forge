@@ -59,7 +59,7 @@ async fn assert_trust_admission(cancel_during_check: bool, fail_open: bool) {
     let coordinator = WorkspaceAccessCoordinator::new(CoordinatorLimits { queue_capacity: 8, queue_timeout: Duration::from_secs(1), },
         Arc::new(DbXcodeProjectHoldCheck(pool.clone())),
     ).unwrap();
-    let authority = FixtureJournalAuthority::open(&dir.path().canonicalize().unwrap().join("authority"), &database,).unwrap();
+    let authority = FixtureJournalAuthority::open(&dir.path().canonicalize().unwrap().join("authority"), &dir.path().join("db.sqlite.postgresql/identity"),).unwrap();
     let runtime_trust: Arc<dyn HeadlessProjectTrust> = if cancel_during_check {
         Arc::new(CancelDuringTrustCheck { pool: pool.clone(), store: trust.clone(), })
     } else { trust.clone() };
@@ -236,8 +236,7 @@ async fn assert_trust_admission(cancel_during_check: bool, fail_open: bool) {
     let handler = CommandHandler::new(pool.clone(), events, queue.clone());
     handler.handle(
             Command::RetryStage(RetryStageCmd { run_id,
-                stage_id: "review".into(), consume_quota_budget_now: false, agent_execution_id: Some(execution.id), legacy_discovery_override_policy: None,
-                legacy_discovery_override_reason: None, operator_instruction: None, request_id: Some(uuid::Uuid::new_v4().to_string()), }),
+                stage_id: "review".into(), consume_quota_budget_now: false, agent_execution_id: Some(execution.id), operator_instruction: None, request_id: Some(uuid::Uuid::new_v4().to_string()), }),
             CallerContext::test_fixture(),
         ).await.expect("explicit stage retry after project trust");
     let attempts = stages::list_by_run(&pool, run_id).await.unwrap();
@@ -271,7 +270,7 @@ async fn seed_run(pool: &sqlx::PgPool, run_id: RunId, stage_id: StageExecutionId
     let idea_id = IdeaId::new();
     ideas::insert(pool, &Idea { id: idea_id, title: "Trust admission fixture".into(), body: "fixture".into(),..crate::test_records::test_idea() },).await
     .unwrap();
-    let workflow = json!({ "workflow": {"id": "trust_admission"}, "initial_state": "review",
+    let workflow = json!({ "workflow": {"id": "trust_admission", "execution": {"artifact_transport": "versioned_api"}}, "initial_state": "review",
         "states": {"review": {"label": "Review", "owner": "reviewer", "type": "end", "run": {"sequence": [{"agent": "reviewer", "task": "Read fixture"}]}}}
     }).to_string();
     let catalog = json!({ "backend_profiles": {"review_profile": {"provider": "claude", "model": "sonnet"}},

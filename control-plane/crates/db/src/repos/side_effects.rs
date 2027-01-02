@@ -299,7 +299,7 @@ pub async fn executor_settle_cas_tx(tx: &mut Transaction<'_, Postgres>, params: 
              )
              AND (
                (status = 'executing'
-                AND lease_expires_at >= $6
+                AND lease_expires_at::timestamptz >= $6::text::timestamptz
                 AND lease_renewed_at = $9)
                OR
                (status = 'externally_observed')
@@ -355,7 +355,7 @@ pub struct ExecutorFailCasParams<'a> { pub effect_id: &'a SideEffectId, pub owne
 }
 
 /// Transition an executing effect to needs_reconciliation after a release failure.
-/// CAS predicate: status=executing AND owner matches AND lease_renewed_at matches.
+/// Requires a live executing lease with the same owner and renewal.
 /// Returns Ok(true) on success, Ok(false) if CAS lost (reaper already transitioned),
 /// Err(e) on DB error.
 pub async fn executor_fail_cas(pool: &PgPool, params: &ExecutorFailCasParams<'_>,) -> Result<bool> {
@@ -375,6 +375,7 @@ pub async fn executor_fail_cas_tx(tx: &mut Transaction<'_, Postgres>, params: &E
            WHERE id = $4
              AND status = 'executing'
              AND owner_instance_id = $5
+             AND lease_expires_at::timestamptz >= $3::text::timestamptz
              AND COALESCE(lease_renewed_at, lease_acquired_at) = $6"#,
     ).bind(params.last_error_kind).bind(params.last_error).bind(params.now.to_rfc3339()).bind(params.effect_id.as_ref()).bind(params.owner_instance_id)
     .bind(params.observed_lease_renewed_at.to_rfc3339()).execute(&mut **tx).await.context("executor_fail_cas update")?.rows_affected();
@@ -615,7 +616,7 @@ pub async fn list_attempts(pool: &PgPool, effect_id: &SideEffectId,) -> Result<V
 // ── Count helpers ─────────────────────────────────────────────────────────────
 
 /// Mark the effect as having started an external write.
-/// Requires: status='executing', matching owner_instance_id, external_write_attempted=0,
+/// Requires a live lease and deadline, executing status, matching owner, no prior write,
 /// and no existing settlement. Returns Ok(false) on CAS miss (caller must abort).
 pub async fn mark_external_write_started<'e>(executor: impl sqlx::Executor<'e, Database = Postgres>, effect_id: &SideEffectId, owner_instance_id: &str,
     started_at: DateTime<Utc>,) -> Result<bool> {
@@ -628,6 +629,8 @@ pub async fn mark_external_write_started<'e>(executor: impl sqlx::Executor<'e, D
              AND status = 'executing'
              AND owner_instance_id = $3
              AND external_write_attempted = 0
+             AND lease_expires_at::timestamptz > GREATEST($1::text::timestamptz, clock_timestamp())
+             AND (deadline_at IS NULL OR deadline_at::timestamptz > GREATEST($1::text::timestamptz, clock_timestamp()))
              AND NOT EXISTS (
                SELECT 1 FROM side_effect_settlements WHERE side_effect_id = $2
              )"#,

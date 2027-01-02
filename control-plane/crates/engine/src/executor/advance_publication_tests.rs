@@ -32,7 +32,7 @@ async fn item(pool: &PgPool, run: RunId) -> Result<WorkItem> {
 
 async fn workflow(pool: &PgPool, run: RunId, state: &str) -> Result<()> {
     let workflow = serde_json::json!({
-        "schema_version": 1, "workflow": {"id": "advance"},
+        "schema_version": 1, "workflow": {"id": "advance", "execution": {"artifact_transport": "versioned_api"}},
         "initial_state": "review", "states": {
             "review": {"type": "manual_gate", "label": "Review", "owner": "worker",
                 "approval": "required", "transitions": [{"to": "done", "when": "true"}]},
@@ -213,40 +213,6 @@ async fn native_advance_publication_refreshes_a_changed_cursor() -> Result<()> {
             ("running".into(), Some("review".into()))
         ]
     );
-    writer.shutdown().await;
-    Ok(())
-}
-
-#[tokio::test]
-async fn native_advance_publication_includes_delivery_receipt_backfill() -> Result<()> {
-    let (root, pool, writer, executor, runs) = advance_progress_tests::fixture(1).await;
-    let run = runs[0];
-    let delivery = serde_json::json!({
-        "repo_identifier":"fixture", "repo_root":root.path(), "base_branch":"main",
-        "target_branch":"review", "worktree_base_path":root.path()
-    });
-    sqlx::query(
-        "UPDATE runs SET status='failed', delivery_configuration_json=$1, worktree_root=$2",
-    )
-    .bind(delivery.to_string())
-    .bind(root.path().join("review").to_str().unwrap())
-    .execute(&pool)
-    .await?;
-    sqlx::query("UPDATE stage_executions SET stage_id='commit_and_push_to_github'")
-        .execute(&pool)
-        .await?;
-    let probe = observe_publications(&pool).await?;
-    executor.process_item(item(&pool, run).await?).await?;
-    let artifacts = artifacts::list_by_run(&pool, run).await?;
-    assert_eq!(
-        artifacts
-            .iter()
-            .filter(|a| a.name == "delivery_receipt")
-            .count(),
-        1
-    );
-    let observed = publications(&probe, run).await?;
-    assert_eq!(observed, [("failed".into(), None), ("failed".into(), None)]);
     writer.shutdown().await;
     Ok(())
 }

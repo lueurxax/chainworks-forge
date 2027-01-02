@@ -252,21 +252,17 @@ async fn seed_run_with_completed_code_writer(pool: &sqlx::PgPool, workspace_root
             ..crate::test_records::test_execution(Some(stage_execution_id))
         },
     ).await.unwrap();
-    db::repos::work_items::enqueue(
-        pool,
-        &db::work_item::WorkItem {
-            id: format!("source-invoke:{agent_execution_id}"), kind: db::work_item::WorkItemKind::InvokeAgent,
-            payload_json: serde_json::json!({
-                "run_id": run_id.to_string(), "stage_execution_id": stage_execution_id.to_string(),
-                "agent_id": "code_writer",
-                "p058_claimed": { "agent_execution_id": agent_execution_id.to_string() },
-                "prompt": "first turn"
-            }).to_string(),
-            status: db::work_item::WorkItemStatus::Completed, run_id: Some(run_id),
-            stage_id: Some("state_10_implementation_refined".into()),
-            created_at: now, scheduled_at: now, attempt_count: 1, last_error: None,
-        },
-    ).await.unwrap();
+    // The queue accepts new invocations only, so the claimed one is stored directly.
+    // `admit` completes it, and from then on its payload is immutable.
+    sqlx::query("INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at,attempt_count) VALUES($1,'invoke_agent',$2,'running',$3,'state_10_implementation_refined',$4,$4,1)")
+        .bind(format!("source-invoke:{agent_execution_id}"))
+        .bind(serde_json::json!({
+            "run_id": run_id.to_string(), "stage_execution_id": stage_execution_id.to_string(),
+            "agent_id": "code_writer",
+            "p058_claimed": { "agent_execution_id": agent_execution_id.to_string() },
+            "prompt": "first turn"
+        }).to_string())
+        .bind(run_id.to_string()).bind(now.to_rfc3339()).execute(pool).await.unwrap();
 
     (run_id, stage_execution_id, agent_execution_id)
 }
@@ -284,7 +280,7 @@ async fn enable_review_usage(pool: &sqlx::PgPool, run: RunId, stage: StageExecut
         &Recipient::Agent { run_id: run, stage_execution_id: stage.to_string(), role_id: "code_writer".into(), agent_execution_id: agent.to_string(), },
         &[],
     ).await.unwrap();
-    sqlx::query("UPDATE work_items SET payload_json=(payload_json::jsonb||jsonb_build_object('workflow_output_execution',$1::text,'workflow_output_generation',12,'p113_reviewer_assignment.review_pass_id','pass-12'))::text WHERE id=$2")
+    sqlx::query("UPDATE work_items SET payload_json=(payload_json::jsonb||jsonb_build_object('workflow_output_execution',$1::text,'workflow_output_generation',12,'p113_reviewer_assignment',jsonb_build_object('review_pass_id','pass-12')))::text WHERE id=$2")
         .bind(agent.to_string()).bind(format!("source-invoke:{agent}")).execute(pool).await.unwrap();
     if prior_ledger {
         sqlx::query("INSERT INTO review_provider_calls (agent_execution_id,call_key,run_id,review_pass_id,input_generation,started_at_us,send_state,sent_at_us,send_evidence,provider_status) VALUES ($1,'primary',$2,'pass-12',12,1,'sent',1,'prompt_flushed','completed')")
@@ -381,7 +377,10 @@ impl P086Harness {
         Self { _tmp: tmp, root, pool, acp, server, executor, run_id, stage_id, agent_id }
     }
 
-    async fn admit(&self, mode: &str, key: &str) -> String { call_continue_work(&self.server, self.agent_id, self.run_id, self.stage_id, mode, key).await }
+    async fn admit(&self, mode: &str, key: &str) -> String {
+        sqlx::query("UPDATE work_items SET status='completed',completed_at=$2 WHERE id=$1 AND status='running'")
+            .bind(format!("source-invoke:{}", self.agent_id)).bind(Utc::now().to_rfc3339()).execute(&self.pool).await.unwrap();
+        call_continue_work(&self.server, self.agent_id, self.run_id, self.stage_id, mode, key).await }
 
     async fn run_due(&self) {
         let markers_path = self.root.join("markers.jsonl");
@@ -410,18 +409,12 @@ impl P086Harness {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn p049_resurrection_missing_snapshot_never_launches_provider() {
+async fn p049_resurrection_without_its_source_invocation_never_launches_provider() {
     let h = P086Harness::new(|root| {make_resurrection_script(root, "fixture-session-reuse", "mark({'event': 'process_started'})")}).await;
-    let source = h.root.join("source.md");
-    std::fs::write(&source, "necessary input").unwrap();
-    let workspace = h.root.to_str().unwrap();
-    let mut builder = acp::input_context::InputContextBuilder::new(workspace, h.run_id, 0);
-    builder.artifact_context("proposal", source.to_str().unwrap(), source.to_str().unwrap()).unwrap();
-    let prompt = builder.finish("first turn".into()).unwrap();
-    let manifest: serde_json::Value = serde_json::from_str(prompt.lines().next().unwrap().strip_prefix("CHAINWORKS_INPUT_MANIFEST_V1 ").unwrap(),).unwrap();
-    std::fs::remove_file(manifest["artifacts"][0]["path"].as_str().unwrap()).unwrap();
-    sqlx::query("UPDATE work_items SET payload_json = (payload_json::jsonb||jsonb_build_object('prompt',$1::text))::text WHERE id = $2").bind(prompt)
+    // The saved invocation is what binds the inputs of the original turn.
+    let unbound = sqlx::query("UPDATE work_items SET payload_json = (payload_json::jsonb - 'p058_claimed')::text WHERE id = $1")
         .bind(format!("source-invoke:{}", h.agent_id)).execute(&h.pool).await.unwrap();
+    assert_eq!(unbound.rows_affected(), 1);
     let id = h.admit("provider_session_resurrection", "01890f3d-7df9-7cc8-98c4-dc0c0c073989").await;
     h.run_due().await;
     assert!(!h.root.join("markers.jsonl").exists(), "input failure must precede launch");
@@ -453,13 +446,11 @@ async fn run_reused_continuation(interrupted: bool) {
             provider: "claude".into(), model: Some("fixture-model".into()),
             effort: None, workspace_root: ws.clone(), prompt: "first turn".into(),
             worktree_root: Some(ws.clone()), worktree_write_enabled: true,
-            worktree_strategy: None, expected_output_paths: Vec::new(),
-            expected_outputs: Vec::new(), keep_session_alive: true,
+            worktree_strategy: None, keep_session_alive: true,
             reuse_existing_session: false, session_generation_id: Some("p086-generation".into()),
             provider_session_id: None, provider_runtime_home: None,
             mcp_servers: Vec::new(),
             chainworks_meta_root: Some(format!("{ws}/.chainworks/runs/{}", h.run_id)),
-            legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
             xcode_shim_injection_signal: false, requires_xcode_host_execution: false,
             owner_kind: "stage_execution".into(), owner_id: Some(h.stage_id.to_string()),
             origin_stage_id: None, origin_stage_execution_id: None,
@@ -575,8 +566,17 @@ async fn p086_resurrection_rejects_uncorrelated_terminal_response() {
 async fn p086_resurrection_fail_closes_when_attach_receipt_persistence_fails() {
     let h = P086Harness::new(|root| make_resurrection_script(root, "fixture-session-reuse", "")).await;
     let id = h.admit("provider_session_resurrection", "01890f3d-7df9-7cc8-98c4-dc0c0c073985").await;
-    sqlx::query("DROP TABLE p086_resurrection_raw_receipts").execute(&h.pool).await.unwrap();
+    // All tests share the server's tables, so only this store's receipts are refused.
+    let store: String = sqlx::query_scalar("SELECT current_setting('chainworks.store_id')").fetch_one(&h.pool).await.unwrap();
+    let store: uuid::Uuid = store.parse().unwrap();
+    let trig = format!("p086_receipt_failure_{}", uuid::Uuid::new_v4().simple());
+    let server = db::test_postgres::server().await.unwrap();
+    db::test_postgres::change_shared_table(&server, &format!(
+        "CREATE FUNCTION {trig}_fn() RETURNS TRIGGER LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'p086_receipt_unavailable'; END; $$; \
+         CREATE TRIGGER {trig} BEFORE INSERT ON public.publication_guards FOR EACH ROW WHEN (NEW.relation='record_p086_resurrection_raw_receipts' AND NEW.store_id='{store}') EXECUTE FUNCTION {trig}_fn();",
+    )).await.unwrap();
     h.run_due().await;
+    db::test_postgres::change_shared_table(&server, &format!("DROP TRIGGER {trig} ON public.publication_guards; DROP FUNCTION {trig}_fn();")).await.unwrap();
     let markers = h.markers();
     assert!(markers.contains(r#""event": "session_new""#));
     assert!(markers.contains(r#""event": "close""#));

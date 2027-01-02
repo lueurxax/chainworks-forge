@@ -16,13 +16,13 @@ async fn seed_completed_stage_run(pool: &sqlx::PgPool, status: RunStatus, state:
 
 async fn enqueue_running_advance_item(pool: &sqlx::PgPool, id: &str, run_id: RunId) {
     let now = Utc::now();
-    work_items::enqueue(pool,
+    enqueue_history(pool,
         &db::work_item::WorkItem { id: id.into(),
             kind: db::work_item::WorkItemKind::AdvanceRun,
             payload_json: serde_json::json!({ "run_id": run_id.to_string(), "reason": "startup_catchup" })
             .to_string(), status: db::work_item::WorkItemStatus::Running, run_id: Some(run_id), stage_id: None, created_at: now, scheduled_at: now,
             attempt_count: 1, last_error: None, },
-    ).await.unwrap();
+    ).await;
 }
 
 fn base_cursor(run_id: String, current_state_id: String, updated_at: chrono::DateTime <Utc>,) -> domain::workflow_conflict::WorkflowTransitionCursorRecord {

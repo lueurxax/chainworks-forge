@@ -48,8 +48,6 @@ pub(super) fn retry_command(
         stage_id: stage_id.into(),
         consume_quota_budget_now,
         agent_execution_id,
-        legacy_discovery_override_policy: None,
-        legacy_discovery_override_reason: None,
         operator_instruction: None,
         request_id: Some(uuid::Uuid::new_v4().to_string()),
     })

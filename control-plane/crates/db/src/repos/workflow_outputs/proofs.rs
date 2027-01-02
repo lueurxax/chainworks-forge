@@ -220,6 +220,50 @@ pub async fn upload<B: AsRef<[u8]>, E>(
     Ok(value)
 }
 
+/// Called only after both source and replacement claims have been verified.
+/// Reuse immutable bytes by identity. Preparation verifies them before acceptance.
+pub(super) async fn recover_tx(
+    conn: &mut PgConnection,
+    req: &CommitOutputs<'_>,
+    source: &str,
+    hashes: &str,
+) -> Result<()> {
+    let rows: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT name,sha256,byte_length FROM workflow_output_proofs
+         WHERE run_id=$1 AND stage_execution_id=$2 AND agent_execution_id=$3
+           AND base_generation=$4 AND accepted_generation IS NULL",
+    )
+    .bind(req.run_id.to_string())
+    .bind(req.stage_execution_id)
+    .bind(source)
+    .bind(req.expected_generation)
+    .fetch_all(&mut *conn)
+    .await?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let submitted: BTreeMap<String, String> = serde_json::from_str(hashes)?;
+    for (name, sha256, size) in rows {
+        let proof = Proof {
+            sha256,
+            byte_length: size as u64,
+        };
+        proof.check(&name)?;
+        if submitted.get(&name) != Some(&sha256_hex(proof.descriptor().as_bytes()))
+            || staged(conn, req, &name, &proof).await?
+        {
+            continue;
+        }
+        sqlx::query("INSERT INTO workflow_output_proofs
+                     (run_id,stage_execution_id,agent_execution_id,base_generation,name,sha256,byte_length,created_at)
+                     VALUES ($1,$2,$3,$4,$5,$6,$7,$8)")
+            .bind(req.run_id.to_string()).bind(req.stage_execution_id).bind(req.agent_execution_id)
+            .bind(req.expected_generation).bind(name).bind(proof.sha256).bind(size)
+            .bind(chrono::Utc::now().to_rfc3339()).execute(&mut *conn).await?;
+    }
+    Ok(())
+}
+
 pub(super) fn require_preparation(req: &CommitOutputs<'_>) -> Result<()> {
     ensure!(
         !req.outputs.values().any(|v| v.starts_with(PREFIX)),
@@ -263,9 +307,33 @@ pub(super) async fn accept_tx(
     Ok(())
 }
 
-// Check the whole digest before releasing a single byte. Keep only a per-chunk
-// digest vector (at most 64 KiB), then check again against that manifest on I/O.
-pub(super) async fn verified(dir: &Path, proof: &Proof) -> Result<(File, Vec<[u8; 32]>)> {
+/// The human publication reader constructs its own verified chunk manifest.
+pub(in crate::repos) async fn accepted_file(
+    pool: &PgPool,
+    run: RunId,
+    generation: i64,
+    name: &str,
+    proof: &Proof,
+) -> Result<File> {
+    proof.check(name)?;
+    let linked: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM workflow_output_proofs WHERE run_id=$1
+         AND accepted_generation=$2 AND name=$3 AND sha256=$4 AND byte_length=$5)",
+    )
+    .bind(run.to_string())
+    .bind(generation)
+    .bind(name)
+    .bind(&proof.sha256)
+    .bind(proof.byte_length as i64)
+    .fetch_one(pool)
+    .await?;
+    ensure!(linked, OutputError::NotFound);
+    super::publication::proof(pool, run, name, generation, &proof.sha256, proof.byte_length as i64).await?;
+    let dir = root(&mut *pool.acquire().await?).await?;
+    checked_file(&dir, proof).await
+}
+
+async fn checked_file(dir: &Path, proof: &Proof) -> Result<File> {
     ensure!(
         fs::symlink_metadata(dir.parent().ok_or(OutputError::Corrupt)?)
             .await?
@@ -277,12 +345,19 @@ pub(super) async fn verified(dir: &Path, proof: &Proof) -> Result<(File, Vec<[u8
     options.read(true);
     #[cfg(unix)]
     options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    let mut file = options.open(dir.join(&proof.sha256)).await?;
+    let file = options.open(dir.join(&proof.sha256)).await?;
     let meta = file.metadata().await?;
     ensure!(
         meta.is_file() && meta.len() == proof.byte_length,
         OutputError::Corrupt
     );
+    Ok(file)
+}
+
+// Check the whole digest before releasing a single byte. Keep only a per-chunk
+// digest vector (at most 64 KiB), then check again against that manifest on I/O.
+pub(super) async fn verified(dir: &Path, proof: &Proof) -> Result<(File, Vec<[u8; 32]>)> {
+    let mut file = checked_file(dir, proof).await?;
     let mut remaining = proof.byte_length as usize;
     let mut buf = vec![0; CHUNK];
     let mut hashes = Vec::new();
@@ -313,6 +388,14 @@ pub struct Reader {
 }
 
 impl Reader {
+    pub(in crate::repos) fn reference(&self) -> &SourceReference {
+        &self.source
+    }
+
+    pub(in crate::repos) fn authorization(&self) -> &access::AuthorizationReceipt {
+        &self.authorization
+    }
+
     pub fn length(&self) -> usize {
         self.remaining
     }

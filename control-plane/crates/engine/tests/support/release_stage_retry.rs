@@ -54,8 +54,6 @@ impl Release {
             stage_id: GATE.into(),
             consume_quota_budget_now: false,
             agent_execution_id: None,
-            legacy_discovery_override_policy: None,
-            legacy_discovery_override_reason: None,
             operator_instruction: None,
             request_id: Some(request.clone()),
         });
@@ -154,7 +152,6 @@ async fn start(root: &Path, repo: &str, target: String) -> Release {
         run.agent_catalog_yaml_path.as_deref().unwrap(),
     )
     .unwrap();
-    assert!(plan.versioned_outputs);
     let inputs = plan.states[GATE].post_approval_tasks[0].inputs.clone();
     run.workflow_snapshot_json = Some(plan.workflow_snapshot_json);
     run.workflow_snapshot_hash = Some(plan.workflow_snapshot_hash);
@@ -224,7 +221,6 @@ fn times(attempts: &[(String, String)], kind: &str) -> usize {
 }
 
 #[tokio::test]
-#[ignore = "needs the versioned release fixtures and PostgreSQL gate fixes of P117"]
 async fn versioned_commit_that_never_happened_is_made_once_after_a_new_approval() {
     in_stub_build(|root| Box::pin(async move {
         let (repo, remote) = init_release_repo(&root);
@@ -251,7 +247,6 @@ async fn versioned_commit_that_never_happened_is_made_once_after_a_new_approval(
 /// Git dies right after it made the commit, and the worktree changes before the
 /// operator says that nothing happened.
 #[tokio::test]
-#[ignore = "needs the versioned release fixtures and PostgreSQL gate fixes of P117"]
 async fn versioned_commit_that_did_happen_is_not_repeated_after_a_wrong_not_performed() {
     in_stub_build(|root| Box::pin(async move {
         let (repo, remote) = init_release_repo(&root);
@@ -286,7 +281,6 @@ async fn versioned_commit_that_did_happen_is_not_repeated_after_a_wrong_not_perf
 }
 
 #[tokio::test]
-#[ignore = "needs the versioned release fixtures and PostgreSQL gate fixes of P117"]
 async fn versioned_archive_that_never_happened_is_built_once_more_and_reuses_the_pushed_commit() {
     in_stub_build(|root| Box::pin(async move {
         let (repo, remote) = init_release_repo(&root);
@@ -343,7 +337,6 @@ fn count_pushes(remote: &str) {
 }
 
 #[tokio::test]
-#[ignore = "needs the versioned release fixtures and PostgreSQL gate fixes of P117"]
 async fn versioned_push_that_was_never_dispatched_is_sent_once_after_a_stage_retry() {
     in_stub_build(|root| Box::pin(async move {
         let (repo, remote) = init_release_repo(&root);
@@ -366,7 +359,6 @@ async fn versioned_push_that_was_never_dispatched_is_sent_once_after_a_stage_ret
 }
 
 #[tokio::test]
-#[ignore = "needs the versioned release fixtures and PostgreSQL gate fixes of P117"]
 async fn versioned_upload_that_was_never_dispatched_is_sent_once_after_a_stage_retry() {
     in_stub_build(|root| Box::pin(async move {
         let (repo, remote) = init_release_repo(&root);

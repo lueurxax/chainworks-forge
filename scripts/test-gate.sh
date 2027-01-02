@@ -1356,7 +1356,7 @@ approved_remote_ui_hosts() {
 
 gate_requires_remote_ui_host() {
   case "${1:-}" in
-    ui-smoke|p111-ui|proposal-006|p006|proposal-012|p012|proposal-013|p013|proposal-014|p014|proposal-015|p015|proposal-022|p022|proposal-024|p024|proposal-036|p036|proposal-077-ui|p077-ui|proposal-093|p093|proposal-103|p103|proposal-116-ui|full)
+    ui-smoke|p111-ui|proposal-006|p006|proposal-012|p012|proposal-013|p013|proposal-014|p014|proposal-015|p015|proposal-022|p022|proposal-024|p024|proposal-036|p036|proposal-077-ui|p077-ui|proposal-093|p093|proposal-103|p103|proposal-116-ui|proposal-117-ui|full)
       return 0
       ;;
     *)
@@ -1383,6 +1383,7 @@ emit_forwarded_chainworks_env() {
 	    CHAINWORKS_GUI_GATE_TIMEOUT_SECONDS
     CHAINWORKS_CODESIGN_KEYCHAIN
     CHAINWORKS_PREBUILT_CONTROL_PLANE_DAEMON
+    FORGE_BUILD_OPENSSL_PREFIX
     TEST_RUNNER_CHAINWORKS_P111_UI_FIXTURE_PATH
 	    CHAINWORKS_P013_UI_SUCCESS_GRACE_SECONDS
     CHAINWORKS_P013_UI_HARD_TIMEOUT_SECONDS
@@ -1882,6 +1883,9 @@ prepare_test_source_snapshot() {
   local snapshot="$GATE_SCRATCH/source-snapshot"
   local -a source_files=(
     "examples/fixtures/p116/manifest-vectors.json"
+    "examples/agents/codex-model-variant-matrix.v1.json"
+    "examples/workflows/full-mvp-live.yaml"
+    "examples/workflows/workflow.yaml"
     "Chainworks Forge/Views/RunsHomeView.swift"
     "Chainworks Forge/Models/RunsWorkbenchPresentationModel.swift"
     "Chainworks Forge/Support/P031ThinGraphQLReadBoundary.swift"
@@ -1933,6 +1937,7 @@ run_targeted_tests() {
   local cmd=(
     env
     "CHAINWORKS_TEST_SOURCE_ROOT=$source_snapshot"
+    "TEST_RUNNER_CHAINWORKS_TEST_SOURCE_ROOT=$source_snapshot"
     xcodebuild
     test
     -project "$PROJECT_PATH"
@@ -1942,6 +1947,12 @@ run_targeted_tests() {
     -maximum-parallel-testing-workers 1
     -derivedDataPath "$derived_data"
   )
+
+  if [[ "$gate_name" == proposal-117-ui && -n "${FORGE_BUILD_OPENSSL_PREFIX:-}" ]]; then
+    [[ "$FORGE_BUILD_OPENSSL_PREFIX" == /* && -f "$FORGE_BUILD_OPENSSL_PREFIX/lib/libcrypto.3.dylib" ]] ||
+      die "FORGE_BUILD_OPENSSL_PREFIX must contain an OpenSSL 3 build"
+    cmd+=("FORGE_BUILD_OPENSSL_PREFIX=$FORGE_BUILD_OPENSSL_PREFIX")
+  fi
 
   local includes_ui=0
 
@@ -2239,7 +2250,7 @@ Available gates:
   proposal-077,p077  Proposal 077 closeout readiness gates (Rust domain/db/engine plus GraphQL/MCP readback parity; UI remote evidence separate)
   proposal-077-ui,p077-ui  Proposal 077 remote macOS compact/focus/backlink/accessibility runtime proof
   proposal-078,p078  Proposal 078 durable side-effect ledger gate (migration, CAS races, preflight, MCP tools)
-  proposal-079|p079  Proposal 079 contract-aware output repair and provider fallback gate
+  proposal-079|p079  Proposal 079 output repair readback gate
   p079-swift-readback  Proposal 079 Swift DTO/presenter readback decode gate
   p111-ownership   Selected sibling/stale review isolation and coherent ownership readback
   p111-ui          Remote P111 historical repair, protected settings, and Antigravity diagnostics proof
@@ -2265,7 +2276,7 @@ Available gates:
   proposal-050    Proposal 050 per-run workspace isolation gate
   p051-scaffold   Proposal 051 scaffold gate for shared Xcode MCP bridge pool substrate
   proposal-051|p051  Proposal 051 shared Xcode MCP bridge pool fixture/readback gate
-  proposal-053    Proposal 053 bounded ACP artifact discovery gate
+  proposal-053    Proposal 053 agent output settlement gate
   proposal-057    Proposal 057 canonical artifact contracts and run-state projection gate
   proposal-058    Proposal 058 ACP failure classification, artifact ownership, and escalation schema gate
   proposal-060|p060  Proposal 060 Phase 0a/0b control artifact wrapper gate
@@ -2313,6 +2324,9 @@ Available gates:
   proposal-116-swift  Verified material, saved decision intent and lazy reads unit gate
   proposal-116-ui     Approval and Files UI smoke (approved remote host only)
   execution-isolation Native execution-scoped source confinement, broker and restart proof
+  proposal-117|p117   Versioned workflow API native checks and partial acceptance trials
+  proposal-117-ui    Remote Files dashboard, selected version and withdrawal
+  proposal-117-swift Human Files and report metadata Swift client tests
   proposal-114|p114   Retained proposal drafts, bounded repair, recovery and bundle-publication gate
   codex-planned-variant-slice
                   Pinned Codex model/effort admission, ACP, readback, and SwiftUI label gate
@@ -3142,27 +3156,13 @@ PY
   proposal-050|p050)
     log "Proposal 050 control-plane gate: per-run workspace isolation"
     cp_cargo_each "jobs1:target/proposal-050-gate" "test -p engine --test integration" "-- --exact --nocapture" \
-      test_resolve_path_template_uses_run_meta_root \
-      test_resolve_path_template_null_meta_root_uses_template_default \
-      test_resolve_path_template_does_not_consult_process_env_for_runs \
-      test_normalize_path_for_worktree_skips_meta_root_paths \
-      test_normalize_path_for_worktree_still_normalizes_source_paths \
-      test_exists_checks_per_run_meta_root \
-      test_artifact_field_reads_per_run_meta_root \
       test_execution_request_carries_chainworks_meta_root \
-      test_normalize_artifacts_ignores_stale_flat_artifact_root_for_post_p050_runs \
-      test_normalize_artifacts_uses_run_scoped_source_dir_for_post_p050_runs \
-      test_normalize_artifacts_preserves_flat_root_fallback_for_null_legacy_runs \
       test_mcp_runs_get_exposes_chainworks_meta_root \
       test_mcp_runs_list_projection_exposes_chainworks_meta_root \
       test_runs_start_does_not_accept_chainworks_meta_root_override \
       test_new_run_gets_isolated_meta_root \
-      test_stale_workspace_artifacts_not_visible_to_new_run \
-      test_prompt_input_paths_point_to_per_run_meta_root \
       test_run_serde_includes_chainworks_meta_root
     cp_cargo_seq cargo "jobs1:target/proposal-050-gate" \
-      "test -p engine --lib orchestrator::tests::declared_output_keeps_path_already_resolved_under_post_isolation_meta_root -- --exact --nocapture" \
-      "test -p engine --lib orchestrator::tests::declared_output_rebases_safe_frozen_legacy_path_into_post_isolation_meta_root -- --exact --nocapture" \
       "test -p graphql-server test_graphql_run_exposes_chainworks_meta_root -- --nocapture"
     (
       cd "$ROOT_DIR/control-plane"
@@ -3233,35 +3233,16 @@ PY
     log "Proposal 057 control-plane gate passed"
     ;;
   proposal-053|p053)
-    log "Proposal 053 control-plane gate: bounded ACP artifact discovery"
+    log "Proposal 053 control-plane gate: agent output settlement"
     cp_cargo_seq cargo "jobs1:target/proposal-053-gate" \
-      "test -p domain discovery::tests::generated_state_denylist_matches_p053_roots -- --exact --nocapture" \
-      "test -p domain discovery::tests::proposal_053_operation_recorder_observes_bounded_discovery_without_generated_state_reads -- --exact --nocapture" \
-      "test -p domain discovery::tests::proposal_053_gate_uses_discovery_filesystem_trait_fake -- --exact --nocapture" \
-      "test -p domain discovery::tests::proposal_053_operation_recorder_orders_metadata_before_file_read -- --exact --nocapture" \
-      "test -p domain discovery::tests::expected_output_spec_serializes_p053_policy_fields -- --exact --nocapture" \
-      "test -p domain bounded_pre_prompt_metadata -- --nocapture" \
-      "test -p domain proposal_053_bounded_meta_root -- --nocapture" \
-      "test -p domain proposal_053_legacy_broad_discovery -- --nocapture" \
+      "test -p domain discovery::tests -- --nocapture" \
       "test -p db proposal_053_discovery_diagnostics --test proposal_053_discovery_diagnostics -- --nocapture" \
       "test -p workflow proposal_053_output_policies -- --nocapture" \
-      "test -p workflow proposal_053_legacy_broad_discovery_policy -- --nocapture" \
-      "test -p acp caps_declared_payload_before_settlement -- --nocapture" \
-      "test -p acp proposal_053_acp_prompt_metadata_uses_discovery_filesystem_fake --lib -- --nocapture" \
-      "test -p acp test_claude_adapter_keeps_legacy_broad_discovery_disabled_by_default --test integration -- --nocapture" \
-      "test -p acp test_claude_adapter_executes_subprocess_and_returns_artifacts --test integration -- --nocapture" \
-      "test -p engine expected_output_specs -- --nocapture" \
-      "test -p engine direct_file_ref_tests --lib -- --nocapture" \
+      "test -p acp caps_payload_before_settlement -- --nocapture" \
+      "test -p acp test_claude_adapter_executes_subprocess_and_reports_no_written_file --test integration -- --nocapture" \
       "test -p engine run_state_output_tests --lib -- --nocapture" \
       "test -p engine runtime_invocation_contract_ --lib -- --nocapture" \
-      "test -p engine proposal_053_must_produce_does_not_accept_unchanged_existing_output --lib -- --nocapture" \
-      "test -p engine proposal_053_bounded_meta_root_artifact_paths_are_supplemental_only --lib -- --nocapture" \
-      "test -p engine proposal_053_engine_settlement_uses_discovery_filesystem_fake_for_exact_path --lib -- --nocapture" \
-      "test -p engine proposal_053_engine_stale_detection_uses_discovery_filesystem_fake --lib -- --nocapture" \
-      "test -p engine proposal_053_bounded_meta_root_uses_discovery_filesystem_fake --lib -- --nocapture" \
       "test -p engine proposal_053_git_manifest_runner -- --nocapture" \
-      "test -p engine proposal_053_declared_manifest_preserves_agent_authored_file -- --nocapture" \
-      "test -p engine test_retry_stage_legacy_discovery_override_validation_failure_leaves_no_journal --test integration -- --nocapture" \
       "test -p graphql-server proposal_053_agent_execution_projects_discovery_reconciliation_pending --test proposal_058_runtime_facts -- --nocapture" \
       "test -p mcp-server proposal_053_reports_get_projects_discovery_reconciliation_pending --test proposal_058_runtime_facts -- --nocapture"
     log "Proposal 053 control-plane gate passed"
@@ -3960,7 +3941,7 @@ JSON
     log "Proposal 078 durable side-effect ledger gate passed"
     ;;
   proposal-079|p079)
-    log "Proposal 079 contract-aware output repair and provider fallback gate"
+    log "Proposal 079 output repair readback gate"
     (
       cd "$ROOT_DIR/control-plane"
       export CARGO_TARGET_DIR="${CHAINWORKS_PROPOSAL_079_CARGO_TARGET_DIR:-target/proposal-079-gate}"
@@ -3970,10 +3951,9 @@ JSON
       cargo test -p db --test proposal_079_output_contract_repair -- --nocapture
       cargo test -p engine --lib p079 -- --nocapture
       p079_boundary_log="$(mktemp)"
-      for test_name in advisory_output_repair_records_skip_without_second_provider_prompt advisory_completion_repair_preserves_prompt_artifacts_and_attempted_receipt fixture_output_repair_records_retirement_without_second_prompt; do
-        cargo test -p engine --test integration "$test_name" -- --exact --nocapture 2>&1 | tee "$p079_boundary_log"
-        grep -Eq "^test ${test_name} \.\.\. ok$" "$p079_boundary_log" || die "P079 boundary test did not run: $test_name"
-      done
+      p079_boundary_test=missing_output_settles_without_a_second_prompt_or_a_repair_record
+      cargo test -p engine --test integration "$p079_boundary_test" -- --nocapture 2>&1 | tee "$p079_boundary_log"
+      grep -Eq "^test .*${p079_boundary_test} \.\.\. ok$" "$p079_boundary_log" || die "P079 boundary test did not run: $p079_boundary_test"
       rm -f "$p079_boundary_log"
       cargo test -p acp --lib p079 -- --nocapture
       cargo test -p acp --test integration p079 -- --nocapture
@@ -3982,7 +3962,7 @@ JSON
       cargo test -p mcp-server --test proposal_058_runtime_facts p079_sec -- --nocapture
     )
     run_targeted_tests "p079-swift-readback" "${PROPOSAL_079_SWIFT_TESTS[@]}"
-    log "Proposal 079 contract-aware output repair gate passed"
+    log "Proposal 079 output repair readback gate passed"
     ;;
   p111-ownership)
     export CARGO_TARGET_DIR
@@ -4029,8 +4009,8 @@ JSON
     log "Proposal 079 Swift DTO/presenter readback gate passed"
     ;;
   proposal-088|p088)
-    log "Proposal 088 gate: code-writer completion handoff and diagnostics"
-    gate_check p088 "$(engine_integration_source_paths)"
+    log "Proposal 088 gate: code-writer completion receipt readback"
+    gate_check p088
     cp_cargo_each target/proposal-088-gate "test -p" "proposal_088_ -- --nocapture" acp domain db engine graphql-server mcp-server
     log "Proposal 088 gate passed"
     ;;
@@ -4051,7 +4031,6 @@ JSON
       "test -p acp --lib manager::tests::retired_providers_cannot_start_even_when_adapters_are_registered -- --exact --nocapture" \
       "test -p acp --lib manager::tests::retired_reuse_request_preserves_identity_errors_and_live_claude_session -- --exact --nocapture" \
       "test -p engine proposal_090_ -- --nocapture" \
-      "test -p engine --test integration legacy_queued_junie_preserves_startup_error_receipt_in_db_and_file -- --exact --nocapture" \
       "test -p graphql-server --test proposal_088_code_writer_completion_readback -- --nocapture" \
       "test -p mcp-server --test proposal_088_code_writer_completion_readback -- --nocapture"
     log "Proposal 090 gate passed"
@@ -4308,6 +4287,50 @@ JSON
       "-p graphql-server --lib p036_run_stage_topology_ -- --nocapture"
     log "Codex planned variant slice gate passed"
     ;;
+  proposal-117|p117)
+    bash "$ROOT_DIR/scripts/p117-gate.sh" "${@:2}"
+    ;;
+  proposal-117-ui)
+    check_idle_environment strict
+    require_remote_ui_host
+    prepare_codesign_keychain
+    (
+      # The server owns a disposable PostgreSQL database. Its only loopback route
+      # accepts the exact three GraphQL operations observed by this test.
+      control="$(mktemp -d "$GATE_SCRATCH/p117-ui.XXXXXX")"
+      fixture_log="$TMP_BASE/p117-mixed-files-server.log"
+      export PATH="$HOME/.cargo/bin:$PATH"
+      export CHAINWORKS_P117_UI_CONTROL="$control"
+      export CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=1
+      export CHAINWORKS_AUTO_CACHE_CLEANUP=0
+      python3 -E -B "$ROOT_DIR/scripts/p117_postgres.py" "$control" \
+      "$ROOT_DIR/scripts/cargo-managed" test --locked --offline --manifest-path "$ROOT_DIR/control-plane/Cargo.toml" \
+        -p graphql-server --lib p117_mixed_files_ui_session -- --ignored --nocapture > "$fixture_log" 2>&1 &
+      fixture_pid=$!
+      trap 'touch "$control/stop"; wait "$fixture_pid" || true' EXIT
+      until [[ -s "$control/ready" ]]; do
+        if ! kill -0 "$fixture_pid" 2>/dev/null; then
+          tail -32 "$fixture_log"
+          die "P117 server did not start"
+        fi
+        sleep 1
+      done
+      TEST_RUNNER_CHAINWORKS_P117_UI_SESSION="$(cat "$control/ready")"
+      export TEST_RUNNER_CHAINWORKS_P117_UI_SESSION
+      run_targeted_tests proposal-117-ui "Chainworks ForgeUITests/Chainworks_ForgeUITests/testProposal117FilesLoadOnlyOnSelectionAndRespectWithdrawal"
+      touch "$control/stop"
+      rc=0
+      wait "$fixture_pid" || rc=$?
+      trap - EXIT
+      tail -14 "$fixture_log"
+      [[ "$rc" == 0 ]] && grep -q '^test result: ok. 1 passed' "$fixture_log" || die "P117 server observations incomplete"
+    )
+    ;;
+  proposal-117-swift)
+    export CHAINWORKS_TEST_GATE_BUILD_JOBS="${CHAINWORKS_TEST_GATE_BUILD_JOBS:-2}"
+    export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
+    run_targeted_tests proposal-117-swift "Chainworks ForgeTests/Proposal031ThinGraphQLReadBoundaryTests"
+    ;;
   proposal-114|p114)
     log "Proposal 114: declaration schema and synthetic readback parity (not live acceptance)"
     python3 "$ROOT_DIR/scripts/validate-p114-fixtures.py" --self-test
@@ -4329,10 +4352,7 @@ JSON
       "test --locked --offline -p engine --lib proposal_draft_repair -- --nocapture" \
       "test --locked --offline -p engine --lib proposal_semantic_checks -- --nocapture" \
       "test --locked --offline -p engine --lib review_context_release_checks_copied_source_after_revocation -- --nocapture" \
-      "test --locked --offline -p engine --test p114_file_bundle -- --nocapture" \
-      "test --locked --offline -p engine --test p114_file_control_crash -- --nocapture" \
       "test --locked --offline -p engine --test p114_executor -- --nocapture" \
-      "test --locked --offline -p engine --features p114-crash-proof --test p114_executor p114_native_owned_crash_cutpoints -- --nocapture" \
       "test --locked --offline -p engine --test p114_acceptance_replay -- --nocapture" \
       "test --locked --offline -p mcp-server --lib p114 -- --nocapture"
     log "Proposal 114 behavioral gate passed; paired and heldout live acceptance remain separate"
@@ -4388,7 +4408,6 @@ JSON
       "-p engine proposal_094_links_boundary_approval_request_to_created_approval --lib -- --nocapture" \
       "-p engine proposal_094_no_progress_verification_is_server_owned_from_prior_boundary_truth --lib -- --nocapture" \
       "-p workflow proposal_094 --test integration -- --nocapture" \
-      "-p engine proposal_094_path_templates_do_not_double_nest_run_meta_root --test integration -- --nocapture" \
       "-p mcp-server proposal_094 --test proposal_057_contracts -- --nocapture" \
       "-p graphql-server proposal_094 --test proposal_057_contracts -- --nocapture"
     log "Proposal 094 gate passed"

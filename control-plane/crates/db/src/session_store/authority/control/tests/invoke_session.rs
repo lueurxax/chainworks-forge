@@ -215,6 +215,166 @@ async fn invoke_pin_binds_once_rejects_stale_ownership_and_replays_original_gene
     f.finish().await
 }
 
+/// The shipped workflows route reviewers dynamically without a review contract,
+/// so no assignment exists. Their retry still proves the original selection.
+#[tokio::test]
+#[ignore = "isolated PostgreSQL"]
+async fn invoke_pin_follows_a_reviewer_retry_without_a_review_contract() -> Result<()> {
+    check_retry_pin(
+        "agent_selection_plan_v1",
+        "dynamic_review_producer",
+        &[
+            ("p060_plan_hash", serde_json::json!("other")),
+            // A present assignment always requires its complete verification.
+            (
+                "reviewer_assignment_ref",
+                serde_json::json!({"sha256": "f".repeat(64)}),
+            ),
+        ],
+    )
+    .await
+}
+
+/// The corpus belongs to the attempt that collected the reviews. A retry of the
+/// aggregator reads that corpus again and does not collect a new one.
+#[tokio::test]
+#[ignore = "isolated PostgreSQL"]
+async fn invoke_pin_follows_an_aggregator_retry_to_its_corpus() -> Result<()> {
+    check_retry_pin(
+        "review_corpus_bundle_v2",
+        "aggregate_proposal_reviews",
+        &[
+            ("task_index", serde_json::json!(1)),
+            // The corpus grants nothing to the retry of a reviewer.
+            ("p060_binding_id", serde_json::json!("binding")),
+        ],
+    )
+    .await
+}
+
+async fn check_retry_pin(
+    record: &str,
+    task: &str,
+    wrong: &[(&str, serde_json::Value)],
+) -> Result<()> {
+    use session_store::pin_workflow_inputs as pin;
+    let (f, key) = active_invocation().await?;
+    let (run, agent) = (key.run_id.to_string(), key.agent_execution_id);
+    let (selected, failed) = (
+        domain::ids::StageExecutionId::new().to_string(),
+        domain::ids::AgentExecutionId::new().to_string(),
+    );
+    let now = Utc::now().to_rfc3339();
+    let mut selection = serde_json::json!({
+        "run_id": run, "agent_id": "producer", "stage_id": "invoke",
+        "task_name": task, "task_index": 0, "p060_input_generation": 1,
+        "p060_input_record": record, "prompt": "Review the pinned proposal.",
+    });
+    if record == "agent_selection_plan_v1" {
+        selection["p060_plan_hash"] = "plan".into();
+        selection["p060_binding_id"] = "binding".into();
+    }
+    let mut origin = selection.clone();
+    origin["stage_execution_id"] = serde_json::json!(selected);
+    let mut tx = writer::begin_repository_transaction(&f.pool, "command.RetryStage").await?;
+    sqlx::query(
+        "INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at)
+                 VALUES($1,$2,'invoke','invoke','failed',$3)",
+    )
+    .bind(&selected)
+    .bind(&run)
+    .bind(&now)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at)
+                 VALUES($1,$2,$2,'producer','test','failed',$3)")
+        .bind(&failed).bind(&selected).bind(&now).execute(&mut **tx).await?;
+    sqlx::query("INSERT INTO artifact_source_generation_claims(run_id,stage_execution_id,owner_id,agent_execution_id,
+        source_work_item_id,claim_state,created_at,updated_at) VALUES($1,$2,$2,$3,'origin','closed',$4,$4)")
+        .bind(&run).bind(&selected).bind(&failed).bind(&now).execute(&mut **tx).await?;
+    sqlx::query("INSERT INTO work_items(id,kind,status,run_id,stage_id,payload_json,created_at,scheduled_at,attempt_count)
+        VALUES('origin','invoke_agent','failed',$1,'invoke',$2,$3,$3,1)")
+        .bind(&run).bind(origin.to_string()).bind(&now).execute(&mut **tx).await?;
+    sqlx::query("INSERT INTO retry_stage_execution_authorities(id,run_id,stage_id,target_stage_execution_id,entry_kind,
+        source_invoke_work_item_id,source_agent_execution_id,authority_state,created_at,updated_at)
+        VALUES('authority',$1,'invoke',$2,'targeted_agent_retry','claimed',$3,'active',$4,$4)")
+        .bind(&run).bind(&key.owner_id).bind(&failed).bind(&now).execute(&mut **tx).await?;
+    tx.commit().await?;
+    sqlx::query("INSERT INTO public.workflow_output_generations
+        (store_id,run_id,generation,stage_execution_id,base_generation,inputs_json,idempotency_key,request_hash,created_at)
+        VALUES ($1,$2,1,$3,0,'[]','selection','hash',$4)")
+        .bind(&f.id).bind(&run).bind(&selected).bind(&now).execute(&f.pg).await?;
+    sqlx::query(
+        "INSERT INTO public.workflow_output_versions(store_id,run_id,generation,name,sha256)
+        VALUES ($1,$2,1,$4,$3)",
+    )
+    .bind(&f.id)
+    .bind(&run)
+    .bind(crate::evidence_spool::sha256_hex(b"{}"))
+    .bind(record)
+    .execute(&f.pg)
+    .await?;
+    let claimed: String = sqlx::query_scalar(
+        "SELECT payload_json FROM public.work_items WHERE store_id=$1 AND id='claimed'",
+    )
+    .bind(&f.id)
+    .fetch_one(&f.pg)
+    .await?;
+    let mut retry: serde_json::Value = serde_json::from_str(&claimed)?;
+    retry
+        .as_object_mut()
+        .unwrap()
+        .extend(selection.as_object().unwrap().clone());
+    retry["targeted_retry"] = serde_json::json!({
+        "source_work_item_id": "origin", "source_stage_execution_id": selected,
+        "source_agent_execution_id": failed, "retry_authority_id": "authority",
+    });
+    let store = async |payload: &serde_json::Value| {
+        sqlx::query(
+            "UPDATE public.work_items SET payload_json=$2 WHERE store_id=$1 AND id='claimed'",
+        )
+        .bind(&f.id)
+        .bind(payload.to_string())
+        .execute(&f.pg)
+        .await
+        .map(|_| ())
+    };
+    let contract = async |version: serde_json::Value| {
+        sqlx::query("UPDATE public.publication_guards SET facts=facts||jsonb_build_object('context_version',$3::jsonb)
+            WHERE store_id=$1 AND relation='runs' AND identity=$2")
+            .bind(&f.id).bind(&run).bind(version).execute(&f.pg).await.map(|_| ())
+    };
+    // Neither an unrelated task nor a missing lineage can borrow the record.
+    let common = [
+        ("task_name", serde_json::json!("dynamic_review_other")),
+        (
+            "targeted_retry",
+            serde_json::json!({
+                "source_work_item_id": "origin", "source_stage_execution_id": selected,
+                "source_agent_execution_id": failed, "retry_authority_id": "unknown",
+            }),
+        ),
+    ];
+    for (field, value) in common.iter().chain(wrong).cloned() {
+        let mut wrong = retry.clone();
+        wrong[field] = value;
+        store(&wrong).await?;
+        assert!(
+            pin(&f.pool, key.run_id, "claimed", agent).await.is_err(),
+            "{field}"
+        );
+    }
+    store(&retry).await?;
+    contract(serde_json::json!("v1")).await?;
+    assert!(
+        pin(&f.pool, key.run_id, "claimed", agent).await.is_err(),
+        "a run with the review contract never borrows without its assignment"
+    );
+    contract(serde_json::Value::Null).await?;
+    assert_eq!(pin(&f.pool, key.run_id, "claimed", agent).await?, Some(1));
+    f.finish().await
+}
+
 #[tokio::test]
 #[ignore = "isolated PostgreSQL"]
 async fn invoke_retry_preserves_attempt_fences_and_backoff_without_local_writer() -> Result<()> {
@@ -320,50 +480,6 @@ async fn invoke_provenance_and_actual_observation_do_not_reserve_the_writer() ->
         local,
         ("[\"scope\"]".into(), "{\"status\":\"ok\"}".into(), 12)
     );
-    f.finish().await
-}
-
-#[tokio::test]
-#[ignore = "isolated PostgreSQL"]
-async fn invoke_discovery_override_is_consumed_once_for_exact_attempt_on_owner() -> Result<()> {
-    use crate::repos::legacy_discovery_overrides::consume_pending_for_stage as consume;
-    let (mut f, key) = active_invocation().await?;
-    let stage = key.stage_execution_id.unwrap();
-    let run = key.run_id;
-    let mut tx = writer::begin_repository_transaction(&f.pool, "command.ResolveApproval").await?;
-    sqlx::query("INSERT INTO legacy_discovery_overrides
-        (override_id,run_id,stage_id,workflow_id,target_stage_execution_id,target_attempt_number,
-        actor_id,reason,created_at,expires_at_attempt,requested_policy,from_policy,approval_source,idempotency_key,
-        status,journal_id) VALUES('once',$1,'invoke','wf',$2,1,'operator','test',$3,1,'workflow_opt_in',
-        'disabled','operator','one-use','pending','51edc008-4770-4043-8852-3d30a9e33e23')")
-        .bind(run.to_string()).bind(stage.to_string()).bind(Utc::now().to_rfc3339()).execute(&mut **tx).await?;
-    tx.commit().await?;
-    let mut held = Vec::new();
-    for _ in 0..f.pool.options().get_max_connections() {
-        held.push(f.pool.acquire().await?);
-    }
-    tokio::time::timeout(std::time::Duration::from_secs(3), async {
-        assert!(consume(&f.pool, run, "invoke", stage, 2).await?.is_none());
-        assert!(consume(&f.pool, run, "foreign", stage, 1).await?.is_none());
-        let (a, b) = tokio::join!(
-            consume(&f.pool, run, "invoke", stage, 1),
-            consume(&f.pool, run, "invoke", stage, 1)
-        );
-        let wins: Vec<_> = [a?, b?].into_iter().flatten().collect();
-        assert_eq!(wins.len(), 1);
-        assert!(wins[0].requested_policy.allows_broad_discovery());
-        assert!(wins[0].consumed_at.is_some());
-        assert!(consume(&f.pool, run, "invoke", stage, 1).await?.is_none());
-        anyhow::Ok(())
-    })
-    .await??;
-    drop(held);
-    f.close().await;
-    f.pool = connect(&f.url, &f.pg).await?;
-    let status:String=sqlx::query_scalar(
-        "SELECT status FROM legacy_discovery_overrides WHERE override_id='once' AND consumed_at IS NOT NULL")
-        .fetch_one(&f.pool).await?;
-    assert_eq!(status, "consumed");
     f.finish().await
 }
 

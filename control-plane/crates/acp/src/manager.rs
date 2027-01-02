@@ -1,4 +1,4 @@
-use std::collections::HashMap; use std::path::Path; use std::sync::{Arc, RwLock}; use anyhow::{bail, Result}; use domain::agent::AgentStatus;
+use std::collections::{BTreeMap, HashMap}; use std::path::Path; use std::sync::{Arc, RwLock}; use anyhow::{bail, Result}; use domain::agent::AgentStatus;
 use domain::provider::ProviderFamily;
 use domain::xcode_runtime::{ McpBrokerObservation, XcodeRuntimeFailureClass, XcodeRuntimeObservationUpdate, XcodeShimEvent, XcodeShimRuntimeAttachedEvent, };
 use sha2::{Digest, Sha256}; use tokio::sync::Mutex; use tracing::{info, warn}; use crate::adapters::antigravity::AntigravityAdapter;
@@ -45,7 +45,7 @@ fn reject_retired_provider(provider: &str) -> Result<()> { if let Ok(family) = P
         if !family.is_admitted_for_new_runs() { bail!("No adapter registered for provider '{}'", family.as_str()); }} Ok(()) }
 fn canonical_acp_provider(provider: &str) -> String { ProviderFamily::canonicalize_known_alias(provider).unwrap_or_else(|| provider.to_string()) }
 fn prepare_request_admission(req: &mut ExecutionRequest, canonicalize_provider: bool) -> Result<()> { ensure_request_xcode_admission_enabled(req)?;
-    req.execution_root()?; crate::input_context::bind_request_manifest(req)?;
+    req.execution_root()?; crate::input_context::validate_request(req)?;
     if canonicalize_provider { req.provider = canonical_acp_provider(&req.provider); } Ok(()) }
 fn read_rw<T: Clone>(lock: &RwLock<T>, label: &str) -> T { lock.read().unwrap_or_else(|_| panic!("{label} lock poisoned")).clone() }
 fn write_rw<T>(lock: &RwLock<T>, label: &str, value: T) { *lock.write().unwrap_or_else(|_| panic!("{label} lock poisoned")) = value; }
@@ -258,6 +258,13 @@ impl AcpRuntimeManager {
         let lease_cleanup = self.live_xcode_leases.lock().await.remove(session_generation_id); let Some(session) = session else {
             self.release_xcode_leases(lease_cleanup).await; if cancelled_source { return Ok(None); }
             bail!("No live ACP session registered for generation id '{session_generation_id}'"); }; Ok(Some((session, lease_cleanup))) }
+
+    /// Provider sessions kept open between prompts, by session generation.
+    pub async fn idle_provider_sessions(&self) -> BTreeMap<String, String> {
+        let sessions = self.live_sessions.lock().await;
+        sessions.iter().filter_map(|(generation, session)| Some((generation.clone(), session.idle_provider_session_id()?))).collect()
+    }
+
     /// Close and remove a live ACP session.
     pub async fn close_session(&self, session_generation_id: &str) -> Result<()> {
         let Some((session, lease_cleanup)) = self.take_session_and_leases_for_close(session_generation_id).await? else { return Ok(()); };
@@ -268,13 +275,19 @@ impl AcpRuntimeManager {
     pub async fn request_close_session(&self, session_generation_id: &str) -> Result<()> {
         let Some((session, lease_cleanup)) = self.take_session_and_leases_for_close(session_generation_id).await? else { return Ok(()); };
         session.request_close(); self.release_xcode_leases(lease_cleanup).await; Ok(()) }
-    /// Close and remove all live ACP sessions.
+
+    /// Close and remove all live ACP sessions, all at the same time: the daemon
+    /// has five seconds for them together when it stops.
     pub async fn close_all_sessions(&self) -> usize { let (mut closed, sessions) = { let mut live_sessions = self.live_sessions.lock().await;
             let cancelled_sources = self.generation_reservations.cancel_all(); (cancelled_sources, std::mem::take(&mut *live_sessions)) };
         let lease_cleanups = { let mut live_xcode_leases = self.live_xcode_leases.lock().await; std::mem::take(&mut *live_xcode_leases) };
-        for cleanup in lease_cleanups.into_values() { self.release_xcode_leases(Some(cleanup)).await; } for (generation_id, session) in sessions {
-            match session.close().await { Ok(_) => { closed.insert(generation_id); }
-                Err(error) => warn!(session_generation_id = % generation_id, "ACP live session close during shutdown failed: {error}"), }} closed.len() }
+        for cleanup in lease_cleanups.into_values() { self.release_xcode_leases(Some(cleanup)).await; }
+        let mut closing = tokio::task::JoinSet::new();
+        for (generation_id, session) in sessions { closing.spawn(async move { (session.close().await, generation_id) }); }
+        while let Some(result) = closing.join_next().await {
+            match result { Ok((Ok(()), generation_id)) => { closed.insert(generation_id); }
+                Ok((Err(error), generation_id)) => warn!(session_generation_id = % generation_id, "ACP live session close during shutdown failed: {error}"),
+                Err(error) => warn!("ACP live session close during shutdown failed: {error}"), }} closed.len() }
     /// Route an execution request to the matching adapter or live session.
     pub fn execute(&self, req: ExecutionRequest,) -> std::pin::Pin<Box<impl std::future::Future<Output = Result<ExecutionResult>> + '_>> {
         Box::pin(self.execute_inner(req, None)) }
@@ -343,7 +356,7 @@ fn xcode_failure_class_from_error(error: &anyhow::Error) -> XcodeRuntimeFailureC
 impl Default for AcpRuntimeManager { fn default() -> Self {Self::new()} }
 fn should_keep_session_alive_after_prompt(requested: bool, status: &AgentStatus) -> bool {
     requested && matches!(status, AgentStatus::Completed | AgentStatus::Failed) } #[cfg(test)] mod tests { use super::*;
-    use crate::adapters::{AcpLaunchSpec, AcpSessionNewSpec, LaunchResourceGuard}; use domain::discovery::LegacyBroadDiscoveryPolicy;
+    use crate::adapters::{AcpLaunchSpec, AcpSessionNewSpec, LaunchResourceGuard};
     use domain::ids::AgentExecutionId; use std::sync::atomic::{AtomicUsize, Ordering}; use tokio::sync::Mutex as TokioMutex;
     /// The kill switch belongs to the whole process, and tests of the enabled broker run in parallel threads.
     /// So a test of the switch repeats itself in a process that starts with the switch set. True in that process.
@@ -382,7 +395,7 @@ fn should_keep_session_alive_after_prompt(requested: bool, status: &AgentStatus)
             self.calls.fetch_add(1, Ordering::SeqCst); Ok(ExecutionResult::new(req.agent_execution_id.unwrap(), AgentStatus::Completed)) }}
     fn request_with_go_toolchain_scope() -> ExecutionRequest { ExecutionRequest { run_id: domain::ids::RunId::new(), stage_id: "stage_go".into(),
             attempt_number: 1, agent_id: "agent_go".into(), provider: "fixture".into(), workspace_root: "/tmp/workspace".into(), prompt: "prompt".into(),
-            session_generation_id: Some("generation-go".into()), legacy_broad_discovery_policy: LegacyBroadDiscoveryPolicy::Disabled,
+            session_generation_id: Some("generation-go".into()),
             owner_kind: "stage_execution".into(), toolchain_home: Some("/tmp/toolchain-home".into()),
             toolchain_go_scope_enabled: true,..crate::test_requests::execution_request() }}
     fn active_probe(runtime: &Arc<HeadlessRuntime>, wait: bool) -> Arc<ActiveProbeAdapter> {

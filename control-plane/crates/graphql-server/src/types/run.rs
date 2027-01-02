@@ -21,7 +21,7 @@ use crate::types::p031::{freshness_from_projection_lag, GqlFreshnessState}; #[de
     pub delivery_preflight_json: Option<String>, pub projection_present: bool, pub projection_updated_at: Option<String>, pub projection_lag: bool,
     pub freshness_state: GqlFreshnessState, pub active_artifact_index_json: Option<String>, pub run_state_projection_json: Option<String>,
     pub operator_overrides_json: Option<String>, pub workflow_conflict: Option<GqlWorkflowConflict>,
-    pub implementation_handoff_status_json: Option<Json<serde_json::Value>>, pub legacy_discovery_overrides_json: Option<String>,
+    pub implementation_handoff_status_json: Option<Json<serde_json::Value>>,
     pub implementation_self_assessment_summary: Option<GqlImplementationSelfAssessmentSummary>, pub main_sync_readback_json: Option<Json<serde_json::Value>>,
     pub knowledge_capsule_readback_json: Option<Json<serde_json::Value>>, pub rollout_contract_readback_json: Option<Json<serde_json::Value>>,
     /// P078: Run-scoped side-effect ledger readback for operator surfaces.
@@ -52,7 +52,7 @@ use crate::types::p031::{freshness_from_projection_lag, GqlFreshnessState}; #[de
             drift_detected_at: None, drift_details_json: None, chainworks_meta_root: None, total_stages: None, completed_stages: None, failed_stages: None,
             pending_approvals: None, projection_present: false, projection_updated_at: None,
             projection_lag: true, freshness_state: GqlFreshnessState::ProjectionLag, active_artifact_index_json: None, run_state_projection_json: None,
-            operator_overrides_json: None, workflow_conflict: None, implementation_handoff_status_json: None, legacy_discovery_overrides_json: None,
+            operator_overrides_json: None, workflow_conflict: None, implementation_handoff_status_json: None,
             implementation_self_assessment_summary: None, main_sync_readback_json: None,
             knowledge_capsule_readback_json: None, rollout_contract_readback_json: None,
             side_effect_readback_json: None, code_writer_completion_receipts: Vec::new(),

@@ -3,6 +3,7 @@ import SwiftUI
 struct P116HumanFilesPane: View {
     let runID: String
     @ObservedObject var model: P116HumanMaterialsModel
+    var showParts: ((String) -> Void)?
     var body: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 14) {
@@ -43,8 +44,13 @@ struct P116HumanFilesPane: View {
                     Divider()
                     Text(text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityIdentifier("human-file-saved-text")
+                    if let showParts, let version = model.displayedVersionID {
+                        Button("Save parts…") { showParts(version) }.accessibilityIdentifier("human-file-show-parts")
+                    }
                 }
-                if let error = model.materialError { Text(error).foregroundStyle(.red).textSelection(.enabled) }
+                if let error = model.materialError {
+                    Text(error).foregroundStyle(.red).textSelection(.enabled).accessibilityIdentifier("human-file-error")
+                }
             }.padding(8)
         }
         .task(id: runID) { await model.loadList(runID: runID) }

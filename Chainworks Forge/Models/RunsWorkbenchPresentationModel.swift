@@ -225,6 +225,9 @@ final class RunsWorkbenchPresentationModel: ObservableObject {
         let id: String, ordinal: Int, title: String, ownerAgentTitle: String, status: String, statusText: String, isCurrent: Bool
         private(set) var iterationText: String?, attemptText: String?, attemptNumber: Int?
         private(set) var startedLabel: String?, completedLabel: String?, durationLabel: String?
+        var diagnosticArtifactsLabel: String {
+            "View \(artifactCount) artifact\(artifactCount == 1 ? "" : "s") in Timeline"
+        }
         private(set) var evidenceLabels: [String] = [], artifactCount: Int = 0, communicationCount: Int = 0, approvalRequired: Bool = false
         private(set) var occurrences: [StageOccurrence] = [], hiddenOccurrenceCount: Int = 0, transitions: [StageTransition] = []
     }

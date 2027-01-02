@@ -9,7 +9,7 @@ use domain::{
     stage::{StageExecution, StageSettlementKind, StageStatus},
 };
 use serde_json::{json, Value};
-use sqlx::{PgConnection, PgPool};
+use sqlx::PgPool;
 
 pub(crate) enum Edit<'a> {
     Insert(&'a StageExecution),
@@ -166,6 +166,11 @@ async fn write_entry(
     if owner::active_advance(pool)?.is_none() {
         return Ok(StageCommit::Unclaimed);
     }
+    if let Some(Boundary::Manual(run, _)) = boundary {
+        if super::gate::needs_proposal_pin(&store, run).await? {
+            return Ok(StageCommit::Unclaimed);
+        }
+    }
     let item = PARENT
         .try_with(Clone::clone)
         .context("stage_parent_required")?;
@@ -203,7 +208,6 @@ pub(crate) async fn request_retry(
     ensure!(
         active.key().store == store.id
             && run.status == domain::run::RunStatus::Running
-            && run.uses_versioned_outputs()
             && run.cancellation_requested_at.is_none()
             && item.id == target.to_string()
             && item.stage_id.as_ref() == Some(stage_id)
@@ -516,7 +520,7 @@ pub(super) async fn write_claimed(
         super::progress::observe_run(&store, run);
     } else if let (Delivery::Export(pool), Some(Boundary::Manual(expected, _) | Boundary::Initial(expected, _))) = (delivery, boundary) {
         let version = revision.context("gate_checkpoint_missing")?;
-        Box::pin(super::progress::export_gate(
+        Box::pin(super::progress::deliver_gate(
             pool, &store, expected, version,
         ))
         .await?;
@@ -579,13 +583,13 @@ pub(super) fn forward_target<'a>(
     use workflow::condition::{parse, Expression};
     let [edge] = state.transitions.as_slice() else { return None };
     let next = plan.states.get(&edge.to)?;
-    (plan.versioned_outputs && plan.review_context_contract_version.is_none()
+    (plan.review_context_contract_version.is_none()
         && !state.is_end && !state.is_manual_gate && state.dynamic_parallel.is_none()
         && state.system_task.is_none() && state.loop_config.is_none()
         && state.post_approval_tasks.is_empty() && !state.tasks.is_empty()
         && state.tasks.iter().all(|t| t.phase == 0 && !t.outputs.is_empty())
         && edge.to != state.id && next.loop_config.is_none()
-        && matches!(parse(&edge.condition, true), Some(Expression::Boolean(true))))
+        && matches!(parse(&edge.condition), Some(Expression::Boolean(true))))
         .then_some(edge.to.as_str())
 }
 

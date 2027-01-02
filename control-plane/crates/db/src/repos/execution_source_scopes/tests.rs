@@ -235,7 +235,7 @@ async fn bound_scope_revocation_and_provider_ownership_respect_publication_order
     let source = scope.active().facts().visible_inputs["backlog"].clone(); let roots = std::slice::from_ref(&source);
     let bogus = domain::review_context::SourceReference { source_sha256: "0".repeat(64), ..source.clone() };
     assert!(scope.prepare_input(&bogus, roots).await.is_err()); scope.admit_sources(roots).await?; let input = scope.prepare_input(&source, roots).await?;
-    assert!(input.catalog(1).await?.is_none()); assert_eq!(input.contents().await?.content, "basis"); assert_eq!(input.metadata().await?.content, "");
+    assert_eq!(input.contents().await?.content, "basis"); assert_eq!(input.metadata().await?.content, "");
     let changed = values(&[("backlog", "new")]); assert_eq!(e.commit_system(&p, "inputs-change", 1, &changed).await?, 2);
     assert!(input.contents().await.is_err()); assert!(matches!( scope .require_observed_tx(&mut *p.acquire().await?) .await .unwrap_err() .downcast_ref(),
         Some(OutputError::GenerationConflict) )); Ok(()) }

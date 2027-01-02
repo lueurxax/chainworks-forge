@@ -218,6 +218,14 @@ pub async fn before_dispatch(pool: &PgPool) -> Result<()> {
     Ok(())
 }
 
+/// An operating system process. A later process can have the same number, but
+/// not the same start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProcessIdentity {
+    pub id: i64,
+    pub start: String,
+}
+
 /// Records the exact provider before ACP can receive a prompt. Reuse is
 /// permitted only by the existing generation in the original run.
 pub async fn prepare_prompt(
@@ -227,6 +235,7 @@ pub async fn prepare_prompt(
     provider_id: &str,
     execution: Option<&str>,
     provider: &str,
+    process: Option<&ProcessIdentity>,
 ) -> Result<()> {
     if get(pool).is_none() {
         return before_dispatch(pool).await;
@@ -245,6 +254,7 @@ pub async fn prepare_prompt(
         run,
         execution,
         provider,
+        process,
         true,
         true,
     ));

@@ -102,16 +102,51 @@ fn jcs_uses_utf16_property_order_ecmascript_numbers_and_control_escaping() {
 #[test]
 fn initialization_requires_installed_protocol_server_and_tools_capability() {
     let good = json!({"protocolVersion":"2025-06-18", "serverInfo":{"name":"xcode-tools","version":"25317"},"capabilities":{"tools":{}}});
-    validate_initialize(&good).unwrap();
+    for version in ["25317", "25464", "123456.7.8"] {
+        let mut compatible = good.clone();
+        compatible["serverInfo"]["version"] = json!(version);
+        validate_initialize(&compatible).unwrap();
+    }
     for (pointer, bad) in [
         ("/protocolVersion", json!("2024-11-05")),
         ("/serverInfo/name", json!("other")),
-        ("/serverInfo/version", json!("25318")),
+        ("/serverInfo/version", json!("")),
+        ("/serverInfo/version", json!("2..3")),
+        ("/serverInfo/version", json!(" 25464")),
+        ("/serverInfo/version", json!("25464\n")),
+        ("/serverInfo/version", json!("v-next")),
+        ("/serverInfo/version", json!(25464)),
+        ("/serverInfo/version", json!("1".repeat(65))),
         ("/capabilities/tools", Value::Null),
     ] {
         assert!(validate_initialize(&with_ptr(&good, pointer, bad)).is_err());
     }
     assert!(validate_initialize(&json!({})).is_err());
+}
+
+#[test]
+fn live_handshake_changes_only_server_version_metadata_and_keeps_v1() {
+    use domain::xcode_contract::{live_initialize_digest, live_initialize_schema};
+
+    let saved = parse_unique_json(include_bytes!(
+        "../../../contracts/xcode-headless/v1/schemas.json"
+    ))
+    .unwrap();
+    let mut live = live_initialize_schema().unwrap();
+    let digest = live_initialize_digest().unwrap();
+    assert_eq!(
+        digest,
+        canonical_digest("cw.xcode.live-initialize.v1", &live).unwrap()
+    );
+    let version = &mut live["properties"]["serverInfo"]["properties"]["version"];
+    assert_eq!(version["maxLength"], 64);
+    assert!(version.get("const").is_none());
+    *version = json!({"const":"25317"});
+    assert_eq!(live, saved["$defs"]["initialize"]);
+    assert_ne!(
+        digest,
+        canonical_digest("cw.xcode.live-initialize.v1", &live).unwrap()
+    );
 }
 
 #[test]

@@ -470,7 +470,8 @@ pub async fn readbacks_for_run(pool: &PgPool, run_id: domain::ids::RunId,) -> Re
                     WHEN wi.payload_json IS NOT NULL
                       AND LENGTH(wi.payload_json) <= $2
                       AND forge.valid_json(wi.payload_json)
-                    THEN CASE forge.field(wi.payload_json,'$.xcode_broker_required') WHEN 'true' THEN true WHEN '1' THEN true WHEN 'false' THEN false WHEN '0' THEN false ELSE NULL END
+                    THEN json_typeof(wi.payload_json::json -> 'xcode_broker_required') = 'boolean'
+                         AND forge.field(wi.payload_json,'$.xcode_broker_required') = 'true'
                     ELSE NULL
                   END AS payload_xcode_broker_required,
                   CASE
@@ -512,7 +513,8 @@ pub async fn readbacks_for_run(pool: &PgPool, run_id: domain::ids::RunId,) -> Re
         // Payload-based detection matches production repair logic (xcode_broker_required /
         // requested_mcp_server_ids). Falls back to runtime_provider/model for generations
         // that have no associated running work item (e.g. already-orphaned generations).
-        let payload_xcode_broker_required: bool = row.try_get::<Option<bool>, _>("payload_xcode_broker_required").ok().flatten().unwrap_or(false);
+        let payload_xcode_broker_required: bool = row.try_get::<Option<bool>, _>("payload_xcode_broker_required")?
+            .unwrap_or(false);
         let payload_mcp_ids_raw: Option<String> = row.try_get::<Option<String>, _>("payload_requested_mcp_server_ids").ok().flatten();
         let payload_xcode_from_mcp = payload_mcp_ids_raw.as_deref().and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
             .and_then(|v| v.as_array().cloned()).map(|servers| servers.iter().any(|s| s.as_str() == Some("xcode"))).unwrap_or(false);

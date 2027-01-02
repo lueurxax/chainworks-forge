@@ -8,6 +8,8 @@ use std::collections::VecDeque; use std::future::Future; use std::ops::{Deref, D
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering}; use std::sync::{Arc, Mutex}; use std::time::{Duration, Instant};
 use chrono::{TimeZone, Utc}; use sha2::Digest; use sqlx::{PgPool, Postgres, Transaction}; use tokio::sync::{oneshot, watch};
 use tokio_util::sync::CancellationToken;
+use tracing::Instrument;
+
 pub mod owner;
 tokio::task_local! {
     /// P087: Propagate hot-read cancellation tokens through the task hierarchy.
@@ -39,6 +41,15 @@ fn make_cancellable_work<W, Fut>(f: W) -> WriteWork where W: FnOnce(PgPool, Canc
     Fut: Future<Output = anyhow::Result<u32>> + Send + 'static, { Box::new(|pool, cancel|Box::pin(f(pool, cancel))) }
 #[derive(Debug, thiserror::Error)] pub enum QueuedTransactionDeadline { #[error("DbWriter queued transaction {context} timed out during admission")]
     Admission { context: &'static str }, #[error("DbWriter queued transaction {context} timed out before begin")] BeforeBegin { context: &'static str }, }
+
+/// The lane gave this unit transaction no result within its deadline.
+/// Only a caller whose write can be replayed may act on it.
+#[derive(Debug, thiserror::Error)]
+#[error("DbWriter transaction {context} did not commit: write_timeout")]
+pub struct UnitTransactionTimeout {
+    context: &'static str,
+}
+
 /// The writer gave the transaction up without a caller-side decision. The text
 /// is the one operators already see; only the type is new.
 #[derive(Debug, thiserror::Error)] pub enum QueuedTransactionAborted { #[error("DbWriter rejected {context}: {reason}")]
@@ -109,6 +120,7 @@ pub async fn execute_repository_transaction_operation( pool: &PgPool, op: WriteO
                 crate::session_store::authority::control::commit(&pool, tx).await?; Ok(rows) }), cancel, ).await; match result {
         WriteResult::Committed | WriteResult::Coalesced | WriteResult::DroppedTelemetry => Ok(()),
         WriteResult::WriteRejected { reason: "projection_snapshot_busy",..} if draining => Err(ProjectionSnapshotBusy.into()),
+        WriteResult::WriteTimeout => Err(UnitTransactionTimeout { context }.into()),
         WriteResult::WriteRejected { reason,..} => { anyhow::bail!("DbWriter rejected {context}: {reason}") }
         other => anyhow::bail!("DbWriter transaction {context} did not commit: {}", other.as_str()), } }
 #[macro_export] macro_rules! execute_repository_write { ($pool:expr, $operation_name:expr, $query:expr) => {{
@@ -280,9 +292,11 @@ impl DbWriter { pub fn new(pool: PgPool) -> Self { let heartbeat = Arc::new(DbWr
         run_store_write(crate::session_store::authority::native::idea::create(&store, cmd), "idea_cancelled_or_commit_unknown", None,).await?; Ok(true) }
     pub async fn grant_manual( &self, grant: &crate::repos::command_journal::ApprovalGrant<'_>,
     ) -> anyhow::Result<Option<crate::repos::command_journal::Granted>> {
-        let Some(store) = self.require_open_store("operator_store_required").await?else { return Ok(None); }; Ok(Some( run_store_write(
-                crate::session_store::authority::native::grant::execute(&store, grant, false), "approval_cancelled_or_commit_unknown",
-                Some((crate::review_storage::REMOTE_DEADLINE, "approval_commit_unknown")), ).await?, )) }
+        let Some(store) = self.require_open_store("operator_store_required").await?else { return Ok(None); };
+        run_store_write(
+                crate::session_store::authority::native::grant::try_execute(&store, grant, false), "approval_cancelled_or_commit_unknown",
+                Some((crate::review_storage::REMOTE_DEADLINE, "approval_commit_unknown")), ).await
+    }
     pub async fn retry_manual( &self, retry: &crate::repos::command_journal::ManualRetry<'_>,
     ) -> anyhow::Result<Option<crate::repos::command_journal::Retried>> {
         let Some(store) = self.require_open_store("operator_store_required").await?else { return Ok(None); }; Ok(Some( run_store_write(
@@ -344,7 +358,10 @@ async fn execute_write( pool: PgPool, trace: AdmissionTrace, work: WriteWork, ca
         guard.dequeue_lane(); return; }
     emit_writer_log!(debug, "DbWriter: executing write", write_id_hash = % write_id_hash, queue_wait_ms, expected_rows = op.expected_rows);
     let tx_start = Instant::now(); trace.emit("writer_execute", "none");
-    let frontier = crate::session_store::authority::announced(&pool); let work_result = work(pool.clone(), cancel).await;
+    let frontier = crate::session_store::authority::announced(&pool);
+    // Writes overlap, so the lock events inside this one must say whose they are.
+    let work_result = work(pool.clone(), cancel).instrument(tracing::debug_span!("db_write", %write_id_hash))
+        .await;
     let tx_duration_ms = tx_start.elapsed().as_millis() as u64;
     let mut write_result = match work_result { Err(e) if lane == WriteLane::CoalescedProjection && e.is::<ProjectionSnapshotBusy>() => {
             let status = &heartbeat.snapshot().lanes[lane_idx]; WriteResult::WriteRejected { lane: lane.as_str(), capacity: status.capacity,

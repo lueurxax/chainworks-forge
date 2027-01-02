@@ -150,7 +150,8 @@ pub(crate) async fn submission( pool: &PgPool, run: RunId, agent: &str, expected
     let mut lookup = Lookup::new(run, agent); let hashes: std::collections::BTreeMap<String, String> = match &expected {
         Some(record) => serde_json::from_str(record.output_hashes)?, None => Default::default(), };
     lookup.hashes = hashes.values().map(String::as_str).collect(); lookup.extra = recovered.unwrap_or(agent);
-    let Some(native) = lookup.read(pool, &[SUBMISSION, ORIGIN, RECOVERY]).await? else { return Ok(()); }; let row = &native[SUBMISSION.0];
+    let lookup = lookup.read(pool, &[SUBMISSION, ORIGIN, RECOVERY]);
+    let Some(native) = read_confirmed(pool, lookup).await? else { return Ok(()); }; let row = &native[SUBMISSION.0];
     if let Some(record) = expected { ensure!( row["stage_execution_id"] == record.stage && row["expected_generation"] == record.generation
                 && row["idempotency_key"] == record.key && row["request_hash"] == record.request_hash && row["output_hashes_json"] == record.output_hashes,
             StorageError::Integrity ); if recovered.is_some() { ensure!( native[RECOVERY.0]["source_agent_execution_id"] == agent, StorageError::Integrity ); }
@@ -217,9 +218,17 @@ pub(crate) async fn staged_proof( pool: &PgPool, upload: &crate::repos::workflow
             .context("missing control publication")?; for committed in [true, false] { let writer = store.authority.write().await;
             store.authority.set_uncertain(true); let mut proof = std::pin::pin!(version(pool, run, NAME, 1, Some(&record), None));
             let mut frontier = std::pin::pin!(head(pool, run, 1)); assert!(futures_util::poll!(&mut proof).is_pending(), "version missed the writer barrier");
-            assert!(futures_util::poll!(&mut frontier).is_pending(), "head missed the writer barrier"); if committed { store.authority.set_uncertain(false); }
-            drop(writer); if committed { proof.await?; assert_eq!(frontier.await?, 1); } else {
-                for error in [proof.await.unwrap_err(), frontier.await.unwrap_err()] {
+            assert!(futures_util::poll!(&mut frontier).is_pending(), "head missed the writer barrier");
+            let mut draft = std::pin::pin!(submission(pool, run, "no-draft", None, None));
+            assert!(futures_util::poll!(&mut draft).is_pending(), "draft missed the writer barrier");
+            if committed { store.authority.set_uncertain(false); }
+            drop(writer); if committed { proof.await?;
+                draft.await?;
+                assert_eq!(frontier.await?, 1); } else {
+                for error in [proof.await.unwrap_err(),
+                    draft.await.unwrap_err(),
+                    frontier.await.unwrap_err(),
+                ] {
                     assert!(matches!(error.downcast_ref::<StorageError>(), Some(StorageError::Unavailable))); } store.authority.set_uncertain(false); } }
         ensure!(outputs::read_at(pool, run, NAME, 0).await?.is_none()); ensure!( outputs::read_at(pool, run, NAME, 1) .await? .context("missing version")?
                 .content == BODY ); ensure!( outputs::read_submission(pool, run, STAGE, AGENT) .await? .context("missing submission")? .outputs == values );

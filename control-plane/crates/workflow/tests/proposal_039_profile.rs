@@ -265,6 +265,28 @@ fn legacy_xcode_policy_without_headless_grant_is_not_current_authority() {
 }
 
 #[test]
+fn approval_pin_requires_the_authored_gate_output() {
+    let valid = with_edit(|_, _| {});
+    let task = &valid.states[PREPARE].tasks[0];
+    assert!(task.inputs.iter().any(|s| s == "approved_proposal"));
+    assert!(!task.outputs.iter().any(|s| s == "approved_proposal"));
+    validate_continuation_target_v1(valid).unwrap();
+
+    let forged = with_edit(|wf, _| {
+        let task = &mut wf["states"][PREPARE]["run"]["sequence"][0];
+        task["outputs"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|v| v != "approved_proposal");
+        task["inputs"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("approved_proposal"));
+    });
+    assert_err_contains(forged, "fresh preparation contracts required");
+}
+
+#[test]
 fn missing_preparation_output_cannot_be_supplied_by_historical_seed() {
     let plan = with_edit(|wf, _| {
         wf["states"][PREPARE]["run"]["sequence"][0]["outputs"] = json!(["run_state"])

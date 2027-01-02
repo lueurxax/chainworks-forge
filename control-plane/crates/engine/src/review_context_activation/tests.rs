@@ -6,7 +6,7 @@ unwrap ()); lane.shadow_sha256 = shadow.shadow_sha256.clone (); lane.shadow_resu
 supports_current_obligations ()); } fn fake_command (scratch : &Scratch, script : &str) -> Command { let mut command = Command::new ("/bin/sh"); command.arg (
 "-c").arg (script).env ("CHAINWORKS_REVIEW_CONTEXT_RUNTIME_REPORT", scratch.path.join ("runtime"), ); command } fn prepare_reports (scratch : &Scratch) ->
 Result < () > { std::fs::write (scratch.path.join ("runtime/daemon.json"), serde_json::to_vec (&admission::NativeBuild::capture (cfg !(debug_assertions))?)?,
-)?; for transport in ["files", "versioned_api"] { std::fs::write (scratch.path.join ("runtime").join (format !("{transport}.json")), serde_json::to_vec (&lane
+)?; for transport in ["versioned_api"] { std::fs::write (scratch.path.join ("runtime").join (format !("{transport}.json")), serde_json::to_vec (&lane
 (transport))?, )?; } Ok (()) } async fn receipt (command : Command, scratch : &Scratch, revision : i64) -> Result < GateAttestation > {
 execute_attestation_gate (command, Duration::from_secs (5), scratch, revision, "a".repeat (40), admission::compiled_source_fingerprint ().into (), "c".repeat
 (64), ).await } #[tokio::test] async fn review_context_activation_accepts_only_process_success_and_bound_native_receipt () -> Result < () > { let pool = crate
@@ -54,7 +54,7 @@ admission::readback (&pool).await?.revision, 1); Ok (()) } #[tokio::test] async
 fn review_context_activation_rejects_nonzero_missing_malformed_and_changed_revision () -> Result < () > { let pool = crate::pg_fixture::registered ("").await?
 ; let scratch = Scratch::new ()?; assert !(receipt (fake_command (&scratch, "exit 17"), &scratch, 0).await.unwrap_err ().is::< ActivationError > ()); assert !
 (receipt (fake_command (&scratch, "exit 0"), &scratch, 0).await.unwrap_err ().is::< ActivationError > ()); prepare_reports (&scratch)?; std::fs::write (
-scratch.path.join ("runtime/files.json"), b"{\"status\":\"pass\"}", )?; assert !(receipt (fake_command (&scratch, "exit 0"), &scratch, 0).await.is_err ());
+scratch.path.join ("runtime/versioned_api.json"), b"{\"status\":\"pass\"}", )?; assert !(receipt (fake_command (&scratch, "exit 0"), &scratch, 0).await.is_err ());
 prepare_reports (&scratch)?; let proof = receipt (fake_command (&scratch, "exit 0"), &scratch, 0).await?; admission::disable_admission (&pool,
 "concurrent close").await?; assert !(matches !(admission::attest_gate_and_enable (&pool, 0, &proof).await.unwrap_err ().downcast_ref (), Some (admission::
 AdmissionError::RevisionConflict))); let count : i64 = sqlx::query_scalar ("SELECT COUNT(*) FROM review_context_gate_attestations").fetch_one (&pool).await?;
@@ -84,11 +84,11 @@ source_fingerprint (root.path ())?, before, "runtime file {name}"); } } for name
 ("scripts/link-fixture"); std::fs::create_dir_all (&dir)?; std::os::unix::fs::symlink (&runtime, dir.join (".chainworks"))?; assert !(source_fingerprint (root
 .path ()).is_err (), "a symlink cannot exempt source"); } Ok (()) } #[test] fn validate_runtime_reports_from_environment () -> Result < () > {
 // The normal unit pass is provider-free. The canonical gate invokes this
-// exact test again after its REAL two-transport flow exported receipts.
+// exact test again after its REAL flow exported its receipt.
 if std::env::var ("CHAINWORKS_VALIDATE_RUNTIME_EXPORTS").as_deref () != Ok ("1") { return Ok (()); } let directory = std::env::var_os (
 "CHAINWORKS_REVIEW_CONTEXT_RUNTIME_REPORT").ok_or (ActivationError::RuntimeProof)?; let proof = runtime_proof (Path::new (&directory))?; assert_eq !(proof.1 .
-len (), 2); Ok (()) } #[tokio::test] async fn review_context_activation_rejects_runtime_report_without_tested_build () -> Result < () > { let scratch =
-Scratch::new ()?; prepare_reports (&scratch)?; let path = scratch.path.join ("runtime/files.json"); let mut exported : serde_json::Value = serde_json::
+len (), 1); Ok (()) } #[tokio::test] async fn review_context_activation_rejects_runtime_report_without_tested_build () -> Result < () > { let scratch =
+Scratch::new ()?; prepare_reports (&scratch)?; let path = scratch.path.join ("runtime/versioned_api.json"); let mut exported : serde_json::Value = serde_json::
 from_slice (&std::fs::read (&path)?)?; exported.as_object_mut ().unwrap ().remove ("tested_build"); std::fs::write (path, serde_json::to_vec (&exported)?)?;
 assert !(receipt (fake_command (&scratch, "exit 0"), &scratch, 0).await.is_err (), "native lane exported no identity for the code that performed this test");
 Ok (()) }

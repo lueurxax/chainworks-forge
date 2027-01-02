@@ -35,6 +35,8 @@ impl Admission {
         let queued_mono_us = writer::owner::trace_mono_us();
         let queued = std::time::Instant::now();
         let deadline = tokio::time::Instant::now() + op.deadline;
+        tracing::debug!(target:"db::pool", db_operation=operation, write_id_hash=%fingerprint,
+        event_mono_us=queued_mono_us, "PostgreSQL command queued");
         let admission = tokio::time::timeout_at(deadline, async {
             let permit = progress::command_permit(store, run_id).await?;
             let progress_ready_us = writer::owner::trace_mono_us();

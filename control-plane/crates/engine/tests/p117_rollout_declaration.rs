@@ -66,7 +66,7 @@ async fn p117_real_sidecar_enforce_preflight_passes_without_attesting_cutover() 
         outputs:&std::collections::BTreeMap::from([("approved_proposal".into(),approved.to_string())]),
     }).await?;
     let uri = format!("chainworks://runs/{run_id}/workflow-outputs/{generation}/approved_proposal");
-    let accepted = engine::workflow_bundle::read_artifact_uri(&pool,run_id,&uri).await?;
+    let accepted = db::repos::workflow_outputs::read_artifact_uri(&pool,run_id,&uri).await?;
     assert_eq!(accepted.generation,1);
     assert_eq!(accepted.content,approved.to_string());
     let artifact: Artifact = serde_json::from_value(json!({

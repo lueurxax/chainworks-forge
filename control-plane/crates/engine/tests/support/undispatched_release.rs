@@ -1,9 +1,7 @@
 //! A push or upload that was recorded in the ledger but never sent. Its daemon
 //! died, or its dispatch transaction failed, after the lease was committed.
 //!
-//! These tests drive the real executor. Until P117 lands, a versioned release
-//! stops at its approval query (`COALESCE(<boolean>, 0)`), and the receiver and
-//! Xcode fixtures are absent. Remove `ignore` when P117 is merged.
+//! These tests drive the real executor with a receiver and an Xcode fixture.
 use super::*;
 use domain::side_effect::{EffectKind, PrepareEffectIntent, SideEffectId};
 use engine::side_effects::{run_unresolved_effects_preflight, DurableEffectCoordinator};
@@ -110,7 +108,6 @@ async fn ledger(pool: &sqlx::PgPool, run_id: RunId, kind: &str) -> Vec<(String, 
 }
 
 #[tokio::test]
-#[ignore = "versioned releases need the approval query and fixtures from P117"]
 async fn versioned_push_never_dispatched_is_sent_once_by_a_later_attempt() {
     use std::os::unix::fs::PermissionsExt;
     enable_release_side_effects();
@@ -151,7 +148,6 @@ async fn versioned_push_never_dispatched_is_sent_once_by_a_later_attempt() {
 }
 
 #[tokio::test]
-#[ignore = "versioned releases need the approval query and fixtures from P117"]
 async fn versioned_upload_never_dispatched_is_sent_once_by_a_later_attempt() {
     enable_release_side_effects();
     let pool = test_pool().await;

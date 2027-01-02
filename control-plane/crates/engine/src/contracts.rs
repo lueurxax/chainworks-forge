@@ -1,6 +1,4 @@
 // boundary-no-op: intra-file test-helper deduplication only; output contract validation unchanged
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -11,9 +9,7 @@ use domain::artifact_contracts::{ contract_status_allowed_values, parse_implemen
     IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID, PROPOSAL_REVIEW_SUMMARY_V2_CONTRACT_ID,
 };
 use domain::commands::{KnowledgeCapsulesMode, MainSyncMode};
-use domain::discovery::{ AuthorizedRoot, ExpectedOutputRole, ExpectedOutputSpec, OutputDiscoveryDecision,
-    OutputDiscoveryStatus, OutputReusePolicy, OutputRootClass, SourceGenerationOwner,
-};
+use domain::discovery::OutputReusePolicy;
 use domain::validation::{ ContractValidationMetadata, OutputValidationResult, RecoveryRecommendation,
     ValidationFailureClass, ValidationFailureRecord, ValidationStatus,
 };
@@ -36,7 +32,6 @@ pub struct DeclaredOutput {
 pub struct CapturedOutput { pub declared: DeclaredOutput, pub machine_bytes: Option<Vec<u8>>, pub companion_bytes: Option<Vec<u8>>, }
 
 pub const DEFAULT_EXPECTED_OUTPUT_MAX_BYTES: u64 = 10 * 1024 * 1024;
-const DEFAULT_AGGREGATE_ACCEPTANCE_CAP_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Proposal064RuntimeConfig {
@@ -87,12 +82,6 @@ pub fn artifact_format_for_machine_output(schema: Option<&OutputSchema>) -> Arti
     match schema.map(machine_format) {
         Some("markdown") => ArtifactFormat::Markdown, Some("diff") | Some("patch") => ArtifactFormat::Diff,
         Some("report") | Some("text") => ArtifactFormat::Report, _ => ArtifactFormat::Json, }
-}
-
-pub fn artifact_format_for_companion_output(schema: &OutputSchema) -> ArtifactFormat {
-    match human_format(schema) {
-        Some("markdown") => ArtifactFormat::Markdown, Some("json") => ArtifactFormat::Json, Some("diff") | Some("patch") => ArtifactFormat::Diff,
-        _ => ArtifactFormat::Report, }
 }
 
 pub fn validate_output(output_name: &str, content: &[u8], schema: Option<&OutputSchema>,) -> OutputValidationResult {
@@ -270,104 +259,6 @@ pub fn build_validation_failure_record(artifact_id: domain::ids::ArtifactId,
     })
 }
 
-pub fn build_expected_output_specs(declared_outputs: &[DeclaredOutput],
-    workspace_root: &str, worktree_root: Option<&str>, chainworks_meta_root: Option<&str>, worktree_write_enabled: bool,
-) -> Vec<ExpectedOutputSpec> {
-    declared_outputs.iter().flat_map(|declared| {
-            let machine = expected_output_spec(&declared.output_name,
-                ExpectedOutputRole::Machine, &declared.target_path, None, declared.schema.as_ref().map(|schema| schema.contract_id.clone()),
-                declared.reuse_policy, workspace_root, worktree_root, chainworks_meta_root, worktree_write_enabled,);
-            let companion = declared.companion_output_name.as_ref().zip(declared.companion_path.as_ref()).map(|(name, path)| {
-                    expected_output_spec(name,
-                        ExpectedOutputRole::Companion, path, Some(declared.output_name.clone()),
-                        declared.schema.as_ref().map(|schema| schema.contract_id.clone()), declared.reuse_policy, workspace_root, worktree_root,
-                        chainworks_meta_root, worktree_write_enabled,)});
-            std::iter::once(machine).chain(companion)
-        }).collect()
-}
-
-fn expected_output_spec(output_name: &str,
-    output_role: ExpectedOutputRole, target_path: &str, companion_of: Option<String>, contract_id: Option<String>, reuse_policy: Option<OutputReusePolicy>,
-    workspace_root: &str, worktree_root: Option<&str>, chainworks_meta_root: Option<&str>, worktree_write_enabled: bool,
-) -> ExpectedOutputSpec {
-    let mut spec = ExpectedOutputSpec { output_name: output_name.to_string(),
-        output_role, target_path: target_path.to_string(), companion_of, display_label: output_name.replace('_', " "), contract_id, required: true,
-        reuse_policy: reuse_policy.unwrap_or(OutputReusePolicy::MustProduce), max_bytes: DEFAULT_EXPECTED_OUTPUT_MAX_BYTES,
-        aggregate_acceptance_cap_bytes: DEFAULT_AGGREGATE_ACCEPTANCE_CAP_BYTES,
-        authorized_roots: vec![authorized_root_for_output(target_path, workspace_root, worktree_root, chainworks_meta_root, worktree_write_enabled,)],
-        source_generation_owner: if output_name == "changed_files_manifest" { SourceGenerationOwner::ControlPlane } else { SourceGenerationOwner::Agent }, };
-    if is_control_plane_run_state_spec(&spec) { spec.source_generation_owner = SourceGenerationOwner::ControlPlane; }
-    spec
-}
-
-/// Runtime ownership of the canonical DB projection is independent of legacy
-/// frozen task assignments, which may still list `run_state` as a provider output.
-pub(crate) fn is_control_plane_run_state_spec(spec: &ExpectedOutputSpec) -> bool {
-    spec.output_role == ExpectedOutputRole::Machine
-        && spec.output_name == "run_state"
-        && spec.contract_id.as_deref().is_none_or(|contract| contract == "run_state_projection_v1")
-        && spec.authorized_roots.iter().any(|root| {
-            root.root_class == OutputRootClass::ChainworksMetaRoot
-                && Path::new(&spec.target_path)
-                    == Path::new(&root.root_path).join("state/run-state.json")
-        })
-}
-
-fn authorized_root_for_output(target_path: &str,
-    workspace_root: &str, worktree_root: Option<&str>, chainworks_meta_root: Option<&str>, worktree_write_enabled: bool,
-) -> AuthorizedRoot {
-    let meta_root = chainworks_meta_root.map(|root| absolute_root(root, workspace_root));
-    if let Some(meta_root) = meta_root.as_ref() {
-        if path_is_under(target_path, meta_root) {
-            return AuthorizedRoot { root_class: OutputRootClass::ChainworksMetaRoot, root_path: meta_root.to_string_lossy().into_owned(), };
-        }
-    }
-
-    let worktree_root = worktree_root.map(|root| absolute_root(root, workspace_root));
-    if worktree_write_enabled {
-        if let Some(worktree_root) = worktree_root.as_ref() {
-            return AuthorizedRoot { root_class: OutputRootClass::Worktree, root_path: worktree_root.to_string_lossy().into_owned(), };
-        }
-    }
-
-    if let Some(worktree_root) = worktree_root.as_ref() {
-        if path_is_under(target_path, worktree_root) {
-            return AuthorizedRoot { root_class: OutputRootClass::Worktree, root_path: worktree_root.to_string_lossy().into_owned(), };
-        }
-    }
-
-    AuthorizedRoot { root_class: OutputRootClass::Workspace, root_path: absolute_root(workspace_root, workspace_root).to_string_lossy().into_owned(), }
-}
-
-fn absolute_root(root: &str, workspace_root: &str) -> PathBuf {
-    let root_path = Path::new(root);
-    if root_path.is_absolute() { root_path.to_path_buf() } else { Path::new(workspace_root).join(root_path) }
-}
-
-fn path_is_under(path: &str, root: &Path) -> bool { Path::new(path).starts_with(root) }
-
-pub fn build_captured_outputs_from_discovery_decisions(declared_outputs: &[DeclaredOutput],
-    decisions: &[OutputDiscoveryDecision], accepted_payloads: &HashMap<String, Vec<u8>>,
-) -> Vec<CapturedOutput> {
-    declared_outputs.iter().map(|declared| {
-            let machine_bytes = accepted_decision_payload(decisions, &declared.output_name, ExpectedOutputRole::Machine, accepted_payloads,);
-            let companion_bytes =
-                declared.companion_output_name.as_deref()
-                    .and_then(|companion_name| { accepted_decision_payload(decisions, companion_name, ExpectedOutputRole::Companion, accepted_payloads,) });
-
-            CapturedOutput { declared: declared.clone(), machine_bytes, companion_bytes, }
-        }).collect()
-}
-
-fn accepted_decision_payload(decisions: &[OutputDiscoveryDecision],
-    output_name: &str, output_role: ExpectedOutputRole, accepted_payloads: &HashMap<String, Vec<u8>>,
-) -> Option<Vec<u8>> {
-    let decision = decisions.iter().find(|decision| { decision.output_name == output_name && decision.output_role == output_role })?;
-    if decision.status != OutputDiscoveryStatus::Accepted { return None; }
-    let payload_ref = decision.accepted_payload_ref.as_ref()?;
-    accepted_payloads.get(payload_ref).cloned()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -477,156 +368,11 @@ mod tests {
     }
 
     #[test]
-    fn expected_output_specs_include_machine_and_companion_policy() {
-        let declared = proposal_review_declared("/workspace/.chainworks/runs/run-1/proposal_review.json",
-            None, "/workspace/.chainworks/runs/run-1/proposal_review.md",);
-
-        let specs = build_expected_output_specs(&[declared],
-            "/workspace", Some("/workspace/.chainworks/worktrees/impl"), Some(".chainworks/runs/run-1"), true,);
-
-        assert_eq!(specs.len(), 2);
-        assert_eq!(specs[0].output_name, "proposal_review");
-        assert_eq!(specs[0].output_role, ExpectedOutputRole::Machine);
-        assert_eq!(specs[0].contract_id.as_deref(), Some("proposal_review_v1"));
-        assert!(specs[0].required);
-        assert_eq!(specs[0].reuse_policy, OutputReusePolicy::MustProduce);
-        assert_eq!(specs[0].max_bytes, 10 * 1024 * 1024);
-        assert_eq!(specs[0].aggregate_acceptance_cap_bytes, 64 * 1024 * 1024);
-        assert_eq!(specs[0].authorized_roots[0].root_class, OutputRootClass::ChainworksMetaRoot);
-        assert_eq!(specs[0].authorized_roots[0].root_path, "/workspace/.chainworks/runs/run-1");
-        assert_eq!(specs[1].output_role, ExpectedOutputRole::Companion);
-        assert_eq!(specs[1].companion_of.as_deref(), Some("proposal_review"));
-    }
-
-    fn test_declared(output_name: &str, target_path: &str, schema: Option<OutputSchema>) -> DeclaredOutput {
-        DeclaredOutput { output_name: output_name.to_string(),
-            target_path: target_path.to_string(), schema, reuse_policy: None, companion_output_name: None, companion_path: None, }
-    }
-
-    #[test]
-    fn expected_output_specs_authorize_write_enabled_worktree_outputs() {
-        let declared = test_declared("changed_files_manifest", "/workspace/.chainworks/worktrees/impl/changed-files.json", None,);
-
-        let specs = build_expected_output_specs(&[declared],
-            "/workspace", Some("/workspace/.chainworks/worktrees/impl"), Some(".chainworks/runs/run-1"), true,);
-
-        assert_eq!(specs.len(), 1);
-        assert_eq!(specs[0].authorized_roots[0].root_class, OutputRootClass::Worktree);
-        assert_eq!(specs[0].authorized_roots[0].root_path, "/workspace/.chainworks/worktrees/impl");
-        assert_eq!(specs[0].source_generation_owner, SourceGenerationOwner::ControlPlane);
-    }
-
-    #[test]
-    fn expected_output_specs_recognize_frozen_run_state_without_schema() {
-        let declared = test_declared("run_state", "/workspace/.chainworks/runs/run-1/state/run-state.json", None,);
-        let before = serde_json::to_value(&declared).unwrap();
-        let specs = build_expected_output_specs(&[declared.clone()], "/workspace", None, Some(".chainworks/runs/run-1"), false,);
-
-        assert!(is_control_plane_run_state_spec(&specs[0]));
-        assert_eq!(specs[0].source_generation_owner, SourceGenerationOwner::ControlPlane);
-        assert_eq!(specs[0].reuse_policy, OutputReusePolicy::MustProduce);
-        assert_eq!(specs[0].contract_id, None);
-        assert_eq!(serde_json::to_value(declared).unwrap(), before);
-    }
-
-    #[test]
-    fn expected_output_specs_recognize_explicit_run_state_projection_schema() {
-        let mut schema = structured_schema();
-        schema.contract_id = "run_state_projection_v1".into();
-        let declared = test_declared("run_state", "/workspace/.chainworks/runs/run-1/state/run-state.json", Some(schema),);
-        let specs = build_expected_output_specs(&[declared], "/workspace", None, Some("/workspace/.chainworks/runs/run-1"), false,);
-
-        assert!(is_control_plane_run_state_spec(&specs[0]));
-        assert_eq!(specs[0].source_generation_owner, SourceGenerationOwner::ControlPlane);
-    }
-
-    #[test]
-    fn expected_output_specs_do_not_promote_other_run_state_paths_or_contracts() {
-        for (target_path, schema, meta_root) in [("/workspace/.chainworks/runs/run-2/state/run-state.json", None, Some(".chainworks/runs/run-1"),),
-            ("/workspace/.chainworks/runs/run-1/custom/run-state.json", None, Some(".chainworks/runs/run-1"),),
-            ("/workspace/.chainworks/runs/run-1/state/run-state.json", Some(structured_schema()), Some(".chainworks/runs/run-1"),),
-            ("/workspace/.chainworks/runs/run-1/state/run-state.json", None, None,),
-        ] {
-            let declared = test_declared("run_state", target_path, schema);
-            let specs = build_expected_output_specs(&[declared], "/workspace", None, meta_root, false);
-
-            assert!(!is_control_plane_run_state_spec(&specs[0]), "{target_path}");
-            assert_eq!(specs[0].source_generation_owner, SourceGenerationOwner::Agent);
-        }
-    }
-
-    #[test]
-    fn expected_output_specs_do_not_promote_run_state_companion_or_alias() {
-        let path = "/workspace/.chainworks/runs/run-1/state/run-state.json";
-        let declared = DeclaredOutput { output_name: "other_output".into(),
-            target_path: path.into(), schema: None, reuse_policy: None, companion_output_name: Some("run_state".into()), companion_path: Some(path.into()), };
-        let specs = build_expected_output_specs(&[declared], "/workspace", None, Some(".chainworks/runs/run-1"), false,);
-
-        assert_eq!(specs.len(), 2);
-        for spec in specs { assert!(!is_control_plane_run_state_spec(&spec)); assert_eq!(spec.source_generation_owner, SourceGenerationOwner::Agent); }
-    }
-
-    #[test]
-    fn expected_output_specs_freeze_declared_reuse_policy() {
-        let declared = proposal_review_declared("/workspace/.chainworks/runs/run-1/proposal_review.json",
-            Some(OutputReusePolicy::AllowUnchangedExisting), "/workspace/.chainworks/runs/run-1/proposal_review.md",);
-
-        let specs = build_expected_output_specs(&[declared],
-            "/workspace", Some("/workspace/.chainworks/worktrees/impl"), Some(".chainworks/runs/run-1"), false,);
-
-        assert_eq!(specs[0].reuse_policy, OutputReusePolicy::AllowUnchangedExisting);
-        assert_eq!(specs[1].reuse_policy, OutputReusePolicy::AllowUnchangedExisting);
-    }
-
-    #[test]
     fn validate_task_outputs_requires_companion_for_companion_mode() {
         let declared = proposal_review_declared("/tmp/proposal_review.json", None, "/tmp/proposal_review.md",);
         let captured = CapturedOutput { declared, machine_bytes: Some(br#"{"summary":"ok","status":"green"}"#.to_vec()), companion_bytes: None, };
         let summary = validate_task_outputs(&[captured]);
         assert_eq!(summary.failure_class, Some(ValidationFailureClass::NoOutputProduced));
-    }
-
-    #[test]
-    fn discovery_decision_builder_does_not_reread_rejected_target_path() {
-        let target_path = std::env::temp_dir().join(format!("chainworks-p053-rejected-{}.json", uuid::Uuid::new_v4()));
-        std::fs::write(&target_path, br#"{"summary":"stale","status":"green"}"#).expect("write stale target");
-
-        let declared = test_declared("proposal_review", &target_path.to_string_lossy(), Some(structured_schema()));
-        let decisions = vec![domain::discovery::OutputDiscoveryDecision { output_name: declared.output_name.clone(),
-            target_path: declared.target_path.clone(), status: domain::discovery::OutputDiscoveryStatus::Rejected,
-            provenance: Some(domain::discovery::OutputDiscoveryProvenance::ExactPath), canonical_path: Some(declared.target_path.clone()),
-            root_class: Some(domain::discovery::OutputRootClass::ChainworksMetaRoot),
-            baseline_status: Some(domain::discovery::ExpectedPathBaselineStatus::RegularContentCaptured,), size_bytes: Some(36),
-            content_digest: Some("sha256:unchanged".to_string()), max_bytes_applied: Some(10 * 1024 * 1024), diagnostics: Default::default(),
-            ..crate::test_records::test_discovery_decision()
-        }];
-
-        let captured = build_captured_outputs_from_discovery_decisions(&[declared], &decisions, &HashMap::new(),);
-        let summary = validate_task_outputs(&captured);
-
-        assert!(!summary.raw_output_exists);
-        assert_eq!(summary.failure_class, Some(ValidationFailureClass::NoOutputProduced));
-        let _ = std::fs::remove_file(target_path);
-    }
-
-    #[test]
-    fn discovery_decision_builder_uses_only_accepted_payload_refs() {
-        let declared = test_declared("proposal_review", "/tmp/proposal_review.json", Some(structured_schema()));
-        let decisions = vec![domain::discovery::OutputDiscoveryDecision { output_name: declared.output_name.clone(),
-            target_path: declared.target_path.clone(), reason: domain::discovery::OutputDiscoveryReason::ProviderEnvelope,
-            provenance: Some(domain::discovery::OutputDiscoveryProvenance::ProviderEnvelope),
-            root_class: Some(domain::discovery::OutputRootClass::ChainworksMetaRoot), size_bytes: Some(33), max_bytes_applied: Some(10 * 1024 * 1024),
-            aggregate_bytes_after_acceptance: Some(33), accepted_payload_ref: Some("provider:proposal_review".to_string()),
-            accepted_bytes_sha256: Some("sha256:accepted".to_string()), diagnostics: Default::default(),
-            ..crate::test_records::test_discovery_decision()
-        }];
-        let accepted_payloads = HashMap::from([("provider:proposal_review".to_string(), br#"{"summary":"ok","status":"green"}"#.to_vec(),)]);
-
-        let captured = build_captured_outputs_from_discovery_decisions(&[declared], &decisions, &accepted_payloads,);
-        let summary = validate_task_outputs(&captured);
-
-        assert!(summary.raw_output_exists);
-        assert_eq!(summary.failure_class, None);
     }
 
     #[test]

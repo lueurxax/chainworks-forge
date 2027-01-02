@@ -23,7 +23,6 @@ pub mod human_presentations;
 pub mod ideas;
 pub mod lead_conflict_mediations;
 pub mod lead_mediation_confirmations;
-pub mod legacy_discovery_overrides;
 pub mod maintenance;
 pub mod mcp_command_idempotency;
 pub mod native_release_evidence;

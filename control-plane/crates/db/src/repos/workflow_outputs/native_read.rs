@@ -15,7 +15,7 @@ pub(super) enum Read {
     Coupled,
 }
 
-async fn admit(pool: &PgPool, owner: &Store) -> Result<OwnedRwLockReadGuard<()>> {
+pub(super) async fn admit(pool: &PgPool, owner: &Store) -> Result<OwnedRwLockReadGuard<()>> {
     let guard = session_store::publication_read(pool)
         .await
         .ok_or(StorageError::Unavailable)?;

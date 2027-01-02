@@ -120,9 +120,6 @@ class Fixture:
     def stop(self, *, crash=False):
         if self.process is None or self.process.poll() is not None:
             return
-        if not crash:
-            for path in self.workspaces:
-                (path / "load.enabled").unlink(missing_ok=True)
         # Only the process group created for this synthetic instance is addressed.
         os.killpg(self.process.pid, signal.SIGKILL if crash else signal.SIGTERM)
         try:
@@ -152,6 +149,21 @@ def read(path):
 def resources(client, uri):
     result = client.rpc('resources/read', {'uri': uri})
     return json.loads(result['contents'][0]['text'])
+
+
+def approval_request(client, approval_id, resolution):
+    """The decision an operator sends. An immutable approval names the saved material that was opened."""
+    def presented():
+        return next((row for row in client.call('approvals.list', {}) if row['subject_id'] == approval_id
+                     and row.get('presentation_state') != 'preparing'), None)
+    row = wait_for(presented, description='a presented approval')
+    request = {'approval_id': approval_id, 'resolution': resolution, 'caller_request_id': str(uuid.uuid4())}
+    if row['presentation_contract'] != 'legacy':
+        manifest = resources(client, row['readback_ref'])['manifest_utf8']
+        if hashlib.sha256(manifest.encode()).hexdigest() != row['bundle_sha256']:
+            raise RuntimeError('saved manifest differs from the approval')
+        request.update(request_version=row['request_version'], bundle_sha256=row['bundle_sha256'])
+    return request
 
 
 def version(client, rid, number, name):
@@ -248,15 +260,14 @@ class Lab(Fixture):
         self.workspaces.append(ws)
         for relative,digest in fixture.get('workspace_evidence',{}).items():
             path=(ws/relative).resolve()
-            if not path.is_relative_to(ws.resolve()) or not relative.startswith('control-plane/contracts/rollout/'):
+            if not path.is_relative_to(ws.resolve()) or not relative.startswith(
+                    ('control-plane/contracts/rollout/', 'docs/evidence/rollout-contract/')):
                 raise ValueError(f'not an isolated rollout evidence path: {relative}')
             payload=(self.root/'payloads'/digest).read_bytes()
             if sha(payload)!=digest:
                 raise ValueError(f'project fixture changed: {relative}')
             path.parent.mkdir(parents=True,exist_ok=True)
             path.write_bytes(payload)
-        if fixture.get('old_load_control'):
-            (ws/'load.enabled').touch()
         config = ws / 'examples' / 'agents'
         config.mkdir(parents=True)
         catsrc = REPO / 'examples' / 'agents'
@@ -292,7 +303,7 @@ class Lab(Fixture):
                 'target_branch': 'fixture/p117', 'release_target_id': 'private-receiver', 'release_mode': 'sandbox'})
         response = self.client.call('runs.start', args)
         if response.get('id'):
-            self.check_transport(response['id'], fixture.get('mode', 'files'))
+            self.check_transport(response['id'])
         return response, ws
 
     def log_events(self):
@@ -302,10 +313,8 @@ class Lab(Fixture):
         return [read(path) for path in sorted(self.events.glob('*.json'))]
 
 
-def frozen_mode(workflow, mode):
-    config = workflow['workflow']
-    if mode == 'api' or 'artifact_transport' in (config.get('execution') or {}):
-        config.setdefault('execution', {})['artifact_transport'] = {'api': 'versioned_api', 'files': 'files'}[mode]
+def versioned_workflow(workflow):
+    workflow['workflow'].setdefault('execution', {})['artifact_transport'] = 'versioned_api'
     return workflow
 
 

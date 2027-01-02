@@ -208,6 +208,25 @@ pub async fn update_status(
     Ok(())
 }
 
+/// Whether this gate attempt is not yet entered and its gate has no open
+/// request. A targeted retry may name an attempt with a newer sibling, so the
+/// caller keeps the choice of attempt.
+pub async fn awaits_gate_request_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    id: StageExecutionId,
+) -> Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM stage_executions s WHERE s.id=$1
+           AND s.status IN ('pending','running') AND s.completed_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.run_id=s.run_id
+                           AND a.stage_id=s.stage_id AND a.decision IN ('pending','requested')))",
+    )
+    .bind(id.to_string())
+    .fetch_one(&mut **tx)
+    .await
+    .context("recheck manual gate attempt")
+}
+
 pub async fn update_status_tx(
     tx: &mut Transaction<'_, Postgres>,
     id: StageExecutionId,

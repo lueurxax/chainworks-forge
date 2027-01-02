@@ -118,9 +118,6 @@ fn fixture_replay_lock(path: &Path) -> Arc<tokio::sync::Mutex<()>> {
 
 async fn fixture_pool(path: &Path) -> Result<PgPool> {
     if let Some(parent) = path.parent() { fs::create_dir_all(parent)?; }
-    for candidate in [path.to_path_buf(), path.with_extension("sqlite-shm"), path.with_extension("sqlite-wal")] {
-        if candidate.exists() { fs::remove_file(&candidate).with_context(|| format!("remove stale {}", candidate.display()))?; }
-    }
     let pool = crate::pg_fixture::open(&path.to_string_lossy()).await.with_context(|| format!("create fixture DB {}", path.display()))?;
     db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone()))).await
         .with_context(|| format!("register fixture DB writer {}", path.display()))?;
@@ -328,7 +325,8 @@ async fn replay_fixture_with_mode(fixture_id: &str, mode: ReplayMode) -> Result<
 
     let temp = tempfile::tempdir().context("create isolated P041 replay root")?;
     let (wf_path, cat_path) = write_replay_contracts_from_snapshots(temp.path(), fixture_id, &wf, &cat, &runtime_events)?;
-    let pool = fixture_pool(&db_path).await?;
+    // `db_path` is only the key in the reports. Each replay has a database of its own.
+    let pool = fixture_pool(&temp.path().join("parity.sqlite")).await?;
     let run_id = start_fixture_run(&pool, fixture_id, temp.path(), &wf_path, &cat_path).await?;
 
     drive_runtime_events_through_executor(&pool, run_id, &runtime_events, &operator_decisions, expected_state["run_status"].as_str().unwrap_or("completed")).await?;
@@ -351,7 +349,7 @@ async fn replay_fixture_with_mode(fixture_id: &str, mode: ReplayMode) -> Result<
     let expected_names: BTreeSet<&str> = expected_artifacts["artifacts"].as_array().map(|a| a.iter().filter_map(|v| v["name"].as_str()).collect()).unwrap_or_default();
     let mut actual_artifact_identity = BTreeMap::new();
     for a in actual_artifacts.iter().filter(|a| expected_names.contains(a.name.as_str())) {
-        let content = fs::read_to_string(&a.file_path).unwrap_or_default();
+        let content = db::repos::workflow_outputs::read_artifact_uri(&pool, run_id, &a.file_path).await?.content;
         let val = serde_json::from_str::<Value>(content.trim_end_matches("\\n").trim()).unwrap_or_else(|_| json!({"path": a.file_path, "raw": content}));
         actual_artifact_identity.insert(a.name.clone(), val);
     }
@@ -557,11 +555,14 @@ async fn proposal_041_explicit_empty_task_records_discovery_but_missing_output_s
             let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_executions WHERE status IN ('completed','failed')").fetch_one(&pool).await?;
             if count > 0 { break; }
         }
-        let (agent, status, valid): (String, String, bool) = sqlx::query_as("SELECT a.id,a.status,f.valid_required_outputs FROM agent_executions a JOIN agent_execution_runtime_facts f ON f.agent_execution_id=a.id").fetch_one(&pool).await?;
-        assert!(!valid);
+        let (agent, status, valid, settlement): (String, String, i64, String) = sqlx::query_as("SELECT a.id,a.status,f.valid_required_outputs,f.output_settlement FROM agent_executions a JOIN agent_execution_runtime_facts f ON f.agent_execution_id=a.id").fetch_one(&pool).await?;
+        assert_eq!(valid, 0);
         let work: String = sqlx::query_scalar("SELECT status FROM work_items WHERE kind='invoke_agent'").fetch_one(&pool).await?;
-        let (missing, rejected, stale): (i64, i64, i64) = sqlx::query_as("SELECT missing_required_output_count,rejected_output_count,stale_output_count FROM agent_execution_discovery_diagnostics WHERE agent_execution_id=$1").bind(&agent).fetch_one(&pool).await?;
-        if required { assert!(status == "failed" && work != "completed" && (missing > 0 || rejected > 0 || stale > 0)); } else {
+        if required {
+            assert!(status == "failed" && work != "completed" && settlement == "missing_required_outputs", "{status} {work} {settlement}");
+            assert_eq!(db::repos::workflow_outputs::current_generation(&pool, run_id).await?, 0);
+        } else {
+            let (missing, rejected, stale): (i64, i64, i64) = sqlx::query_as("SELECT missing_required_output_count,rejected_output_count,stale_output_count FROM agent_execution_discovery_diagnostics WHERE agent_execution_id=$1").bind(&agent).fetch_one(&pool).await?;
             assert_eq!((status.as_str(), work.as_str(), missing, rejected, stale), ("completed", "completed", 0, 0, 0));
             let matching: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM artifact_source_generation_claims c JOIN work_items w ON w.id=c.source_work_item_id WHERE c.agent_execution_id=$1 AND c.run_id=w.run_id AND c.claim_state IN ('active','closed')").bind(&agent).fetch_one(&pool).await?;
             assert_eq!(matching, 1);
@@ -610,9 +611,8 @@ impl acp::adapters::AcpAdapter for FixtureAcpAdapter {
         Ok(acp::ExecutionResult {
             discovered_artifacts: self.artifacts.iter().filter(|a| a.stage_id == req.stage_id).map(|a| acp::DiscoveredArtifact { name: a.name.clone(),
                 content: serde_json::to_vec(&json!({"fixture_artifact": a.name, "contract_id": a.contract_id, "format": a.format, "report_kind": a.report_kind})).expect("serialize"),
-                source_path: None, source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
+                source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
             }).collect(),
-            provider_session_id: Some("p041-fixture".into()),
             mcp_observation: Some(acp::McpActualObservation { source: "p041_fixture_adapter".into(),
                 trust_level: "fixture".into(), actual_equals_predicted: true, provider_session_id: Some("p041-fixture".into()), actual_extensions: Vec::new(),
                 actual_runtime_ids: Vec::new(), notes: vec!["P041 in-memory fixture runtime; ACP transport is covered by P048.".into()], }),
@@ -879,7 +879,7 @@ fn proposal_041_redaction_reclaim_publication_and_gate_matrix() -> Result<()> {
         "|| exit $?", "cargo test -p graphql-server --lib proposal_041_graphql_readback_parity_surfaces",
         "cargo test -p mcp-server --lib proposal_041_report_resource_readback_parity_surface",
         "Case A", "Case A2", "Case B", "Case C", "Case D", "_pgid_has_observable_descendants",
-        "_write_reclaim_marker", "2,\n                        _window_ms",
+        "_write_reclaim_marker", "2, _window_ms",
     ] { assert!(p041_block.contains(token), "P041 gate missing {token:?}"); }
     for token in ["start_new_session=True", "os.killpg(", "signal.signal(signal.SIGINT", "signal.signal(signal.SIGTERM", "_write_interruption_marker", "blocked_interrupted", "p041_control.atomic_json"] {
         assert!(script.contains(token), "P041 script missing {token:?}");

@@ -34,8 +34,11 @@ async fn p113_provider_mission_seed_survives_history_and_sources_file_and_record
             skill.as_object_mut().unwrap().remove("path"); }} let legacy = workflow::compiler::compile_from_snapshot_json(&current.workflow_snapshot_json,
         &previous.to_string(), catalog_path,)?; assert!(legacy.mission_context_version.is_none());
     let mut optional_workflow: Value = serde_json::from_str(&current.workflow_snapshot_json)?;
+    // This writer exchanges two records that the shipped catalog does not declare.
+    let mut optional_catalog = previous.clone(); for name in ["public_reference", "memo"] {
+        optional_catalog["artifacts"][name] = json!(format!("${{CHAINWORKS_META_ROOT:-.chainworks}}/mission/{name}.json")); }
     let writer = &mut optional_workflow["states"]["state_2_proposal_drafted"]["run"]["sequence"][0]; writer["inputs"] = json!(["public_reference"]);
-    writer["outputs"] = json!(["memo"]); let optional = workflow::compiler::compile_from_snapshot_json(&optional_workflow.to_string(), &previous.to_string(),
+    writer["outputs"] = json!(["memo"]); let optional = workflow::compiler::compile_from_snapshot_json(&optional_workflow.to_string(), &optional_catalog.to_string(),
         catalog_path,)?; for (profile, plan) in [("historical", &current), ("current", &current), ("legacy", &legacy), ("legacy_later_worktree", &optional),
         ("legacy_worktree_history", &legacy), ("legacy_worktree_current", &legacy),] { let f = Fixture::new().await?;
         let mut run = db::repos::runs::find_by_id(&f.pool, f.run).await?.unwrap(); let marker = "private operator mission quotation";
@@ -54,7 +57,7 @@ async fn p113_provider_mission_seed_survives_history_and_sources_file_and_record
             .bind(&state.id).bind(f.run.to_string()).execute(&f.pool).await?; sqlx::query("UPDATE stage_executions SET stage_id=$1 WHERE id=$2")
             .bind(&state.id).bind(&f.stage).execute(&f.pool).await?; let mut original_prompt = String::new(); if worktree {
             provision_worktree(&f, &run, &idea.title).await?; run = db::repos::runs::find_by_id(&f.pool, f.run).await?.unwrap(); }
-        if plan.mission_context_version.is_none() { original_prompt = engine::orchestrator::build_task_prompt(task, plan, &run, Some(&idea), None, None)?; }
+        if plan.mission_context_version.is_none() { original_prompt = engine::orchestrator::build_task_prompt(task, plan, &run, Some(&idea), None)?; }
         let quote = if worktree { let header = if reader { "Implementation worktree root: " } else { "Worktree root: " }; let path = original_prompt.lines()
                 .find_map(|line| line.strip_prefix(header)).expect("engine-rendered worktree header"); assert_eq!(Some(path), run.worktree_root.as_deref());
             assert!(path.contains("confidential-draft-nimbus")); path.to_owned() } else if profile == "legacy" || later_tree { assert!(original_prompt.lines()
@@ -66,7 +69,8 @@ async fn p113_provider_mission_seed_survives_history_and_sources_file_and_record
         sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES($1,$2,$2,$3,'codex_acp','running','2026-12-09T00:00:00Z')")
             .bind(&producer).bind(&f.stage).bind(role).execute(&f.pool).await?; let recipient = Recipient::Agent { run_id: f.run,
             stage_execution_id: f.stage.clone(), role_id: role.clone(), agent_execution_id: producer.clone(), };
-        let base = f.publish(0, "public_reference", "public").await?; let inputs = if owner { vec![] } else { vec!["public_reference".to_string()] };
+        let base = f.publish(0, "public_reference", "public").await
+            .map_err(|e| e.context(format!("mission reference in {profile}")))?; let inputs = if owner { vec![] } else { vec!["public_reference".to_string()] };
         let payload = json!({"prompt":original_prompt,"worktree_write_enabled":task.agent.worktree_write_enabled,"task_name":task.task_name,"agent_id":role,"stage_execution_id":f.stage,"task_inputs":inputs,"task_outputs":["memo"],"workflow_output_generation":base,"workflow_output_execution":producer,"workflow_data_plane":"forge_api_v1","p058_claimed":{"agent_execution_id":producer}});
         sqlx::query("INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at) VALUES($1,'invoke_agent',$2,'running',$3,$4,'now','now')")
             .bind(&producer).bind(payload.to_string()).bind(f.run.to_string()).bind(&state.id).execute(&f.pool).await?;
@@ -84,7 +88,8 @@ async fn p113_provider_mission_seed_survives_history_and_sources_file_and_record
                 ); }} let body = json!({"summary":quote}).to_string(); let digest = db::evidence_spool::sha256_hex(body.as_bytes());
         let outputs = BTreeMap::from([("memo".to_string(), body.clone())]); let generation = workflow_outputs::commit(&f.pool, &CommitOutputs { run_id: f.run,
                 stage_execution_id: &f.stage, agent_execution_id: Some(&producer), expected_generation: base, idempotency_key: "memo", inputs: &inputs,
-                outputs: &outputs, },).await?; let artifact = domain::ids::ArtifactId::new().to_string(); let file = uuid::Uuid::new_v4().to_string();
+                outputs: &outputs, },).await
+        .map_err(|e| e.context(format!("mission memo in {profile}")))?; let artifact = domain::ids::ArtifactId::new().to_string(); let file = uuid::Uuid::new_v4().to_string();
         let raw = f.root.path().join("memo.json"); std::fs::write(&raw, &body)?;
         sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,size_bytes,provider,created_at) VALUES($1,$2,'review',$3,'memo','memo_v1','json',$4,$5,$6,'codex_acp','2026-12-09T00:00:00Z')").bind(&artifact).bind(f.run.to_string()).bind(role).bind(raw.to_str().unwrap()).bind(&digest).bind(body.len() as i64).execute(&f.pool).await?;
         sqlx::query("INSERT INTO artifact_contract_generations(generation_id,run_id,artifact_id,contract_id,canonical_path,raw_path,raw_status,canonical_status,source_stage_execution_id,source_agent_execution_id,source_generation_verified,valid,created_at) VALUES($1,$2,$3,'memo_v1',$4,$5,'valid','valid',$6,$7,1,1,'2026-12-09T00:00:00Z')").bind(&file).bind(f.run.to_string()).bind(&artifact).bind(f.root.path().join("canonical.json").to_str().unwrap()).bind(raw.to_str().unwrap()).bind(&f.stage).bind(&producer).execute(&f.pool).await?;

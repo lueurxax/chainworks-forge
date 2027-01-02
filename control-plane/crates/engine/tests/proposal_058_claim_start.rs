@@ -5,12 +5,10 @@ use db::repos::{ agent_execution_runtime_facts, agent_executions, agent_retry_bu
 };
 use db::work_item::{WorkItem, WorkItemKind, WorkItemStatus};
 use domain::agent::{AgentExecution, AgentOutputSettlement, AgentStatus, ArtifactSourceClaimState};
-use domain::artifact_contracts::{ ActiveArtifactGenerationInput, ArtifactSourceGenerationClaim, ArtifactSourceGenerationClaimKey,
-    SourceGenerationImportDecision,
-};
+use domain::artifact_contracts::{ArtifactSourceGenerationClaim, ArtifactSourceGenerationClaimKey};
 use domain::commands::CallerContext;
 use domain::idea::Idea;
-use domain::ids::{AgentExecutionId, ArtifactId, IdeaId, RunId, StageExecutionId};
+use domain::ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId};
 use domain::mediation::OwnerKind;
 use domain::run::RunStatus;
 use domain::stage::{StageExecution, StageStatus};
@@ -24,6 +22,8 @@ use std::sync::Arc;
 
 #[path = "fixtures/invoke_claim.rs"]
 mod invoke_claim;
+#[path = "fixtures/late_answer.rs"]
+mod late_answer;
 use invoke_claim::{ command_handler, make_run, recovery_service, retry_command, test_agent_catalog_yaml_path, };
 
 async fn setup_memory_pool() -> sqlx::PgPool { setup_pool("").await }
@@ -93,7 +93,9 @@ async fn insert_stage(pool: &sqlx::PgPool, run_id: RunId, id: StageExecutionId, 
 async fn seed_claim_stage(pool: &sqlx::PgPool, title: &str, body: &str, stage_id: &str, label: &str) -> (RunId, StageExecutionId) {
     let (idea_id, run_id, stage_exec_id) = (IdeaId::new(), RunId::new(), StageExecutionId::new());
     insert_active_idea(pool, idea_id, title, body).await;
-    runs::insert(pool, &make_run(run_id, idea_id)).await.unwrap();
+    let mut run = make_run(run_id, idea_id);
+    run.current_state = Some(stage_id.into());
+    runs::insert(pool, &run).await.unwrap();
     insert_stage(pool, run_id, stage_exec_id, stage_id, label).await;
     (run_id, stage_exec_id)
 }
@@ -158,7 +160,7 @@ async fn setup_snapshot_run(pool: &sqlx::PgPool,
 ) -> (RunId, StageExecutionId) {
     let (idea_id, run_id, stage_id) = (IdeaId::new(), RunId::new(), StageExecutionId::new());
     let workflow_json = format!(
-        r#"{{"initial_state":"{state_id}","workflow":{{"id":"{wf_id}"}},"states":{{"{state_id}":{{"label":"{label}","owner":"{owner}","type":"end"}}}}}}"#
+        r#"{{"initial_state":"{state_id}","workflow":{{"id":"{wf_id}","execution":{{"artifact_transport":"versioned_api"}}}},"states":{{"{state_id}":{{"label":"{label}","owner":"{owner}","type":"end"}}}}}}"#
     );
     insert_active_idea(pool, idea_id, title, body).await;
     let mut run = make_run(run_id, idea_id);
@@ -218,7 +220,7 @@ async fn assert_sessionless_rejected(pool: &sqlx::PgPool, stage_exec_id: StageEx
 }
 
 async fn seed_release_retry_case(pool: &sqlx::PgPool,
-    title: &str, body: &str, run_blocked_state: Option<&str>, owner_agent: &str, stage_type: &str, stage_id: &str, label: &str, with_release_exec: bool,
+    title: &str, body: &str, run_blocked_state: Option<&str>, owner_agent: &str, stage_type: &str, stage_id: &str, label: &str,
 ) -> (RunId, StageExecutionId, AgentExecutionId) {
     std::env::set_var("CHAINWORKS_P078_HEURISTIC_RETRY_GUARD_ENABLED", "1");
     let (idea_id, run_id, old_stage_id, old_exec_id) = (IdeaId::new(), RunId::new(), StageExecutionId::new(), AgentExecutionId::new());
@@ -237,16 +239,16 @@ async fn seed_release_retry_case(pool: &sqlx::PgPool,
             ..failed_stage(run_id, old_stage_id, stage_id, label)
         },
     ).await.unwrap();
-    if with_release_exec { RELEASE_SESSION.insert_failed_execution(pool, old_stage_id, old_exec_id).await; }
+    RELEASE_SESSION.insert_failed_execution(pool, old_stage_id, old_exec_id).await;
     (run_id, old_stage_id, old_exec_id)
 }
 
 async fn assert_release_retry_blocked(owner: &str,
-    stage_type: &str, stage_id: &str, blocked: Option<&str>, with_exec: bool, targeted: bool, with_claim: bool,
+    stage_type: &str, stage_id: &str, targeted: bool, with_claim: bool,
 ) -> (sqlx::PgPool, RunId, StageExecutionId) {
     let pool = setup_memory_pool().await;
     let (run_id, old_stage_id, old_exec_id) =
-        seed_release_retry_case(&pool, "P078", "release guard", blocked, owner, stage_type, stage_id, "Release", with_exec).await;
+        seed_release_retry_case(&pool, "P078", "release guard", None, owner, stage_type, stage_id, "Release").await;
     let claim_k = claim_key(run_id, old_stage_id, old_exec_id, "release-invoke-work-item");
     if with_claim { insert_active_claim(&pool, claim_k.clone(), "release-generation-1").await; }
     let err = cmd_err(&pool, retry_command(run_id, stage_id, false, targeted.then_some(old_exec_id))).await;
@@ -442,7 +444,7 @@ async fn proposal_058_production_loop_and_concurrent_claim_atomicity() {
     let (run_id, stage_execution_id) = seed_claim_stage(&pool, "P058 production loop", "production loop claims invoke_agent", "implementation", "Implementation").await;
     enqueue_invoke(&pool, "production-loop-invoke", run_id, "implementation", Utc::now() - Duration::minutes(1), invoke_payload("implementation", stage_execution_id, "code_writer", "fixture-missing", "fixture", Some("same_agent_family_within_run"), Some("code_writer"))).await;
     let handle = Arc::new(make_executor(&pool)).start();
-    let status = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+    let status = tokio::time::timeout(std::time::Duration::from_secs(20), async {
         loop {
             let (item, _) = persisted_work_payload(&pool, run_id, "production-loop-invoke").await;
             if matches!(item.status, WorkItemStatus::Completed | WorkItemStatus::Failed | WorkItemStatus::Cancelled) { return item.status; }
@@ -481,35 +483,29 @@ async fn proposal_058_retry_stage_supersedes_old_claim_before_retry_work_is_clai
     assert!(superseding_id.starts_with("p058-invoke:"));
     assert!(!items_by_status(&pool, WorkItemStatus::Pending).await.iter().any(|i| i.id == superseding_id));
 
-    let decision = artifact_contracts::import_generation_with_claim_cas(&pool, &old_claim_key, "generation-1",
-        ActiveArtifactGenerationInput { run_id, artifact_id: ArtifactId::new(), contract_id: "prepush_review_v1".into(),
-            canonical_path: "review/prepush.json".into(), raw_path: "review/prepush.json".into(), raw_status: "PASS".into(),
-            generation_id: "late-old-generation".into(), source_agent_execution_id: Some(old_exec_id.to_string()),
-            source_stage_execution_id: Some(old_stage_id.to_string()), source_session_generation_id: Some("generation-1".into()),
-            source_work_item_id: Some(source_work_item_id), output_settlement: AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-            ..crate::test_records::artifact_generation()
-        },
-    ).await.unwrap();
-    assert_eq!(decision, SourceGenerationImportDecision::IgnoredLateOutputs);
+    late_answer::assert_late_answer_refused(&pool, &source_work_item_id, run_id, old_stage_id, old_exec_id).await;
+
+    // The retry claims its own work and only its answer is accepted.
+    let retry_stage = stages::list_by_run(&pool, run_id).await.unwrap().into_iter().find(|s| s.id != old_stage_id).unwrap();
+    stages::update_status(&pool, retry_stage.id, StageStatus::Running).await.unwrap();
+    enqueue_invoke(&pool, superseding_id, run_id, "implementation", Utc::now(), writer_task(retry_stage.id)).await;
+    let retry = self::claim(&pool).await.unwrap();
+    assert_eq!(retry.work_item_id, superseding_id);
+    let accepted = late_answer::answer(&pool, superseding_id, run_id, retry_stage.id, retry.agent_execution_id, "retry").await.unwrap();
+    late_answer::assert_late_answer_refused(&pool, &source_work_item_id, run_id, old_stage_id, old_exec_id).await;
+    assert_eq!(late_answer::accepted_answers(&pool, run_id).await, [(accepted, retry.agent_execution_id.to_string(), "retry".into())]);
 }
 
 #[tokio::test]
 async fn proposal_078_retry_release_stage_requires_effect_reconciliation_before_state_changes() {
-    let (pool, run_id, old_stage_id) = assert_release_retry_blocked("commit_and_push_to_github", "release", "commit_and_push_to_github", None, true, false, true).await;
-    let stages_after = stages::list_by_run(&pool, run_id).await.unwrap();
-    assert!(stages_after.len() == 1 && stages_after[0].id == old_stage_id && stages_after[0].status == StageStatus::Failed);
-}
-
-#[tokio::test]
-async fn proposal_078_retry_manual_release_gate_checks_post_approval_release_tasks() {
-    let (pool, run_id, old_stage_id) = assert_release_retry_blocked("lead_orchestrator", "manual_gate", "state_11_manual_release", Some("state_11_manual_release"), false, false, false).await;
+    let (pool, run_id, old_stage_id) = assert_release_retry_blocked("commit_and_push_to_github", "release", "commit_and_push_to_github", false, true).await;
     let stages_after = stages::list_by_run(&pool, run_id).await.unwrap();
     assert!(stages_after.len() == 1 && stages_after[0].id == old_stage_id && stages_after[0].status == StageStatus::Failed);
 }
 
 #[tokio::test]
 async fn proposal_078_targeted_release_retry_records_failed_journal_entry() {
-    let (pool, _, _) = assert_release_retry_blocked("lead_orchestrator", "manual_gate", "state_11_manual_release", None, true, true, false).await;
+    let (pool, _, _) = assert_release_retry_blocked("lead_orchestrator", "manual_gate", "state_11_manual_release", true, false).await;
     let failed_journal_count: i64 = pg_test_support::scalar!(&pool, "SELECT COUNT(*) FROM command_journal WHERE command_type = 'RetryStage' AND result_status = 'failed' AND error LIKE '%requires_effect_reconciliation%'");
     assert_eq!(failed_journal_count, 1);
 }
@@ -517,9 +513,8 @@ async fn proposal_078_targeted_release_retry_records_failed_journal_entry() {
 /// Freeze the versioned release workflow on a blocked run whose release gate failed.
 async fn seed_versioned_release_retry(pool: &sqlx::PgPool) -> (RunId, StageExecutionId, AgentExecutionId) {
     let gate = "state_11_manual_release";
-    let seeded = seed_release_retry_case(pool, "P078 versioned", "ledger decides", Some(gate), "lead_orchestrator", "manual_gate", gate, "Release", true).await;
+    let seeded = seed_release_retry_case(pool, "P078 versioned", "ledger decides", Some(gate), "lead_orchestrator", "manual_gate", gate, "Release").await;
     let plan = workflow::compiler::compile(&test_workflow_yaml_path(), &test_agent_catalog_yaml_path()).unwrap();
-    assert!(plan.versioned_outputs);
     sqlx::query("UPDATE runs SET workflow_snapshot_json=$1,workflow_snapshot_hash=$2,catalog_snapshot_json=$3,catalog_snapshot_hash=$4 WHERE id=$5")
         .bind(plan.workflow_snapshot_json).bind(plan.workflow_snapshot_hash).bind(plan.catalog_snapshot_json).bind(plan.catalog_snapshot_hash)
         .bind(seeded.0.to_string()).execute(pool).await.unwrap();

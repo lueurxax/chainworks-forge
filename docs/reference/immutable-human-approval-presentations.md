@@ -57,6 +57,7 @@ All reads below are for operators. A read of one run checks the caller's run sco
 | `humanFile(versionId)` | The exact `manifestUtf8`, its hash and the parts with download addresses. |
 | `/human-files/{version}/components/manifest` and `/human-files/{version}/components/{ordinal}` | Saved bytes with `private, no-store`. Token and source access are checked again for every chunk. |
 | `approvalHistory(runId)` | Decided approvals with comment and presented version. |
+| `approval(approvalId)` | One approval, pending or decided, with the fields above. `null` when it is unknown or outside the caller's access. |
 | `runDiagnosticSummary(runId)` | Run status, pending approvals and failed latest stage attempts at `formedAt`. |
 | `operatorPrincipalId`, `executionStoreId` | Who is asking and which store answers. |
 
@@ -90,7 +91,7 @@ Implementation takes the proposal from the saved material of the latest approval
 
 ## Files and approval UI
 
-**Files** shows one row per publication, with title, date, approval and version. A row opens the saved text. Machine artifacts are in **Stages**. **Reports** has its own metadata query.
+**Files** shows one row per publication, with title, date, approval and version. A row opens the saved text. **Save parts…** lists the parts of the opened version and saves one part to a file after checking its digest. If a version cannot be opened, the text of the previous one leaves the screen. Machine artifacts are in **Stages** and load when that pane or **Timeline** first needs them. **Reports** has its own metadata query.
 
 **Approvals** has one flow: open the current version, read it, then approve or reject. A rejection needs a reason. The first renderer produces selectable text; material without a supported viewer cannot be approved. When a new version replaces the opened one, the old text stays readable, marked as superseded, and its actions are off. The operator must open the new version. A failed load shows an error and never counts as a successful empty result.
 

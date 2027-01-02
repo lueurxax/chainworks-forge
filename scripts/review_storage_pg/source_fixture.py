@@ -83,8 +83,6 @@ def expected_task_providers(workflow, catalog):
 
 
 def project(root, plan, label, scope_id, binding, provider):
-    if plan["mode"] != "api":
-        raise ValueError("private source fixture requires the API data plane")
     stage = plan["stages"][binding["stage_id"]]
     spec = stage["tasks"][binding["task_name"]] if "tasks" in stage else stage
     # The host plan may contain workspace setup, other roles, or retained
@@ -191,7 +189,7 @@ def collect_event(fd, events, scope_id, pid, label, binding, sequence, validate=
         return None
     record = json.loads(raw)
     expected = {"pid":pid, "scope_id":scope_id, "sequence":sequence, "label":label,
-                "mode":"api", "stage":binding["stage_id"], "task":binding["task_name"],
+                "stage":binding["stage_id"], "task":binding["task_name"],
                 **{k:binding[k] for k in ("run_id","stage_execution_id","agent_execution_id")}}
     kind = record["type"]
     if (any(type(record.get(k)) is not type(v) or record[k] != v for k,v in expected.items())

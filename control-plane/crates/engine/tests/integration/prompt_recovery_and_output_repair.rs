@@ -7,57 +7,22 @@ async fn pr_set_host_evidence_hidden (pool : &sqlx::PgPool, hidden : bool) { let
 "UPDATE work_items SET scheduled_at = $1 WHERE id = $2").bind ((Utc::now () - chrono::Duration::seconds (2)).to_rfc3339 ()).bind (item_id).execute (pool).
 await.unwrap (); } async fn pr_wait_notify < T : std::fmt::Debug > (notify : &tokio::sync::Notify, task : &mut tokio::task::JoinHandle < T >, msg : &str) {
 tokio::time::timeout (std::time::Duration::from_secs (10), async { tokio::select ! { _ = notify.notified () => { } , outcome = task => panic !(
-"{msg}: {outcome:?}"), } } ).await.expect (msg); } async fn pr_seed_run_stage (pool : &sqlx::PgPool, root : &str, stage_id : Option < &str >, label : Option <
-&str >, owner_agent : Option < &str >, set_worktree : bool, set_started_now : bool, ) -> (RunId, StageExecutionId) { let (idea_id, run_id, stage_exec_id) =
-new_stage_ids (); ideas::insert (pool, &make_idea (idea_id)).await.unwrap (); let mut run = make_run (run_id, idea_id, RunStatus::Running); if set_worktree {
-run.workspace_root = root.into (); run.worktree_root = Some (root.into ()); } else if stage_id.is_some () { run.workspace_root = root.into (); } run.
-artifact_root = root.into (); runs::insert (pool, &run).await.unwrap (); let mut stage = make_stage (stage_exec_id, run_id, StageStatus::Running); if let Some
-(id) = stage_id { stage.stage_id = id.into (); } if let Some (l) = label { stage.label = l.into (); } if let Some (o) = owner_agent { stage.owner_agent = Some
-(o.into ()); } if set_started_now { stage.started_at = Utc::now (); } stages::insert (pool, &stage).await.unwrap (); (run_id, stage_exec_id) } async
-fn pr_seed_recovery_fixture (pool : &sqlx::PgPool, artifact_root : &std::path::Path, provider : Option < &str >, ) -> (RunId, StageExecutionId, AgentExecution
-) { let root = artifact_root.to_string_lossy (); let (run_id, stage_exec_id) = pr_seed_run_stage (pool, &root, None, None, Some ("code_writer"), false, false)
-.await; let mut execution = make_agent_execution (stage_exec_id, AgentStatus::Failed); execution.agent_id = "code_writer".into (); if let Some (p) = provider
-{ execution.provider = p.into (); } execution.completed_at = Some (Utc::now ()); agent_executions::insert (pool, &execution).await.unwrap (); (run_id,
-stage_exec_id, execution) } fn pr_startup_recovery (pool : &sqlx::PgPool) -> RecoveryService { RecoveryService::new (pool.clone (), WorkQueue::new (pool.clone
-()), event_bus::new_bus (64)) } async fn pr_register_writer (pool : &sqlx::PgPool) { let _ = db::writer::shared_writer_for (pool).await.expect (
-"test shared DbWriter should already be registered"); } #[derive (Default)] struct ActivePromptCloseOnceAdapter { attempts : AtomicUsize, } #[async_trait::
+"{msg}: {outcome:?}"), } } ).await.expect (msg); }
+#[derive (Default)] struct ActivePromptCloseOnceAdapter { attempts : AtomicUsize, } #[async_trait::
 async_trait] impl acp::adapters::AcpAdapter for ActivePromptCloseOnceAdapter { fn provider_name (&self) -> &str { "active_prompt_close_once" } async
 fn execute (&self, req : acp::ExecutionRequest) -> anyhow::Result < acp::ExecutionResult > { if self.attempts.fetch_add (1, Ordering::SeqCst) == 0 { anyhow::
 bail !("ACP session closed during active prompt"); } Ok (acp::ExecutionResult { discovered_artifacts : vec ![acp::DiscoveredArtifact { name :
-"prompt_recovery_report".into (), content : br#"{"summary":"fresh retry completed"}"#.to_vec (), source_path : None, source_kind : acp::
-DiscoveredArtifactSourceKind::ProviderEnvelope, } ], transcript_text : Some ("recovered".into ()), provider_session_id : Some ("recovered-provider-session".
-into ()), session_generation_id : req.session_generation_id.clone (), .. acp::ExecutionResult::new (req.agent_execution_id.expect (
-"test request should carry agent execution id"), AgentStatus::Completed, ) } ) } } struct P088StaleImplementationActiveAdapter; #[async_trait::async_trait]
-impl acp::adapters::AcpAdapter for P088StaleImplementationActiveAdapter { fn provider_name (&self) -> &str { "p088_stale_implementation_active" } async
-fn execute (&self, req : acp::ExecutionRequest) -> anyhow::Result < acp::ExecutionResult > { let worktree_root = req.worktree_root.as_deref ().unwrap_or (req.
-workspace_root.as_str ()); let changed_path = std::path::Path::new (worktree_root).join ("control-plane/crates/engine/src/p088_probe.rs"); if let Some (parent
-) = changed_path.parent () { std::fs::create_dir_all (parent)?; } std::fs::write (&changed_path,
-"pub fn p088_probe() -> &'static str { \"current-attempt-diff\" }\n")?; let now = chrono::Utc::now ().to_rfc3339 (); let receipt = acp::AcpRuntimeReceipt {
-schema_version : 1, transport_family : "acp".into (), provider : req.provider.clone (), model : req.model.clone (), provider_session_id : Some (
-"p088-stale-active-session".into ()), session_generation_id : req.session_generation_id.clone (), status : "failed".into (), failure_phase : Some (
-"read_poll_elapsed_without_message".into ()), jsonrpc_error_code : None, provider_error_message_redacted : None, started_at : now.clone (), completed_at :
-Some (now), xcode_shim_injected : false, requires_xcode_host_execution : false, handshake : acp::AcpRuntimeReceiptHandshake::default (), counters : acp::
-AcpRuntimeReceiptCounters { total_messages : 8, session_update_count : 5, permission_request_count : 1, permission_grant_sent_count : 1,
-permission_grant_failed_count : 0, agent_message_chunk_count : 0, agent_thought_chunk_count : 0, tool_call_count : 0, tool_call_update_count : 0,
-plan_update_count : 0, meaningful_progress_count : 4, unknown_notification_count : 0, } , permission_roundtrips : Vec::new (), first_events : Vec::new (),
-last_events : vec ![acp::AcpRuntimeReceiptEvent { at_ms : 1250, kind : "session_update:text_chunk".into (), detail : Some ("editing implementation".into ()) }
-, acp::AcpRuntimeReceiptEvent { at_ms : 2400, kind : "session_update:other".into (), detail : Some ("com.agentclientprotocol.rpc.JsonRpcNotification,diff".
-into ()) } , ], claude_diagnostics : None, p079_unsafe_continuation : false, } ; Err (acp::AcpExecutionError::new (
-"ACP session closed during active prompt after provider diff", Some (receipt)).into ()) } } #[tokio::test] async
+"prompt_recovery_report".into (), content : br#"{"summary":"fresh retry completed"}"#.to_vec (), source_kind : acp::
+DiscoveredArtifactSourceKind::ProviderEnvelope, } ], transcript_text : Some ("recovered".into ()), session_generation_id : req.session_generation_id.clone (), .. acp::ExecutionResult::new (req.agent_execution_id.expect (
+"test request should carry agent execution id"), AgentStatus::Completed, ) } ) } } #[tokio::test] async
 fn test_invoke_agent_active_prompt_close_auto_requeues_with_fresh_attempt () { assert_ordinary_active_prompt_recovery (false).await; } #[tokio::test] async
 fn test_active_prompt_close_at_limit_does_not_trust_host_retry_marker () { assert_ordinary_active_prompt_recovery (true).await; } async
 fn assert_ordinary_active_prompt_recovery (at_limit_with_untrusted_marker : bool) { let pool = test_pool ().await; let workspace_root = tempfile::tempdir ().
-unwrap (); let workspace_root = workspace_root.path ().display ().to_string (); let (run_id, stage_exec_id) = pr_seed_run_stage (&pool, &workspace_root, Some
-("active_prompt_recovery_stage"), None, None, false, true).await; let (events, work_queue, orchestrator) = runtime_parts (&pool); let acp = Arc::new (acp::
+unwrap (); let workspace_root = workspace_root.path ().display ().to_string (); let (run_id, stage_exec_id, _) = seed_api_invocation (&pool, &workspace_root, ("active_prompt_recovery_stage", "recovery-agent"), Some ((
+"prompt_recovery_report", "prompt_recovery_report_v1", & ["summary"])), serde_json::json !({ "provider" : "active_prompt_close_once", "prompt" :
+"recover after active prompt close", "session_reuse_scope" : "same_agent_family_within_run", "session_family_id" : "recovery-family" } ), ).await; let (events, work_queue, orchestrator) = runtime_parts (&pool); let acp = Arc::new (acp::
 AcpRuntimeManager::new_with_adapters (vec ![Arc::new (ActivePromptCloseOnceAdapter::default ())])); let executor = BackgroundExecutor::new (pool.clone (),
-work_queue.clone (), orchestrator, acp, events); work_queue.enqueue (db::work_item::WorkItemKind::InvokeAgent, Some (run_id), Some (
-"active_prompt_recovery_stage".into ()), serde_json::json !({ "run_id" : run_id.to_string (), "stage_id" : "active_prompt_recovery_stage",
-"stage_execution_id" : stage_exec_id.to_string (), "agent_id" : "recovery-agent", "provider" : "active_prompt_close_once", "prompt" :
-"recover after active prompt close", "legacy_broad_discovery_policy" : "workflow_opt_in", "session_reuse_scope" : "same_agent_family_within_run",
-"session_family_id" : "recovery-family", "declared_outputs" : [{ "output_name" : "prompt_recovery_report", "target_path" : std::path::Path::new (&
-workspace_root).join ("prompt_recovery_report.json"), "schema" : { "contract_id" : "prompt_recovery_report_v1", "format" : "json", "machine_format" : "json",
-"validation_mode" : "strict_structured", "normalized_artifact_name" : "prompt_recovery_report", "required_fields" : ["summary"] } } ] } ), ).await.unwrap ();
-sqlx::query ("UPDATE work_items SET scheduled_at = $1, attempt_count = $2 WHERE run_id = $3").bind ((Utc::now () - chrono::Duration::seconds (2)).to_rfc3339 (
+work_queue.clone (), orchestrator, acp, events); sqlx::query ("UPDATE work_items SET scheduled_at = $1, attempt_count = $2 WHERE run_id = $3").bind ((Utc::now () - chrono::Duration::seconds (2)).to_rfc3339 (
 )).bind (if at_limit_with_untrusted_marker { 2 } else { 0 } ).bind (run_id.to_string ()).execute (&pool).await.unwrap (); if at_limit_with_untrusted_marker {
 sqlx::query ("UPDATE work_items SET payload_json = jsonb_set(payload_json::jsonb, '{host_interruption_retry}', $1::jsonb)::text WHERE run_id = $2").bind (
 serde_json::json !({ "stage_execution_id" : stage_exec_id, "scheduled_at" : Utc::now () } ).to_string ()).bind (run_id.to_string ()).execute (&pool).await.
@@ -96,7 +61,7 @@ true, false), (HostRetryProgress::Pending, 2, false, true, false), (HostRetryPro
 CleanupFailed, 2, false, true, false), (HostRetryProgress::Pending, 2, true, true, false), (HostRetryProgress::InterruptedCleanup, 0, false, true, false), (
 HostRetryProgress::InterruptedCleanupReplay, 0, false, true, false), (HostRetryProgress::Pending, 0, false, true, true), (HostRetryProgress::CleanupFailed, 0,
 false, true, true), ] { assert_host_interruption_prompt_result (progress, attempts, fail_diag, close_before, complete_old).await; } } #[tokio::test] async
-fn p082_non_host_cancel_at_provider_result_gate_preserves_late_output_quarantine () { assert_host_interruption_prompt_result (HostRetryProgress::
+fn p082_non_host_cancel_at_provider_result_gate_refuses_the_late_answer () { assert_host_interruption_prompt_result (HostRetryProgress::
 NonHostCancelledAtResultGate, 0, false, false, true).await; } #[derive (Clone, Copy, PartialEq)] enum HostRetryProgress { Pending, Running, Completed,
 CleanupFailed, InterruptedCleanup, InterruptedCleanupReplay, NonHostCancelledAtResultGate, } async fn pr_settle_old_prompt (pool : &sqlx::PgPool,
 fail_diagnostic_read : bool, old_outcome : &mut Option < anyhow::Result < bool >>, adapter : &HostInterruptedPromptAdapter, processing : &mut Option < tokio::
@@ -104,43 +69,50 @@ task::JoinHandle < anyhow::Result < bool >> >, expect_msg : &str, ) -> anyhow::R
 true).await; } let outcome = if let Some (outcome) = old_outcome.take () { outcome } else { adapter.return_closed.notify_one (); tokio::time::timeout (std::
 time::Duration::from_secs (10), processing.take ().unwrap ()).await.expect (expect_msg).unwrap () } ; if fail_diagnostic_read { pr_set_host_evidence_hidden (
 pool, false).await; } outcome } async fn assert_host_interruption_prompt_result (progress : HostRetryProgress, initial_attempt_count : i64,
+fail_diagnostic_read : bool, close_before_settlement : bool, complete_old_prompt : bool, ) {
+    let workspace = tempfile::tempdir().unwrap();
+    let pool = if progress == HostRetryProgress::NonHostCancelledAtResultGate { file_backed_test_pool(&workspace.path().join("result-gate.sqlite")).await } else { test_pool().await };
+    Box::pin(check_host_interruption_prompt_result(pool.clone(), &workspace, progress, initial_attempt_count, fail_diagnostic_read, close_before_settlement, complete_old_prompt)).await;
+    // The matrix runs many cases in one test, and each must give its connections back.
+    pool.close().await;
+}
+
+async fn check_host_interruption_prompt_result (pool : sqlx::PgPool, workspace : &tempfile::TempDir, progress : HostRetryProgress, initial_attempt_count : i64,
 fail_diagnostic_read : bool, close_before_settlement : bool, complete_old_prompt : bool, ) { use engine::host_interruption::{ HostInterruptionEvent,
-HostInterruptionKind, HostInterruptionService } ; let workspace = tempfile::tempdir ().unwrap (); let pool = if progress == HostRetryProgress::
-NonHostCancelledAtResultGate { file_backed_test_pool (&workspace.path ().join ("result-gate.sqlite")).await } else { test_pool ().await } ; let root =
-workspace.path ().display ().to_string (); let (run_id, stage_execution_id) = pr_seed_run_stage (&pool, &root, Some ("host_interruption_prompt_race"), None,
-None, false, false).await; let adapter = Arc::new (HostInterruptedPromptAdapter { complete_old_prompt, .. Default::default () } ); let acp = Arc::new (acp::
+HostInterruptionKind, HostInterruptionService } ; let root =
+workspace.path ().display ().to_string (); let output : ApiOutput < '_ > = if complete_old_prompt { ("prompt_recovery_report", "implementation_self_assessment_v2", & ["implementation_complete",
+"verification_green", "remaining_code_tasks", "handoff_tasks", "known_risks", "tests_run", "docs_impacted"]) } else { ("prompt_recovery_report",
+"prompt_recovery_report_v1", & ["summary"]) } ; let (run_id, stage_execution_id, queued_item_id) = seed_api_invocation (&pool, &root, (
+"host_interruption_prompt_race", "host-interrupted-agent"), Some (output), serde_json::json !({ "prompt" : "continue after wake", "session_reuse_scope" :
+"same_agent_family_within_run", "session_family_id" : "host-interrupted-agent" } ), ).await; if initial_attempt_count != 0 { sqlx::query (
+"UPDATE work_items SET attempt_count = $1 WHERE id = $2").bind (initial_attempt_count).bind (&queued_item_id).execute (&pool).await.unwrap (); } let adapter = Arc::new (HostInterruptedPromptAdapter { complete_old_prompt, .. Default::default () } ); let acp = Arc::new (acp::
 AcpRuntimeManager::new_with_adapters (vec ![adapter.clone ()])); let (events, work_queue, orchestrator) = runtime_parts (&pool); let executor = Arc::new (if
 progress == HostRetryProgress::NonHostCancelledAtResultGate { engine::executor::BackgroundExecutor::new_with_steward_runtime_inputs (pool.clone (), work_queue
 .clone (), orchestrator, acp, events, Arc::new (steward_test_runtime_inputs ()), ) } else { engine::executor::BackgroundExecutor::new (pool.clone (),
-work_queue.clone (), orchestrator, acp, events) } ); let required_fields = if complete_old_prompt { vec !["implementation_complete", "verification_green",
-"remaining_code_tasks", "handoff_tasks", "known_risks", "tests_run", "docs_impacted"] } else { vec !["summary"] } ; let item = db::work_item::WorkItem { id :
-format !("p058-targeted-retry:{stage_execution_id}:host-race"), kind : WorkItemKind::InvokeAgent, run_id : Some (run_id), stage_id : Some (
-"host_interruption_prompt_race".into ()), status : WorkItemStatus::Pending, created_at : Utc::now (), scheduled_at : Utc::now () - chrono::Duration::seconds (
-2), attempt_count : initial_attempt_count, last_error : None, payload_json : serde_json::json !({ "run_id" : run_id.to_string (), "stage_id" :
-"host_interruption_prompt_race", "stage_execution_id" : stage_execution_id.to_string (), "agent_id" : "host-interrupted-agent", "provider" : "claude",
-"prompt" : "continue after wake", "legacy_broad_discovery_policy" : "workflow_opt_in", "session_reuse_scope" : "same_agent_family_within_run",
-"session_family_id" : "host-interrupted-agent", "declared_outputs" : [{ "output_name" : "prompt_recovery_report", "target_path" : workspace.path ().join (
-"prompt_recovery_report.json"), "schema" : { "contract_id" : if complete_old_prompt { "implementation_self_assessment_v2" } else { "prompt_recovery_report_v1"
-} , "format" : "json", "machine_format" : "json", "validation_mode" : "strict_structured", "normalized_artifact_name" : "prompt_recovery_report",
-"required_fields" : required_fields } } ], } ).to_string (), } ; if item.attempt_count == 0 { work_items::enqueue (&pool, &item).await.unwrap (); } else { let
-mut history = db::writer::begin_repository_transaction (&pool, "test.prompt_recovery.historical_invoke").await.unwrap (); work_items::enqueue_tx (&mut history
-, &item).await.unwrap (); history.commit ().await.unwrap (); } let old_executor = executor.clone (); let mut processing = tokio::spawn (async move {
+work_queue.clone (), orchestrator, acp, events) } ); let old_executor = executor.clone (); let mut processing = tokio::spawn (async move {
 old_executor.process_next_item ().await } ); pr_wait_notify (&adapter.started, &mut processing, "fixture prompt must start before host interruption").await;
 let execution = agent_executions::find_by_stage (&pool, stage_execution_id).await.unwrap ().into_iter ().next ().unwrap (); let old_generation = execution.
 session_generation_id.as_ref ().unwrap (); let running = work_items::list_by_run (&pool, run_id).await.unwrap (); let claimed : serde_json::Value = serde_json
 ::from_str (&running [0].payload_json).unwrap (); let claim_key = serde_json::from_value (claimed ["p058_claimed"] ["artifact_claim_key"].clone ()).unwrap ();
-if progress == HostRetryProgress::NonHostCancelledAtResultGate { let writer = db::writer::shared_writer_for (&pool).await.unwrap (); let mut cancellation_tx =
-writer.begin_immediate_transaction (db::writer::class_a_operation ("fixture.cancel_at_result_gate", db::write_class::WriteLane::CriticalBarrier,
-"fixture.cancel_at_result_gate"), "fixture cancellation barrier", ).await.unwrap (); adapter.return_closed.notify_one (); tokio::time::timeout (std::time::
-Duration::from_secs (2), async { while writer.heartbeat.lane_pending_count.iter ().map (| c | c.load (Ordering::SeqCst)).sum::< i64 > () <= 1 { tokio::task::
-yield_now ().await; } } ).await.expect ("provider-result ownership gate must wait behind cancellation"); agent_executions::update_completed_tx (&mut
-cancellation_tx, execution.id, AgentStatus::Cancelled, Utc::now ()).await.unwrap (); artifact_contracts::close_source_generation_claim_tx (&mut
-cancellation_tx, &claim_key).await.unwrap (); cancellation_tx.commit ().await.unwrap (); assert !(tokio::time::timeout (std::time::Duration::from_secs (10),
-processing).await.unwrap ().unwrap ().unwrap ()); let facts = agent_execution_runtime_facts::find_by_execution_id (&pool, execution.id).await.unwrap ();
-assert_eq !(facts.as_ref ().map (| f | f.output_settlement.clone ()), Some (AgentOutputSettlement::IgnoredLateOutputs),
-"non-host cancellation must still reach P082 claim-CAS quarantine"); assert_eq !((stored_work_item (&pool, &running [0].id).await.status,
-stored_agent_execution (&pool, execution.id).await.status, pg_test_support::scalar !(i64; &pool,
-"SELECT COUNT(*) FROM active_artifact_contracts WHERE run_id = $1", run_id.to_string ()), ), (WorkItemStatus::Failed, AgentStatus::Cancelled, 0)); return; }
+if progress == HostRetryProgress::NonHostCancelledAtResultGate {
+    // The turn is still running when its execution and source claim are cancelled; the answer comes after that.
+    let mut cancellation_tx = db::writer::begin_repository_transaction(&pool, "fixture.cancel_at_result_gate").await.unwrap();
+    agent_executions::update_completed_tx(&mut cancellation_tx, execution.id, AgentStatus::Cancelled, Utc::now()).await.unwrap();
+    artifact_contracts::close_source_generation_claim_tx(&mut cancellation_tx, &claim_key).await.unwrap();
+    cancellation_tx.commit().await.unwrap();
+    adapter.return_closed.notify_one();
+    assert!(tokio::time::timeout(std::time::Duration::from_secs(10), processing).await.unwrap().unwrap().unwrap());
+    let facts = agent_execution_runtime_facts::find_by_execution_id(&pool, execution.id).await.unwrap();
+    assert!(!facts.is_some_and(|facts| facts.valid_required_outputs), "a cancelled turn has no valid outputs");
+    let active_contracts = pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM active_artifact_contracts WHERE run_id = $1", run_id.to_string());
+    assert_eq!((stored_agent_execution(&pool, execution.id).await.status, active_contracts,
+            db::repos::workflow_outputs::current_generation(&pool, run_id).await.unwrap(), artifacts::list_by_run(&pool, run_id).await.unwrap().len()),
+        (AgentStatus::Cancelled, 0, 0, 0), "an answer after the cancellation must not be accepted");
+    let items = work_items::list_by_run(&pool, run_id).await.unwrap();
+    assert_eq!(items.len(), 1, "a discarded answer starts no further work: {items:?}");
+    assert_ne!(items[0].status, WorkItemStatus::Completed);
+    return;
+}
 let mut processing = Some (processing); let mut old_outcome = None; let cleanup = Arc::new (HostInterruptedPromptCleanup { fail : progress ==
 HostRetryProgress::CleanupFailed, close_before_settlement, .. Default::default () } ); let service = HostInterruptionService::
 with_capacity_config_and_runtime_cleanup (pool.clone (), work_queue, domain::provider::InvokeAgentCapacityConfig::default (), cleanup.clone (), ); let event =
@@ -184,7 +156,7 @@ Running, "pending cleanup must retain its active capacity slot"); summary } else
 HostRetryProgress::CleanupFailed { assert_eq !((summary.runtime_cleanup_failed, summary.retries_deferred_cleanup_failed, summary.retries_enqueued), (1, 1, 0))
 ; let held = stored_work_item (&pool, &running [0].id).await; assert_eq !(held.status, WorkItemStatus::Running); let outcome = pr_settle_old_prompt (&pool,
 fail_diagnostic_read, &mut old_outcome, &adapter, &mut processing, "old invocation must settle").await; if fail_diagnostic_read { assert !(format !("{:#}",
-outcome.unwrap_err ()).contains ("no such table")); } else { assert !(outcome.unwrap ()); } let capacity = domain::provider::InvokeAgentCapacityConfig::
+outcome.unwrap_err ()).contains ("host_interruption_affected_executions")); } else { assert !(outcome.unwrap ()); } let capacity = domain::provider::InvokeAgentCapacityConfig::
 default (); work_items::complete_attempt_with_capacity (&pool, &held.id, Some (execution.id), &capacity).await.unwrap (); work_items::
 fail_attempt_with_capacity (&pool, &held.id, "late error", Some (execution.id), &capacity).await.unwrap (); assert !(!work_items::
 requeue_attempt_after_transient_persistence_contention (&pool, &held.id, Utc::now (), "database is locked", Some (execution.id)).await.unwrap ()); let after =
@@ -213,7 +185,7 @@ list_by_run (&pool, run_id).await.unwrap (); let retry = after.iter ().find (| i
 status, "stale prompt must not change host retry ownership"); assert_eq !(after.len (), owned_item_count, "stale prompt must not enqueue failure advance work"
 ); assert_eq !((retry.payload_json.as_str (), retry.scheduled_at, retry.attempt_count, retry.last_error.is_none ()), (owned_retry.payload_json.as_str (),
 owned_retry.scheduled_at, owned_retry.attempt_count, true)); if fail_diagnostic_read { assert !(format !("{:#}", outcome.unwrap_err ()).contains (
-"no such table")); } else { assert !(outcome.unwrap ()); } assert_eq !((stored_agent_execution (&pool, execution.id).await.status, stored_stage (&pool,
+"host_interruption_affected_executions")); } else { assert !(outcome.unwrap ()); } assert_eq !((stored_agent_execution (&pool, execution.id).await.status, stored_stage (&pool,
 stage_execution_id).await.status), (AgentStatus::Cancelled, owned_stage_status)); let claim = artifact_contracts::load_source_generation_claim (&pool, &
 claim_key).await.unwrap ().unwrap (); assert_eq !((claim.superseding_work_item_id.as_deref (), claim.claim_state), (Some (pending.id.as_str ()), if progress
 != HostRetryProgress::Pending { ArtifactSourceClaimState::Superseded } else { ArtifactSourceClaimState::SupersededPendingRetry } )); let readback = scheduler
@@ -228,99 +200,25 @@ unwrap (); if complete_old_prompt { let active_sources : Vec < String > = sqlx::
 "SELECT g.source_agent_execution_id FROM active_artifact_contracts a JOIN artifact_contract_generations g ON g.generation_id = a.generation_id WHERE a.run_id = $1"
 , ).bind (run_id.to_string ()).fetch_all (&pool).await.unwrap (); assert_eq !(active_sources.len (), 1, "only the fresh retry output is active"); assert_ne !(
 active_sources [0], execution.id.to_string ()); } assert_eq !((final_items.iter ().find (| i | i.id == pending.id).unwrap ().status.clone (), final_items.iter
-().filter (| i | i.id.starts_with ("advance-after-invoke:")).count ()), (WorkItemStatus::Completed, 1)); } async fn failed_code_writer_invocation (provider :
-&str, acp : Arc < acp::AcpRuntimeManager >, ) -> (tempfile::TempDir, sqlx::PgPool, RunId, StageExecutionId, anyhow::Error) { let tmp = tempfile::tempdir ().
-unwrap (); let pool = file_backed_test_pool (&tmp.path ().join ("p088-stale-implementation-active.sqlite")).await; pr_register_writer (&pool).await; let
-workspace_root = tmp.path ().to_string_lossy ().into_owned (); std::process::Command::new ("git").args (["init"]).current_dir (tmp.path ()).output ().expect (
-"git init should run"); let output_path = tmp.path ().join (".chainworks/review/implementation-summary.json"); std::fs::create_dir_all (output_path.parent ().
-unwrap ()).unwrap (); let (run_id, stage_exec_id) = pr_seed_run_stage (&pool, &workspace_root, Some ("implementation_active"), Some ("Implementation Active"),
-Some ("code_writer"), true, false).await; let (events, work_queue, orchestrator) = runtime_parts (&pool); let executor = BackgroundExecutor::new (pool.clone (
-), work_queue.clone (), orchestrator, acp, events); work_queue.enqueue (db::work_item::WorkItemKind::InvokeAgent, Some (run_id), Some ("implementation_active"
-.into ()), serde_json::json !({ "run_id" : run_id.to_string (), "stage_id" : "implementation_active", "stage_execution_id" : stage_exec_id.to_string (),
-"agent_id" : "code_writer", "provider" : provider, "prompt" : "implement and write required summary", "legacy_broad_discovery_policy" : "workflow_opt_in",
-"session_reuse_scope" : "same_agent_family_within_run", "session_family_id" : "code_writer", "worktree_write_enabled" : true, "worktree_strategy" :
-"shared_implementation_worktree", "declared_outputs" : [{ "output_name" : "implementation_review_summary", "target_path" : output_path.to_string_lossy (),
-"schema" : { "contract_id" : "implementation_review_summary_v1", "format" : "json", "human_format" : serde_json::Value::Null, "machine_format" : "json",
-"validation_mode" : "strict_structured", "normalized_artifact_name" : "implementation_review_summary", "raw_artifact_name" : serde_json::Value::Null,
-"required_fields" : ["status", "open_blockers", "must_fix", "recommended_next_step"] } , "companion_output_name" : serde_json::Value::Null, "companion_path" :
-serde_json::Value::Null } ] } ), ).await.unwrap (); tokio::time::sleep (std::time::Duration::from_millis (1_100)).await; let error = executor.
-process_next_item ().await.expect_err ("code_writer launch failure must return after persisting its receipt"); (tmp, pool, run_id, stage_exec_id, error) } #[
-tokio::test] async fn proposal_088_code_writer_stale_implementation_active_enters_receipt_path_not_auto_requeue () { let (_tmp, pool, run_id, stage_exec_id,
-error) = failed_code_writer_invocation ("p088_stale_implementation_active", Arc::new (acp::AcpRuntimeManager::new_with_adapters (vec ![Arc::new (
-P088StaleImplementationActiveAdapter)])), ).await; assert !(error.to_string ().contains ("ACP session closed during active prompt"),
-"unexpected error: {error}"); let executions = agent_executions::find_by_stage (&pool, stage_exec_id).await.unwrap (); assert_eq !(executions.len (), 1); let
-execution = &executions [0]; assert_eq !((execution.agent_id.as_str (), execution.status.clone (), execution.completed_at.is_some ()), ("code_writer",
-AgentStatus::Failed, true)); let facts = agent_execution_runtime_facts::find_by_execution_id (&pool, execution.id).await.unwrap ().expect (
-"runtime facts should be persisted"); assert_eq !((facts.supervision_classification.as_deref (), facts.transport_error_code.as_deref ()), (Some (
-"recoverable_handoff_gap_after_provider_progress"), Some ("ACP_HANDOFF_IDLE_AFTER_DIFF"))); let receipts = code_writer_completion_receipts::
-list_canonical_by_run (&pool, run_id).await.unwrap (); assert_eq !(receipts.len (), 1); let r = &receipts [0].receipt; assert_eq !((r.agent_execution_id, r.
-activation_source.as_str (), r.work_change_kind.as_deref (), r.missing_required_output_count, r.failure_class.as_deref (), r.completion_turn_result.as_deref (
-)), (execution.id, "p037_idle_terminalization", Some ("current_attempt_diff"), 1, Some ("work_completed_missing_current_attempt_outputs"), Some (
-"skipped_no_live_session"))); let items = work_items::list_by_run (&pool, run_id).await.unwrap (); let invoke = items.iter ().find (| item | item.kind ==
-WorkItemKind::InvokeAgent).expect ("InvokeAgent work item should remain readable"); assert_eq !(invoke.status, WorkItemStatus::Failed); let failed_payload :
-serde_json::Value = serde_json::from_str (&invoke.payload_json).unwrap (); assert !(failed_payload.get ("acp_active_prompt_recovery").is_none (),
-"P088 candidates must not bypass receipt persistence via active-prompt auto-requeue"); } #[tokio::test] async
-fn proposal_088_startup_repair_recovers_receipt_artifact_without_db_row () { use domain::code_writer_completion::{ CodeWriterCompletionOutputDecisionRecord,
-CodeWriterCompletionReceiptRecord, CodeWriterCompletionTextCaptureRecord, } ; let tmp = tempfile::tempdir ().unwrap (); let pool = file_backed_test_pool (&tmp
-.path ().join ("p088-startup-recovery.sqlite")).await; pr_register_writer (&pool).await; let (run_id, stage_exec_id, execution) = pr_seed_recovery_fixture (&
-pool, tmp.path (), None).await; let receipt = CodeWriterCompletionReceiptRecord { id : format !("{}:code_writer_completion_receipt_v1", execution.id),
-stage_execution_id : stage_exec_id, agent_execution_id : execution.id, session_generation_id : Some ("generation-recovered".into ()),
-original_runtime_receipt_id : Some (format !("{}:original:0", execution.id)), provider : "codex".into (), model : Some ("gpt-5".into ()), completion_mode :
-None, activation_source : "p037_idle_terminalization".into (), ingestion_boundary_failure : Some ("chainworks_output_not_extracted".into ()),
-provider_runtime_family : Some ("codex_acp".into ()), final_payload_status : Some ("missing".into ()), completion_turn_attempted : false,
-completion_repair_text_status : None, fresh_required_output_count : 0, completion_repair_turn_count : 0, missing_outputs : vec !["implementation_progress".
-into ()], .. crate::test_records::test_completion_receipt (run_id) } ; let capture = CodeWriterCompletionTextCaptureRecord { receipt_id : receipt.id.clone (),
-prompt_kind : "original".into (), turn_index : 0, terminal_response_status : Some ("completed".into ()), completion_text_status : "captured".into (),
-completion_text_capture_source : Some ("terminal_final_response".into ()), completion_text_raw_byte_limit : Some (262144), completion_text_captured_byte_count
-: Some (64), completion_text_truncated : false, extraction_input_truncated : false, extraction_input_sha256 : Some ("sha256:recovered".into ()),
-raw_text_artifact_path : None, redacted_text_artifact_path : None, text_absence_reason : None, created_at : receipt.created_at, } ; let decision =
-CodeWriterCompletionOutputDecisionRecord { receipt_id : receipt.id.clone (), output_name : "implementation_progress".into (), contract_id : Some (
-"implementation_progress_v1".into ()), canonical_path : "implementation/progress.md".into (), pre_prompt_sha256 : None, post_prompt_sha256 : None,
-content_sha256 : None, settlement_source : Some ("missing".into ()), validation_status : Some ("missing".into ()), rejection_reason : Some (
-"missing_required_output".into ()), } ; let artifact_path = tmp.path ().join ("evidence/p088").join (execution.id.to_string ()).join (
-"code-writer-completion-receipt-v1.json"); std::fs::create_dir_all (artifact_path.parent ().unwrap ()).unwrap (); std::fs::write (&artifact_path, serde_json::
-to_vec_pretty (&serde_json::json !({ "schema_version" : "code_writer_completion_receipt_v1", "receipt" : receipt, "text_captures" : [capture],
-"output_decisions" : [decision], } )).unwrap ()).unwrap (); assert_eq !(pr_startup_recovery (&pool).run_startup_repair ().await.unwrap ().runs_repaired, 1);
-let receipts = code_writer_completion_receipts::list_canonical_by_run (&pool, run_id).await.unwrap (); assert_eq !(receipts.len (), 1); let recovered = &
-receipts [0].receipt; assert_eq !((recovered.agent_execution_id, recovered.failure_class.as_deref (), recovered.receipt_artifact_path.as_deref ()), (execution
-.id, Some ("completion_receipt_partial_write"), Some (artifact_path.to_string_lossy ().as_ref ()))); } #[tokio::test] async
-fn proposal_090_startup_repair_publishes_recovered_committed_active_pointer () { use domain::code_writer_completion::{ CodeWriterCompletionReceiptRecord,
-CodeWriterOutputSettlementRow } ; use sha2::{ Digest, Sha256 } ; let tmp = tempfile::tempdir ().unwrap (); let pool = file_backed_test_pool (&tmp.path ().join
-("p090-startup-recovery.sqlite")).await; let (run_id, stage_exec_id, execution) = pr_seed_recovery_fixture (&pool, tmp.path (), Some ("junie")).await; let
-canonical_path = tmp.path ().join ("tests_result.json"); let canonical_bytes = br#"{"status":"green"}"#; std::fs::write (&canonical_path, canonical_bytes).
-unwrap (); let canonical_sha = format !("{:x}", Sha256::digest (canonical_bytes)); let receipt = CodeWriterCompletionReceiptRecord { id : format !(
-"{}:code_writer_completion_receipt_v1", execution.id), stage_execution_id : stage_exec_id, agent_execution_id : execution.id, session_generation_id : Some (
-"session-generation-p090".into ()), original_runtime_receipt_id : Some (format !("{}:original:0", execution.id)), completion_repair_runtime_receipt_id : Some
-(format !("{}:repair:1", execution.id)), provider : "junie".into (), model : Some ("junie-default".into ()), completion_mode : Some (
-"acp_final_text_chainworks_output".into ()), published_at : Some (Utc::now ()), ingestion_boundary_failure : None, completion_status : "complete".into (),
-provider_runtime_family : Some ("junie_acp".into ()), progress_before_handoff : Some ("meaningful_progress".into ()), runtime_preflight_phase : Some ("passed"
-.into ()), repair_materialization_mode : Some ("staged_per_output".into ()), strict_final_payload_enabled : true, staged_repair_settlement_enabled : true,
-completion_turn_result : Some ("succeeded".into ()), missing_required_output_count : 0, stale_outputs : vec ![], transcript_status : Some ("captured".into ())
-, transcript_absence_reason : None, created_at : Utc::now (), .. crate::test_records::test_completion_receipt (run_id) } ; let settlement_row =
-CodeWriterOutputSettlementRow { id : format !("{}:tests_result", receipt.id), receipt_id : receipt.id.clone (), run_id, stage_id : "implementation".into (),
-stage_execution_id : stage_exec_id, agent_execution_id : execution.id, session_generation_id : Some ("session-generation-p090".into ()), repair_attempt : 1,
-output_name : "tests_result".into (), contract_id : "tests_result_v1".into (), source_kind : "completion_chainworks_output".into (), source_generation_owner :
-"agent".into (), candidate_digest : Some (canonical_sha), staging_path : Some (tmp.path ().join ("repair-staging/tests_result.json").to_string_lossy ().
-into_owned ()), canonical_path : canonical_path.to_string_lossy ().into_owned (), canonical_before_sha256 : None, canonical_after_sha256 : None, decision :
-"accepted".into (), rejection_reason : None, materialization_state : "staged".into (), active_pointer_generation_id : Some ("recovered-tests-generation".into
-()), created_at : Utc::now (), committed_at : None, } ; code_writer_completion_receipts::upsert_with_settlement_rows (&pool, &receipt, &[], &[], &[
-settlement_row]).await.unwrap (); assert_eq !(pr_startup_recovery (&pool).run_startup_repair ().await.unwrap ().runs_repaired, 1); let active_generation :
-String = sqlx::query_scalar ("SELECT generation_id FROM active_artifact_contracts WHERE run_id = $1 AND contract_id = 'tests_result_v1'", ).bind (run_id.
-to_string ()).fetch_one (&pool).await.expect ("startup recovery must publish accepted active pointer"); assert_eq !(active_generation,
-"recovered-tests-generation"); } #[tokio::test] async fn legacy_queued_junie_preserves_startup_error_receipt_in_db_and_file () { let (_tmp, pool, run_id,
-stage_exec_id, error) = failed_code_writer_invocation ("junie", Arc::new (acp::AcpRuntimeManager::new ())).await; assert_eq !(error.to_string (),
-"No adapter registered for provider 'junie'"); let rows = code_writer_completion_receipts::list_canonical_by_run (&pool, run_id).await.unwrap (); assert_eq !(
-rows.len (), 1); let receipt = &rows [0].receipt; let executions = agent_executions::find_by_stage (&pool, stage_exec_id).await.unwrap (); assert_eq !(
-executions.len (), 1); assert_eq !((executions [0].status.clone (), receipt.stage_execution_id, receipt.agent_execution_id, receipt.provider.as_str (),
-receipt.completion_boundary_subtype.as_deref (), receipt.runtime_preflight_phase.as_deref (), receipt.strict_final_payload_enabled, receipt.
-completion_turn_attempted, receipt.staged_repair_settlement_enabled, receipt.repair_failure_envelope_json.is_none (), ), (AgentStatus::Failed, stage_exec_id,
-executions [0].id, "junie", Some ("junie_final_response_missing"), Some ("not_recorded"), true, false, false, true, )); let envelope : serde_json::Value =
-serde_json::from_str (receipt.engine_failure_envelope_json.as_deref ().unwrap ()).unwrap (); assert_eq !(envelope, serde_json::json !({ "schema_version" :
-"code_writer_engine_failure.v1", "source" : "engine_synthesized", "run_id" : run_id.to_string (), "stage_execution_id" : receipt.stage_execution_id.to_string
-(), "agent_execution_id" : receipt.agent_execution_id.to_string (), "session_generation_id" : receipt.session_generation_id, "completion_boundary_subtype" :
-"junie_final_response_missing", "reason" : "completion_boundary_subtype" } )); let capture : serde_json::Value = serde_json::from_str (receipt.
-final_completion_payload_capture_json.as_deref ().unwrap ()).unwrap (); assert_eq !(capture ["failure_envelope_authority"], "engine_synthesized"); let file :
-serde_json::Value = serde_json::from_slice (&std::fs::read (receipt.receipt_artifact_path.as_deref ().unwrap ()).unwrap ()).unwrap (); let mut snapshot =
-serde_json::to_value (receipt).unwrap (); snapshot ["receipt_artifact_path"] = serde_json::Value::Null; snapshot ["failed_stage_evidence_path"] = serde_json::
-Value::Null; assert_eq !((&file ["receipt"], &file ["text_captures"], &file ["output_decisions"]), (&snapshot, &serde_json::to_value (&rows [0].text_captures)
-.unwrap (), &serde_json::to_value (&rows [0].output_decisions).unwrap ())); }
+().filter (| i | i.id.starts_with ("advance-after-invoke:")).count ()), (WorkItemStatus::Completed, 1)); }
+
+#[tokio::test]
+async fn legacy_queued_junie_startup_error_stays_terminal() {
+    let pool = test_pool().await; let tmp = tempfile::tempdir().unwrap();
+    let (run_id, stage_exec_id, item_id) = seed_api_invocation(&pool, &tmp.path().to_string_lossy(), ("implementation_active", "code_writer"),
+        Some(("implementation_review_summary", "implementation_review_summary_v1", &["status", "open_blockers", "must_fix", "recommended_next_step"])),
+        serde_json::json!({ "provider": "junie", "session_reuse_scope": "same_agent_family_within_run", "session_family_id": "code_writer" }),).await;
+    let (_work_queue, executor) = executor_and_queue(&pool, Arc::new(acp::AcpRuntimeManager::new()));
+    let error = process_due_item(&executor).await.expect_err("a queued junie invocation has no adapter");
+    assert_eq!(error.to_string(), "No adapter registered for provider 'junie'");
+    let executions = agent_executions::find_by_stage(&pool, stage_exec_id).await.unwrap();
+    assert_eq!(executions.len(), 1);
+    let facts = agent_execution_runtime_facts::find_by_execution_id(&pool, executions[0].id).await.unwrap().expect("the startup error is recorded");
+    let items = work_items::list_by_run(&pool, run_id).await.unwrap(); let invoke = items.iter().find(|item| item.id == item_id).unwrap();
+    let payload: serde_json::Value = serde_json::from_str(&invoke.payload_json).unwrap();
+    assert_eq!(
+        (executions[0].status.clone(), executions[0].provider.as_str(), executions[0].completed_at.is_some(), facts.failure_kind.is_some(), facts.valid_required_outputs,
+            invoke.status.clone(), payload.get("acp_active_prompt_recovery").is_none(), items.iter().filter(|item| item.kind == WorkItemKind::InvokeAgent).count(),
+            accepted_record(&pool, run_id, "implementation_review_summary").await),
+        (AgentStatus::Failed, "junie", true, true, false, WorkItemStatus::Failed, true, 1, None));
+}

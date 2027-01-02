@@ -38,9 +38,6 @@ pub fn parse_implementation_self_assessment_v2(raw_json: &Value, context: Contra
             "legacy_v1_dimensions_unavailable",
             "legacy implementation_self_assessment cannot express handoff, blocking-code-task, or blocked-verification dimensions", "",); } else {
         b.status = ImplementationSelfAssessmentStatus::Unknown; return b.finish(); } b.derive_status(); b.finish() }
-pub fn invalid_implementation_self_assessment_summary(context: ContractParseContext, code: impl Into<String>, message: impl Into<String>,
-    pointer: impl Into<String>,) -> ImplementationSelfAssessmentSummary { let mut b = SummaryBuilder::new(resolve_artifact_path(&context), true);
-    b.status = ImplementationSelfAssessmentStatus::Invalid; b.error(code, message, pointer); b.finish() }
 fn parse_v2(raw_json: &Value, b: &mut SummaryBuilder) { let Some(obj) = raw_json.as_object() else {
         b.error("expected_object", "artifact must be a JSON object", ""); return; };
     b.implementation_complete = req_bool(obj, "implementation_complete", "", b); b.verification_green = req_bool(obj, "verification_green", "", b);

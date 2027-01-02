@@ -3,7 +3,7 @@ use sqlx::PgPool;
 use std::path::{Path, PathBuf};
 
 use db::repos::{ artifact_contracts, cancel_late_output_overflow as cancel_late_output_overflow_repo, closeout,
-    code_writer_completion_receipts, escalation as escalation_repo, legacy_discovery_overrides, rollout_contract_checks, runs, side_effects,
+    code_writer_completion_receipts, escalation as escalation_repo, rollout_contract_checks, runs, side_effects,
 };
 use domain::commands::{ CancelRunCmd, Command, ForceReconcileSideEffectCmd, KnowledgeCapsuleIgnoreCmd, MainSyncMode,
     MainSyncRecordRecoveryDecisionCmd, MainSyncRecoveryDecision, MainSyncRepairStateCmd, MainSyncRequestCmd, MainSyncRetryCmd, MainSyncSetRunOverrideCmd, MainSyncTriggerReason,
@@ -323,9 +323,6 @@ async fn execute_inner(tool_name: &str, params: serde_json::Value, pool: &PgPool
                                     serde_json::to_value(db::repos::artifact_contracts::list_overrides(pool, run_id).await?,
                                     )?,);
                             }
-                            obj.insert("legacy_discovery_overrides".into(),
-                                serde_json::to_value(legacy_discovery_overrides::list_by_run(pool, run_id).await?,
-                                )?,);
                             obj.insert("retry_authority".into(),
                                 crate::tools::reports::retry_authority_current_json(pool, run_id).await?,);
                             obj.insert("retry_authority_history".into(),
@@ -1408,7 +1405,7 @@ mod tests {
             std::process::Command::new("git").args(args).current_dir(repo.path()).output().unwrap();
         }
         let delivery_json = format!(
-            r#"{{"repo_identifier":"repo-1","repo_root":"{}","base_branch":"main","worktree_base_path":"{}","target_branch":"cw/release","release_target_id":"app-store","release_mode":"sandbox"}}"#,
+            r#"{{"repo_identifier":"repo-1","repo_root":"{}","base_branch":"main","worktree_base_path":"{}","target_branch":"cw/release","release_target_id":"http://127.0.0.1:9/releases","release_mode":"sandbox"}}"#,
             repo.path().display(), worktrees.path().display());
         let ws = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap();
         let result = exec_op(&pool, "runs.start", json!({ "idea_id": idea_id.to_string(), "workflow_id": "wf-start", "workflow_title": "Start Run",
@@ -1417,7 +1414,7 @@ mod tests {
             "idempotency_key": uuid::Uuid::new_v4().to_string(), "delivery_configuration_json": delivery_json,
             "review_routing_json": r#"{"mode":"legacy_fixed","force_include":[],"force_exclude":[]}"#
         })).await;
-        let run = runs::find_by_id(&pool, result["id"].as_str().unwrap().parse().unwrap()).await.unwrap().unwrap();
+        let run = runs::find_by_id(&pool, result["id"].as_str().unwrap_or_else(|| panic!("{result}")).parse().unwrap()).await.unwrap().unwrap();
         assert_eq!(run.delivery_configuration_json, Some(delivery_json));
         assert_eq!(run.review_routing_json.as_deref().and_then(|j| serde_json::from_str::<domain::routing::ReviewRoutingOptions>(j).ok()).map(|o| o.mode),
             Some(domain::routing::ReviewRoutingMode::LegacyFixed),);

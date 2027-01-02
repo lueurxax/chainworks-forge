@@ -17,7 +17,10 @@ async fn seed_chainworks_transition_run(pool: &sqlx::PgPool, tmp: &tempfile::Tem
     run.artifact_root = artifact_root.to_string_lossy().into_owned();
     run.current_state = Some(current_state.into());
     if let Some((pass_when, fail_when)) = review_transitions { freeze_review_transitions(&mut run, pass_when, fail_when); }
-    else { run.workflow_yaml_path = Some(test_workflow_yaml_path()); run.agent_catalog_yaml_path = Some(test_agent_catalog_yaml_path()); }
+    else {
+        run.workflow_yaml_path = Some(test_workflow_yaml_path()); run.agent_catalog_yaml_path = Some(test_agent_catalog_yaml_path());
+        complete_fixture_snapshot_quartet(&mut run);
+    }
     runs::insert(pool, &run).await.unwrap();
     (run_id, artifact_root)
 }
@@ -25,11 +28,13 @@ async fn seed_chainworks_transition_run(pool: &sqlx::PgPool, tmp: &tempfile::Tem
 async fn prepare_compute_retry_run(pool: &sqlx::PgPool, idea_id: IdeaId, run_id: RunId, status: RunStatus) -> tempfile::TempDir {
     ideas::insert(pool, &make_idea(idea_id)).await.unwrap();
     let temp = tempfile::tempdir().unwrap();
-    let (workflow_path, catalog_path) = write_transition_yaml_pair(temp.path(), workflow_fixtures::COMPUTE_RETRY_WORKFLOW, workflow_fixtures::COMPUTE_RETRY_CATALOG);
+    let catalog = format!("{}artifacts:\n  implementation_progress: ${{CHAINWORKS_META_ROOT:-.chainworks}}/implementation/progress.md\n", workflow_fixtures::COMPUTE_RETRY_CATALOG);
+    let (workflow_path, catalog_path) = write_transition_yaml_pair(temp.path(), workflow_fixtures::COMPUTE_RETRY_WORKFLOW, &catalog);
     let mut run = make_run(run_id, idea_id, status);
     run.current_state = Some("build".into());
     run.workflow_yaml_path = Some(workflow_path.to_string_lossy().into_owned());
     run.agent_catalog_yaml_path = Some(catalog_path.to_string_lossy().into_owned());
+    complete_fixture_snapshot_quartet(&mut run);
     runs::insert(pool, &run).await.unwrap();
     temp
 }
@@ -37,13 +42,15 @@ async fn prepare_compute_retry_run(pool: &sqlx::PgPool, idea_id: IdeaId, run_id:
 async fn wt_seed_done_end_run(pool: &sqlx::PgPool, idea_id: IdeaId, run_id: RunId, status: RunStatus, workflow_yaml: &str) -> tempfile::TempDir {
     ideas::insert(pool, &make_idea(idea_id)).await.unwrap();
     let temp = tempfile::tempdir().unwrap();
-    let (workflow_path, catalog_path) = write_transition_yaml_pair(temp.path(), workflow_yaml, workflow_fixtures::TERMINAL_WORKER_CATALOG);
+    let catalog = format!("{}artifacts:\n  run_report: ${{CHAINWORKS_META_ROOT:-.chainworks}}/summaries/run-report.json\n", workflow_fixtures::TERMINAL_WORKER_CATALOG);
+    let (workflow_path, catalog_path) = write_transition_yaml_pair(temp.path(), workflow_yaml, &catalog);
     let mut run = make_run(run_id, idea_id, status);
     run.current_state = Some("done".into());
     run.workspace_root = temp.path().to_string_lossy().into_owned();
     run.artifact_root = temp.path().join("artifacts").to_string_lossy().into_owned();
     run.workflow_yaml_path = Some(workflow_path.to_string_lossy().into_owned());
     run.agent_catalog_yaml_path = Some(catalog_path.to_string_lossy().into_owned());
+    complete_fixture_snapshot_quartet(&mut run);
     runs::insert(pool, &run).await.unwrap();
     temp
 }
@@ -126,7 +133,6 @@ async fn test_self_loop_transition_creates_next_iteration_before_reentering() {
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
     let temp = tempfile::tempdir().unwrap(); let meta_root = temp.path().join(".chainworks");
     std::fs::create_dir_all(&meta_root).unwrap();
-    std::fs::write(meta_root.join("self-assessment.json"), r#"{"seemingly_complete":false}"#).unwrap();
     let (workflow_path, catalog_path) = write_transition_yaml_pair(temp.path(),
         r#"
 workflow:
@@ -149,9 +155,9 @@ states:
       max: vars.max_self_loop_cycles
     transitions:
       - to: done
-        when: implementation_self_assessment.seemingly_complete == true
+        when: implementation_self_assessment.implementation_complete == true
       - to: loop
-        when: implementation_self_assessment.seemingly_complete == false
+        when: implementation_self_assessment.implementation_complete == false
   done:
     label: Done
     type: end
@@ -185,14 +191,14 @@ agents:
     run.chainworks_meta_root = Some(meta_root.to_string_lossy().into_owned());
     run.workflow_yaml_path = Some(workflow_path.to_string_lossy().into_owned());
     run.agent_catalog_yaml_path = Some(catalog_path.to_string_lossy().into_owned());
+    complete_fixture_snapshot_quartet(&mut run);
     runs::insert(&pool, &run).await.unwrap();
-    let artifact = insert_transition_assessment(&pool, run_id, "loop", "worker", "implementation_self_assessment_v1", &meta_root.join("self-assessment.json")).await;
-    let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&artifact.file_path).unwrap()).unwrap();
-    activate_transition_assessment(&pool, &artifact, &raw).await;
     let mut completed_stage = make_stage(completed_stage_id, run_id, StageStatus::Running);
     completed_stage.stage_id = "loop".into();
     completed_stage.label = "Loop".into();
     stages::insert(&pool, &completed_stage).await.unwrap();
+    accept_contract_record(&pool, run_id, completed_stage_id, ("implementation_self_assessment", "implementation_self_assessment_v2"),
+        &wt_assessment_json("implementation_self_assessment_v2", false, true, serde_json::json!([]), vec![], vec![]).to_string()).await;
     stages::settle(&pool, completed_stage_id, domain::stage::StageSettlementKind::Completed, Utc::now()).await.unwrap();
     let orchestrator = test_orchestrator(&pool);
     orchestrator.advance_run(run_id).await.unwrap();
@@ -328,13 +334,12 @@ agents:
     run.worktree_root = Some(worktree_root.to_string_lossy().into_owned());
     run.workflow_yaml_path = Some(workflow_path.to_string_lossy().into_owned());
     run.agent_catalog_yaml_path = Some(catalog_path.to_string_lossy().into_owned());
+    complete_fixture_snapshot_quartet(&mut run);
     runs::insert(&pool, &run).await.unwrap();
-    let approved_path = temp.path().join(".chainworks/proposals/approved/proposal.md");
-    std::fs::create_dir_all(approved_path.parent().unwrap()).unwrap();
     let readback_rel = "control-plane/contracts/rollout/operator-readback/prompt-scope.fixture.json";
     let negative_rel = "control-plane/contracts/rollout/negative/prompt-scope-unsafe-path.json";
     wt_write_rollout_sidecars(temp.path(), readback_rel, negative_rel);
-    std::fs::write(&approved_path, serde_json::json!({
+    let approved = serde_json::json!({
         "schema_version": "proposal_document_v1", "proposal_id": "prompt-scope", "proposal_revision_id": "prompt-scope-r1",
         "rollout_contract_v1": { "schema_version": "rollout_contract_v1", "applicability": "not_applicable",
             "not_applicable_justification": "Prompt-scope fixture does not exercise rollout.", "gate_aliases": ["prompt-scope"],
@@ -345,16 +350,17 @@ agents:
             "rollback_disposition": { "mode": "feature_flag_disable_or_enforcement_mode_permissive", "data_loss_risk": "none" },
             "decision_vocabulary": ["pass", "fail", "waived", "not_applicable", "timeout"],
             "negative_fixtures": { "unsafe_path_and_command": negative_rel } }
-    }).to_string()).unwrap();
-    artifacts::insert(&pool, &Artifact { stage_id: "implementation".into(), agent_id: "engine".into(),
-        name: "approved_proposal".into(), contract_id: "approved_proposal".into(),
-        format: ArtifactFormat::Markdown, file_path: ".chainworks/proposals/approved/proposal.md".into(),
-        provider: "engine".into(), is_pinned: true, ..crate::test_records::test_artifact(run_id) }).await.unwrap();
+    }).to_string();
+    let mut proposal_stage = make_stage(StageExecutionId::new(), run_id, StageStatus::Completed);
+    proposal_stage.stage_id = "proposal".into();
+    stages::insert(&pool, &proposal_stage).await.unwrap();
+    accept_contract_record(&pool, run_id, proposal_stage.id, ("approved_proposal", "approved_proposal"), &approved).await;
     test_orchestrator(&pool).advance_run(run_id).await.unwrap();
     let invoke_item = wt_invoke_items(&pool, run_id).await.into_iter().next().expect("code writer stage should enqueue InvokeAgent");
     let payload: serde_json::Value = serde_json::from_str(&invoke_item.payload_json).unwrap();
     let prompt = payload["prompt"].as_str().expect("InvokeAgent payload must include prompt");
-    assert!(prompt.contains("do not use legacy self-assessment field names"), "code_writer prompt must prevent non-code/manual/release evidence blockers from forcing implementation self-loops");
+    assert!(prompt.contains(r#"Forge workflow outputs: ["implementation_self_assessment"]"#), "{prompt}");
+    assert!(!prompt.contains("seemingly_complete") && !prompt.contains("remaining_tasks"), "code_writer prompt must not offer the legacy self-assessment fields");
     assert!(prompt.contains("remaining_code_tasks"), "code_writer prompt should ask for stable ownership classification fields");
     assert!(prompt.contains("handoff_tasks"), "code_writer prompt should route non-code blockers as handoff tasks");
 }
@@ -368,6 +374,14 @@ workflow:
   id: {workflow_id}
 initial_state: implementation
 states:
+  approval:
+    label: Approval
+    type: manual_gate
+    owner: code_writer
+    approval: required
+    transitions:
+      - to: implementation
+        when: approval.granted == true
   implementation:
     label: Implementation
     owner: code_writer
@@ -386,7 +400,8 @@ states:
     owner: code_writer
 "#);
         std::fs::write(workspace.join("workflow.yaml"), workflow).unwrap();
-        std::fs::write(workspace.join("catalog.yaml"), workflow_fixtures::IMPLEMENTATION_CATALOG).unwrap();
+        let catalog = workflow_fixtures::IMPLEMENTATION_CATALOG.replacen("artifacts:\n", "artifacts:\n  proposal_current: ${CHAINWORKS_META_ROOT:-.chainworks}/proposals/current/proposal.md\n", 1);
+        std::fs::write(workspace.join("catalog.yaml"), catalog).unwrap();
         std::fs::create_dir_all(workspace.join(".chainworks")).unwrap();
         Self { workspace } }
 
@@ -398,15 +413,28 @@ states:
         run.chainworks_meta_root = Some(self.workspace.join(".chainworks").to_string_lossy().into_owned());
         run.workflow_yaml_path = Some(self.workspace.join("workflow.yaml").to_string_lossy().into_owned());
         run.agent_catalog_yaml_path = Some(self.workspace.join("catalog.yaml").to_string_lossy().into_owned());
+        complete_fixture_snapshot_quartet(&mut run);
         runs::insert(pool, &run).await.unwrap();
     }
 }
 
-async fn insert_handoff_proposal(pool: &sqlx::PgPool, run_id: RunId, format: ArtifactFormat, path: &str, size: i64) {
-    artifacts::insert(pool, &Artifact { stage_id: "proposal_review".into(), agent_id: "lead_orchestrator".into(),
-        name: "proposal_current".into(), contract_id: "proposal_current".into(),
-        format, file_path: path.into(), size_bytes: Some(size), provider: "codex".into(),
-        is_pinned: true, ..crate::test_records::test_artifact(run_id) }).await.unwrap();
+/// The accepted proposal that waits for the operator's approval.
+async fn insert_handoff_proposal(pool: &sqlx::PgPool, run_id: RunId, body: &str) {
+    let mut stage = make_stage(StageExecutionId::new(), run_id, StageStatus::Completed);
+    stage.stage_id = "proposal_review".into();
+    stages::insert(pool, &stage).await.unwrap();
+    accept_contract_record(pool, run_id, stage.id, ("proposal_current", "proposal_current"), body).await;
+}
+
+async fn approve_handoff_proposal(pool: &sqlx::PgPool, run_id: RunId) {
+    let mut gate = make_stage(StageExecutionId::new(), run_id, StageStatus::WaitingApproval);
+    gate.stage_id = "approval".into();
+    gate.stage_type = Some("manual_gate".into());
+    stages::insert(pool, &gate).await.unwrap();
+    let approval = make_approval(run_id, "approval", ApprovalDecision::Requested);
+    approvals::insert(pool, &approval).await.unwrap();
+    approvals::resolve(pool, approval.id, ApprovalDecision::Granted, Utc::now(), None).await.unwrap();
+    stages::settle(pool, gate.id, StageSettlementKind::Completed, Utc::now()).await.unwrap();
 }
 
 async fn start_implementation_stage(pool: &sqlx::PgPool, run_id: RunId, stage_execution_id: StageExecutionId) {
@@ -442,9 +470,8 @@ async fn test_proposal_017_invalid_proposal_current_surfaces_fail_and_blocked_pr
     let (idea_id, run_id, stage_execution_id) = new_stage_ids();
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
     let handoff = HandoffWorkflow::write(temp.path(), "code-writer-invalid-proposal-current");
-    std::fs::write(temp.path().join("proposal-current.json"), br#"{"proposal_id":"087","proposal_revision_id":"p087-r6"},"rollout":{"mode":"observe"}"#).unwrap();
     handoff.insert_run(&pool, idea_id, run_id).await;
-    insert_handoff_proposal(&pool, run_id, ArtifactFormat::Json, "proposal-current.json", 80).await;
+    insert_handoff_proposal(&pool, run_id, r#"{"proposal_id":"087","proposal_revision_id":"p087-r6"},"rollout":{"mode":"observe"}"#).await;
     start_implementation_stage(&pool, run_id, stage_execution_id).await;
     let check = db::repos::rollout_contract_checks::find_terminal_rollout_contract_check_for_run(&pool, run_id.inner()).await.unwrap().expect("invalid proposal_current should produce rollout contract hold");
     let projection = db::repos::artifact_contracts::find_run_state_projection(&pool, run_id).await.unwrap().expect("blocked-before-code should rebuild run-state projection");
@@ -471,7 +498,7 @@ async fn test_proposal_017_code_writer_start_snapshots_proposal_current_before_i
         "rollout_contract_source_lane", "rollout_contract_enabled_state", "rollout_contract_disabled_reason_code",
         "rollout_contract_action_id", "rollout_contract_operator_message", "rollout_contract_projection_integrity",
         "rollout_contract_cutover_policy_revision", "rollout_contract_diagnostic_redaction", "rollout_contract_next_steps",];
-    std::fs::write(temp.path().join("proposal-current.md"), serde_json::json!({
+    let proposal = serde_json::json!({
         "schema_version": "proposal_document_v1", "proposal_id": "017", "proposal_revision_id": "p017-r1",
         "rollout_contract_v1": { "schema_version": "rollout_contract_v1", "applicability": "required",
             "gate_aliases": ["proposal-017", "p017"], "commands": { "allowlist": ["./scripts/test-gate.sh proposal-017"] },
@@ -482,9 +509,10 @@ async fn test_proposal_017_code_writer_start_snapshots_proposal_current_before_i
             "rollback_disposition": { "mode": "feature_flag_disable_or_enforcement_mode_permissive", "data_loss_risk": "none" },
             "decision_vocabulary": ["pass", "fail", "waived", "not_applicable", "timeout"],
             "negative_fixtures": { "unsafe_path_and_command": negative_rel } }
-    }).to_string()).unwrap();
+    });
     handoff.insert_run(&pool, idea_id, run_id).await;
-    insert_handoff_proposal(&pool, run_id, ArtifactFormat::Markdown, "proposal-current.md", 20).await;
+    insert_handoff_proposal(&pool, run_id, &proposal.to_string()).await;
+    approve_handoff_proposal(&pool, run_id).await;
     start_implementation_stage(&pool, run_id, stage_execution_id).await;
     assert!(!wt_invoke_items(&pool, run_id).await.is_empty(), "code_writer should be queued after engine-owned approved_proposal snapshot exists");
     let handoff = workflow_conflicts::get_implementation_handoff_status(&pool, run_id).await.unwrap().expect("handoff status should be persisted");
@@ -493,34 +521,23 @@ async fn test_proposal_017_code_writer_start_snapshots_proposal_current_before_i
     assert_eq!(
         (handoff.status.as_str(), handoff.code_writer_start_status.as_str(), handoff.approved_proposal_present,
             handoff.approved_proposal_artifact_id.as_deref(), handoff.approved_proposal_digest.is_some(),
-            handoff.missing_handoff_outputs.is_empty(), temp.path().join(&approved_artifact.file_path).exists(),),
-        ("ready", "queued", true, Some(approved_artifact.id.to_string().as_str()), true, true, true));
+            handoff.missing_handoff_outputs.is_empty(), accepted_record(&pool, run_id, "approved_proposal").await,),
+        ("ready", "queued", true, Some(approved_artifact.id.to_string().as_str()), true, true, Some(proposal)));
 }
 
-async fn insert_transition_assessment(pool: &sqlx::PgPool, run_id: RunId, stage_id: &str, agent_id: &str, contract_id: &str, raw_path: &std::path::Path) -> Artifact {
-    let artifact = Artifact { stage_id: stage_id.into(), agent_id: agent_id.into(), name: "implementation_self_assessment".into(),
-        contract_id: contract_id.into(), file_path: raw_path.to_string_lossy().into_owned(),
-        provider: "test".into(), ..crate::test_records::test_artifact(run_id) };
-    artifacts::insert(pool, &artifact).await.unwrap();
-    artifact
-}
-
-async fn activate_transition_assessment(pool: &sqlx::PgPool, artifact: &Artifact, raw: &serde_json::Value) {
-    use domain::artifact_contracts::{parse_implementation_self_assessment_v2, ContractParseContext, IMPLEMENTATION_SELF_ASSESSMENT_ARTIFACT_PATH, IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID};
-    let (run_id, v2) = (artifact.run_id, artifact.contract_id == IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID);
-    let active_summary = parse_implementation_self_assessment_v2(raw, ContractParseContext {
-        run_id: run_id.to_string(), run_age: None, declared_contract_id: Some(artifact.contract_id.clone()),
-        canonical_artifact_path: IMPLEMENTATION_SELF_ASSESSMENT_ARTIFACT_PATH.into(),
-        raw_artifact_path: Some(artifact.file_path.clone()), source_generation_id: None,
-        artifact_created_at: Some(artifact.created_at), v2_generation_seen_for_run: v2, legacy_v1_generation_available: !v2, });
-    artifact_contracts::persist_implementation_self_assessment_summary(pool, run_id, artifact.id, &artifact.contract_id, &active_summary, artifact.created_at).await.unwrap();
-}
-
-async fn wt_write_and_activate_assessment(pool: &sqlx::PgPool, run_id: RunId, stage_id: &str, raw_path: &std::path::Path, file_raw: &serde_json::Value, active_raw: &serde_json::Value) {
+/// A completed writer stage with its accepted self-assessment.
+async fn wt_accept_assessment(pool: &sqlx::PgPool, run_id: RunId, stage_id: StageExecutionId, raw: &serde_json::Value) {
     use domain::artifact_contracts::IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID;
-    std::fs::write(raw_path, serde_json::to_vec_pretty(file_raw).unwrap()).unwrap();
-    let artifact = insert_transition_assessment(pool, run_id, stage_id, "code_writer", IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID, raw_path).await;
-    activate_transition_assessment(pool, &artifact, active_raw).await;
+    accept_contract_record(pool, run_id, stage_id, ("implementation_self_assessment", IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID), &raw.to_string()).await;
+}
+
+async fn wt_writer_stage(pool: &sqlx::PgPool, run_id: RunId, stage_id: &str) -> StageExecutionId {
+    let mut stage = make_stage(StageExecutionId::new(), run_id, StageStatus::Completed);
+    stage.stage_id = stage_id.into();
+    // The writer finished before the stage under test started.
+    stage.started_at = Utc::now() - chrono::Duration::minutes(1);
+    stages::insert(pool, &stage).await.unwrap();
+    stage.id
 }
 
 #[tokio::test]
@@ -536,43 +553,32 @@ async fn implementation_status_transitions_use_active_contract_summary() {
         vec![], vec![],);
     let active_raw = wt_assessment_json(IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID, true, false,
         serde_json::json!([]), vec!["verification blocked"], vec!["proposal-054: blocked"],);
-    wt_write_and_activate_assessment(&pool, run_id, "state_7_implementation_started", &artifact_root.join("implementation/self-assessment.json"), &file_raw, &active_raw).await;
+    std::fs::write(artifact_root.join("implementation/self-assessment.json"), file_raw.to_string()).unwrap();
+    wt_accept_assessment(&pool, run_id, completed_stage.id, &active_raw).await;
     test_orchestrator(&pool).advance_run(run_id).await.unwrap();
     assert_eq!(runs::find_by_id(&pool, run_id).await.unwrap().unwrap().current_state.as_deref(), Some("state_9_implementation_reviewed"), "transition must use active summary status=blocked instead of raw file needs_code_fixes");
 }
 
 #[tokio::test]
 async fn implementation_review_needs_code_fixes_blocks_manual_release_even_when_self_assessment_has_no_code_tasks() {
-    use domain::artifact_contracts::{ActiveArtifactGenerationInput, IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID};
+    use domain::artifact_contracts::IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID;
     let pool = test_pool().await; let tmp = tempfile::tempdir().unwrap();
-    let (run_id, artifact_root) = seed_chainworks_transition_run(&pool, &tmp, "state_9_implementation_reviewed",
+    let (run_id, _) = seed_chainworks_transition_run(&pool, &tmp, "state_9_implementation_reviewed",
         Some(("implementation_self_assessment_v2.blocking_remaining_code_tasks == 0", "implementation_self_assessment_v2.blocking_remaining_code_tasks > 0")),
     ).await;
-    let review_dir = artifact_root.join("review");
-    std::fs::create_dir_all(&review_dir).unwrap();
     let mut completed_review_stage = make_stage(StageExecutionId::new(), run_id, StageStatus::Completed);
     completed_review_stage.stage_id = "state_9_implementation_reviewed".into();
     completed_review_stage.label = "Implementation reviewed against proposal".into();
     stages::insert(&pool, &completed_review_stage).await.unwrap();
     let self_assessment_raw = wt_assessment_json(IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID, true, true, serde_json::json!([]), vec![], vec!["writer-owned checks passed"]);
-    wt_write_and_activate_assessment(&pool, run_id, "state_8_implementation_continued", &artifact_root.join("implementation/self-assessment.json"), &self_assessment_raw, &self_assessment_raw).await;
-    let review_summary_path = review_dir.join("implementation-summary.json");
-    std::fs::write(&review_summary_path, serde_json::to_vec_pretty(&serde_json::json!({ "status": "needs_code_fixes",
-        "open_blockers": [{ "id": "BLOCK-001", "title": "pre-push found implementation blocker" }],
-        "must_fix": ["fix reviewer-confirmed implementation blockers"],
-        "recommended_next_step": "return_to_code_refine"
-    })).unwrap()).unwrap();
-    let review_artifact = Artifact { stage_id: "state_9_implementation_reviewed".into(), agent_id: "lead_orchestrator".into(),
-        name: "implementation_review_summary".into(), contract_id: "implementation_review_summary_v1".into(),
-        file_path: review_summary_path.to_string_lossy().into_owned(), provider: "test".into(),
-        ..crate::test_records::test_artifact(run_id) };
-    artifacts::insert(&pool, &review_artifact).await.unwrap();
-    artifact_contracts::upsert_generation_and_rebuild(&pool, ActiveArtifactGenerationInput {
-        run_id, artifact_id: review_artifact.id, contract_id: review_artifact.contract_id.clone(),
-        canonical_path: review_artifact.name.clone(), raw_path: review_artifact.file_path.clone(),
-        raw_status: "needs_code_fixes".into(), generation_id: format!("test-review-summary:{}", review_artifact.id),
-        source_stage_execution_id: Some(completed_review_stage.id.to_string()), output_settlement: AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-        ..crate::test_records::artifact_generation() }).await.unwrap();
+    let writer_stage = wt_writer_stage(&pool, run_id, "state_8_implementation_continued").await;
+    wt_accept_assessment(&pool, run_id, writer_stage, &self_assessment_raw).await;
+    accept_contract_record(&pool, run_id, completed_review_stage.id, ("implementation_review_summary", "implementation_review_summary_v1"),
+        &serde_json::json!({ "status": "needs_code_fixes",
+            "open_blockers": [{ "id": "BLOCK-001", "title": "pre-push found implementation blocker" }],
+            "must_fix": ["fix reviewer-confirmed implementation blockers"],
+            "recommended_next_step": "return_to_code_refine"
+        }).to_string()).await;
     test_orchestrator(&pool).advance_run(run_id).await.unwrap();
     let updated = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
     assert_eq!(updated.current_state.as_deref(), Some("state_10_implementation_refined"), "review-owned needs_code_fixes must return to implementation refine even when code_writer self-assessment has zero blocking tasks");
@@ -583,7 +589,8 @@ async fn implementation_review_needs_code_fixes_blocks_manual_release_even_when_
 async fn implementation_loop_budget_exhaustion_still_allows_complete_exit() {
     use domain::artifact_contracts::IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID;
     let pool = test_pool().await; let tmp = tempfile::tempdir().unwrap();
-    let (run_id, artifact_root) = seed_chainworks_transition_run(&pool, &tmp, "state_8_implementation_continued", None).await; let started_at = Utc::now();
+    let (run_id, _) = seed_chainworks_transition_run(&pool, &tmp, "state_8_implementation_continued", None).await; let started_at = Utc::now();
+    let mut writer_stage = None;
     for iteration in 1..=10 {
         let mut s = make_stage(StageExecutionId::new(), run_id, StageStatus::Completed);
         s.stage_id = "state_8_implementation_continued".into();
@@ -592,9 +599,10 @@ async fn implementation_loop_budget_exhaustion_still_allows_complete_exit() {
         s.started_at = started_at + chrono::Duration::milliseconds(iteration as i64);
         s.completed_at = Some(s.started_at);
         stages::insert(&pool, &s).await.unwrap();
+        writer_stage = Some(s.id);
     }
     let active_raw = wt_assessment_json(IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID, true, true, serde_json::json!([]), vec![], vec!["proposal-053 gate passed"]);
-    wt_write_and_activate_assessment(&pool, run_id, "state_8_implementation_continued", &artifact_root.join("implementation/self-assessment.json"), &active_raw, &active_raw).await;
+    wt_accept_assessment(&pool, run_id, writer_stage.unwrap(), &active_raw).await;
     test_orchestrator(&pool).advance_run(run_id).await.unwrap();
     let updated = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
     assert_eq!((updated.current_state.as_deref(), updated.status), (Some("state_9_implementation_reviewed"), RunStatus::Running), "exhausted implementation loop must still exit when the active self-assessment is complete");

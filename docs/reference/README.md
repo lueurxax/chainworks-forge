@@ -15,7 +15,8 @@ If you need a current-head orientation first, start with [current-system-baselin
 - [blocked-run-carry-forward.md](blocked-run-carry-forward.md) - Fenced historical sources, independent successors, preserved inputs, fresh approval and default-disabled admission
 
 - [workflow-execution-engine.md](workflow-execution-engine.md) — Frozen graph, queue and execution owners, transition authority, quality-gate boundary routing, side effects and lead mediation
-- [artifact-discovery-and-settlement-optimization.md](artifact-discovery-and-settlement-optimization.md) — Bounded discovery, review attribution, settlement ownership and pre-prompt metadata
+- [Versioned workflow API and human publications](versioned-workflow-api-and-human-files.md) — Accepted generations, proof streams, recipient checks and the P117 verification boundary.
+- [artifact-discovery-and-settlement-optimization.md](artifact-discovery-and-settlement-optimization.md) — Output settlement, discovery diagnostics and review attribution
 - [runtime-contract.md](runtime-contract.md) — Frozen run snapshots, state machines, artifact model, storage boundaries, resume/retry rules, and **mediation-owned execution identity**
 - [execution-truth-and-recovery.md](execution-truth-and-recovery.md) — Canonical terminal outcomes, durable execution-truth ownership, command idempotency, shutdown recovery, manual identity holds, atomic transition settlement, cursor-driven resume, stage-owned recovery evidence, approval restore, runtime binding truth, host interruption, **side-effect reconciliation**, **mediation settlement**, and startup recovery progress readback
 - [skill-resolution-and-runtime-integration.md](skill-resolution-and-runtime-integration.md) — Default-on mission context, strict frozen Agent Skills, copied-invocation authority, runtime injection, and operator readback

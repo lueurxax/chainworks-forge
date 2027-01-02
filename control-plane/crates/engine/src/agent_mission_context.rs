@@ -434,7 +434,13 @@ fn validate_persisted_payload_authority(plan: &RunPlan, payload: &serde_json::Va
         }
     };
     require_payload_string(object, "agent_id", assignment_agent_id)?;
-    let agent = frozen_agent(plan, assignment_agent_id)?;
+    let binding = match &context.assignment {
+        PersistedAssignment::Task { origin, .. } if origin == "dynamic_parallel" => {
+            object.get("p060_binding_id").and_then(serde_json::Value::as_str)
+        }
+        _ => None,
+    };
+    let agent = frozen_assignment_agent(plan, assignment_agent_id, binding)?;
     let provider_authority = match targeted_retry_provider_authority(plan, object, &agent)? { Some(authority) => Some(authority),
         None => health_fallback_provider_authority(plan, object, &agent)?, };
     let worktree_strategy = match &context.assignment {
@@ -527,7 +533,9 @@ fn extract_targeted_provider_fallback<'a>(payload: &'a serde_json::Map<String, s
     let retry = payload.get("targeted_retry").and_then(serde_json::Value::as_object)?;
     let fallback = retry.get("provider_fallback").and_then(serde_json::Value::as_object)?;
     let reason = fallback.get("reason").and_then(serde_json::Value::as_str)?;
-    if !matches!(reason, "p058_backend_profile_tier" | "p058_same_backend_retry" | "source_contract_outputs_missing") { return None; }
+    if !matches!(reason, "p058_backend_profile_tier" | "p058_same_backend_retry" | "source_contract_outputs_missing"
+            | "source_provider_failed_without_required_output"
+    ) { return None; }
     Some((retry, fallback, reason))
 }
 
@@ -554,7 +562,12 @@ fn targeted_retry_provider_authority(plan: &RunPlan,
     require_provider_alias(fallback, "from_provider", &source_profile.provider)?;
     match reason {
         "p058_backend_profile_tier" | "p058_same_backend_retry" => {
-            require_payload_string(retry, "reason", "p058_escalation_retry")?;
+            // The operator's retry follows the same ledger tier as the scheduler's.
+            if reason != "p058_backend_profile_tier"
+                || field(retry, "reason")? != "operator_targeted_retry"
+            {
+                require_payload_string(retry, "reason", "p058_escalation_retry")?;
+            }
             let escalation = retry.get("escalation").and_then(serde_json::Value::as_object).ok_or_else(|| incompatible("P058 retry has no tier authority"))?;
             let policy_id = field(escalation, "policy_id")?;
             let tier_id = field(escalation, "tier_id")?;
@@ -576,6 +589,23 @@ fn targeted_retry_provider_authority(plan: &RunPlan,
             if !candidates.contains(&target.as_str())
                 || same_provider(&source_profile.provider, &profile.provider)
             { anyhow::bail!("frozen_snapshot_contract_incompatible: auto retry profile is outside the frozen task fallback route"); }
+        }
+        "source_provider_failed_without_required_output" => {
+            require_payload_string(retry, "reason", "operator_targeted_retry")?;
+            let source = serde_json::json!({
+                "provider": source_profile.provider,
+                "output_contract": frozen_agent.output_contract,
+                "task_outputs": payload.get("task_outputs"),
+            });
+            let route = crate::command_handler::targeted_retry_provider_fallback(
+                Some(&plan.catalog_snapshot_json),
+                &frozen_agent.agent_id,
+                &source,
+                None,
+            );
+            if route.is_none_or(|route| route.backend_profile_id != target) {
+                anyhow::bail!("frozen_snapshot_contract_incompatible: operator retry profile is outside the frozen task fallback route");
+            }
         }
         "p058_lead_mediation_tier" => return Ok(None),
         // Other retry routes retain the primary frozen-agent checks below.
@@ -600,7 +630,7 @@ fn require_provider_alias(payload: &serde_json::Map<String, serde_json::Value>, 
 async fn validate_targeted_provider_copy_truth(pool: &PgPool,
     plan: &RunPlan, run: &Run, execution: &AgentExecution, payload: &serde_json::Value,
 ) -> Result<()> {
-    let Some((retry, fallback, _)) = payload.as_object().and_then(extract_targeted_provider_fallback)
+    let Some((retry, fallback, reason)) = payload.as_object().and_then(extract_targeted_provider_fallback)
     else { return Ok(()); };
     let missing = || incompatible("targeted provider retry lacks durable execution lineage");
     let authority_id = payload.get("retry_authority_id").and_then(serde_json::Value::as_str).ok_or_else(missing)?;
@@ -644,7 +674,7 @@ async fn validate_targeted_provider_copy_truth(pool: &PgPool,
         || fallback.get("from_backend_profile_id") != source_payload.get("backend_profile_id")
         || !fallback.get("from_provider").and_then(serde_json::Value::as_str).is_some_and(|provider| same_provider(provider, &source.provider))
     { return Err(missing()); }
-    if retry.get("reason").and_then(serde_json::Value::as_str) == Some("p058_escalation_retry") {
+    if reason.starts_with("p058_") {
         let meta = escalation::find_execution_metadata_for_agent(pool, &execution.id.to_string()).await?.ok_or_else(missing)?;
         let ledger = escalation::find_ledger_by_id(pool, &meta.escalation_ledger_id).await?.ok_or_else(missing)?;
         let policy = plan.escalation_policies.iter().find(|policy| { policy.policy_id == ledger.policy_id && policy.policy_hash == ledger.policy_hash })
@@ -674,6 +704,26 @@ async fn validate_targeted_provider_copy_truth(pool: &PgPool,
 fn dynamic_review_output_name(agent_id: &str) -> String {
     let suffix = agent_id.strip_prefix("proposal_reviewer_").unwrap_or(agent_id).replace('-', "_");
     format!("proposal_review_{suffix}")
+}
+
+pub(crate) fn frozen_assignment_agent(
+    plan: &RunPlan,
+    agent_id: &str,
+    binding_id: Option<&str>,
+) -> Result<ResolvedAgent> {
+    let Some(binding_id) = binding_id else {
+        return frozen_agent(plan, agent_id);
+    };
+    let invalid = "frozen_snapshot_contract_incompatible: invalid dynamic mission binding";
+    let binding = plan
+        .dynamic_candidate_bindings
+        .iter()
+        .find(|b| b.binding_id == binding_id && b.agent_id == agent_id)
+        .ok_or_else(|| anyhow::anyhow!(invalid))?;
+    let agent: ResolvedAgent = serde_json::from_str(&binding.resolved_agent_snapshot_json)
+        .map_err(|_| anyhow::anyhow!(invalid))?;
+    anyhow::ensure!(agent.agent_id == agent_id, invalid);
+    Ok(agent)
 }
 
 fn frozen_agent(plan: &RunPlan, agent_id: &str) -> Result<ResolvedAgent> {

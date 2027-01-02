@@ -42,6 +42,15 @@ struct Chainworks_ForgeApp: App {
         registerDaemon: () -> Void
     ) -> String? {
         guard !isTestHost(for: environment) else { return nil }
+        #if DEBUG
+        // This UI proof owns its loopback server and a disposable database.
+        // Never start or register a second daemon against the operator store.
+        if environment["CHAINWORKS_UI_TEST_DIRECT_SURFACE"] == "p117_files_proof",
+           let session = environment["CHAINWORKS_UI_TEST_SESSION_ID"],
+           UUID(uuidString: session) != nil {
+            return nil
+        }
+        #endif
         let skipProviderSettings = isUIAutomationHost(for: environment) || environment["CHAINWORKS_IN_MEMORY_STORE"] == "1"
         #if DEBUG
         let fixture = uiTestProviderSettingsFileURL(for: environment)

@@ -1,9 +1,7 @@
 //! Read-only P039 evidence. A PreparedPlan is not a reservation or execution grant.
 
-mod generations;
 mod historical;
 mod legacy;
-mod provenance;
 mod selection;
 mod target_verification;
 mod tombstones;
@@ -23,6 +21,7 @@ use uuid::Uuid;
 use workflow::{carry_forward::ContinuationTargetV1, plan::RunPlan};
 
 use super::{ budget::Deadline,
+    records,
     safe_files::{hash_file, identity, validate_relative, SafeRoot}, InventoryLimits, PreviewOptions, WorkspacePlanner, WorkspacePreview,
 };
 
@@ -225,7 +224,19 @@ fn stale() -> PreviewOutcome {
 
 /// Caller must authenticate/source-authorize before calling, and keep external writers quiescent.
 /// This function performs only bounded reads; it never opens a writer transaction or a live provider.
-pub async fn preview(pool: &PgPool, mut input: PreviewInput,) -> Result<PreviewOutcome, PreviewError> {
+pub async fn preview(pool: &PgPool,
+    input: PreviewInput,
+) -> Result<PreviewOutcome, PreviewError> {
+    preview_with_idle(pool, input, &BTreeSet::new()).await
+}
+
+/// A preview for a caller that can close the provider sessions in `idle`. Any
+/// other agent process of the source holds it.
+pub async fn preview_with_idle(
+    pool: &PgPool,
+    mut input: PreviewInput,
+    idle: &BTreeSet<String>,
+) -> Result<PreviewOutcome, PreviewError> {
     let encoded = serde_json::to_vec(&input).map_err(|_| PreviewError::InvalidInput("request"))?;
     if encoded.len() > REQUEST_LIMIT { return Err(PreviewError::InvalidInput("request exceeds 1 MiB")); }
     let limit = usize::from(input.limit.unwrap_or(100));
@@ -253,7 +264,7 @@ pub async fn preview(pool: &PgPool, mut input: PreviewInput,) -> Result<PreviewO
     let request_digest = canonical_digest(&input).map_err(|_| PreviewError::InvalidInput("request digest"))?;
     if cursor.as_ref().is_some_and(|c| c.request != request_digest) { return Ok(stale()); }
     let deadline = Deadline::after(Duration::from_secs(120));
-    let result = tokio::time::timeout(Duration::from_secs(120), build(pool, input, deadline)).await;
+    let result = tokio::time::timeout(Duration::from_secs(120), build(pool, input, idle, deadline)).await;
     let prepared = match result { Ok(Ok(plan)) => plan,
         Ok(Err(error)) => {
             let code = classify(&error);
@@ -299,7 +310,9 @@ fn classify(error: &anyhow::Error) -> HoldCode {
     HoldCode::StorageUnavailable
 }
 
-async fn build(pool: &PgPool, input: PreviewInput, deadline: Deadline,) -> anyhow::Result<PreparedPlan> {
+async fn build(pool: &PgPool, input: PreviewInput,
+    idle: &BTreeSet<String>,
+    deadline: Deadline,) -> anyhow::Result<PreparedPlan> {
     ensure!(input.profile == PROFILE, "target_profile_invalid");
     ensure!(input.selection.include_dirty_work, "unsafe_path: dirty work cannot be discarded");
     // A directory prefix is not evidence that its contents are machine-owned.
@@ -310,12 +323,12 @@ async fn build(pool: &PgPool, input: PreviewInput, deadline: Deadline,) -> anyho
     let source = db::repos::runs::find_by_id(pool, input.source_run_id).await?.context("source_not_blocked")?;
     ensure!(source.status == RunStatus::Blocked, "source_not_blocked");
     let semantic_before = observation.semantic_sha256.clone();
-    witness::check_admission(pool, &source).await?;
+    witness::check_admission(pool, &source, idle).await?;
     let roots = Roots::derive(&source)?;
     let source_plan = legacy::compile_source(&source)?;
     let (stage_id, cursor) = legacy::validate_frontier(pool, &source, &source_plan, &observation).await?;
     let (target, target_summary) = compile_target(&input.target, &source, &roots, deadline)?;
-    let inputs = selection::resolve(pool, &source, &source_plan, &roots, &input.selection, deadline,).await?;
+    let inputs = selection::resolve(pool, &source, &source_plan, &input.selection, deadline,).await?;
     let options = PreviewOptions { limits: InventoryLimits::default(), exclusions: input.selection.excluded_workspace_paths.clone(), };
     let workspace = WorkspacePlanner::preview_with_deadline(&roots.checkout, options.clone(), deadline).await?;
     let repository_git = super::git::text(&roots.repository, &["rev-parse", "--path-format=absolute", "--git-common-dir"], deadline,).await?;
@@ -340,7 +353,6 @@ async fn build(pool: &PgPool, input: PreviewInput, deadline: Deadline,) -> anyho
         + workspace.unstaged.len() as u64;
     ensure!(preserved <= InventoryLimits::default().max_total_bytes, "continuation_budget_exceeded: preservation");
     // Re-observe all content, target definitions and DB semantics before publishing any page.
-    selection::verify_inputs(&inputs, deadline)?;
     let workspace_after = WorkspacePlanner::preview_with_deadline(&roots.checkout, options, deadline).await?;
     ensure!(workspace.digest() == workspace_after.digest(), "source_changed: workspace");
     let (_, target_after) = compile_target(&input.target, &source, &roots, deadline)?;
@@ -370,7 +382,7 @@ async fn build(pool: &PgPool, input: PreviewInput, deadline: Deadline,) -> anyho
     Ok(prepared)
 }
 
-struct Roots { repository: PathBuf, checkout: PathBuf, metadata: PathBuf, held: Vec<(PathBuf, SafeRoot)>, identities: BTreeMap<String, (u64, u64)>, }
+struct Roots { repository: PathBuf, checkout: PathBuf, held: Vec<(PathBuf, SafeRoot)>, identities: BTreeMap<String, (u64, u64)>, }
 
 impl Roots {
     fn derive(source: &Run) -> anyhow::Result<Self> {
@@ -394,7 +406,7 @@ impl Roots {
             identities.insert(name.into(), (info.dev(), info.ino()));
             held.push((path.clone(), root));
         }
-        Ok(Self { repository, checkout, metadata, held, identities, })
+        Ok(Self { repository, checkout, held, identities, })
     }
     fn verify(&self) -> anyhow::Result<()> {
         for (path, root) in &self.held { root.verify_path(path)?; }

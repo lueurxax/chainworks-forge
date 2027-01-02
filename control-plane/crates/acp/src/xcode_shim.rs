@@ -196,13 +196,13 @@ pub fn pin_headless_canonical_gate(root: &Path, args: &[String],) -> anyhow::Res
             self.truncated |= keep < count; }} fn text(mut self) -> String { let mut text = String::from_utf8_lossy(&self.retained).into_owned();
         if text.len() > 64 * 1024 { let mut end = 64 * 1024; while !text.is_char_boundary(end) { end-= 1; } text.truncate(end); self.truncated = true; }
         if self.truncated { text.push_str("\n[xcode gate output truncated]\n"); } text }} #[cfg(target_os = "macos")]
-fn gate_group_has_children(leader: u32) -> std::io::Result<bool> { unsafe extern "C" {
+pub(crate) fn gate_group_has_children(leader: u32) -> std::io::Result<bool> { unsafe extern "C" {
         fn proc_listpids(kind: u32, info: u32, buffer: *mut libc::c_void, size: libc::c_int,) -> libc::c_int; } let mut pids = [0i32; 4096];
     let capacity = std::mem::size_of_val(&pids) as libc::c_int; let bytes = unsafe { proc_listpids(2, leader, pids.as_mut_ptr().cast(), capacity) };
     if bytes <= 0 || bytes >= capacity || bytes as usize % std::mem::size_of::<i32>() != 0 {
         return Err(std::io::Error::other("xcode_gate_group_inspection_failed")); }
     Ok(pids[..bytes as usize/ std::mem::size_of::<i32> ()].iter().any(|pid| *pid> 0 && *pid != leader as i32)) } #[cfg(target_os = "linux")]
-fn gate_group_has_children(leader: u32) -> std::io::Result<bool> { for (index, entry) in std::fs::read_dir("/proc")?.enumerate() {
+pub(crate) fn gate_group_has_children(leader: u32) -> std::io::Result<bool> { for (index, entry) in std::fs::read_dir("/proc")?.enumerate() {
         if index > 65536 { return Err(std::io::Error::other("xcode_gate_group_inspection_limit")); } let entry = entry?;
         let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<u32>().ok()) else { continue; }; if pid == leader { continue; }
         let stat = match std::fs::read_to_string(entry.path().join("stat")) { Ok(stat) => stat,
@@ -210,7 +210,7 @@ fn gate_group_has_children(leader: u32) -> std::io::Result<bool> { for (index, e
         let fields = stat.rsplit_once(')').ok_or_else(|| std::io::Error::other("xcode_gate_group_stat"))?.1;
         if fields.split_whitespace().nth(2).and_then(|value| value.parse::<u32>().ok()) == Some(leader) { return Ok(true); }} Ok(false) }
 #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
-fn gate_group_has_children(_leader: u32) -> std::io::Result<bool> { Err(std::io::Error::other("xcode_gate_group_inspection_unsupported",)) } #[cfg(unix)]
+pub(crate) fn gate_group_has_children(_leader: u32) -> std::io::Result<bool> { Err(std::io::Error::other("xcode_gate_group_inspection_unsupported",)) } #[cfg(unix)]
 async fn wait_gate_group_terminal(leader: u32) -> std::io::Result<()> { loop { let exited = {
             let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
             let rc = unsafe { libc::waitid(libc::P_PID, leader as libc::id_t, info.as_mut_ptr(), libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,) };

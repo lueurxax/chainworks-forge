@@ -222,7 +222,8 @@ async fn startup_projection_lifecycle_shared_queue_survives_local_drop_and_close
                 .startup_projection_jobs()
                 .lock()
                 .await;
-            (state.closed, state.handles.len())
+            let closed = *state.closed.borrow();
+            (closed, state.handles.len())
         };
         let late = fixture
             .service
@@ -282,5 +283,104 @@ async fn startup_projection_lifecycle_keeps_one_rebuild_in_the_writer_queue() ->
     }
     fixture.finish().await?;
     anyhow::ensure!(!overlap, "two startup rebuilds competed for the writer");
+    Ok(())
+}
+
+/// Canonical writes outrank projections. A backlog of short ones outlasts the
+/// projections' one-second queue budget although each releases the publication
+/// guard in between. No projection SQL runs meanwhile, so nothing is damaged.
+async fn canonical_backlog(
+    fixture: &Fixture,
+) -> Result<tokio::task::JoinSet<db::write_class::WriteResult>> {
+    let entered = Arc::new(Notify::new());
+    let mut backlog = tokio::task::JoinSet::new();
+    for turn in 0..40 {
+        let (writer, entered) = (fixture.writer.clone(), entered.clone());
+        backlog.spawn(async move {
+            let mut op = class_a_operation(
+                "test.startup_projection.canonical_write",
+                WriteLane::CriticalBarrier,
+                format!("canonical-write-{turn}"),
+            );
+            op.deadline = Duration::from_secs(20);
+            op.deadline_reason = Some("startup projection queue test");
+            writer
+                .submit(op, move |_pool| async move {
+                    entered.notify_one();
+                    tokio::time::sleep(Duration::from_millis(80)).await;
+                    Ok(1)
+                })
+                .await
+        });
+    }
+    tokio::time::timeout(Duration::from_secs(10), entered.notified()).await?;
+    Ok(backlog)
+}
+
+async fn summary_cursor_is_frozen(fixture: &Fixture) -> Result<bool> {
+    let poisoned: Option<i64> = sqlx::query_scalar(
+        "SELECT is_poisoned FROM projection_cursors
+         WHERE projection_name='run_summaries' AND source_name='runs'",
+    )
+    .fetch_optional(&fixture.pool)
+    .await?;
+    Ok(poisoned.unwrap_or(0) != 0)
+}
+
+#[tokio::test]
+async fn startup_projection_lifecycle_replays_a_rebuild_that_only_lost_its_queue_turn() -> Result<()>
+{
+    let fixture = Fixture::with_slots(2).await?;
+    let backlog = canonical_backlog(&fixture).await?;
+    // The startup job only logs this result, so observe the rebuild itself. A late
+    // write can still publish the summary after its caller has reported a timeout.
+    let rebuilt =
+        db::repos::projections::rebuild_after_recovery(&fixture.pool, fixture.run, std::future::pending())
+            .await;
+    let written = backlog.join_all().await;
+    let frozen = summary_cursor_is_frozen(&fixture).await?;
+    fixture.finish().await?;
+    anyhow::ensure!(
+        written
+            .iter()
+            .all(|result| matches!(result, db::write_class::WriteResult::Committed)),
+        "a canonical write did not finish: {written:?}"
+    );
+    rebuilt.context("a queue timeout became a failed startup rebuild")?;
+    anyhow::ensure!(!frozen, "a queue timeout froze the run summary cursor");
+    Ok(())
+}
+
+#[tokio::test]
+async fn startup_projection_lifecycle_shutdown_ends_replay_pauses_without_freezing_the_cursor()
+-> Result<()> {
+    // Shutdown has five seconds for every retained job. The next start rebuilds
+    // an active run again, so its pauses must not spend that budget here.
+    let fixture = Fixture::with_slots(2).await?;
+    let mut backlog = canonical_backlog(&fixture).await?;
+    fixture
+        .service
+        .spawn_startup_read_projection(fixture.run)
+        .await?;
+    fixture.service.shutdown_startup_read_projections().await?;
+    let mut finished = 0;
+    while backlog.try_join_next().is_some() {
+        finished += 1;
+    }
+    let left = backlog.join_all().await.len();
+    let frozen = summary_cursor_is_frozen(&fixture).await?;
+    // The next start needs no operator: it publishes what this one gave up.
+    db::repos::projections::rebuild_after_recovery(
+        &fixture.pool,
+        fixture.run,
+        std::future::pending(),
+    )
+    .await?;
+    fixture.finish().await?;
+    anyhow::ensure!(
+        left > 0,
+        "shutdown waited for the whole backlog of {finished} writes instead of ending the replay"
+    );
+    anyhow::ensure!(!frozen, "an interrupted replay froze the run summary cursor");
     Ok(())
 }
