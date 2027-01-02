@@ -1883,6 +1883,9 @@ prepare_test_source_snapshot() {
   local snapshot="$GATE_SCRATCH/source-snapshot"
   local -a source_files=(
     "examples/fixtures/p116/manifest-vectors.json"
+    "examples/agents/codex-model-variant-matrix.v1.json"
+    "examples/workflows/full-mvp-live.yaml"
+    "examples/workflows/workflow.yaml"
     "Chainworks Forge/Views/RunsHomeView.swift"
     "Chainworks Forge/Models/RunsWorkbenchPresentationModel.swift"
     "Chainworks Forge/Support/P031ThinGraphQLReadBoundary.swift"
@@ -1934,6 +1937,7 @@ run_targeted_tests() {
   local cmd=(
     env
     "CHAINWORKS_TEST_SOURCE_ROOT=$source_snapshot"
+    "TEST_RUNNER_CHAINWORKS_TEST_SOURCE_ROOT=$source_snapshot"
     xcodebuild
     test
     -project "$PROJECT_PATH"
