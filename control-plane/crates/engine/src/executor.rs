@@ -3549,13 +3549,13 @@ impl BackgroundExecutor { async fn record_continuation_metric(&self, continuatio
         // Metadata reservations inside prepare receive no external-read
         // capability. Capture only the immutable verified output pins here.
         let (prepared_records, _prepared_cache_lease) = db::review_storage::body_cache::preparation(Box::pin(async { match record_commit { Some(request)
-                        if final_agent_status == AgentStatus::Completed && !request.outputs.is_empty() =>
+                        if (final_agent_status == AgentStatus::Completed || degraded_outputs_satisfy_stage) && !request.outputs.is_empty() =>
                     { Ok(Some(db::repos::workflow_outputs::prepare(&self.pool, request).await?,)) } _ => Ok(None), }})).await?;
         // A record settlement carries the terminal facts and artifact index
         // in the same PostgreSQL commit. Cross-contract transactions also
         // mutate the approval or review ledger and must stay indivisible.
         if let (Some(records), Some(request)) = (prepared_records.as_ref(), record_commit) {
-            if private_revision.is_none() && supports_direct_output_receipt(request.outputs)
+            if final_agent_status == AgentStatus::Completed && private_revision.is_none() && supports_direct_output_receipt(request.outputs)
                 && !declared_outputs.iter().filter_map(|d| d.schema.as_ref()).any(|schema| known_contract_id(&schema.contract_id))
                 && runtime_facts.failure_kind != Some(AgentFailureKind::ProviderQuota)
                 && !crate::session::policy::runtime_facts_require_session_invalidation(&runtime_facts) {
@@ -3604,7 +3604,6 @@ impl BackgroundExecutor { async fn record_continuation_metric(&self, continuatio
                     db::repos::workflow_outputs::drafts::verify_selected_revision_tx(&mut tx, &revision.basis, &stage_execution_id.to_string(),
                         &agent_exec_id.to_string(), &revision.draft_revision_id,).await?; }
                 let generation = db::repos::workflow_outputs::commit_prepared_tx(&mut tx, records).await?;
-                crate::workflow_records::index_accepted(&mut tx, request, generation, declared_outputs,).await?;
                 // A schema-less declared output is validated for presence and non-empty
                 // content. Its accepted bundle is durable proof for queue completion.
                 runtime_facts.valid_required_outputs = true;
@@ -3612,7 +3611,9 @@ impl BackgroundExecutor { async fn record_continuation_metric(&self, continuatio
                     runtime_facts.output_settlement = AgentOutputSettlement::ValidOutputsFromRepair;
                 } else if runtime_facts.output_settlement == AgentOutputSettlement::None {
                     runtime_facts.output_settlement = if result_status == AgentStatus::Failed { AgentOutputSettlement::ValidOutputsFromFailedExecution } else {
-                        AgentOutputSettlement::ValidOutputsFromCompletedExecution }; }}
+                        AgentOutputSettlement::ValidOutputsFromCompletedExecution }; }
+                crate::workflow_records::index_accepted_with_settlement(&mut tx, request, generation, declared_outputs,
+                    runtime_facts.output_settlement.clone(), degraded_outputs_satisfy_stage,).await?; }
         agent_execution_runtime_facts::upsert_tx(&mut tx, &runtime_facts).await?;
         let invalidated_session_after_missing_outputs =
             invalidate_generation_after_missing_required_outputs_tx(&mut tx, session_generation_id, &runtime_facts).await?;

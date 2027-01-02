@@ -39,8 +39,9 @@ fn operator_receipt(
     // used another text form, so compare the records that they created.
     let instructed = !recorded["operator_instruction"].is_null();
     let overridden = !recorded["legacy_discovery_override_policy"].is_null();
-    let same_intent = outcome["retry_instruction_binding_id"].is_string() == instructed
-        && outcome["legacy_discovery_override_id"].is_string() == overridden
+    let has_id = |field: &str| outcome[field].as_str().is_some_and(|s| !s.is_empty());
+    let same_intent = has_id("retry_instruction_binding_id") == instructed
+        && has_id("legacy_discovery_override_id") == overridden
         && (instructed || overridden || lease["intent_hash"] == retry::stage_intent(&c)?);
     ensure!(
         !principal.is_empty()
@@ -77,6 +78,7 @@ fn quota_receipt(journal: &str, entry: &Value) -> Result<(String, String)> {
             && journal == format!("quota-auto-retry:{ledger}")
             && entry["command_type"] == "RetryStage"
             && entry["result_status"] == "completed"
+            && entry["caller_principal_class"] == "System"
             && entry["caller_class"] == "system"
             && entry["caller_principal_id"] == QUOTA_CALLER
             && entry["id"] == journal

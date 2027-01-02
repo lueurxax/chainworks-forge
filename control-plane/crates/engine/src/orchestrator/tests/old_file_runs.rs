@@ -1,6 +1,6 @@
 //! Runs from before the database results: a frozen workflow that says `files` or names no transport.
 use super::*;
-use domain::commands::{ApproveStageCmd, CallerContext, Command, RetryRunCmd, RetryStageCmd, StartRunCmd};
+use domain::commands::{ApprovalResolutionDecision, ApproveStageCmd, CallerContext, Command, ResolveApprovalCmd, RetryRunCmd, RetryStageCmd, StartRunCmd};
 use workflow::compiler::FILE_TRANSPORT_REMOVED;
 
 const FIRST_STATE: &str = "state_1_idea_received";
@@ -87,16 +87,17 @@ async fn commands_that_resume_a_run_refuse_an_old_file_run() {
     let root = tempfile::tempdir().unwrap();
     let mut accepted = Vec::new();
     for transport in [None, Some("files")] {
-        for name in ["retry one agent", "retry stage", "retry run", "approve stage"] {
+        for name in ["retry one agent", "retry stage", "retry run", "approve stage", "resolve approval"] {
             let mut run = seed_api_run(&pool, root.path()).await;
             make_old(&pool, &mut run, transport).await;
-            let approval = name == "approve stage";
+            let approval = matches!(name, "approve stage" | "resolve approval");
             let status = if approval { RunStatus::WaitingApproval } else { RunStatus::Blocked };
             runs::update_status(&pool, run.id, status.clone()).await.unwrap();
             let stage = test_stage(run.id, FIRST_STATE, "Idea received", if approval { StageStatus::WaitingApproval } else { StageStatus::Failed });
             stages::insert(&pool, &stage).await.unwrap();
+            let approval_id = ApprovalId::new();
             if approval {
-                db::repos::approvals::insert(&pool, &Approval { id: ApprovalId::new(), run_id: run.id, stage_id: FIRST_STATE.into(),
+                db::repos::approvals::insert(&pool, &Approval { id: approval_id, run_id: run.id, stage_id: FIRST_STATE.into(),
                     decision: ApprovalDecision::Requested, requested_at: Utc::now(), decided_at: None, comment: None, expires_at: None }).await.unwrap();
             }
             let request = || uuid::Uuid::new_v4().to_string();
@@ -107,6 +108,9 @@ async fn commands_that_resume_a_run_refuse_an_old_file_run() {
                 "retry one agent" => retry(Some(AgentExecutionId::new())),
                 "retry stage" => retry(None),
                 "retry run" => Command::RetryRun(RetryRunCmd { run_id: run.id, request_id: request() }),
+                "resolve approval" => Command::ResolveApproval(ResolveApprovalCmd { approval_id, decision: ApprovalResolutionDecision::Approved,
+                    rationale: None, run_id: run.id, stage_id: FIRST_STATE.into(), idempotency_key: None,
+                    request_id: Some(request()), request_version: None, bundle_sha256: None }),
                 _ => Command::ApproveStage(ApproveStageCmd { run_id: run.id, stage_id: FIRST_STATE.into(), comment: None }),
             };
             let result = handler(&pool).handle(command, CallerContext::test_fixture()).await;

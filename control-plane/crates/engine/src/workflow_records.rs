@@ -351,6 +351,14 @@ pub(crate) fn artifact_schemas(declared: &[DeclaredOutput]) -> serde_json::Value
 pub(crate) async fn index_accepted(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     req: &CommitOutputs<'_>, generation: i64, declared: &[DeclaredOutput],
 ) -> Result<()> {
+    index_accepted_with_settlement(tx, req, generation, declared,
+        domain::agent::AgentOutputSettlement::ValidOutputsFromCompletedExecution, false).await
+}
+
+pub(crate) async fn index_accepted_with_settlement(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    req: &CommitOutputs<'_>, generation: i64, declared: &[DeclaredOutput],
+    output_settlement: domain::agent::AgentOutputSettlement, partial: bool,
+) -> Result<()> {
     if req.outputs.contains_key("run_report") {
         let finalizer: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM workflow_output_submissions d
@@ -377,7 +385,7 @@ pub(crate) async fn index_accepted(tx: &mut sqlx::Transaction<'_, sqlx::Postgres
             "SELECT id FROM artifacts WHERE run_id=$1 AND file_path=$2
                 AND file_path LIKE 'chainworks://%/workflow-outputs/%'",
         ).bind(req.run_id.to_string()).bind(&uri).fetch_one(&mut **tx).await?;
-        index_contract(tx, req, &schema.contract_id, &output.output_name, &uri, id.parse()?, body,).await?;
+        index_contract(tx, req, &schema.contract_id, &output.output_name, &uri, id.parse()?, body, output_settlement.clone(), partial).await?;
         projected = true;
     }
     if projected { db::repos::artifact_contracts::rebuild_run_state_projection_tx(tx, req.run_id).await?; }
@@ -394,6 +402,7 @@ pub(crate) async fn index_accepted(tx: &mut sqlx::Transaction<'_, sqlx::Postgres
 
 async fn index_contract(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     req: &CommitOutputs<'_>, contract: &str, name: &str, uri: &str, id: domain::ids::ArtifactId, body: &str,
+    output_settlement: domain::agent::AgentOutputSettlement, partial: bool,
 ) -> Result<()> {
     use domain::artifact_contracts::*;
     let json: serde_json::Value = serde_json::from_str(body)?;
@@ -418,9 +427,8 @@ async fn index_contract(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
             generation_id: uri.into(), source_agent_execution_id: req.agent_execution_id.map(str::to_owned),
             source_stage_execution_id: Some(req.stage_execution_id.into()), source_session_generation_id: session, source_work_item_id: work,
             supersedes_generation_id: None,
-            output_settlement:
-                domain::agent::AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-            partial: false, warnings: Vec::new(), },
+            output_settlement,
+            partial, warnings: Vec::new(), },
         body.as_bytes(),).await
 }
 
